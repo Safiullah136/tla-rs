@@ -259,3 +259,53 @@ in that incarnation.
 trigger notes; step contracts no new gap (logs `~/gate-logs/qdrant-six-a5b8960d`). Merged into main (the user
 asked).
 
+## 11. QD10: the event log on the library's tickets (2026-11-17, the user)
+
+The user asked (2026-11-17) to connect the case's grouping proof (QD5d, `host/events.rs`) to the common
+library's tickets, so that obligation 4 of the framework is met by the library here too, as in OpenRaft.
+
+**What changed.**
+- **A discipline over the ticket library** (`protocol/ghost_log_tickets_env.rs`, generic). One open action,
+  with the environment's stutters between its effects. The node's action is a ticket (`th_begin`, `th_eff`,
+  `th_close`); an environment write is a ticket of its own, opened and closed at once as the protocol's
+  environment action (`th_env`). When the node's action closes, the tickets opened after it are the
+  environment's, already certified: the library inserts the action's group at its ticket's place and asks that
+  the groups above hold again, which they do from any state, being stutters. The invariant `th_ok` carries the
+  four parts of the ticket map's invariant (verification guide, Step 7): the pending records are exactly the
+  open ticket's; they are the action's records, in a segment's shape; the groups certified since it opened are
+  the environment's; the raw replay is the action's records from the state its ticket opened at.
+- **The reading of an event sequence** (same module: `Ev`, `tick`, `lemma_tick_window`, `lemma_tick_close`,
+  `theorem_tick_refines`). A node that records its events in the order they happened need not keep the ticket
+  history beside them: the history is a function of the events. So `ConsensusManager::events` keeps its shape
+  (`Act`, `Env`, `Close`, in real order, behind its guarded resource), and every contract about its growth
+  stands.
+- **The port** (`host/events.rs`). `MP`: the model-level protocol the event log refines (state: the compared
+  part; one field write, a storage action; labels `Step(op)`, `Stutter`, `Env`). `mevs` maps the events;
+  `events_inv` says the reading is a legal ticket history with no operation open (`ev_tick_ok`, `ev_idle`) where
+  it said `log_legal` and "no open segment"; `apply_normal_entry` closes the operation's ticket with
+  `lemma_close_seg`. LogLegal is `theorem_events_refine`: the certified states form a behavior of `MP`.
+- **Removed:** the case's own grouping, about 230 lines: `grp`, `group`, `log_legal`, `lemma_group_perm`,
+  `lemma_group_valid`, `lemma_grp_append`, `lemma_segment_bounds`, `lemma_log_legal_append`, `lemma_close` and
+  their helpers. What they showed is the library's: grouping only reorders (the ledger: every effect has one
+  owner, nothing pending when no operation is open); the replay is unchanged (the accounting clause of
+  `log_refines_from`); LogLegal (`path_ok` over the certified groups).
+
+**The one change of meaning: the specification's order.** QD5d moved a recovery ahead of the operation it fell
+into (the order in which the segments closed). The ticket library orders actions by when they began: a recovery
+that falls between an operation's writes comes after the operation; one that falls before the operation's first
+write comes before it. Both orders are legal for the same reason: a recovery changes nothing the compared part
+keeps (§4, rule ①), so it holds from any state. Nothing else of §4's argument moves: no plan reads what a
+recovery writes.
+
+**Conditional legality stays as it was.** The invariant is claimed while the log reads as the model (`ev_ok`:
+every write in the first slice, every closed operation with a reading). The reading `tick` is total; an
+`Unknown` close is read as a stutter and claims nothing, because `ev_ok` is then false.
+
+**Verification.** The library module: 27 verified, 0 errors (stand-alone, also at a resource limit of 4). The
+port: `events.rs` and `entry.rs` verify in the full crate. Negative controls
+(`scripts/qdrant/negative_controls.py`, `qd10-*`), each rejected: an operation read as a stutter that moved the
+model's state; an environment action that is not a stutter; `assert(false)` at the end of LogLegal.
+
+**Left as it was.** The model-level history (`NodeLog`, one segment per operation) is not merged into the ticket
+history. After a service error the operation's ticket stays open, as its segment did.
+

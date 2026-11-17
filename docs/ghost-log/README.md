@@ -91,7 +91,7 @@ segment validity alone does not prove distributed safety or liveness.
 | Constructing a complete group of records | [ghost_log_group.rs](../../src/protocol/ghost_log_group.rs) |
 | Binding actual outputs and wire messages to records | [ghost_log_bind.rs](../../src/protocol/ghost_log_bind.rs), [ghost_log_wire.rs](../../src/protocol/ghost_log_wire.rs), [ghost_log_outputs.rs](../../src/protocol/ghost_log_outputs.rs) |
 | Persistence certificates | [ghost_log_certs.rs](../../src/protocol/ghost_log_certs.rs) |
-| Deferred recording and interleaved actions | [ghost_log_defer.rs](../../src/protocol/ghost_log_defer.rs), [ghost_log_tickets.rs](../../src/protocol/ghost_log_tickets.rs), [ticket bridge](../../src/protocol/ghost_log_tickets_bridge.rs) |
+| Deferred recording and interleaved actions | [ghost_log_defer.rs](../../src/protocol/ghost_log_defer.rs), [ghost_log_tickets.rs](../../src/protocol/ghost_log_tickets.rs), [ghost_log_tickets_env.rs](../../src/protocol/ghost_log_tickets_env.rs) (one open action with the environment's stutters between its effects), [ticket bridge](../../src/protocol/ghost_log_tickets_bridge.rs) |
 | Distributed composition, including environment steps | [ghost_log_compose.rs](../../src/protocol/ghost_log_compose.rs) |
 | The schedule built from a run, so that composition rests on per-call and per-packet contracts (A18) | [ghost_log_run.rs](../../src/protocol/ghost_log_run.rs) |
 | The run model: those contracts from each node's per-call guarantees and its two I/O records (A20), and runs with restarts | [ghost_log_exec.rs](../../src/protocol/ghost_log_exec.rs), [ghost_log_crash.rs](../../src/protocol/ghost_log_crash.rs) |

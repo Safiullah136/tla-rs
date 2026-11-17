@@ -247,6 +247,12 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
 
 ## 4. QD5d: the partial snapshot recovery, with grouping (2026-11-10, the user)
 
+**Since QD10 (2026-11-17)** the grouping below is the common library's: the event log is read as a ticket history
+(`ghost_log_tickets`, through `ghost_log_tickets_env`), the case's own `grp` / `group` / `log_legal` and their lemmas
+are removed, and the specification's order is the order in which the actions began (a recovery between an
+operation's writes comes after the operation). `roadmap.md` §11 has the account; what follows is the record of
+QD5d as it was built.
+
 **Why there is interleaving.** A committed operation is one spec action. The driver executes its plan as several
 storage writes, one `apply_action` per action, each a short critical section (`consensus_state_machine/mod.rs`:
 "Applying the first N actions reproduces state left by a crash after N writes"). A partial snapshot recovery (B) runs

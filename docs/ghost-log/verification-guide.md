@@ -24,7 +24,7 @@ table names the library interface and a case to copy from.
 | 1 | **Ghost state is protected** | The log, the I/O records and any other ghost resource change only through an interface whose rule the verifier checks at every change. No code path can assign them | `GLog`, `GHist`, `guarded_resource!` in [ghost_log_handle](../../src/protocol/ghost_log_handle.rs) | [delta-rs `WLog`](../../src/ports/deltars/coupling/writer.rs), [OpenRaft `TlHandle`](../../src/ports/openraft/coupling/tlh.rs) |
 | 2 | **IOMatch is complete** | Both halves, as an invariant: every message the code handed out is a `Send` the log records, and every receipt the log names is a message the code was handed. The comparison is against the host's own records, not the log read twice | `GHist` for the two records; `picks` in [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) | [quinn `io_rec`](../../src/ports/quinn/connection/streams/couple.rs), [delta-rs `io_ok`](../../src/ports/deltars/coupling/writer.rs) |
 | 3 | **The network is wrapped** | Every place a message leaves goes through a send interface whose precondition is "this message stands in the log as a recorded send". Nothing reaches the wire unrecorded | a `sent_last`-style predicate per case | [quinn's six send interfaces](../../src/ports/quinn/connection/streams/state.rs), [delta-rs `put_opts`](../../src/ports/deltars/shims/object_store.rs) |
-| 4 | **Tickets carry permissions** | Where actions interleave and a ticket stands for an unfinished one, the ticket holds the permission of its action, and every record made under it is an event that permission allows | [ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs), [bridge](../../src/protocol/ghost_log_tickets_bridge.rs) | [OpenRaft `tl_ok`](../../src/ports/openraft/coupling/tickets.rs), kept by [`tl_rule_step`](../../src/ports/openraft/coupling/tlh.rs) |
+| 4 | **Tickets carry permissions** | Where actions interleave and a ticket stands for an unfinished one, the ticket holds the permission of its action, and every record made under it is an event that permission allows | [ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs), [bridge](../../src/protocol/ghost_log_tickets_bridge.rs) | [OpenRaft `tl_ok`](../../src/ports/openraft/coupling/tickets.rs), kept by [`tl_rule_step`](../../src/ports/openraft/coupling/tlh.rs); [Qdrant's event log](../../src/ports/qdrant/host/events.rs) through [ghost_log_tickets_env](../../src/protocol/ghost_log_tickets_env.rs) |
 | 5 | **Certify before send; close only checks** | A segment is shown to be one spec action, with its post state and its messages, *before* its first message is recorded and handed out. The close proves nothing about legality: it checks that what the permission allowed is what was recorded | `GLog::certify`, `send`, `close`; `Perm` in [ghost_log_node](../../src/protocol/ghost_log_node.rs) | [delta-rs `wl_segment`](../../src/protocol/Delta/dist_log.rs), [raft-rs `ghost_send_cert`](../../src/ports/raftrs/coupling.rs) |
 | 6 | **Composition to the distributed spec** | The nodes' logs, under premises about single calls and single packets only, form a behavior of the distributed spec; the spec's safety theorem then gives the claimed properties | `ComposeProtocol` and `theorem_compose` in [ghost_log_compose](../../src/protocol/ghost_log_compose.rs); `RunProtocol` in [ghost_log_run](../../src/protocol/ghost_log_run.rs); `ExecBridge` and `theorem_exec_run` in [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) | [delta-rs `theorem_exec_delta`](../../src/ports/deltars/coupling/dist_bridge.rs), [quinn `theorem_exec_quinn`](../../src/ports/quinn/connection/streams/exec_bridge.rs) |
 
@@ -33,7 +33,8 @@ function, not only at its return. The send interface (3) is where IOMatch's send
 composition (6) reads only what 1 to 5 leave: certified logs and the two I/O records.
 
 A case that has no interleaving actions has no tickets, and point 4 is then a statement to record ("one segment
-at a time, each certified whole"), not work to do. delta-rs and quinn are such cases; OpenRaft is not.
+at a time, each certified whole"), not work to do. delta-rs and quinn are such cases; OpenRaft and Qdrant are
+not.
 
 The smallest instance of the composition (obligation 6) is [the relay example](../../src/examples/relay.rs)
 (two nodes, one function each); it predates the handles, so read it for the run model only. The most recent
@@ -426,6 +427,16 @@ A ticket may name what it depends on and what it releases (OpenRaft's tickets na
 certification it waits for, and the release condition on its replies). Messages owed under a ticket go out only
 when that condition holds, through the same send interface.
 
+**The simplest interleaving has a ready-made discipline.** If the only thing that falls between your action's
+effects is a write of another thread that the spec does not see (Qdrant: a partial snapshot recovery between an
+operation's storage writes), use [ghost_log_tickets_env](../../src/protocol/ghost_log_tickets_env.rs). Give your
+protocol an environment action that is a stutter (`EnvStutter`), and either drive the ticket history with
+`th_begin`, `th_eff`, `th_env`, `th_close`, or keep recording your events in the order they happen and read them
+as a ticket history (`tick`): `lemma_tick_close` is then the one obligation at a close (the label's action holds
+between the state where the action began and the state it reached). The order in the spec is the order in which
+the actions began, so an environment write that falls inside your action comes after it; it must therefore hold
+from any state, which is what "a stutter" buys.
+
 If your case has no interleaving, do not introduce tickets. State in the case's record that segments do not
 interleave and why (one loop, one request at a time), and use `GLog` directly.
 
@@ -449,6 +460,7 @@ inductive proofs.
 | Typed event exchange | [ExchangeWith / lemma_exchange in ghost_log_core](../../src/protocol/ghost_log_core.rs) |
 | Segment exchange and deferred recording | [ghost_log_defer](../../src/protocol/ghost_log_defer.rs) |
 | Tickets for unfinished actions and a bridge to a serial explanation | [ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs), [ghost_log_tickets_bridge](../../src/protocol/ghost_log_tickets_bridge.rs) |
+| One open action with the environment's stutters between its effects; an event sequence read as a ticket history | [ghost_log_tickets_env](../../src/protocol/ghost_log_tickets_env.rs) |
 | Composing node certificates under a causal schedule | [ghost_log_compose](../../src/protocol/ghost_log_compose.rs) |
 | Building that schedule from a run: per-call and per-packet contracts instead of schedule premises | [ghost_log_run](../../src/protocol/ghost_log_run.rs) |
 | The run model: per-call guarantees and the two I/O records give those contracts (obligation 6) | [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) (`ExecBridge`, `NodeRun`, `theorem_exec_run`); runs with restarts in [ghost_log_crash](../../src/protocol/ghost_log_crash.rs) |

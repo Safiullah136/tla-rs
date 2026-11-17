@@ -399,7 +399,8 @@ Contracts P3 adds (gate-condition taxonomy):
 | no restart, no snapshot install | 3a | host.md §3 |
 
 **QD5d (2026-11-10): the partial snapshot recovery, grouped (paper §4).** No ported line changed. New port-owned file:
-`host/events.rs`.
+`host/events.rs`. [QD10, 2026-11-17] The file now holds the model-level protocol `MP` and the log's reading as a
+ticket history of the library; the case's own grouping is removed (roadmap §11). No ported line changed.
 
 | Id | Transformation | Where | Why |
 |---|---|---|---|
