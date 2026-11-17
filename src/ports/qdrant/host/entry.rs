@@ -555,12 +555,15 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 assert(ev_mid =~= ev0 + e);
                 events::lemma_ev_ok_prefix(ev_mid, self.events@@.ev);
                 events::lemma_ev_ok_prefix(ev0, ev_mid);
-                events::lemma_segment_bounds(h0, ev0, e);
-                events::lemma_log_legal_append(h0, ev0, e);
-                events::lemma_close(h0, ev_mid, seg);
                 assert(self.events@@.ev[self.events@@.ev.len() - 1] == Event::Close(seg));
                 assert(!(seg.label is Unknown));
                 assert(hview(applied.storage()) == events::ereplay(h0, ev_mid));
+                // [QD10] the operation's ticket closes: its reading is legal between the compared parts where it
+                // began (the storage before) and ended (the storage after its writes)
+                assert(events::no_close(e));
+                assert(events::seg_legal(events::ereplay(h0, ev0), events::ereplay(h0, ev0 + e), seg));
+                events::lemma_close_seg(h0, ev0, e, seg);
+                assert(self.events@@.ev =~= (ev0 + e).push(Event::Close(seg)));
             }
             if m0.node_inv() {
                 let h0 = m0.log@@.history;

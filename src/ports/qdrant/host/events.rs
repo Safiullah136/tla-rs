@@ -1,11 +1,17 @@
 //! [QD5d] The node's event log, as the paper's §4 builds it (host.md §4). The consensus thread records each storage
-//! write of the operation it applies (`Act`) and closes the operation's segment when it completes (`Close`). A partial
-//! snapshot recovery, which runs on an API thread outside consensus, records one event (`Env`), a closed segment of its
-//! own. Because an operation's writes are separate critical sections, an `Env` event can fall inside the operation's
-//! open segment. `group` brings each closed segment together: the `Env` events move ahead of the open consensus
-//! segment. The three obligations: grouping only reorders (`lemma_group_perm`), it leaves the replayed state unchanged
-//! (`lemma_group_valid`, GroupValid), and the grouped closed segments are legal spec actions (`log_legal`, LogLegal).
-//! Port-owned.
+//! write of the operation it applies (`Act`) and closes the operation when it completes (`Close`). A partial
+//! snapshot recovery, which runs on an API thread outside consensus, records one event (`Env`). Because an
+//! operation's writes are separate critical sections, an `Env` event can fall between an operation's writes.
+//!
+//! [QD10, 2026-11-17] The log is read as a ticket history of the common library (`ghost_log_tickets`, through the
+//! discipline `ghost_log_tickets_env`: one open action, the environment's stutters between its effects). The
+//! operation is a ticket, opened at its first write; a recovery is a ticket of its own, opened and closed at once
+//! as the environment's stutter. When the operation closes, the library puts its group at its ticket's place,
+//! ahead of the recoveries certified since, and they hold again from the states after it. So the specification's
+//! order is the order in which the actions began. The case's own grouping (`grp`, `group`, `log_legal` and their
+//! lemmas, until QD10) is gone: that grouping only reorders is the ledger's invariant (every effect has one
+//! owner; nothing is pending when no operation is open), that the replay is unchanged is the library's accounting,
+//! and LogLegal is the library's `log_refines_from` (`theorem_events_refine`). Port-owned.
 #![allow(unused_imports)]
 use vstd::prelude::*;
 
@@ -14,6 +20,12 @@ use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::csm::Action;
 use crate::ports::qdrant::deps::*;
 use crate::protocol::Qdrant::model as qm;
+use crate::protocol::ghost_log_core::{LogProtocol, Entry, is_behavior};
+use crate::protocol::ghost_log_local::LocalInv;
+use crate::protocol::ghost_log_bind::{sends_of, lemma_sends_of_push};
+use crate::protocol::ghost_log_tickets::{raw_replay_from, cert_groups, cert_trace};
+use crate::protocol::ghost_log_tickets_env::{EnvStutter, Ev, tick, tick_ok, eraw, eopen, evs_ok, no_close_ev,
+    lemma_tick_empty, lemma_tick_close, theorem_tick_refines};
 
 verus! {
 
@@ -49,55 +61,6 @@ pub open spec fn ereplay(h: HView, ev: Seq<Event>) -> HView
     }
 }
 
-/// Grouping, event by event: the closed part (closed segments in the order they closed) and the open part (the
-/// consensus thread's events since its last `Close`).
-pub open spec fn grp(ev: Seq<Event>) -> (Seq<Event>, Seq<Event>)
-    decreases ev.len(),
-{
-    if ev.len() == 0 {
-        (Seq::empty(), Seq::empty())
-    } else {
-        let (out, pend) = grp(ev.drop_last());
-        match ev.last() {
-            Event::Act(a) => (out, pend.push(Event::Act(a))),
-            Event::Env(e) => (out.push(Event::Env(e)), pend),
-            Event::Close(s) => (out + pend.push(Event::Close(s)), Seq::empty()),
-        }
-    }
-}
-
-/// The grouped log: the closed segments, then the open effects.
-pub open spec fn group(ev: Seq<Event>) -> Seq<Event> {
-    grp(ev).0 + grp(ev).1
-}
-
-/// A closed consensus segment is legal for its reading: a step is the model's step from where the segment starts; a
-/// stutter leaves the model's state; unknown claims nothing.
-pub open spec fn seg_legal(start: HView, pend: Seq<Event>, s: Seg) -> bool {
-    let end = ereplay(start, pend);
-    match s.label {
-        Label::Step(op) => qm::step(start.0, op) is Some && end.0 == qm::step(start.0, op).unwrap(),
-        Label::Stutter => end.0 == start.0,
-        Label::Unknown => true,
-    }
-}
-
-/// LogLegal: every closed segment of the grouped log, from the state the closed segments before it leave, is legal.
-/// An `Env` segment is the environment's stutter (its replay leaves the state by definition).
-pub open spec fn log_legal(h: HView, ev: Seq<Event>) -> bool
-    decreases ev.len(),
-{
-    if ev.len() == 0 {
-        true
-    } else {
-        let prev = ev.drop_last();
-        log_legal(h, prev) && match ev.last() {
-            Event::Close(s) => seg_legal(ereplay(h, grp(prev).0), grp(prev).1, s),
-            _ => true,
-        }
-    }
-}
-
 /// Replay composes.
 pub proof fn lemma_ereplay_append(h: HView, a: Seq<Event>, b: Seq<Event>)
     ensures ereplay(h, a + b) == ereplay(ereplay(h, a), b),
@@ -109,112 +72,6 @@ pub proof fn lemma_ereplay_append(h: HView, a: Seq<Event>, b: Seq<Event>)
         lemma_ereplay_append(h, a, b.drop_last());
         assert((a + b).drop_last() =~= a + b.drop_last());
         assert((a + b).last() == b.last());
-    }
-}
-
-/// The open part holds only the consensus thread's writes.
-pub open spec fn all_acts(pend: Seq<Event>) -> bool {
-    forall|i: int| 0 <= i < pend.len() ==> #[trigger] pend[i] is Act
-}
-
-/// The writes of an open part, as actions.
-pub open spec fn acts_in(pend: Seq<Event>) -> Seq<Action> {
-    pend.map_values(|e: Event| e->Act_0)
-}
-
-pub proof fn lemma_grp_open_acts(ev: Seq<Event>)
-    ensures all_acts(grp(ev).1),
-    decreases ev.len(),
-{
-    if ev.len() > 0 {
-        lemma_grp_open_acts(ev.drop_last());
-        let (out, pend) = grp(ev.drop_last());
-        if ev.last() is Act {
-            assert forall|i: int| 0 <= i < pend.push(ev.last()).len() implies #[trigger] pend.push(ev.last())[i] is Act by {
-                if i < pend.len() { assert(pend.push(ev.last())[i] == pend[i]); }
-            }
-        }
-    }
-}
-
-/// Replaying an open part is stepping through its actions.
-pub proof fn lemma_ereplay_acts(h: HView, pend: Seq<Event>)
-    requires all_acts(pend),
-    ensures ereplay(h, pend) == hsteps(h, acts_in(pend)),
-    decreases pend.len(),
-{
-    if pend.len() > 0 {
-        let d = pend.drop_last();
-        assert forall|i: int| 0 <= i < d.len() implies #[trigger] d[i] is Act by { assert(d[i] == pend[i]); }
-        lemma_ereplay_acts(h, d);
-        assert(acts_in(pend).drop_last() =~= acts_in(d));
-        assert(pend[pend.len() - 1] is Act);
-    }
-}
-
-/// Obligation 1: grouping only reorders, it neither adds nor drops an event.
-pub proof fn lemma_group_perm(ev: Seq<Event>)
-    ensures group(ev).to_multiset() == ev.to_multiset(),
-    decreases ev.len(),
-{
-    if ev.len() > 0 {
-        let prev = ev.drop_last();
-        lemma_group_perm(prev);
-        let (out, pend) = grp(prev);
-        let e = ev.last();
-        assert(ev =~= prev.push(e));
-        assert(group(prev) == out + pend);
-        match e {
-            Event::Act(a) => {
-                assert(group(ev) =~= (out + pend).push(e));
-            },
-            Event::Env(x) => {
-                assert(grp(ev) == (out.push(e), pend));
-                vstd::seq_lib::lemma_multiset_commutative(out, pend);
-                vstd::seq_lib::lemma_multiset_commutative(out.push(e), pend);
-                assert(group(ev).to_multiset() =~= (out + pend).push(e).to_multiset());
-            },
-            Event::Close(s) => {
-                assert(group(ev) =~= (out + pend).push(e));
-            },
-        }
-    }
-}
-
-/// Obligation 2, GroupValid: replaying the grouped log reaches the state replaying the log reaches.
-pub proof fn lemma_group_valid(h: HView, ev: Seq<Event>)
-    ensures ereplay(h, group(ev)) == ereplay(h, ev),
-    decreases ev.len(),
-{
-    if ev.len() > 0 {
-        let prev = ev.drop_last();
-        lemma_group_valid(h, prev);
-        let (out, pend) = grp(prev);
-        let e = ev.last();
-        match e {
-            Event::Act(a) => {
-                assert(grp(ev) == (out, pend.push(e)));
-                assert(group(ev) =~= (out + pend).push(e));
-                assert((out + pend).push(e).drop_last() =~= out + pend);
-                assert(ereplay(h, group(ev)) == hstep(ereplay(h, out + pend), a));
-            },
-            Event::Env(x) => {
-                // the moved event: an environment write the model does not see
-                assert(grp(ev) == (out.push(e), pend));
-                lemma_ereplay_append(h, out.push(e), pend);
-                lemma_ereplay_append(h, out, pend);
-                assert(out.push(e).drop_last() =~= out);
-                assert(ereplay(h, out.push(e)) == ereplay(h, out));
-                assert(ereplay(h, ev) == ereplay(h, prev));
-            },
-            Event::Close(s) => {
-                assert(grp(ev) == (out + pend.push(e), Seq::<Event>::empty()));
-                assert(group(ev) =~= (out + pend).push(e));
-                assert((out + pend).push(e).drop_last() =~= out + pend);
-                assert(ereplay(h, group(ev)) == ereplay(h, out + pend));
-                assert(ereplay(h, ev) == ereplay(h, prev));
-            },
-        }
     }
 }
 
@@ -249,39 +106,6 @@ pub open spec fn env_part(e: Seq<Event>) -> Seq<Event>
     if e.len() == 0 { Seq::empty() } else if e.last() is Env { env_part(e.drop_last()).push(e.last()) } else { env_part(e.drop_last()) }
 }
 
-/// The consensus thread's writes of a stretch, in order.
-pub open spec fn act_part(e: Seq<Event>) -> Seq<Event>
-    decreases e.len(),
-{
-    if e.len() == 0 { Seq::empty() } else if e.last() is Act { act_part(e.drop_last()).push(e.last()) } else { act_part(e.drop_last()) }
-}
-
-/// A stretch with no `Close` sends the environment's events to the closed part and the writes to the open part.
-pub proof fn lemma_grp_append(ev: Seq<Event>, e: Seq<Event>)
-    requires no_close(e),
-    ensures grp(ev + e) == (grp(ev).0 + env_part(e), grp(ev).1 + act_part(e)),
-    decreases e.len(),
-{
-    if e.len() == 0 {
-        assert(ev + e =~= ev);
-        assert(grp(ev).0 + env_part(e) =~= grp(ev).0);
-        assert(grp(ev).1 + act_part(e) =~= grp(ev).1);
-    } else {
-        let d = e.drop_last();
-        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is Close) by { assert(d[i] == e[i]); }
-        lemma_grp_append(ev, d);
-        assert((ev + e).drop_last() =~= ev + d);
-        assert((ev + e).last() == e.last());
-        assert(!(e[e.len() - 1] is Close));
-        let x = e.last();
-        if x is Env {
-            assert(grp(ev).0 + env_part(d).push(x) =~= (grp(ev).0 + env_part(d)).push(x));
-        } else {
-            assert(grp(ev).1 + act_part(d).push(x) =~= (grp(ev).1 + act_part(d)).push(x));
-        }
-    }
-}
-
 /// The environment's events leave the replay where it was.
 pub proof fn lemma_ereplay_env(h: HView, e: Seq<Event>)
     ensures ereplay(h, env_part(e)) == h,
@@ -295,54 +119,6 @@ pub proof fn lemma_ereplay_env(h: HView, e: Seq<Event>)
     }
 }
 
-/// A stretch with no `Close` keeps the log legal.
-pub proof fn lemma_log_legal_append(h: HView, ev: Seq<Event>, e: Seq<Event>)
-    requires no_close(e), log_legal(h, ev),
-    ensures log_legal(h, ev + e),
-    decreases e.len(),
-{
-    if e.len() == 0 {
-        assert(ev + e =~= ev);
-    } else {
-        let d = e.drop_last();
-        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is Close) by { assert(d[i] == e[i]); }
-        lemma_log_legal_append(h, ev, d);
-        assert((ev + e).drop_last() =~= ev + d);
-        assert(!(e[e.len() - 1] is Close));
-    }
-}
-
-/// Where the open segment starts, after a stretch with no `Close` appended to a log with no open segment: where the
-/// log was (the environment's events, moved ahead of it, change nothing). Where it ends: where the whole log is.
-pub proof fn lemma_segment_bounds(h: HView, ev0: Seq<Event>, e: Seq<Event>)
-    requires no_close(e), grp(ev0).1.len() == 0,
-    ensures
-        ereplay(h, grp(ev0 + e).0) == ereplay(h, ev0),
-        ereplay(ereplay(h, grp(ev0 + e).0), grp(ev0 + e).1) == ereplay(h, ev0 + e),
-        grp(ev0 + e).1 == act_part(e),
-{
-    lemma_grp_append(ev0, e);
-    let out0 = grp(ev0).0;
-    lemma_ereplay_append(h, out0, env_part(e));
-    lemma_ereplay_env(ereplay(h, out0), e);
-    assert(group(ev0) =~= out0);
-    lemma_group_valid(h, ev0);
-    assert(grp(ev0).1 + act_part(e) =~= act_part(e));
-    lemma_group_valid(h, ev0 + e);
-    lemma_ereplay_append(h, grp(ev0 + e).0, grp(ev0 + e).1);
-}
-
-/// Closing the open segment.
-pub proof fn lemma_close(h: HView, ev: Seq<Event>, s: Seg)
-    ensures
-        grp(ev.push(Event::Close(s))).1.len() == 0,
-        ereplay(h, ev.push(Event::Close(s))) == ereplay(h, ev),
-        log_legal(h, ev.push(Event::Close(s)))
-            == (log_legal(h, ev) && seg_legal(ereplay(h, grp(ev).0), grp(ev).1, s)),
-{
-    assert(ev.push(Event::Close(s)).drop_last() =~= ev);
-}
-
 /// A prefix of a log that reads as the model reads as the model.
 pub proof fn lemma_ev_ok_prefix(a: Seq<Event>, b: Seq<Event>)
     requires ev_ok(b), a.is_prefix_of(b),
@@ -353,6 +129,226 @@ pub proof fn lemma_ev_ok_prefix(a: Seq<Event>, b: Seq<Event>)
         Event::Close(s) => !(s.label is Unknown),
         Event::Env(_) => true,
     } by { assert(a[i] == b[i]); }
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD10] The model-level protocol of the event log, and the log's reading as a ticket history
+// ---------------------------------------------------------------------------------------------
+
+/// The protocol the event log refines: the compared part as state, a storage write as its one kind of field
+/// write, and three actions.
+pub struct MP;
+
+pub enum MField {
+    /// a storage write: the compared part moves as the action does
+    Act(Action),
+}
+
+pub enum MLabel {
+    /// a committed operation the model takes as this step
+    Step(qm::Op),
+    /// a committed operation the model does not see, or the plan's rejection
+    Stutter,
+    /// a write of the environment (a partial snapshot recovery)
+    Env,
+}
+
+/// The labelled action between two compared parts.
+pub open spec fn m_holds(label: MLabel, s: HView, s_: HView) -> bool {
+    match label {
+        MLabel::Step(op) => qm::step(s.0, op) is Some && s_.0 == qm::step(s.0, op).unwrap(),
+        MLabel::Stutter => s_.0 == s.0,
+        MLabel::Env => s_ == s,
+    }
+}
+
+impl LogProtocol for MP {
+    type State = HView;
+    type Field = MField;
+    type Value = ();
+    type Label = MLabel;
+    type Msg = ();
+    type Consts = ();
+    type Mark = ();
+
+    /// A node's log starts from its own compared part (`EventLog::h0`).
+    open spec fn init() -> HView { arbitrary() }
+    open spec fn apply(s: HView, f: MField, v: ()) -> HView { match f { MField::Act(a) => hstep(s, a) } }
+    open spec fn enabled(s: HView, e: Entry<Self>) -> bool { true }
+    open spec fn action_holds(label: MLabel, s: HView, s_: HView, c: (), sent: Seq<()>) -> bool {
+        sent == Seq::<()>::empty() && m_holds(label, s, s_)
+    }
+    open spec fn init_ok(s: HView, c: ()) -> bool { true }
+    open spec fn next(s: HView, s_: HView, c: ()) -> bool {
+        exists|label: MLabel| #[trigger] m_holds(label, s, s_)
+    }
+
+    proof fn lemma_init_ok(c: ()) {
+    }
+
+    proof fn lemma_action_next(label: MLabel, s: HView, s_: HView, c: (), sent: Seq<()>) {
+        assert(m_holds(label, s, s_));
+    }
+}
+
+impl LocalInv for MP {
+    /// Every action is opened by a tick (the consensus thread's own step, or the environment's).
+    open spec fn label_compatible(label: MLabel, trigger: Option<Entry<Self>>) -> bool {
+        trigger == Some(Entry::<Self>::Tick)
+    }
+    open spec fn dst_ok(label: MLabel, trigger: Option<Entry<Self>>, dst: int) -> bool { true }
+}
+
+impl EnvStutter for MP {
+    open spec fn env_label() -> MLabel { MLabel::Env }
+
+    proof fn lemma_env(s: HView, c: ()) {
+    }
+}
+
+/// A segment's reading as the protocol's label (`Unknown` reads as nothing: `ev_ok` excludes it).
+pub open spec fn mlabel(l: Label) -> MLabel {
+    match l {
+        Label::Step(op) => MLabel::Step(op),
+        _ => MLabel::Stutter,
+    }
+}
+
+/// An event as the discipline's.
+pub open spec fn mev(e: Event) -> Ev<MP> {
+    match e {
+        Event::Act(a) => Ev::Eff(Entry::<MP>::Set(MField::Act(a), ())),
+        Event::Env(_) => Ev::Env,
+        Event::Close(s) => Ev::Close(mlabel(s.label)),
+    }
+}
+
+pub open spec fn mevs(ev: Seq<Event>) -> Seq<Ev<MP>> {
+    ev.map_values(|e: Event| mev(e))
+}
+
+/// The reading of the log is a legal ticket history whose raw replay is the log's.
+pub open spec fn ev_tick_ok(h0: HView, ev: Seq<Event>) -> bool {
+    tick_ok::<MP>(h0, mevs(ev), ())
+}
+
+/// No operation is open.
+pub open spec fn ev_idle(h0: HView, ev: Seq<Event>) -> bool {
+    tick::<MP>(h0, mevs(ev)).cur is None
+}
+
+/// A closed operation is legal for its reading, between the compared part where it began and where it ended.
+pub open spec fn seg_legal(start: HView, end: HView, s: Seg) -> bool {
+    match s.label {
+        Label::Step(op) => qm::step(start.0, op) is Some && end.0 == qm::step(start.0, op).unwrap(),
+        Label::Stutter => end.0 == start.0,
+        Label::Unknown => true,
+    }
+}
+
+/// The discipline's replay of the events is the log's.
+pub proof fn lemma_mevs_replay(h: HView, ev: Seq<Event>)
+    ensures eraw::<MP>(h, mevs(ev)) == ereplay(h, ev),
+    decreases ev.len(),
+{
+    if ev.len() > 0 {
+        lemma_mevs_replay(h, ev.drop_last());
+        assert(mevs(ev).drop_last() =~= mevs(ev.drop_last()));
+        assert(mevs(ev).last() == mev(ev.last()));
+    }
+}
+
+/// The events' effects are writes; a stretch with no `Close` has none as the discipline reads it.
+pub proof fn lemma_mevs_ok(ev: Seq<Event>)
+    ensures evs_ok::<MP>(mevs(ev)), no_close(ev) ==> no_close_ev::<MP>(mevs(ev)),
+{
+    assert forall|k: int| 0 <= k < mevs(ev).len() implies (#[trigger] mevs(ev)[k] matches Ev::Eff(e) ==>
+        crate::protocol::ghost_log_tickets::pendable::<MP>(e) && !crate::protocol::ghost_log_core::is_opener::<MP>(e)) by {
+        assert(mevs(ev)[k] == mev(ev[k]));
+    }
+    if no_close(ev) {
+        assert forall|k: int| 0 <= k < mevs(ev).len() implies !(#[trigger] mevs(ev)[k] is Close) by {
+            assert(mevs(ev)[k] == mev(ev[k]));
+            assert(!(ev[k] is Close));
+        }
+    }
+}
+
+/// The open operation's records send nothing.
+proof fn lemma_eopen_no_sends(e: Seq<Event>)
+    ensures
+        sends_of::<MP>(eopen::<MP>(mevs(e))) == Seq::<()>::empty(),
+        forall|k: int| 0 <= k < eopen::<MP>(mevs(e)).len() ==> !(#[trigger] eopen::<MP>(mevs(e))[k] is Send),
+    decreases e.len(),
+{
+    let m = mevs(e);
+    if e.len() == 0 {
+        let z = Seq::<Entry<MP>>::empty();
+        assert(eopen::<MP>(m) =~= z.push(Entry::<MP>::Tick));
+        lemma_sends_of_push::<MP>(z, Entry::<MP>::Tick);
+        assert(sends_of::<MP>(z) =~= Seq::<()>::empty());
+    } else {
+        lemma_eopen_no_sends(e.drop_last());
+        assert(m.drop_last() =~= mevs(e.drop_last()));
+        assert(m.last() == mev(e.last()));
+        let d = eopen::<MP>(mevs(e.drop_last()));
+        match e.last() {
+            Event::Act(a) => {
+                let x = Entry::<MP>::Set(MField::Act(a), ());
+                assert(eopen::<MP>(m) == d.push(x));
+                lemma_sends_of_push::<MP>(d, x);
+                assert forall|k: int| 0 <= k < eopen::<MP>(m).len() implies !(#[trigger] eopen::<MP>(m)[k] is Send) by {
+                    if k < d.len() { assert(eopen::<MP>(m)[k] == d[k]); }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// The empty log.
+pub proof fn lemma_ev_empty(h0: HView)
+    ensures ev_tick_ok(h0, Seq::<Event>::empty()), ev_idle(h0, Seq::<Event>::empty()),
+{
+    assert(mevs(Seq::<Event>::empty()) =~= Seq::<Ev<MP>>::empty());
+    lemma_tick_empty::<MP>(h0, ());
+}
+
+/// THE CLOSE of an operation: after a stretch `e` with no `Close`, from a log `ev0` with no operation open, the
+/// operation closes with a reading that is legal between the compared parts where it began and ended. The log
+/// with the close reads as a legal ticket history again, with no operation open.
+pub proof fn lemma_close_seg(h0: HView, ev0: Seq<Event>, e: Seq<Event>, s: Seg)
+    requires
+        ev_tick_ok(h0, ev0), ev_idle(h0, ev0), no_close(e),
+        !(s.label is Unknown),
+        seg_legal(ereplay(h0, ev0), ereplay(h0, ev0 + e), s),
+    ensures
+        ev_tick_ok(h0, (ev0 + e).push(Event::Close(s))),
+        ev_idle(h0, (ev0 + e).push(Event::Close(s))),
+        ereplay(h0, (ev0 + e).push(Event::Close(s))) == ereplay(h0, ev0 + e),
+{
+    let label = mlabel(s.label);
+    lemma_mevs_ok(e);
+    lemma_mevs_replay(h0, ev0);
+    lemma_mevs_replay(h0, ev0 + e);
+    assert(mevs(ev0 + e) =~= mevs(ev0) + mevs(e));
+    lemma_eopen_no_sends(e);
+    lemma_tick_close::<MP>(h0, mevs(ev0), mevs(e), label, ());
+    assert(mevs((ev0 + e).push(Event::Close(s))) =~= (mevs(ev0) + mevs(e)).push(Ev::Close(label)));
+    assert((ev0 + e).push(Event::Close(s)).drop_last() =~= ev0 + e);
+}
+
+/// LOGLEGAL, as the library states it: with no operation open, the certified states of the log's reading form a
+/// behavior of the model-level protocol (every committed operation a step of the model or a stutter, every
+/// recovery a stutter), and the last of them is the log's replay.
+pub proof fn theorem_events_refine(h0: HView, ev: Seq<Event>)
+    requires ev_tick_ok(h0, ev), ev_idle(h0, ev),
+    ensures
+        is_behavior::<MP>(cert_trace::<MP>(h0, cert_groups::<MP>(tick::<MP>(h0, mevs(ev)).h)), ()),
+        cert_trace::<MP>(h0, cert_groups::<MP>(tick::<MP>(h0, mevs(ev)).h)).last() == ereplay(h0, ev),
+{
+    theorem_tick_refines::<MP>(h0, mevs(ev), ());
+    lemma_mevs_replay(h0, ev);
 }
 
 } // verus!

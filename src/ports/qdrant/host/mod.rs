@@ -417,14 +417,15 @@ pub uninterp spec fn env_ops<C: CollectionContainer>(m0: ConsensusManager<C>, m1
 impl<C: CollectionContainer> ConsensusManager<C> {
     /// [QD5d] The node's invariant over its event log, at entry boundaries, while the log reads as the model
     /// (`ev_ok`): the driver's invariant; StateMatch (storage's compared part is the replay of the log); no open
-    /// segment; and LogLegal (the grouped log's closed segments are legal spec actions).
+    /// operation; and LogLegal ([QD10] the log reads as a legal ticket history of the common library: every closed
+    /// operation certified at its ticket's place, the recoveries' stutters around it).
     pub open spec fn events_inv(self) -> bool {
         let e = self.events@@;
         self::events::ev_ok(e.ev) ==> {
             &&& self.host_inv()
             &&& hview(self.storage()) == self::events::ereplay(e.h0, e.ev)
-            &&& self::events::grp(e.ev).1.len() == 0
-            &&& self::events::log_legal(e.h0, e.ev)
+            &&& self::events::ev_idle(e.h0, e.ev)
+            &&& self::events::ev_tick_ok(e.h0, e.ev)
         }
     }
 }

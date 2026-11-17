@@ -4,7 +4,8 @@ at a time, verified in the full crate (the port depends on the raft-rs port); ea
 place and undone, so run it in a clean checkout of its own (it refuses a dirty tree).
 
   scripts/qdrant/negative_controls.py [--verus PATH] [CONTROL ...]
-      (controls: qd9-norecord, qd9-noscope, qd9-incomplete, qd9-otherresult, qd9-vacuity)
+      (controls: qd9-norecord, qd9-noscope, qd9-incomplete, qd9-otherresult, qd9-vacuity,
+                 qd10-stutter, qd10-env, qd10-vacuity)
 """
 import os, re, subprocess, sys
 
@@ -12,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 VERUS = os.path.expanduser("~/.local/verus-shim/verus-1018")
 ENTRY = "src/ports/qdrant/host/entry.rs"
 BRIDGE = "src/ports/qdrant/host/dist_bridge.rs"
+EVENTS = "src/ports/qdrant/host/events.rs"
 
 # name -> (file, text, replacement, module to verify, what the control shows)
 CONTROLS = {
@@ -32,6 +34,17 @@ CONTROLS = {
     "qd9-vacuity": (BRIDGE, "    (sched, ds)\n}", "    assert(false);\n    (sched, ds)\n}",
         "ports::qdrant::host::dist_bridge",
         "vacuity: the end-to-end theorem's premises do not prove false"),
+    # QD10 (roadmap.md §11): the event log read as a ticket history of the library
+    "qd10-stutter": (EVENTS, "        Label::Stutter => end.0 == start.0,\n", "        Label::Stutter => true,\n",
+        "ports::qdrant::host::events",
+        "the close certifies the action: an operation read as a stutter that moved the model's state"),
+    "qd10-env": (EVENTS, "        MLabel::Env => s_ == s,\n", "        MLabel::Env => s_.0 != s.0,\n",
+        "ports::qdrant::host::events",
+        "the environment's action must be a stutter (it is certified again after the operation it interleaved)"),
+    "qd10-vacuity": (EVENTS, "    theorem_tick_refines::<MP>(h0, mevs(ev), ());\n    lemma_mevs_replay(h0, ev);\n}",
+        "    theorem_tick_refines::<MP>(h0, mevs(ev), ());\n    lemma_mevs_replay(h0, ev);\n    assert(false);\n}",
+        "ports::qdrant::host::events",
+        "vacuity: LogLegal's premises do not prove false"),
 }
 
 def run(name, verus):
