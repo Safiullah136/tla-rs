@@ -255,3 +255,7 @@ user asked): the case's agreement theorem is `theorem_exec_qdrant`. Left as it w
 the event log (guarded resources of their own shape); after a service error the agreement log is not live again
 in that incarnation.
 
+**Gate and merge (2026-11-17).** Green on `a5b8960d`: 6/6 in one run; rolling 10,275 verified, 0 errors, no
+trigger notes; step contracts no new gap (logs `~/gate-logs/qdrant-six-a5b8960d`). Merged into main (the user
+asked).
+
