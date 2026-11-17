@@ -7,3 +7,4 @@ pub mod p2; // [QD4-1] P2 proved
 pub mod actions; // storage actions, P1, the plan's refinement of the model
 pub mod dist; // [QD9-1] the apply layer's distributed spec (generic in the machine)
 pub mod dist_compose; // [QD9-1] every action keeps the distributed invariant; the library's composition; agreement
+pub mod dist_log; // [QD9-2] a peer's ghost log through the handle: the apply segment, certified before its answer
