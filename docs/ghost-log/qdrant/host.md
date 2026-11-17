@@ -302,3 +302,59 @@ proposal: a separate committed operation.
 - *Negative controls.* An `assert(false)` on the close path fails, and `env_ops(..).len() == 0` in the driver's loop
   fails too: both paths are reachable, and environment events can fall inside an open segment.
 - Verified: Qdrant's 26 modules, 268 verified, 0 errors, 0 trigger notes.
+
+## 5. QD9: the agreement log and the composition (2026-11-17)
+
+The plan and its reasons are in `roadmap.md` §10. What stands in the code:
+
+**The machine** (`host/agreement.rs`, `QM`). P3's comparison as a deterministic machine: its state is the compared
+part (`hview`), its operations the committed operations, its constant the context every peer shares
+(`ctx_shared`, L5), its step `agree::p3_next` and its scope `agree::p3_scope`, both read at any cluster state with
+that compared part (`lemma_machine`: by `lemma_p3_same_hview` and `lemma_p3_ctx` the choice does not matter).
+
+**The log** (`AgreeLog`). A `GLog` over the apply layer's spec with that machine; a receive record; the flag
+`live`. `apply_normal_entry`, after the application and before the notification:
+- if the coupling held, the log is live, the operation is in P3's scope at the storage before, and the
+  application completed (a success, or the plan's rejection), it records one `Apply` segment (`al_apply`):
+  the receipt of the entry at the peer's next index, the peer's new state, the certification (the spec's `Apply`
+  from the segment's start state), the answer, the close;
+- otherwise the flag falls, and nothing is recorded from there on.
+
+**The coupling** (`agree_inv`), kept by `apply_normal_entry`, `apply_entries` and every function between:
+- StateMatch, while live: the driver's invariant, and storage's compared part is the log's replay;
+- IOMatch, the output half: the answers the log records are the first answers the notifier was handed, in order,
+  with their operations; all of them while live;
+- IOMatch, the input half: the receive record is the receipts the log names;
+- what the handle guarantees (the log certified from its start state, well formed, closed).
+
+`apply_entries` also states that a full pass that left the log live added the queued entries' operations to it,
+in index order (`entry_ops`): what ties the entries the log names to the WAL the driver read.
+
+**The send interface.** `notify_operation` requires `reply_recorded`: while live, the answer for the operation
+at the index the notifier's record has reached is the log's last segment's send. SB-1's condition on the
+model-level history stays beside it.
+
+**The theorem** (`host/dist_bridge.rs`, `theorem_exec_qdrant`). Premises: the committed log keeps its contract
+(`committed_ok`: its log certified as the spec's committed log, the per-call guarantees); every peer's run is
+made of boundaries where `agree_inv` holds, from an empty log, each call extending the log and only lowering the
+flag; P1 to P3. Conclusions: the logs form a behavior of the apply layer's spec, ending at the peers' logs
+replayed, with the distributed invariant; a live peer's compared part is the machine's run over the first
+operations of the committed sequence, as many as it applied; two live peers that applied the same number hold
+the same compared part.
+
+**Against QD5c-3.** `theorem_p3` compared two runs under R-Agree, a premise that two peers' WALs hold the same
+entries on a range. Here that premise is the committed log as one node: every peer's entries are served by it,
+so they agree by the spec's invariant, and what is trusted is that node's contract (Raft's state-machine safety
+through L1 to L3) and P1 to P3. The L5 premise (contexts differ in `peer_id` only) is the configuration's one
+shared constant: a peer's log is bound to `ctx_shared` of its context. `theorem_p3`, `p3_run` and the driver's
+QD5c-3 clauses stay in the tree; `theorem_exec_qdrant` is the case's agreement theorem.
+
+**Negative controls** (`scripts/qdrant/negative_controls.py`, each must fail): an answer handed out with no
+segment recorded; a segment for an operation outside the scope; a segment for an application that did not
+complete; an answer recorded that is not the one handed out; `assert(false)` at the end of the theorem.
+
+**Left as it was.** The model-level history (`NodeLog`) and the event log are guarded resources of their own
+shape, not `GLog`s: their legality is conditional (a history that reads `Unknown` claims nothing after it).
+After a service error the agreement log is not live again in that incarnation: the retry after a restart is P1's
+and the event log's (QD5a-2, QD5d), not this log's.
+

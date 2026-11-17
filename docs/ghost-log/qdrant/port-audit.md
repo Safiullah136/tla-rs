@@ -404,6 +404,9 @@ Contracts P3 adds (gate-condition taxonomy):
 |---|---|---|---|
 | QT-H7 (more) | `ConsensusManager::events`, a port-owned ghost field: the node's event log (writes, the environment's writes, closes) and its starting compared part | `host/mod.rs` | the paper's log, at write granularity |
 | QT-H2 (more) | `CollectionContainer::collection_state` and `spec_collections`: the ToC's collections are part of the applied state (`applied` now open, `applied_rest` uninterpreted) | `host/mod.rs` | the resynchronization of dirty collections |
+| QT-H7 (more) | [QD9, 2026-11-17] `ConsensusManager::agree`, a port-owned ghost field (`host/agreement.rs`, `AgreeLog`): the peer's agreement log behind the library's handle (`GLog`), its receive record (`GHist`) and the flag `live` (a guarded resource that only falls) | `host/mod.rs` | the node of the apply layer's distributed spec (roadmap §10); ghost and tracked fields only |
+| QT-H9 (more) | [QD9] `notify_operation` also requires `reply_recorded`: while the agreement log is live, the answer is its last segment's send | `host/state_machine.rs` | the send interface of the agreement log (obligation 3); the notifier's body stays with the host |
+| QD9 lines | `apply_normal_entry`: one ghost block before the notification (the `Apply` segment through `al_apply`, or the flag's fall) and one proof block after it; `apply_entries` / `apply_entries_impl`: three contract clauses and three loop invariants; every other `&mut self` function of the driver: one frame clause (`agree` unchanged) | `host/entry.rs`, `host/state_machine.rs`, `host/action_applier.rs` | no executable statement changed |
 
 Contracts:
 
