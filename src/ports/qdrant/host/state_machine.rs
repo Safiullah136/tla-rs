@@ -32,6 +32,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).agree == old(self).agree, // [QD9]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             // [QD5d] the operation's events: the environment's and the writes, no `Close`; StateMatch write by write
@@ -86,6 +87,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 self.state_machine == sm,
                 self.responses == old(self).responses,
                 self.log == old(self).log,
+                self.agree == old(self).agree, // [QD9]
                 // [QD5d]
                 self.events@@.h0 == old(self).events@@.h0,
                 old(self).events@@.ev.is_prefix_of(self.events@@.ev),
@@ -186,6 +188,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -230,6 +233,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -266,6 +270,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -355,6 +360,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -386,9 +392,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             old(self).log@@.history.len() > 0,
             old(self).log@@.history.last().op == *operation,
             crate::ports::qdrant::host::reads(old(self).log@@.history.last().label, result),
+            // [QD9] the send rule of the agreement log: while it is live, the answer is its last segment's send
+            crate::ports::qdrant::host::agreement::reply_recorded(old(self).agree, old(self).responses@@.len() as int, *operation, result),
         ensures
             final(self).responses@@ == old(self).responses@@.push((*operation, result)),
             final(self).log == old(self).log, // [QD5c]
+            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,

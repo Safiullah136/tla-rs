@@ -17,6 +17,9 @@ use crate::ports::raftrs::raw_node::RawNode;
 use crate::ports::raftrs::storage::Storage;
 use crate::ports::qdrant::log;
 use crate::protocol::Qdrant::model as qm;
+use super::agreement::*; // [QD9]
+use crate::protocol::Qdrant::dist::AMsg;
+use crate::protocol::Qdrant::dist_log::{pnode, sent_rec, al_apply};
 
 verus! {
 
@@ -374,6 +377,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
             final(self).log == old(self).log,
+            final(self).agree == old(self).agree, // [QD9]
             final(self).events@@.h0 == old(self).events@@.h0, // [QD5d] a ghost constant
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
     {
@@ -398,8 +402,20 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 Some(o) => !(o is AddPeer || o is RemovePeer) ==> p3_one(*old(self), *final(self), o, r),
                 None => true,
             },
+            // [QD9] the agreement log: its coupling is kept; the flag only falls; while live, the log gained the
+            // entry's operation (an entry with none, or a peer change, leaves it)
+            old(self).agree_inv() ==> final(self).agree_inv(),
+            agree_step(old(self).agree, final(self).agree),
+            final(self).agree.live@@ ==> pnode(final(self).agree.log@).ops == pnode(old(self).agree.log@).ops + (match spec_entry_op(entry.data@) {
+                Some(o) => if o is AddPeer || o is RemovePeer { Seq::<ConsensusOperations>::empty() } else { seq![o] },
+                None => Seq::<ConsensusOperations>::empty(),
+            }),
     {
         let ghost m0 = *self;
+        proof {
+            assert(pnode(m0.agree.log@).ops + Seq::<ConsensusOperations>::empty() =~= pnode(m0.agree.log@).ops);
+            assert(m0.agree.log@@.is_prefix_of(m0.agree.log@@));
+        }
         let operation: ConsensusOperations = operation_of_entry(entry)?; // [port, QT-H8] `entry.try_into()?`
 
         if matches!(
@@ -440,7 +456,43 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 assert(log_refines(v0, h1));
             }
         }
+        // [QD9] The agreement log's segment, in the send rule's order: certified as the spec's `Apply` (P3's scope
+        // at the state before; the application completed, so storage's compared part moved by `p3_next`), recorded
+        // with its answer, before the answer is handed out. Otherwise the log stops following storage.
+        let ghost actx = m0.toc.spec_node_context();
+        let ghost rec = m0.agree_inv() && m0.agree.live@@ && crate::ports::qdrant::agree::p3_scope(m0.storage(), actx, operation)
+            && (result is Ok || !(result->Err_0 is ServiceError));
+        proof {
+            if rec {
+                lemma_machine(m0.storage(), actx, operation);
+                al_apply::<QM>(self.agree.log.borrow_mut(), operation, result);
+                self.agree.recvd.borrow_mut().push(AMsg::<QM>::Entry { to: aidx(m0.agree), idx: pnode(m0.agree.log@).ops.len() as int, o: operation });
+                self.agree.log.borrow().lemma_ok();
+                assert(pnode(m0.agree.log@).ops + seq![operation] =~= pnode(m0.agree.log@).ops.push(operation));
+            } else {
+                self.agree.live.borrow_mut().update(false, ());
+            }
+        }
         self.notify_operation(&operation, clone_result(&result)); // [port, QS9] `result.clone()`
+        proof { // [QD9] the coupling over the grown records
+            if m0.agree_inv() {
+                let n0 = pnode(m0.agree.log@);
+                if rec {
+                    assert(p3_one(m0, applied, operation, result));
+                    assert forall|j: int| #![trigger self.responses@@[j]] 0 <= j < pnode(self.agree.log@).ops.len() implies
+                        sent_rec(self.agree.log@@)[j] == reply_msg(aidx(self.agree), j, self.responses@@[j])
+                        && pnode(self.agree.log@).ops[j] == self.responses@@[j].0 by {
+                        if j < n0.ops.len() { assert(self.responses@@[j] == m0.responses@@[j]); }
+                    }
+                } else {
+                    assert forall|j: int| #![trigger self.responses@@[j]] 0 <= j < pnode(self.agree.log@).ops.len() implies
+                        sent_rec(self.agree.log@@)[j] == reply_msg(aidx(self.agree), j, self.responses@@[j])
+                        && pnode(self.agree.log@).ops[j] == self.responses@@[j].0 by {
+                        assert(self.responses@@[j] == m0.responses@@[j]);
+                    }
+                }
+            }
+        }
         // [QD5d] a completed application closes the operation's segment; after a service error it stays open (the
         // entry is applied again after a restart, and those writes belong to the same segment)
         let ghost completed = result is Ok || !(result->Err_0 is ServiceError);

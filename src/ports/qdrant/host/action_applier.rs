@@ -24,6 +24,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).state_machine == old(self).state_machine,
             final(self).responses == old(self).responses,
             final(self).log == old(self).log, // [QD5c]
+            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,

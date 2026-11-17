@@ -21,6 +21,7 @@ pub mod action_applier;
 pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
 pub mod entry_queue; // [QD5c] the range of committed entries still to apply
 pub mod handles; // [A21] the node's history and event log behind an interface
+pub mod agreement; // [QD9] the node's agreement log: a peer of the apply layer's distributed spec
 pub mod events; // [QD5d] the node's event log, grouping (paper §4)
 pub mod p3; // [QD5c-3] P3 over a run of committed entries
 pub mod retry; // [QD5a-2] the retry, verified
@@ -141,6 +142,9 @@ pub struct ConsensusManager<C: CollectionContainer> {
     /// [QD5d, port-owned] the node's event log (paper §4): the consensus thread's writes, the environment's writes,
     /// and the operations' closes; and the compared part where it starts (a constant).
     pub events: Tracked<self::handles::EventLogH>, // [A21] changed only by an extension of its events
+    /// [QD9, port-owned] the node's agreement log: this peer as a node of the apply layer's distributed spec (its
+    /// ghost log behind the handle, its receive record, and whether the log still follows storage).
+    pub agree: self::agreement::AgreeLog,
     // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
     // sender, the thread status, the diagnostics) are left out
 }

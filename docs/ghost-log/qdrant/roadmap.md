@@ -195,3 +195,54 @@ core cannot be separated from the host without rewriting. A stop hands the slot 
 
 Phase 1 runs 2026-11-09 to 2026-11-11, and phase 2 aims for 2026-11-24 (selection.md §0.1). Two things decide the
 end date: R1, and the port of `plan.rs` (2,085 lines, R3).
+
+## 10. QD9: the case on the current framework (planned 2026-11-17; the six obligations)
+
+The user asked (2026-11-17) to bring Qdrant to the framework as it stands on main (`../verification-guide.md`,
+"The shape of a finished case"), as quinn (Q8) and delta-rs (DL7) were.
+
+**Where the case stood.** Obligation 1 was met at A21 (the node's history and event log are guarded resources,
+the responses a `GHist`). The rest was the case's own:
+- the node's history (`NodeLog`: one segment per committed operation, read as a step of the model, a stutter, or
+  unknown) and its event log are not the library's log, so no segment is certified through `GLog`;
+- P3 (agreement) is a theorem about two runs (`host/p3.rs`, `theorem_p3`): two peers that applied the same
+  queued range from the same compared part, with WALs that agree on the range (R-Agree, a premise), end with the
+  same compared part. It is stated over functions' postconditions, with no distributed spec and no composition.
+
+**The plan.** Agreement becomes a refinement of a distributed spec, composed by the library. The model-level
+history (P2's StateMatch and LogRefines) and the event log (the grouping of a partial recovery's writes, paper
+§4) stay as they are: they answer other questions, and their legality is conditional (a history that reads
+`Unknown` claims nothing after it), which the handle's unconditional invariant does not fit.
+
+- **QD9-1, the distributed spec** (`protocol/Qdrant/dist.rs`, `dist_compose.rs`). The apply layer, generic in
+  the machine (`Machine`: state, operations, results, a shared constant, `next`, `scope`). Node 0 is the
+  committed log: it commits operations in one order and serves the operation at an index. The peers apply the
+  operation at their next index when the scope admits it, and answer its clients. Safety from the invariant:
+  every peer's state is the machine's run over a prefix of the committed sequence (P3), and an answer for an
+  index was sent by a peer that had applied the committed operation there (P4's distributed part). It is an
+  instance of `ComposeProtocol` and `RunProtocol`.
+- **QD9-2, the peer's log** (`protocol/Qdrant/dist_log.rs`, `ports/qdrant/host/agreement.rs`). The manager
+  keeps an agreement log: a `GLog` over the spec with the machine P3 compares (`QM`: the compared part `hview`,
+  `agree::p3_next` in `agree::p3_scope`, the context the peers share). `apply_normal_entry` records one `Apply`
+  segment per completed application of an operation in scope, in the send rule's order: the entry's receipt,
+  the peer's new state, the certification, the answer, the close. The flag `live` (a guarded resource that only
+  falls) says the log still follows storage: it falls at a service error (the entry is applied again after a
+  restart) and at an operation outside the scope.
+- **QD9-3, the send interface.** `notify_operation` requires, while the log is live, that the answer is the
+  last segment's send for the index the notifier's record has reached (`reply_recorded`), beside SB-1's
+  condition on the model-level history.
+- **QD9-4, IOMatch, both halves** (`agree_inv`). The answers the log records are the first answers the notifier
+  was handed, in order, and all of them while live; the receive record is the receipts the log names. While
+  live, storage's compared part is the log's replay.
+- **QD9-5, composition** (`ports/qdrant/host/dist_bridge.rs`). The run model's bridge; the committed log as a
+  contract node, which replaces R-Agree as a premise about two WALs (what consensus gives the peers: one
+  committed sequence; Raft's state-machine safety, L1 to L3); the end-to-end theorem: peers whose runs are the
+  verified driver's, under P1 to P3, form a behavior of the apply layer's spec, and any two live peers that
+  applied the same number of operations hold the same compared part.
+- **Obligation 4 (tickets).** None: a peer applies one committed entry at a time, and an entry's application is
+  recorded whole when it completed. The interleaving the case does have (a partial snapshot recovery's writes
+  during an executor call) is the event log's grouping (QD5d), which is below the level of this log: those
+  writes change nothing the compared part keeps.
+
+Order: QD9-1 (the spec side, before the port is touched), QD9-2 to QD9-4 (the port), QD9-5, the negative
+controls, the gate.
