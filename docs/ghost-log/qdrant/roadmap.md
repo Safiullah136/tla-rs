@@ -313,3 +313,58 @@ history. After a service error the operation's ticket stays open, as its segment
 trigger notes; step contracts no new gap (logs `~/gate-logs/qdrant-tickets-5c787677`). Merged into main (the
 user asked).
 
+## 12. QD11: one log (2026-11-17, the user)
+
+After QD9 and QD10 the manager held three ghost logs of the same committed operations: the model-level history
+(`NodeLog`, one segment per application; P2's StateMatch and LogRefines, P4's IOMatch), the event log (the
+storage writes, the environment's writes, the closes; LogLegal with the recoveries interleaved), and the
+agreement log (a `GLog` over the apply layer's spec; P3). They differed in grain and in the state they compare.
+The user asked (2026-11-17) to merge them. The event log is the finest, so it is the one kept; the other two are
+readings of it.
+
+**The one log** (`ConsensusManager::events`, a guarded resource: it only grows). Its events, in the order they
+happened: `Act(action)`, `Env(recovery)`, `Close(seg)`. Its constants: the compared part where it starts, and
+the peer's index among the nodes of the apply layer's spec. Two changes to what it records:
+- a segment carries the result its waiting clients were told (`Seg::r`): the answer the log certifies;
+- every application is closed, whether it completed or not. One that did not (a service error) reads `Unknown`,
+  as it did in the model-level history. Before, the event log left that operation open.
+
+**The readings.**
+- **The model-level history** (`events::hist`): the log's closes. `node_inv` is stated over it as it was over
+  `NodeLog`, from the model's view of the log's start. IOMatch's output half is now an equality of records
+  (`io_inv`): the answers the notifier was handed are the answers the closes name.
+- **The ticket history** (QD10, `events::mevs`, `tick`): unchanged.
+- **The agreement log** (`agreement::ard`, over `protocol/Qdrant/dist_log.rs::aread`): the closes as the peer's
+  record of applications; one `Apply` segment per application that completed and was in P3's scope, until the
+  first that was not. That the reading is a certified log (legal from the peer's start state, well formed,
+  closed, replaying to the reading's node, its sends the answers and its receipts the entries) is a theorem about
+  the reading, for every record: `lemma_aread`, which builds the log through the handle with `al_apply`, so each
+  segment is certified before its answer is recorded, by the handle's own rule. The driver keeps only StateMatch
+  (`agree_inv`: while the reading is alive, storage's compared part is the reading's state).
+
+**The send interface.** One condition, on the one log: `notify_operation` requires the log's last record to be
+this application's close, with this operation and this result. The agreement log's own condition
+(`reply_recorded`) is gone: that the answer is the reading's last send follows from the close
+(`lemma_aread_push`).
+
+**Removed.** The fields `log` and `agree`; `NodeLog` and its handle; `AgreeLog`, its receive record and the flag
+`live` with its handle; `agree_step`; the driver's ghost block that recorded the `Apply` segment. The
+configuration-change entry's trusted contract now keeps the node's log whole (it kept the history, the agreement
+log and the event log's start), so the log's growth across `apply_entries` is unconditional.
+
+**What is weaker, and what is stronger.**
+- Weaker: the agreement log's receive record is no longer a record of its own; the run model reads it off the
+  log. It was written in the same ghost block as the log, so it compared nothing. What ties the entries the
+  log names to the entries the driver read is `apply_entries`'s clause on the WAL, as before.
+- Stronger: IOMatch's output half is an equality with the host's record for every application (it was a
+  per-index relation through `reads`); the agreement log's legality no longer depends on the driver having kept
+  an invariant (it holds of the reading of any log).
+- The same: every reading is conditional in its own way (`known` for the history, `ev_ok` for the tickets,
+  `alive` for agreement), and none claims anything after a service error.
+
+**Verification.** Spec side: `dist_log.rs` 8 verified stand-alone. Port: the host modules verify in the full
+crate. Negative controls (`scripts/qdrant/negative_controls.py`), restated on the one log: an answer handed out
+with no close recorded; the reading keeping a segment outside the machine's scope (the handle refuses it); the
+reading keeping an application that did not complete; a close that records another result than the one handed
+out; and the vacuity controls.
+

@@ -365,3 +365,12 @@ shape, not `GLog`s: their legality is conditional (a history that reads `Unknown
 After a service error the agreement log is not live again in that incarnation: the retry after a restart is P1's
 and the event log's (QD5a-2, QD5d), not this log's.
 
+## 6. QD11: one log (2026-11-17)
+
+Since QD11 the manager keeps one ghost log, `events`; the model-level history of §3 and the agreement log of §5
+are readings of it (`events::hist`, `agreement::ard`), and the fields `log` and `agree` are gone. §3 to §5 are
+the record of how each was built; where they name `ConsensusManager::log`, `NodeLog`, `AgreeLog`, `al_apply` in
+the driver, the flag `live` or `reply_recorded`, read `roadmap.md` §12 for what stands now. The invariants keep
+their names and meaning: `node_inv`, `events_inv`, `agree_inv`, with `io_inv` (the answers handed to the notifier
+are the answers the log's closes name) stated once for all of them.
+
