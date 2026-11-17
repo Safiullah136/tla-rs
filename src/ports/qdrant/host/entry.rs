@@ -19,7 +19,6 @@ use crate::ports::qdrant::log;
 use crate::protocol::Qdrant::model as qm;
 use super::agreement::*; // [QD9]
 use crate::protocol::Qdrant::dist::AMsg;
-use crate::protocol::Qdrant::dist_log::{pnode, sent_rec, al_apply};
 
 verus! {
 
@@ -95,8 +94,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
-            final(self).log@@.view0 == old(self).log@@.view0,
-            old(self).log@@.history.is_prefix_of(final(self).log@@.history), // [QD5c] the history only grows
+            final(self).view0() == old(self).view0(),
+            old(self).history().is_prefix_of(final(self).history()), // [QD5c] the history only grows
             // [QD5c] the node's invariant, with no configuration change in the queued range (R1)
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
@@ -104,13 +103,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                ops(final(self).log@@.history) == ops(old(self).log@@.history) + entry_ops(old(self).wal, first as int, last + 1)
+                ops(final(self).history()) == ops(old(self).history()) + entry_ops(old(self).wal, first as int, last + 1)
             },
             // [QD5d] the event log, with no configuration change in range (R1): it grows, and a full pass keeps the
             // node's invariant over it
-            final(self).events@@.h0 == old(self).events@@.h0,
-            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                ==> old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
+            final(self).events@@.h0 == old(self).events@@.h0 && final(self).events@@.me == old(self).events@@.me,
+            old(self).events@@.ev.is_prefix_of(final(self).events@@.ev), // [QD11] unconditional: a configuration change keeps the log
             r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).events_inv(),
             // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
@@ -124,15 +122,15 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 super::p3::p3_run(hview(old(self).storage()), old(self).toc.spec_node_context(),
                     entry_ops(old(self).wal, first as int, last + 1))
             },
-            // [QD9] the agreement log, with no configuration change in range (R1): its coupling is kept; the flag
-            // only falls; after a full pass that left it live, it gained the queued entries' operations, in order
+            // [QD9, QD11] the agreement log (a reading of the node's log), with no configuration change in range (R1):
+            // its coupling is kept; after a full pass that left it alive, it gained the queued entries' operations,
+            // in order
             old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).agree_inv(),
-            agree_step(old(self).agree, final(self).agree),
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                && old(self).persistent.apply_progress_queue.0 is Some && final(self).agree.live@@ ==> {
+                && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                pnode(final(self).agree.log@).ops == pnode(old(self).agree.log@).ops + entry_ops(old(self).wal, first as int, last + 1)
+                final(self).aread().node.ops == old(self).aread().node.ops + entry_ops(old(self).wal, first as int, last + 1)
             },
     {
         let result = self.apply_entries_impl(raw_node);
@@ -160,20 +158,19 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
-            final(self).log@@.view0 == old(self).log@@.view0,
-            old(self).log@@.history.is_prefix_of(final(self).log@@.history),
+            final(self).view0() == old(self).view0(),
+            old(self).history().is_prefix_of(final(self).history()),
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                ops(final(self).log@@.history) == ops(old(self).log@@.history) + entry_ops(old(self).wal, first as int, last + 1)
+                ops(final(self).history()) == ops(old(self).history()) + entry_ops(old(self).wal, first as int, last + 1)
             },
             // [QD5d] the event log, with no configuration change in range (R1): it grows, and a full pass keeps the
             // node's invariant over it
-            final(self).events@@.h0 == old(self).events@@.h0,
-            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                ==> old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
+            final(self).events@@.h0 == old(self).events@@.h0 && final(self).events@@.me == old(self).events@@.me,
+            old(self).events@@.ev.is_prefix_of(final(self).events@@.ev), // [QD11] unconditional: a configuration change keeps the log
             r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).events_inv(),
             // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
@@ -187,15 +184,15 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 super::p3::p3_run(hview(old(self).storage()), old(self).toc.spec_node_context(),
                     entry_ops(old(self).wal, first as int, last + 1))
             },
-            // [QD9] the agreement log, with no configuration change in range (R1): its coupling is kept; the flag
-            // only falls; after a full pass that left it live, it gained the queued entries' operations, in order
+            // [QD9, QD11] the agreement log (a reading of the node's log), with no configuration change in range (R1):
+            // its coupling is kept; after a full pass that left it alive, it gained the queued entries' operations,
+            // in order
             old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).agree_inv(),
-            agree_step(old(self).agree, final(self).agree),
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                && old(self).persistent.apply_progress_queue.0 is Some && final(self).agree.live@@ ==> {
+                && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                pnode(final(self).agree.log@).ops == pnode(old(self).agree.log@).ops + entry_ops(old(self).wal, first as int, last + 1)
+                final(self).aread().node.ops == old(self).aread().node.ops + entry_ops(old(self).wal, first as int, last + 1)
             },
     {
         let ghost m0 = *self;
@@ -210,14 +207,14 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             if q0.0 is Some {
                 let (first, last) = q0.0.unwrap();
                 assert(entry_ops(m0.wal, first as int, first as int) == Seq::<ConsensusOperations>::empty());
-                assert(ops(m0.log@@.history) + Seq::<ConsensusOperations>::empty() =~= ops(m0.log@@.history));
+                assert(ops(m0.history()) + Seq::<ConsensusOperations>::empty() =~= ops(m0.history()));
             }
-            assert(m0.log@@.history.is_prefix_of(self.log@@.history)) by {
-                assert(self.log@@.history =~= m0.log@@.history);
+            assert(m0.history().is_prefix_of(self.history())) by {
+                assert(self.history() =~= m0.history());
             }
             // [QD9]
-            assert(m0.agree.log@@.is_prefix_of(self.agree.log@@));
-            assert(pnode(m0.agree.log@).ops + Seq::<ConsensusOperations>::empty() =~= pnode(m0.agree.log@).ops);
+            assert(m0.aread().node.ops + Seq::<ConsensusOperations>::empty() =~= m0.aread().node.ops);
+            assert(m0.events@@.ev.is_prefix_of(self.events@@.ev)) by { assert(self.events@@.ev =~= m0.events@@.ev); }
         }
 
         loop
@@ -225,8 +222,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 m0 == *old(self),
                 self.toc.spec_node_context() == m0.toc.spec_node_context(),
                 self.wal == m0.wal,
-                self.log@@.view0 == m0.log@@.view0,
-                m0.log@@.history.is_prefix_of(self.log@@.history),
+                self.view0() == m0.view0(),
+                m0.history().is_prefix_of(self.history()),
                 q0 == m0.persistent.apply_progress_queue,
                 scoped == no_conf_changes(m0.wal, q0),
                 // the queue only moves its cursor, inside the first range
@@ -235,17 +232,16 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     let (first, last) = q0.0.unwrap();
                     let (cur, l) = self.persistent.apply_progress_queue.0.unwrap();
                     &&& l == last && first <= cur && (cur <= last + 1 || cur == first) && last < u64::MAX
-                    &&& scoped ==> ops(self.log@@.history) == ops(m0.log@@.history) + entry_ops(m0.wal, first as int, cur as int)
+                    &&& scoped ==> ops(self.history()) == ops(m0.history()) + entry_ops(m0.wal, first as int, cur as int)
                     // [QD9]
-                    &&& scoped && self.agree.live@@ ==> pnode(self.agree.log@).ops == pnode(m0.agree.log@).ops + entry_ops(m0.wal, first as int, cur as int)
+                    &&& scoped && self.aread().alive ==> self.aread().node.ops == m0.aread().node.ops + entry_ops(m0.wal, first as int, cur as int)
                 },
                 // [QD9]
                 m0.agree_inv() && scoped ==> self.agree_inv(),
-                agree_step(m0.agree, self.agree),
                 m0.node_inv() && scoped ==> self.node_inv(),
                 // [QD5d]
-                self.events@@.h0 == m0.events@@.h0,
-                scoped ==> m0.events@@.ev.is_prefix_of(self.events@@.ev),
+                self.events@@.h0 == m0.events@@.h0 && self.events@@.me == m0.events@@.me,
+                m0.events@@.ev.is_prefix_of(self.events@@.ev),
                 m0.events_inv() && scoped ==> self.events_inv(),
                 // [QD5c-3]
                 ctx == m0.toc.spec_node_context(),
@@ -282,7 +278,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 match entry.get_entry_type() {
                     EntryType::EntryNormal => {
                         let operation_result = self.apply_normal_entry(&entry);
-                        proof { lemma_agree_step_trans(m0.agree, before.agree, self.agree); } // [QD9]
+                        proof { // [QD9, QD11] the reading is alive only if it was
+                            lemma_ard_grows(self.events@@.me, ctx, self.events@@.h0, before.events@@.ev, self.events@@.ev);
+                        }
                         proof { // [QD5c-3] a completed application moves the compared part by the run's next step
                             if p3c && (operation_result is Ok || !(operation_result->Err_0 is ServiceError)) {
                                 let (first, last) = q0.0.unwrap();
@@ -365,16 +363,20 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     }
                     if entry.data@.len() > 0 && entry.entry_type == EntryType::EntryNormal {
                         let o = spec_entry_op(entry.data@).unwrap();
-                        assert(self.log@@.history =~= before.log@@.history.push(self.log@@.history.last()));
-                        assert(ops(self.log@@.history) =~= ops(before.log@@.history).push(o));
+                        assert(self.history() =~= before.history().push(self.history().last()));
+                        assert(ops(self.history()) =~= ops(before.history()).push(o));
                     } else {
                         assert(op_at(w, entry_index) =~= Seq::<ConsensusOperations>::empty());
                     }
                     // [QD9] the agreement log gained the entry's operation, if it is still live
-                    if self.agree.live@@ {
-                        let a0 = pnode(m0.agree.log@).ops;
+                    if self.aread().alive {
+                        let a0 = m0.aread().node.ops;
                         let e0 = entry_ops(w, first as int, entry_index as int);
-                        assert(pnode(self.agree.log@).ops == pnode(before.agree.log@).ops + op_at(w, entry_index));
+                        if !(entry.data@.len() > 0 && entry.entry_type == EntryType::EntryNormal) {
+                            assert(self.aread() == before.aread());
+                            assert(before.aread().node.ops + Seq::<ConsensusOperations>::empty() =~= before.aread().node.ops);
+                        }
+                        assert(self.aread().node.ops == before.aread().node.ops + op_at(w, entry_index));
                         assert((a0 + e0) + op_at(w, entry_index) =~= a0 + (e0 + op_at(w, entry_index)));
                     }
                 }
@@ -401,7 +403,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     }
 
     /// [QD5c, R1] Configuration changes are not in QD5 (a fixed peer set). Trusted; its contract keeps the node's
-    /// context, the WAL, the history and the apply queue, and nothing else.
+    /// context, the WAL, the node's log and the apply queue, and nothing else.
     #[verifier::external_body]
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn apply_conf_change_entry<T: Storage>(
@@ -412,9 +414,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
-            final(self).log == old(self).log,
-            final(self).agree == old(self).agree, // [QD9]
-            final(self).events@@.h0 == old(self).events@@.h0, // [QD5d] a ghost constant
+            final(self).events == old(self).events, // [QD5c, QD5d, QD11] the node's log (its history and its readings)
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
     {
         unimplemented!("configuration changes are not in QD5 (R1)")
@@ -428,9 +428,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             old(self).node_inv() ==> final(self).node_inv(), // [QD5c] StateMatch, LogRefines, IOMatch
             final(self).wal == old(self).wal, // [QD5c]
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
-            final(self).log@@.view0 == old(self).log@@.view0,
+            final(self).view0() == old(self).view0(),
             // [QD5d] the event log: it only grows; a completed application keeps the node's invariant over it
-            final(self).events@@.h0 == old(self).events@@.h0,
+            final(self).events@@.h0 == old(self).events@@.h0 && final(self).events@@.me == old(self).events@@.me,
             old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
             old(self).events_inv() && !(r is Err && r->Err_0 is ServiceError) ==> final(self).events_inv(),
             // [QD5c-3] a completed application of the entry's operation, if P3 covers it
@@ -438,19 +438,17 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 Some(o) => !(o is AddPeer || o is RemovePeer) ==> p3_one(*old(self), *final(self), o, r),
                 None => true,
             },
-            // [QD9] the agreement log: its coupling is kept; the flag only falls; while live, the log gained the
-            // entry's operation (an entry with none, or a peer change, leaves it)
+            // [QD9, QD11] the agreement log: its coupling is kept; while alive, it gained the entry's operation (an
+            // entry with none, or a peer change, leaves it)
             old(self).agree_inv() ==> final(self).agree_inv(),
-            agree_step(old(self).agree, final(self).agree),
-            final(self).agree.live@@ ==> pnode(final(self).agree.log@).ops == pnode(old(self).agree.log@).ops + (match spec_entry_op(entry.data@) {
+            final(self).aread().alive ==> final(self).aread().node.ops == old(self).aread().node.ops + (match spec_entry_op(entry.data@) {
                 Some(o) => if o is AddPeer || o is RemovePeer { Seq::<ConsensusOperations>::empty() } else { seq![o] },
                 None => Seq::<ConsensusOperations>::empty(),
             }),
     {
         let ghost m0 = *self;
         proof {
-            assert(pnode(m0.agree.log@).ops + Seq::<ConsensusOperations>::empty() =~= pnode(m0.agree.log@).ops);
-            assert(m0.agree.log@@.is_prefix_of(m0.agree.log@@));
+            assert(m0.aread().node.ops + Seq::<ConsensusOperations>::empty() =~= m0.aread().node.ops);
         }
         let operation: ConsensusOperations = operation_of_entry(entry)?; // [port, QT-H8] `entry.try_into()?`
 
@@ -465,128 +463,91 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 
         let result = self.apply_with_state_machine(&operation);
         let ghost applied = *self;
-        // [QD5c] the operation's segment. [SB-1] Recorded before the result is handed out: `notify_operation` requires
-        // the response to be the one the history's last segment reads.
-        let ghost seg = Seg { op: operation, label: reading(m0, operation, result) };
-        proof {   // [A21] the history is extended by the operation's segment
-            let nl = NodeLog { history: self.log@@.history.push(seg), ..self.log@@ };
-            assert(self.log@@.history.is_prefix_of(nl.history)) by { assert(self.log@@.history =~= nl.history.subrange(0, self.log@@.history.len() as int)); }
-            self.log.borrow_mut().update(nl, ());
-        }
-        proof {
-            // [SR] certified before the response is handed out: with the segment just recorded, the history still
-            // refines (every step it reads, after a known prefix, is a step the model takes there)
-            if m0.node_inv() {
-                let h0 = m0.log@@.history;
-                let h1 = self.log@@.history;
-                let v0 = m0.log@@.view0;
-                assert(h1.drop_last() =~= h0);
-                assert(h1.take(h0.len() as int) =~= h0);
-                assert forall|i: int| 0 <= i < h1.len() && known(h1.take(i)) && (#[trigger] h1[i]).label is Step
-                    implies qm::step(run(v0, h1.take(i)), h1[i].label->Step_0) is Some by {
-                    if i < h0.len() {
-                        assert(h1.take(i) =~= h0.take(i));
-                        assert(h1[i] == h0[i]);
-                    }
-                }
-                assert(log_refines(v0, h1));
-            }
-        }
-        // [QD9] The agreement log's segment, in the send rule's order: certified as the spec's `Apply` (P3's scope
-        // at the state before; the application completed, so storage's compared part moved by `p3_next`), recorded
-        // with its answer, before the answer is handed out. Otherwise the log stops following storage.
-        let ghost actx = m0.toc.spec_node_context();
-        let ghost rec = m0.agree_inv() && m0.agree.live@@ && crate::ports::qdrant::agree::p3_scope(m0.storage(), actx, operation)
-            && (result is Ok || !(result->Err_0 is ServiceError));
-        proof {
-            if rec {
-                lemma_machine(m0.storage(), actx, operation);
-                al_apply::<QM>(self.agree.log.borrow_mut(), operation, result);
-                self.agree.recvd.borrow_mut().push(AMsg::<QM>::Entry { to: aidx(m0.agree), idx: pnode(m0.agree.log@).ops.len() as int, o: operation });
-                self.agree.log.borrow().lemma_ok();
-                assert(pnode(m0.agree.log@).ops + seq![operation] =~= pnode(m0.agree.log@).ops.push(operation));
-            } else {
-                self.agree.live.borrow_mut().update(false, ());
-            }
-        }
-        self.notify_operation(&operation, clone_result(&result)); // [port, QS9] `result.clone()`
-        proof { // [QD9] the coupling over the grown records
-            if m0.agree_inv() {
-                let n0 = pnode(m0.agree.log@);
-                if rec {
-                    assert(p3_one(m0, applied, operation, result));
-                    assert forall|j: int| #![trigger self.responses@@[j]] 0 <= j < pnode(self.agree.log@).ops.len() implies
-                        sent_rec(self.agree.log@@)[j] == reply_msg(aidx(self.agree), j, self.responses@@[j])
-                        && pnode(self.agree.log@).ops[j] == self.responses@@[j].0 by {
-                        if j < n0.ops.len() { assert(self.responses@@[j] == m0.responses@@[j]); }
-                    }
-                } else {
-                    assert forall|j: int| #![trigger self.responses@@[j]] 0 <= j < pnode(self.agree.log@).ops.len() implies
-                        sent_rec(self.agree.log@@)[j] == reply_msg(aidx(self.agree), j, self.responses@@[j])
-                        && pnode(self.agree.log@).ops[j] == self.responses@@[j].0 by {
-                        assert(self.responses@@[j] == m0.responses@@[j]);
-                    }
-                }
-            }
-        }
-        // [QD5d] a completed application closes the operation's segment; after a service error it stays open (the
-        // entry is applied again after a restart, and those writes belong to the same segment)
-        let ghost completed = result is Ok || !(result->Err_0 is ServiceError);
-        let ghost ev1 = if completed { self.events@@.ev.push(Event::Close(seg)) } else { self.events@@.ev };
-        proof {   // [A21] the event log is extended by the close, if the application completed
-            let el = events::EventLog { ev: ev1, ..self.events@@ };
-            assert(self.events@@.ev.is_prefix_of(ev1)) by { assert(self.events@@.ev =~= ev1.subrange(0, self.events@@.ev.len() as int)); }
+        // [QD5c, QD11] The application's close, with its reading and the result. [SB-1] Recorded before the result is
+        // handed out: `notify_operation` requires the log's last record to be this close. It is recorded whether the
+        // application completed or not (after a service error it reads `Unknown`, and the readings claim nothing
+        // from there on).
+        let ghost seg = Seg { op: operation, label: reading(m0, operation, result), r: result };
+        let ghost ev0 = m0.events@@.ev;
+        let ghost ev_mid = self.events@@.ev;
+        let ghost e = ev_mid.skip(ev0.len() as int);
+        proof {   // [A21] the log is extended by the close
+            let el = events::EventLog { ev: ev_mid.push(Event::Close(seg)), ..self.events@@ };
+            assert(ev_mid.is_prefix_of(el.ev));
             self.events.borrow_mut().update(el, ());
         }
+        self.notify_operation(&operation, clone_result(&result)); // [port, QS9] `result.clone()`
+        let ghost completed = result is Ok || !(result->Err_0 is ServiceError);
         proof {
+            let h0 = m0.events@@.h0;
             assert(self.storage() == applied.storage());
             assert(self.host_inv() == applied.host_inv());
-            // [QD5d] growth, and LogLegal at the close
-            assert(m0.events@@.ev.is_prefix_of(self.events@@.ev)) by {
-                assert forall|i: int| 0 <= i < m0.events@@.ev.len() implies #[trigger] self.events@@.ev[i] == m0.events@@.ev[i] by {
-                    assert(applied.events@@.ev[i] == m0.events@@.ev[i]);
+            assert(ev_mid =~= ev0 + e);
+            assert(self.events@@.ev == ev_mid.push(Event::Close(seg)));
+            // growth
+            assert(ev0.is_prefix_of(self.events@@.ev)) by {
+                assert forall|i: int| 0 <= i < ev0.len() implies ev0[i] == #[trigger] self.events@@.ev[i] by {
+                    assert(ev_mid[i] == ev0[i]);
                 }
             }
+            // [QD11] the history gained the application's segment
+            events::lemma_hist_noclose(ev0, e);
+            events::lemma_hist_close(ev_mid, seg);
+            let hs0 = m0.history();
+            let hs1 = self.history();
+            assert(hs1 == hs0.push(seg));
+            // [QD5d, QD10] the operation's ticket closes
             if m0.events_inv() && completed && events::ev_ok(self.events@@.ev) {
-                let h0 = m0.events@@.h0;
-                let ev0 = m0.events@@.ev;
-                let ev_mid = applied.events@@.ev;
-                let e = ev_mid.skip(ev0.len() as int);
-                assert(ev_mid =~= ev0 + e);
                 events::lemma_ev_ok_prefix(ev_mid, self.events@@.ev);
                 events::lemma_ev_ok_prefix(ev0, ev_mid);
                 assert(self.events@@.ev[self.events@@.ev.len() - 1] == Event::Close(seg));
                 assert(!(seg.label is Unknown));
                 assert(hview(applied.storage()) == events::ereplay(h0, ev_mid));
-                // [QD10] the operation's ticket closes: its reading is legal between the compared parts where it
-                // began (the storage before) and ended (the storage after its writes)
-                assert(events::no_close(e));
+                // its reading is legal between the compared parts where it began (the storage before) and ended
+                // (the storage after its writes)
                 assert(events::seg_legal(events::ereplay(h0, ev0), events::ereplay(h0, ev0 + e), seg));
                 events::lemma_close_seg(h0, ev0, e, seg);
                 assert(self.events@@.ev =~= (ev0 + e).push(Event::Close(seg)));
             }
+            // [QD5c] StateMatch, LogRefines, IOMatch over the history
             if m0.node_inv() {
-                let h0 = m0.log@@.history;
-                let h1 = self.log@@.history;
-                let v0 = m0.log@@.view0;
-                assert(h1.drop_last() =~= h0);
-                assert(h1.take(h0.len() as int) =~= h0);
-                assert forall|i: int| 0 <= i < h1.len() && known(h1.take(i)) && (#[trigger] h1[i]).label is Step
-                    implies qm::step(run(v0, h1.take(i)), h1[i].label->Step_0) is Some by {
-                    if i < h0.len() {
-                        assert(h1.take(i) =~= h0.take(i));
-                        assert(h1[i] == h0[i]);
+                let v0 = m0.view0();
+                assert(hs1.drop_last() =~= hs0);
+                assert(hs1.take(hs0.len() as int) =~= hs0);
+                assert forall|i: int| 0 <= i < hs1.len() && known(hs1.take(i)) && (#[trigger] hs1[i]).label is Step
+                    implies qm::step(run(v0, hs1.take(i)), hs1[i].label->Step_0) is Some by {
+                    if i < hs0.len() {
+                        assert(hs1.take(i) =~= hs0.take(i));
+                        assert(hs1[i] == hs0[i]);
                     }
                 }
-                assert forall|i: int| 0 <= i < h1.len() implies self.responses@@[i].0 == (#[trigger] h1[i]).op
-                    && reads(h1[i].label, self.responses@@[i].1) by {
-                    if i < h0.len() { assert(h1[i] == h0[i]); }
+                assert(resps(hs1) =~= resps(hs0).push((operation, result)));
+                assert forall|i: int| 0 <= i < hs1.len() implies reads((#[trigger] hs1[i]).label, hs1[i].r) by {
+                    if i < hs0.len() { assert(hs1[i] == hs0[i]); }
                 }
-                if known(h1) {
-                    assert forall|i: int| 0 <= i < h0.len() implies !(#[trigger] h0[i].label is Unknown) by {
-                        assert(h1[i] == h0[i]);
+                if known(hs1) {
+                    assert forall|i: int| 0 <= i < hs0.len() implies !(#[trigger] hs0[i].label is Unknown) by {
+                        assert(hs1[i] == hs0[i]);
                     }
-                    assert(!(h1[h0.len() as int].label is Unknown));
+                    assert(!(hs1[hs0.len() as int].label is Unknown));
+                }
+            }
+            // [QD9, QD11] The agreement log's reading gains the application's `Apply` segment if it was alive, the
+            // application completed, and the operation is in P3's scope at the reading's state; then storage's
+            // compared part moved by the machine's step (`p3_one`). Otherwise the reading is not alive.
+            let me = m0.events@@.me;
+            let actx = m0.toc.spec_node_context();
+            let a0 = m0.aread();
+            lemma_adones_close(ev_mid, seg);
+            assert(adones(ev_mid) =~= adones(ev0));
+            crate::protocol::Qdrant::dist_log::lemma_aread_push::<QM>(aconsts(me, actx), h0, adones(ev0), adone(seg));
+            let a1 = self.aread();
+            if a1.alive {
+                assert(a1.node.ops == a0.node.ops.push(operation));
+                assert(a0.node.ops + seq![operation] =~= a0.node.ops.push(operation));
+                if m0.agree_inv() {
+                    lemma_machine(m0.storage(), actx, operation);
+                    assert(p3_one(m0, applied, operation, result));
                 }
             }
         }

@@ -14,23 +14,25 @@ VERUS = os.path.expanduser("~/.local/verus-shim/verus-1018")
 ENTRY = "src/ports/qdrant/host/entry.rs"
 BRIDGE = "src/ports/qdrant/host/dist_bridge.rs"
 EVENTS = "src/ports/qdrant/host/events.rs"
+AGREE = "src/ports/qdrant/host/agreement.rs"
+DISTLOG = "src/protocol/Qdrant/dist_log.rs"
 
 # name -> (file, text, replacement, module to verify, what the control shows)
 CONTROLS = {
-    "qd9-norecord": (ENTRY, "                al_apply::<QM>(self.agree.log.borrow_mut(), operation, result);\n", "",
+    "qd9-norecord": (ENTRY, "            self.events.borrow_mut().update(el, ());\n        }\n        self.notify_operation(", "        }\n        self.notify_operation(",
         "ports::qdrant::host::entry",
-        "the send rule: an answer handed out with no segment recorded (the notifier's precondition)"),
-    "qd9-noscope": (ENTRY, " && crate::ports::qdrant::agree::p3_scope(m0.storage(), actx, operation)\n", "\n",
+        "the send rule: an answer handed out with no close recorded in the log (the notifier's precondition)"),
+    "qd9-noscope": (DISTLOG, "        if p.alive && d.completed && M::scope(c.c, p.node.st, d.o) {\n            al_apply::<M>(&mut g, d.o, d.r);",
+        "        if p.alive && d.completed {\n            al_apply::<M>(&mut g, d.o, d.r);",
+        "protocol::Qdrant::dist_log",
+        "certification: the reading keeps a segment for an operation outside the machine's scope (the handle refuses it)"),
+    "qd9-incomplete": (AGREE, "    r is Ok || !(r->Err_0 is ServiceError)\n}", "    true\n}",
         "ports::qdrant::host::entry",
-        "certification: a segment recorded for an operation outside the machine's scope"),
-    "qd9-incomplete": (ENTRY, "            && (result is Ok || !(result->Err_0 is ServiceError));\n        proof {\n            if rec {\n                lemma_machine(",
-        "            ;\n        proof {\n            if rec {\n                lemma_machine(",
+        "StateMatch: the reading keeps a segment for an application that did not complete (a service error)"),
+    "qd9-otherresult": (ENTRY, "let ghost seg = Seg { op: operation, label: reading(m0, operation, result), r: result };",
+        "let ghost seg = Seg { op: operation, label: reading(m0, operation, result), r: Ok(true) };",
         "ports::qdrant::host::entry",
-        "StateMatch: a segment recorded for an application that did not complete (a service error)"),
-    "qd9-otherresult": (ENTRY, "al_apply::<QM>(self.agree.log.borrow_mut(), operation, result);",
-        "al_apply::<QM>(self.agree.log.borrow_mut(), operation, Ok(true));",
-        "ports::qdrant::host::entry",
-        "IOMatch at the send: the answer recorded is not the one handed out"),
+        "IOMatch at the send: the answer the log records is not the one handed out"),
     "qd9-vacuity": (BRIDGE, "    (sched, ds)\n}", "    assert(false);\n    (sched, ds)\n}",
         "ports::qdrant::host::dist_bridge",
         "vacuity: the end-to-end theorem's premises do not prove false"),

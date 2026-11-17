@@ -8,12 +8,13 @@
 //! of roadmap.md §2). It is a contract node (gate class 2): its log is certified as the spec's committed log (one
 //! operation per index, served as committed), and it keeps the run model's per-call guarantees. It replaces
 //! R-Agree, which was a premise about two peers' WALs. Nodes 1.. are the peers: the driver
-//! (`host/entry.rs`), whose log is `ConsensusManager::agree`, behind its handle.
+//! (`host/entry.rs`), whose agreement log is a reading of its one log (`agreement::ard`, QD11).
 //!
-//! A peer's run. Its boundaries are points at which the driver's coupling of the agreement log holds
-//! (`agree_inv`): the entry points' returns. The record of what it handed out is the answers the notifier was
-//! handed (`responses`), as far as the log records them (all of them while the log is live); the record of what
-//! it was handed is `AgreeLog::recvd`.
+//! A peer's run. Its boundaries are points at which the driver's coupling of the agreement log and IOMatch's
+//! output half hold (`agree_inv`, `io_inv`): the entry points' returns. The record of what it handed out is the
+//! answers the notifier was handed (`responses`), as far as the agreement log records them (all of them while it
+//! is alive); the record of what it was handed is read off the agreement log, and tied to the WAL by
+//! `apply_entries`.
 //!
 //! What stays trusted (P1 to P3 at this wire): a node's calls do not overlap; an entry a call applied was served
 //! by a call of the committed log that had returned before, and is addressed to the peer that applied it.
@@ -22,6 +23,7 @@ use vstd::prelude::*;
 
 use super::*;
 use super::agreement::*;
+use super::events::Event;
 use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::csm::{NodeContext, ctx_shared};
 use crate::ports::qdrant::ops::ConsensusOperations;
@@ -103,53 +105,75 @@ impl ExecBridge<QP> for ApplyWire {
 // A peer's run
 // ---------------------------------------------------------------
 
-/// The answers the notifier was handed, as far as the log records them, as the spec's messages.
+/// The answers the notifier was handed, as far as the agreement log records them, as the spec's messages.
 pub open spec fn replies_sent<C: CollectionContainer>(m: ConsensusManager<C>) -> Seq<QMsg> {
-    Seq::new(pnode(m.agree.log@).ops.len(), |j: int| reply_msg(aidx(m.agree), j, m.responses@@[j]))
+    Seq::new(m.aread().node.ops.len(), |j: int| reply_msg(m.events@@.me, j, m.responses@@[j]))
 }
 
-/// A boundary of peer `i`'s run under the configuration `cfg`: the driver's coupling of the agreement log, for
-/// this node of the spec, from the configuration's start.
+/// A boundary of peer `i`'s run under the configuration `cfg`: the driver's coupling of the agreement log and
+/// IOMatch's output half, for this node of the spec, from the configuration's start.
 pub open spec fn p_bound<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusManager<C>) -> bool {
+    &&& i >= 1
     &&& m.agree_inv()
-    &&& m.agree.log@.consts() == consts_of(cfg, i)
-    &&& m.agree.log@.start() == init_node(cfg)
+    &&& m.io_inv()
+    &&& m.events@@.me == i
+    &&& m.events@@.h0 == cfg.s0
+    &&& ctx_shared(m.toc.spec_node_context()) == cfg.c
 }
 
-/// One call: what every entry point ensures of the agreement log.
+/// One call: what every entry point ensures of the node's log (it grows; its constants and the node's context
+/// stay).
 pub open spec fn p_call<C: CollectionContainer>(a: ConsensusManager<C>, b: ConsensusManager<C>) -> bool {
-    agree_step(a.agree, b.agree)
+    &&& a.events@@.ev.is_prefix_of(b.events@@.ev)
+    &&& b.events@@.h0 == a.events@@.h0 && b.events@@.me == a.events@@.me
+    &&& b.toc.spec_node_context() == a.toc.spec_node_context()
 }
 
-/// Peer `i`'s run as the run model sees it.
+/// Peer `i`'s run as the run model sees it. The receive record is read off the agreement log (the entries it
+/// names); what ties them to the entries the driver read is `apply_entries`'s clause on the WAL.
 pub open spec fn p_run<C: CollectionContainer>(st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>) -> NodeRun<QP, QMsg> {
     NodeRun {
-        logs: Seq::new(st.len(), |x: int| st[x].agree.log@@),
+        logs: Seq::new(st.len(), |x: int| st[x].aread().log),
         sent: Seq::new(st.len(), |x: int| replies_sent(st[x])),
-        recvd: Seq::new(st.len(), |x: int| st[x].agree.recvd@@),
+        recvd: Seq::new(st.len(), |x: int| recv_rec(st[x].aread().log)),
         ts: ts,
         te: te,
     }
 }
 
-/// Peer `i`'s run: a fresh log, every boundary as the driver leaves it, one call at a time (P1).
+/// Peer `i`'s run: an empty log, every boundary as the driver leaves it, one call at a time (P1).
 pub open spec fn p_run_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>) -> bool {
     &&& st.len() == ts.len() + 1
     &&& te.len() == ts.len()
-    &&& st[0].agree.log@@ == Seq::<Entry<QP>>::empty()
+    &&& st[0].events@@.ev == Seq::<Event>::empty()
     &&& forall|x: int| 0 <= x < st.len() ==> p_bound(cfg, i, #[trigger] st[x])
     &&& forall|x: int| 0 <= x < ts.len() ==> #[trigger] p_call(st[x], st[x + 1])
     &&& gx::timing_ok(p_run(st, ts, te))
 }
 
-/// At a boundary the answers handed out are the sends the log records.
+/// At a boundary the agreement log is certified for this node of the spec.
+proof fn lemma_p_cert_facts<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusManager<C>)
+    requires p_bound(cfg, i, m),
+    ensures
+        aconsts(m.events@@.me, m.toc.spec_node_context()) == consts_of(cfg, i),
+        aread_cert::<QM>(consts_of(cfg, i), cfg.s0, m.aread()),
+{
+    lemma_aread_cert::<QM>(aconsts(i, m.toc.spec_node_context()), cfg.s0, adones(m.events@@.ev));
+}
+
+/// At a boundary the answers handed out are the sends the agreement log records.
 proof fn lemma_replies<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusManager<C>)
     requires p_bound(cfg, i, m),
-    ensures replies_sent(m) == sent_rec(m.agree.log@@),
+    ensures replies_sent(m) == sent_rec(m.aread().log),
 {
-    assert(replies_sent(m) =~= sent_rec(m.agree.log@@)) by {
-        assert forall|j: int| 0 <= j < replies_sent(m).len() implies replies_sent(m)[j] == #[trigger] sent_rec(m.agree.log@@)[j] by {
-            assert(sent_rec(m.agree.log@@)[j] == reply_msg(aidx(m.agree), j, m.responses@@[j]));
+    lemma_p_cert_facts(cfg, i, m);
+    let a = m.aread();
+    lemma_ard_first(i, m.toc.spec_node_context(), cfg.s0, m.events@@.ev);
+    let h = m.history();
+    assert(replies_sent(m) =~= sent_rec(a.log)) by {
+        assert forall|j: int| 0 <= j < replies_sent(m).len() implies replies_sent(m)[j] == #[trigger] sent_rec(a.log)[j] by {
+            assert(sent_rec(a.log)[j] == aread_reply(consts_of(cfg, i), a, j));
+            assert(m.responses@@[j] == (h[j].op, h[j].r));
         }
     }
 }
@@ -163,12 +187,17 @@ pub proof fn lemma_p_node_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<
     let b = ApplyWire;
     assert(gx::shape_ok(r));
     assert(p_bound(cfg, i, st[0]));
-    assert(r.recvd[0].len() == 0);
+    assert(r.recvd[0].len() == 0) by {
+        assert(crate::ports::qdrant::host::events::hist(st[0].events@@.ev) =~= Seq::<Seg>::empty());
+        assert(adones(st[0].events@@.ev) =~= Seq::<ADone<QM>>::empty());
+        assert(st[0].aread().log =~= Seq::<Entry<QP>>::empty());
+    }
     assert forall|x: int| 0 <= x < gx::ncalls(r) implies #[trigger] gx::call_ok(r, x) by {
         assert(p_call(st[x], st[x + 1]));
         assert(p_bound(cfg, i, st[x]) && p_bound(cfg, i, st[x + 1]));
-        let la = st[x].agree.log@@;
-        let lb = st[x + 1].agree.log@@;
+        lemma_ard_grows(i, st[x].toc.spec_node_context(), cfg.s0, st[x].events@@.ev, st[x + 1].events@@.ev);
+        let la = st[x].aread().log;
+        let lb = st[x + 1].aread().log;
         assert(lb.take(la.len() as int) =~= la);
         gx::lemma_picks_grows::<QP, QMsg>(la, lb, recv_of::<QM>());
         gx::lemma_picks_grows::<QP, QMsg>(la, lb, sent_of::<QM>());
@@ -177,7 +206,7 @@ pub proof fn lemma_p_node_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<
     }
     assert forall|x: int| 0 <= x <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<QP, ApplyWire>(b, cfg, i, r, x) by {
         assert(p_bound(cfg, i, st[x]));
-        let l = st[x].agree.log@@;
+        let l = st[x].aread().log;
         lemma_replies(cfg, i, st[x]);
         assert(r.logs[x] == l && r.sent[x] == sent_rec(l) && r.recvd[x] == recv_rec(l));
         assert forall|u: int| 0 <= u < r.sent[x].len() implies b.recorded(cfg, i, l, #[trigger] r.sent[x][u]) by {
@@ -198,12 +227,13 @@ pub proof fn lemma_routed(log: Seq<Entry<QP>>)
 {
 }
 
-/// A peer's log at a boundary is certified.
+/// A peer's agreement log at a boundary is certified.
 pub proof fn lemma_p_cert<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusManager<C>)
     requires p_bound(cfg, i, m),
-    ensures gc::node_cert_from::<QP>(init_node(cfg), m.agree.log@@, consts_of(cfg, i)),
+    ensures gc::node_cert_from::<QP>(init_node(cfg), m.aread().log, consts_of(cfg, i)),
 {
-    lemma_routed(m.agree.log@@);
+    lemma_p_cert_facts(cfg, i, m);
+    lemma_routed(m.aread().log);
 }
 
 /// A closed log that ends at a `Close` (or is empty) is all segments: its last boundary is its end.
@@ -251,16 +281,16 @@ pub open spec fn q_exec_pre<C: CollectionContainer>(cfg: QCfg, lr: NodeRun<QP, Q
 proof fn lemma_q_final<C: CollectionContainer>(cfg: QCfg, lr: NodeRun<QP, QMsg>, ps: Seq<Seq<ConsensusManager<C>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>, w: int)
     requires q_exec_pre(cfg, lr, ps, ts, te), 0 <= w < ps.len(),
     ensures
-        gx::finals(q_runs(lr, ps, ts, te))[w + 1] == p_last(ps, w).agree.log@@,
+        gx::finals(q_runs(lr, ps, ts, te))[w + 1] == p_last(ps, w).aread().log,
         p_bound(cfg, w + 1, p_last(ps, w)),
-        gc::node_cert_from::<QP>(init_node(cfg), p_last(ps, w).agree.log@@, consts_of(cfg, w + 1)),
+        gc::node_cert_from::<QP>(init_node(cfg), p_last(ps, w).aread().log, consts_of(cfg, w + 1)),
 {
     assert(p_run_ok(cfg, w + 1, ps[w], ts[w], te[w]));
     assert(p_bound(cfg, w + 1, ps[w][ps[w].len() - 1]));
     lemma_p_cert(cfg, w + 1, p_last(ps, w));
     let r = q_runs(lr, ps, ts, te)[w + 1];
     assert(r == p_run(ps[w], ts[w], te[w]));
-    assert(gx::final_log(r) == ps[w][ps[w].len() - 1].agree.log@@);
+    assert(gx::final_log(r) == ps[w][ps[w].len() - 1].aread().log);
 }
 
 /// The whole of peer `w`'s final log replays to its last point's node.
@@ -269,11 +299,12 @@ proof fn lemma_q_final_node<C: CollectionContainer>(cfg: QCfg, lr: NodeRun<QP, Q
     ensures
         ({
             let l = gx::finals(q_runs(lr, ps, ts, te))[w + 1];
-            replay_from::<QP>(init_node(cfg), l.take(seg_lo::<QP>(l, nsegs::<QP>(l)))) == pnode(p_last(ps, w).agree.log@)
+            replay_from::<QP>(init_node(cfg), l.take(seg_lo::<QP>(l, nsegs::<QP>(l)))) == p_last(ps, w).aread().node
         }),
 {
     lemma_q_final(cfg, lr, ps, ts, te, w);
-    let l = p_last(ps, w).agree.log@@;
+    lemma_p_cert_facts(cfg, w + 1, p_last(ps, w));
+    let l = p_last(ps, w).aread().log;
     lemma_all_segs(l);
     assert(l.take(l.len() as int) =~= l);
 }
@@ -328,14 +359,14 @@ pub proof fn theorem_exec_qdrant<C: CollectionContainer>(cfg: QCfg, lr: NodeRun<
         // that ends at the peers the hosts hold
         r.1 == gc::behavior_of::<QP>(cfg, gx::finals(q_runs(lr, ps, ts, te)), r.0)[r.0.len() as int],
         dinv_s(cfg, r.1),
-        forall|w: int| 0 <= w < ps.len() ==> r.1.nodes[w + 1] == pnode(#[trigger] p_last(ps, w).agree.log@),
+        forall|w: int| 0 <= w < ps.len() ==> r.1.nodes[w + 1] == (#[trigger] p_last(ps, w)).aread().node,
         // P3 against the committed sequence: a live peer's storage
-        forall|w: int| 0 <= w < ps.len() && (#[trigger] p_last(ps, w)).agree.live@@ ==>
-            hview(p_last(ps, w).storage()) == crate::protocol::Qdrant::dist::run::<QM>(cfg.c, cfg.s0, committed(r.1).take(pnode(p_last(ps, w).agree.log@).ops.len() as int)),
+        forall|w: int| 0 <= w < ps.len() && (#[trigger] p_last(ps, w)).aread().alive ==>
+            hview(p_last(ps, w).storage()) == crate::protocol::Qdrant::dist::run::<QM>(cfg.c, cfg.s0, committed(r.1).take(p_last(ps, w).aread().node.ops.len() as int)),
         // P3, agreement: two live peers that applied the same number of operations
         forall|a: int, b: int| #![trigger p_last(ps, a), p_last(ps, b)] 0 <= a < ps.len() && 0 <= b < ps.len()
-            && p_last(ps, a).agree.live@@ && p_last(ps, b).agree.live@@
-            && pnode(p_last(ps, a).agree.log@).ops.len() == pnode(p_last(ps, b).agree.log@).ops.len()
+            && p_last(ps, a).aread().alive && p_last(ps, b).aread().alive
+            && p_last(ps, a).aread().node.ops.len() == p_last(ps, b).aread().node.ops.len()
             ==> hview(p_last(ps, a).storage()) == hview(p_last(ps, b).storage()),
 {
     let runs = q_runs(lr, ps, ts, te);
@@ -348,25 +379,25 @@ pub proof fn theorem_exec_qdrant<C: CollectionContainer>(cfg: QCfg, lr: NodeRun<
     assert(gc::ds_props::<QP>(cfg, logs, sched, m, ds));
     assert(ds == gc::behavior_of::<QP>(cfg, logs, sched)[m]);
     // the schedule ran every segment: the peers of the last state are the logs replayed
-    assert forall|w: int| 0 <= w < ps.len() implies ds.nodes[w + 1] == pnode(#[trigger] p_last(ps, w).agree.log@) by {
+    assert forall|w: int| 0 <= w < ps.len() implies ds.nodes[w + 1] == (#[trigger] p_last(ps, w)).aread().node by {
         assert(gc::count(sched, w + 1, m) == nsegs::<QP>(logs[w + 1]));
         lemma_q_final_node(cfg, lr, ps, ts, te, w);
         assert(QP::node_of(ds, w + 1) == ds.nodes[w + 1]);
     }
     theorem_apply_safety::<QM>(cfg, ds);
-    assert forall|w: int| 0 <= w < ps.len() && (#[trigger] p_last(ps, w)).agree.live@@ implies
-        hview(p_last(ps, w).storage()) == crate::protocol::Qdrant::dist::run::<QM>(cfg.c, cfg.s0, committed(ds).take(pnode(p_last(ps, w).agree.log@).ops.len() as int)) by {
+    assert forall|w: int| 0 <= w < ps.len() && (#[trigger] p_last(ps, w)).aread().alive implies
+        hview(p_last(ps, w).storage()) == crate::protocol::Qdrant::dist::run::<QM>(cfg.c, cfg.s0, committed(ds).take(p_last(ps, w).aread().node.ops.len() as int)) by {
         lemma_q_final(cfg, lr, ps, ts, te, w);
-        assert(ds.nodes[w + 1] == pnode(p_last(ps, w).agree.log@));
+        assert(ds.nodes[w + 1] == p_last(ps, w).aread().node);
     }
     assert forall|a: int, b: int| #![trigger p_last(ps, a), p_last(ps, b)] 0 <= a < ps.len() && 0 <= b < ps.len()
-        && p_last(ps, a).agree.live@@ && p_last(ps, b).agree.live@@
-        && pnode(p_last(ps, a).agree.log@).ops.len() == pnode(p_last(ps, b).agree.log@).ops.len()
+        && p_last(ps, a).aread().alive && p_last(ps, b).aread().alive
+        && p_last(ps, a).aread().node.ops.len() == p_last(ps, b).aread().node.ops.len()
         implies hview(p_last(ps, a).storage()) == hview(p_last(ps, b).storage()) by {
         lemma_q_final(cfg, lr, ps, ts, te, a);
         lemma_q_final(cfg, lr, ps, ts, te, b);
-        assert(ds.nodes[a + 1] == pnode(p_last(ps, a).agree.log@));
-        assert(ds.nodes[b + 1] == pnode(p_last(ps, b).agree.log@));
+        assert(ds.nodes[a + 1] == p_last(ps, a).aread().node);
+        assert(ds.nodes[b + 1] == p_last(ps, b).aread().node);
     }
     (sched, ds)
 }

@@ -31,12 +31,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).responses == old(self).responses, // [QD5b]
-            final(self).log == old(self).log, // [QD5c]
-            final(self).agree == old(self).agree, // [QD9]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             // [QD5d] the operation's events: the environment's and the writes, no `Close`; StateMatch write by write
-            final(self).events@@.h0 == old(self).events@@.h0,
+            final(self).events@@.h0 == old(self).events@@.h0 && final(self).events@@.me == old(self).events@@.me,
             old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
             events::no_close(final(self).events@@.ev.skip(old(self).events@@.ev.len() as int)),
             events::ev_ok(final(self).events@@.ev) && gate(old(self).storage())
@@ -86,10 +84,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre2 || pre3 ==> hsteps(hview(s0), plan.actions@) == agree::p3_next(s0, ctx, *operation), // [QD5c-3]
                 self.state_machine == sm,
                 self.responses == old(self).responses,
-                self.log == old(self).log,
-                self.agree == old(self).agree, // [QD9]
                 // [QD5d]
-                self.events@@.h0 == old(self).events@@.h0,
+                self.events@@.h0 == old(self).events@@.h0 && self.events@@.me == old(self).events@@.me,
                 old(self).events@@.ev.is_prefix_of(self.events@@.ev),
                 events::no_close(self.events@@.ev.skip(old(self).events@@.ev.len() as int)),
                 events::ev_ok(self.events@@.ev) && gate(s0) && hview(s0) == events::ereplay(old(self).events@@.h0, old(self).events@@.ev)
@@ -187,8 +183,6 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     fn plan_operation(&mut self, operation: &ConsensusOperations) -> (r: StorageResult<Plan>) // [port, QT-H1] `&self`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
-            final(self).log == old(self).log, // [QD5c]
-            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -232,8 +226,6 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     fn prepare_state_machine(&mut self) -> (r: &CachedStateMachine) // [port, QT-H1] `&self`, a `MutexGuard`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
-            final(self).log == old(self).log, // [QD5c]
-            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -269,8 +261,6 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     fn finish_state_machine(&mut self, operations: &[ConsensusOperations], plans: &[Plan]) // [port, QT-H1] `&self`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
-            final(self).log == old(self).log, // [QD5c]
-            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -359,8 +349,6 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     pub fn invalidate_state_machine(&mut self) // [port, QT-H1] `&self`; [port, QT-H5] `pub(super)`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
-            final(self).log == old(self).log, // [QD5c]
-            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -378,9 +366,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 
     /// [QD5b] Hand the result to the operation's waiting clients. [port, QT-H9] trusted: the notifier (a map of
     /// broadcast senders behind a lock, `on_consensus_op_apply`) stays with the host. The result it is handed is
-    /// recorded in `responses`. [SB-1] IOMatch at the send: the result may be handed out only if the history's last
-    /// segment is this operation's and reads this result, so a function that notified and did not return has still
-    /// sent only what its log records.
+    /// recorded in `responses`. [SB-1, QD11] IOMatch at the send: the result may be handed out only if the log's
+    /// last record is this application's close with this result, so a function that notified and did not return
+    /// has still sent only what its log records.
     #[verifier::external_body]
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn notify_operation( // [port, QT-H5] `pub(super)`
@@ -389,15 +377,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         result: StorageResult<bool>,
     )
         requires
-            old(self).log@@.history.len() > 0,
-            old(self).log@@.history.last().op == *operation,
-            crate::ports::qdrant::host::reads(old(self).log@@.history.last().label, result),
-            // [QD9] the send rule of the agreement log: while it is live, the answer is its last segment's send
-            crate::ports::qdrant::host::agreement::reply_recorded(old(self).agree, old(self).responses@@.len() as int, *operation, result),
+            // [QD11] the send rule, on the node's one log: the last record is this application's close, with this
+            // operation and this result (and a reading that admits the result)
+            old(self).events@@.ev.len() > 0,
+            old(self).events@@.ev.last() matches Event::Close(sg) && sg.op == *operation && sg.r == result
+                && crate::ports::qdrant::host::reads(sg.label, result),
         ensures
             final(self).responses@@ == old(self).responses@@.push((*operation, result)),
-            final(self).log == old(self).log, // [QD5c]
-            final(self).agree == old(self).agree, // [QD9]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,

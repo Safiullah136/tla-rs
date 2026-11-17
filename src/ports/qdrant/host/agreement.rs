@@ -1,15 +1,17 @@
-//! [QD9-2, QD9-4] The node's agreement log (docs/ghost-log/qdrant/roadmap.md §10): this peer as a node of the
+//! [QD9, QD11] The node's agreement log (docs/ghost-log/qdrant/roadmap.md §10, §12): this peer as a node of the
 //! apply layer's distributed spec (`protocol/Qdrant/dist.rs`), with the machine that P3 compares (`QM`: the
 //! compared part `hview`, the committed operations, `agree::p3_next` in `agree::p3_scope`).
 //!
-//! `AgreeLog` holds the peer's ghost log behind its handle (`GLog`), its receive record (the entries it applied;
-//! the send record is the manager's `responses`), and the flag `live`: the log follows storage. The flag only
-//! falls. It falls when an application does not complete (a service error: the entry is applied again after a
-//! restart) or is of an operation outside P3's scope; from there on nothing is recorded and nothing is claimed.
+//! Since QD11 the agreement log is not kept: it is a reading of the node's one log (`ConsensusManager::events`).
+//! `ard` reads the log's closes as the peer's record of applications and builds the agreement log from them
+//! (`protocol/Qdrant/dist_log.rs`, `aread`): one `Apply` segment per application that completed and was in P3's
+//! scope, until the first that was not (a service error, or an operation outside the scope); from there on the
+//! reading is not alive, and nothing is claimed. That the reading is a certified log is a theorem about the
+//! reading (`lemma_aread`, built through the handle), not an invariant the driver keeps.
 //!
-//! `agree_inv` is the coupling the driver keeps: while live, storage's compared part is the log's replay; and
-//! IOMatch, both halves: the answers the log records are the first answers the notifier was handed (all of them
-//! while live), and the receive record is the receipts the log names. Port-owned.
+//! `agree_inv` is what the driver keeps: while the reading is alive, storage's compared part is the reading's
+//! state (StateMatch). IOMatch's output half is the node's (`io_inv`: the answers the notifier was handed are the
+//! answers the log's closes name). Port-owned.
 #![allow(unused_imports)]
 use vstd::prelude::*;
 
@@ -21,9 +23,8 @@ use crate::ports::qdrant::csm::{ClusterState, NodeContext, ctx_shared};
 use crate::ports::qdrant::ops::ConsensusOperations;
 use crate::protocol::Qdrant::dist::*;
 use crate::protocol::Qdrant::dist_log::*;
-use crate::protocol::ghost_log_core::{Entry, log_inv_from};
-use crate::protocol::ghost_log_local::wf;
-use crate::protocol::ghost_log_handle::{GLog, GHist};
+use crate::protocol::ghost_log_core::Entry;
+use super::events::{Event, hist};
 
 verus! {
 
@@ -59,30 +60,29 @@ pub proof fn lemma_machine(s: ClusterState, ctx: NodeContext, o: ConsensusOperat
     agree::lemma_p3_ctx(s, ctx_shared(ctx), ctx, o);
 }
 
-pub struct AgreeLog {
-    /// The peer's ghost log: one `Apply` segment per committed operation applied while live.
-    pub log: Tracked<GLog<QP>>,
-    /// IOMatch's input record: the entries the peer applied.
-    pub recvd: Tracked<GHist<AMsg<QM>>>,
-    /// The log follows storage. It only falls.
-    pub live: Tracked<self::liveh::LiveH>,
-}
-
 /// The node's constants in the distributed spec: peer `i`, with the shared context.
 pub open spec fn aconsts(i: int, ctx: NodeContext) -> AConsts<QM> {
     AConsts { log: false, me: i, c: ctx_shared(ctx) }
 }
 
-/// The peer's index among the spec's nodes.
-pub open spec fn aidx(a: AgreeLog) -> int {
-    a.log@.consts().me
+/// An application completed: a success, or the plan's rejection (not a service error).
+pub open spec fn completed(r: StorageResult<bool>) -> bool {
+    r is Ok || !(r->Err_0 is ServiceError)
 }
 
-/// What the handle guarantees of the log (`GLog::lemma_ok`), stated where the composition reads it.
-pub open spec fn acert(a: AgreeLog) -> bool {
-    &&& log_inv_from::<QP>(a.log@.start(), a.log@@, a.log@.consts())
-    &&& wf::<QP>(a.log@@)
-    &&& (a.log@@.len() == 0 || a.log@@.last() is Close)
+/// A close of the log as the peer's record of an application.
+pub open spec fn adone(s: Seg) -> ADone<QM> {
+    ADone { o: s.op, r: s.r, completed: completed(s.r) }
+}
+
+/// The peer's record of applications: the log's closes.
+pub open spec fn adones(ev: Seq<Event>) -> Seq<ADone<QM>> {
+    hist(ev).map_values(|s: Seg| adone(s))
+}
+
+/// THE READING: peer `i`'s agreement log, from the node's log.
+pub open spec fn ard(i: int, ctx: NodeContext, h0: HView, ev: Seq<Event>) -> ARead<QM> {
+    aread::<QM>(aconsts(i, ctx), h0, adones(ev))
 }
 
 /// The answer the peer gives for the operation at index `idx`.
@@ -90,80 +90,60 @@ pub open spec fn reply_msg(i: int, idx: int, p: (ConsensusOperations, StorageRes
     AMsg::Reply { from: i, idx, o: p.0, r: p.1 }
 }
 
-/// THE SEND INTERFACE'S CONDITION (`notify_operation`): while the log is live, the answer stands in it as the last
-/// segment's send, for the operation at the index the notifier's record has reached.
-pub open spec fn reply_recorded(a: AgreeLog, n: int, o: ConsensusOperations, r: StorageResult<bool>) -> bool {
-    a.live@@ ==> sent_last(a.log@@, AMsg::<QM>::Reply { from: aidx(a), idx: n, o, r })
-}
-
 impl<C: CollectionContainer> ConsensusManager<C> {
-    /// THE COUPLING of the agreement log with the driver.
+    /// This node's agreement log, read off its log.
+    pub open spec fn aread(self) -> ARead<QM> {
+        ard(self.events@@.me, self.toc.spec_node_context(), self.events@@.h0, self.events@@.ev)
+    }
+
+    /// THE COUPLING of the agreement log with the driver. StateMatch, while the reading is alive: the driver's
+    /// invariant, and storage's compared part is the reading's state.
     pub open spec fn agree_inv(self) -> bool {
-        let a = self.agree;
-        let n = pnode(a.log@);
-        &&& plog_ok(a.log@, aconsts(aidx(a), self.toc.spec_node_context()))
-        &&& acert(a)
-        // StateMatch, while live: the driver's invariant, and storage's compared part is the log's replay
-        &&& a.live@@ ==> self.host_inv() && hview(self.storage()) == n.st
-        // IOMatch, the output half: the answers the log records are the first the notifier was handed, in order;
-        // all of them while live
-        &&& sent_rec(a.log@@).len() == n.ops.len()
-        &&& n.ops.len() <= self.responses@@.len()
-        &&& a.live@@ ==> n.ops.len() == self.responses@@.len()
-        &&& forall|j: int| #![trigger self.responses@@[j]] 0 <= j < n.ops.len() ==>
-                sent_rec(a.log@@)[j] == reply_msg(aidx(a), j, self.responses@@[j]) && n.ops[j] == self.responses@@[j].0
-        // IOMatch, the input half
-        &&& a.recvd@@ == recv_rec(a.log@@)
+        self.aread().alive ==> self.host_inv() && hview(self.storage()) == self.aread().node.st
     }
 }
 
-/// What a call may do to the agreement log: the same node, a longer log, and the flag only falls.
-pub open spec fn agree_step(a: AgreeLog, b: AgreeLog) -> bool {
-    &&& b.log@.consts() == a.log@.consts()
-    &&& b.log@.start() == a.log@.start()
-    &&& a.log@@.is_prefix_of(b.log@@)
-    &&& b.live@@ ==> a.live@@
-}
-
-pub proof fn lemma_agree_step_trans(a: AgreeLog, b: AgreeLog, c: AgreeLog)
-    requires agree_step(a, b), agree_step(b, c),
-    ensures agree_step(a, c),
+/// A close added to the log: the record of applications gains it.
+pub proof fn lemma_adones_close(ev: Seq<Event>, s: Seg)
+    ensures adones(ev.push(Event::Close(s))) == adones(ev).push(adone(s)),
 {
-    assert forall|k: int| 0 <= k < a.log@@.len() implies a.log@@[k] == #[trigger] c.log@@[k] by {
-        assert(a.log@@[k] == b.log@@[k]);
-    }
+    super::events::lemma_hist_close(ev, s);
+    assert(adones(ev.push(Event::Close(s))) =~= adones(ev).push(adone(s)));
 }
 
-impl AgreeLog {
-    /// A fresh agreement log for peer `i` with context `ctx`, from the compared part `h`.
-    pub fn new(Ghost(i): Ghost<int>, Ghost(ctx): Ghost<NodeContext>, Ghost(h): Ghost<HView>) -> (r: Self)
-        ensures
-            r.live@@, acert(r), plog_ok(r.log@, aconsts(i, ctx)),
-            r.log@@ == Seq::<Entry<QP>>::empty(), r.recvd@@ == Seq::<AMsg<QM>>::empty(),
-            r.log@.start() == (ANode::<QM> { ops: Seq::empty(), st: h }),
-    {
-        let tracked g: GLog<QP> = GLog::new_from(ANode::<QM> { ops: Seq::empty(), st: h }, aconsts(i, ctx));
-        let tracked rc: GHist<AMsg<QM>> = GHist::new(Seq::empty());
-        let tracked lv = self::liveh::LiveH::new(true);
-        proof {
-            GLog::<QP>::lemma_spec_of_from(ANode::<QM> { ops: Seq::empty(), st: h }, Seq::<Entry<QP>>::empty(), aconsts(i, ctx));
-            g.lemma_ok();
+/// A longer log: the reading extends, and is alive only if it was.
+pub proof fn lemma_ard_grows(i: int, ctx: NodeContext, h0: HView, a: Seq<Event>, b: Seq<Event>)
+    requires a.is_prefix_of(b),
+    ensures
+        ard(i, ctx, h0, a).log.is_prefix_of(ard(i, ctx, h0, b).log),
+        ard(i, ctx, h0, a).node.ops.is_prefix_of(ard(i, ctx, h0, b).node.ops),
+        ard(i, ctx, h0, b).alive ==> ard(i, ctx, h0, a).alive,
+{
+    super::events::lemma_hist_grows(a, b);
+    assert(adones(a).is_prefix_of(adones(b))) by {
+        assert forall|k: int| 0 <= k < adones(a).len() implies adones(a)[k] == #[trigger] adones(b)[k] by {
+            assert(hist(a)[k] == hist(b)[k]);
         }
-        AgreeLog { log: Tracked(g), recvd: Tracked(rc), live: Tracked(lv) }
+    }
+    lemma_aread_grows::<QM>(aconsts(i, ctx), h0, adones(a), adones(b));
+}
+
+/// The answers the reading's log records are the answers of the log's first closes: the operations it applied are
+/// the first applications, all of them while it is alive.
+pub proof fn lemma_ard_first(i: int, ctx: NodeContext, h0: HView, ev: Seq<Event>)
+    ensures ({
+        let a = ard(i, ctx, h0, ev);
+        &&& a.node.ops.len() <= hist(ev).len()
+        &&& a.rs.len() == a.node.ops.len()
+        &&& a.alive ==> a.node.ops.len() == hist(ev).len()
+        &&& forall|j: int| 0 <= j < a.node.ops.len() ==> a.node.ops[j] == (#[trigger] hist(ev)[j]).op && a.rs[j] == hist(ev)[j].r
+    }),
+{
+    lemma_aread_first::<QM>(aconsts(i, ctx), h0, adones(ev));
+    let a = ard(i, ctx, h0, ev);
+    assert forall|j: int| 0 <= j < a.node.ops.len() implies a.node.ops[j] == (#[trigger] hist(ev)[j]).op && a.rs[j] == hist(ev)[j].r by {
+        assert(adones(ev)[j] == adone(hist(ev)[j]));
     }
 }
 
 } // verus!
-
-/// The flag behind an interface: it may only fall (a guarded resource of the common library).
-pub mod liveh {
-    use vstd::prelude::*;
-    verus! {
-    pub open spec fn live_ok(v: bool) -> bool { true }
-    /// An allowed change: the flag stays, or falls.
-    pub open spec fn live_step(pre: bool, post: bool, env: ()) -> bool { post ==> pre }
-    /// No rollback: only the current value.
-    pub open spec fn live_before(at: bool, cur: bool) -> bool { at == cur }
-    } // verus!
-    crate::protocol::ghost_log_handle::guarded_resource!(LiveH, LivePoint, bool, (), live_ok, live_step, live_before);
-}

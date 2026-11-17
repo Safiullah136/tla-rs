@@ -221,7 +221,7 @@ pub proof fn lemma_aread<M: Machine>(c: AConsts<M>, s0: M::S, ds: Seq<ADone<M>>)
 {
     let start = ANode::<M> { ops: Seq::empty(), st: s0 };
     if ds.len() == 0 {
-        let tracked g = GLog::<Apply<M>>::new_from(start, c);
+        let tracked g: GLog<Apply<M>> = GLog::new_from(start, c);
         GLog::<Apply<M>>::lemma_spec_of_from(start, Seq::<Entry<Apply<M>>>::empty(), c);
         g.lemma_ok();
         let a = aread::<M>(c, s0, ds);

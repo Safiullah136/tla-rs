@@ -82,7 +82,71 @@ pub proof fn lemma_ereplay_append(h: HView, a: Seq<Event>, b: Seq<Event>)
 /// The node's event log and the compared part where it starts (a constant).
 pub struct EventLog {
     pub h0: HView,
+    /// [QD11] this peer's index among the nodes of the apply layer's distributed spec (a constant)
+    pub me: int,
     pub ev: Seq<Event>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD11] The model-level history, read off the log: the applications' closes
+// ---------------------------------------------------------------------------------------------
+
+/// The history: one segment per application of a committed operation, in order (the closes of the log). Every
+/// application is closed, completed or not: one that did not complete (a service error) reads `Unknown`.
+pub open spec fn hist(ev: Seq<Event>) -> Seq<Seg>
+    decreases ev.len(),
+{
+    if ev.len() == 0 { Seq::empty() } else {
+        match ev.last() {
+            Event::Close(s) => hist(ev.drop_last()).push(s),
+            _ => hist(ev.drop_last()),
+        }
+    }
+}
+
+/// A close adds its segment.
+pub proof fn lemma_hist_close(ev: Seq<Event>, s: Seg)
+    ensures hist(ev.push(Event::Close(s))) == hist(ev).push(s),
+{
+    assert(ev.push(Event::Close(s)).drop_last() =~= ev);
+}
+
+/// A stretch with no `Close` adds nothing.
+pub proof fn lemma_hist_noclose(ev: Seq<Event>, e: Seq<Event>)
+    requires no_close(e),
+    ensures hist(ev + e) == hist(ev),
+    decreases e.len(),
+{
+    if e.len() == 0 {
+        assert(ev + e =~= ev);
+    } else {
+        let d = e.drop_last();
+        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is Close) by { assert(d[i] == e[i]); }
+        lemma_hist_noclose(ev, d);
+        assert((ev + e).drop_last() =~= ev + d);
+        assert((ev + e).last() == e.last());
+        assert(!(e[e.len() - 1] is Close));
+    }
+}
+
+/// The history of a longer log extends the history of a shorter one.
+pub proof fn lemma_hist_grows(a: Seq<Event>, b: Seq<Event>)
+    requires a.is_prefix_of(b),
+    ensures hist(a).is_prefix_of(hist(b)),
+    decreases b.len(),
+{
+    if a.len() == b.len() {
+        assert(a =~= b);
+    } else {
+        let d = b.drop_last();
+        assert(a.is_prefix_of(d)) by {
+            assert forall|k: int| 0 <= k < a.len() implies a[k] == #[trigger] d[k] by { assert(a[k] == b[k]); }
+        }
+        lemma_hist_grows(a, d);
+        assert forall|k: int| 0 <= k < hist(a).len() implies hist(a)[k] == #[trigger] hist(b)[k] by {
+            assert(hist(a)[k] == hist(d)[k]);
+        }
+    }
 }
 
 /// No `Close` among the events.

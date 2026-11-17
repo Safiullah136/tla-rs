@@ -20,7 +20,7 @@ use crate::ports::qdrant::replay as rp;
 pub mod action_applier;
 pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
 pub mod entry_queue; // [QD5c] the range of committed entries still to apply
-pub mod handles; // [A21] the node's history and event log behind an interface
+pub mod handles; // [A21, QD11] the node's log behind an interface
 pub mod agreement; // [QD9] the node's agreement log: a peer of the apply layer's distributed spec
 pub mod dist_bridge; // [QD9-5] the run-model bridge and the end-to-end theorem (agreement) against the apply layer's spec
 pub mod events; // [QD5d] the node's event log, grouping (paper §4)
@@ -137,15 +137,12 @@ pub struct ConsensusManager<C: CollectionContainer> {
     /// [QD5b, port-owned] IOMatch's output record: the results the driver handed the notifier, with their operations
     /// (`notify_operation`). It is the side P4 compares with what storage did, so it is not computed from storage.
     pub responses: Tracked<crate::protocol::ghost_log_handle::GHist<(ConsensusOperations, StorageResult<bool>)>>, // [A21-7] a history: written by `notify_operation` only
-    /// [QD5c, port-owned] the node's history: one segment per committed operation applied (the roadmap's §4 log),
-    /// and the view of storage where it starts (a constant).
-    pub log: Tracked<self::handles::NodeLogH>, // [A21] changed only by an extension of its history
-    /// [QD5d, port-owned] the node's event log (paper §4): the consensus thread's writes, the environment's writes,
-    /// and the operations' closes; and the compared part where it starts (a constant).
+    /// [QD5d, QD11, port-owned] THE NODE'S LOG (paper §4): the consensus thread's writes, the environment's writes,
+    /// and the applications' closes, in the order they happened; the compared part where it starts and the peer's
+    /// index (constants). It is the node's one log. Its readings: the model-level history (`events::hist`, P2's
+    /// StateMatch and LogRefines, `node_inv`), a ticket history of the common library (`events_inv`, LogLegal with
+    /// the recoveries interleaved), and the peer's agreement log (`agreement::ard`, P3, `agree_inv`).
     pub events: Tracked<self::handles::EventLogH>, // [A21] changed only by an extension of its events
-    /// [QD9, port-owned] the node's agreement log: this peer as a node of the apply layer's distributed spec (its
-    /// ghost log behind the handle, its receive record, and whether the log still follows storage).
-    pub agree: self::agreement::AgreeLog,
     // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
     // sender, the thread status, the diagnostics) are left out
 }
@@ -288,15 +285,15 @@ pub open spec fn responded_one<C: CollectionContainer>(
     r: StorageResult<bool>,
 ) -> bool {
     match spec_entry_op(data) {
-        None => r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.log == m0.log
+        None => r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.events == m0.events
             && m1.storage() == m0.storage(),
         Some(o) => if o is AddPeer || o is RemovePeer {
-            r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.log == m0.log
+            r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.events == m0.events
                 && m1.storage() == m0.storage()
         } else {
             &&& m1.responses@@ == m0.responses@@.push((o, r))
-            // [QD5c] the history gains the operation's segment
-            &&& m1.log@@ == NodeLog { history: m0.log@@.history.push(Seg { op: o, label: reading(m0, o, r) }), ..m0.log@@ }
+            // [QD5c, QD11] the history gains the operation's segment, with the result its clients were told
+            &&& self::events::hist(m1.events@@.ev) == self::events::hist(m0.events@@.ev).push(Seg { op: o, label: reading(m0, o, r), r })
             &&& r is Err && !(r->Err_0 is ServiceError) ==> m1.storage() == m0.storage()
             &&& applied_one(m0, m1, o, r) && retried_one(m0, m1, o, r) && stuttered_one(m0, m1, o, r)
         },
@@ -316,15 +313,17 @@ pub enum Label {
     Unknown,
 }
 
-/// One segment: a committed operation, applied, with its reading.
+/// One segment: an application of a committed operation, with its reading and the result its waiting clients were
+/// told ([QD11]: the answer the log certifies).
 pub struct Seg {
     pub op: ConsensusOperations,
     pub label: Label,
+    pub r: StorageResult<bool>,
 }
 
-pub struct NodeLog {
-    pub view0: m::CState,
-    pub history: Seq<Seg>,
+/// The answers the history's applications gave, in order.
+pub open spec fn resps(h: Seq<Seg>) -> Seq<(ConsensusOperations, StorageResult<bool>)> {
+    h.map_values(|s: Seg| (s.op, s.r))
 }
 
 /// The model's run of a history from `v`.
@@ -364,17 +363,32 @@ pub open spec fn reads(label: Label, r: StorageResult<bool>) -> bool {
 }
 
 impl<C: CollectionContainer> ConsensusManager<C> {
+    /// [QD11] The model-level history: the closes of the node's log, from the model's view of its start.
+    pub open spec fn history(self) -> Seq<Seg> {
+        self::events::hist(self.events@@.ev)
+    }
+
+    pub open spec fn view0(self) -> m::CState {
+        self.events@@.h0.0
+    }
+
+    /// IOMatch, the output half, between the log and the host's record: the answers the notifier was handed are
+    /// the answers the log's closes name, in order.
+    pub open spec fn io_inv(self) -> bool {
+        self.responses@@ == resps(self.history())
+    }
+
     /// The node's invariant: the framework's three properties over the history.
     /// - StateMatch: while every segment has a reading, the driver's invariant holds and storage's view is the model's
     ///   run of the history;
     /// - LogRefines: `log_refines`;
-    /// - IOMatch: the responses and the history agree segment by segment, operation and outcome.
+    /// - IOMatch: the responses are the history's answers (`io_inv`), and every answer is one its segment's reading
+    ///   admits.
     pub open spec fn node_inv(self) -> bool {
-        &&& known(self.log@@.history) ==> self.host_inv() && view(self.storage()) == run(self.log@@.view0, self.log@@.history)
-        &&& log_refines(self.log@@.view0, self.log@@.history)
-        &&& self.responses@@.len() == self.log@@.history.len()
-        &&& forall|i: int| 0 <= i < self.log@@.history.len() ==> self.responses@@[i].0 == (#[trigger] self.log@@.history[i]).op
-            && reads(self.log@@.history[i].label, self.responses@@[i].1)
+        &&& known(self.history()) ==> self.host_inv() && view(self.storage()) == run(self.view0(), self.history())
+        &&& log_refines(self.view0(), self.history())
+        &&& self.io_inv()
+        &&& forall|i: int| 0 <= i < self.history().len() ==> reads((#[trigger] self.history()[i]).label, self.history()[i].r)
     }
 }
 
