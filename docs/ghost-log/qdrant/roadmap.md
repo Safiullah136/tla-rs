@@ -246,3 +246,12 @@ history (P2's StateMatch and LogRefines) and the event log (the grouping of a pa
 
 Order: QD9-1 (the spec side, before the port is touched), QD9-2 to QD9-4 (the port), QD9-5, the negative
 controls, the gate.
+
+**Record (2026-11-17).** QD9-1 to QD9-5 done as planned (`host.md` §5 has the account). Spec side: `dist.rs`,
+`dist_compose.rs`, `dist_log.rs` (16 verified). Port side: `host/agreement.rs`, `host/dist_bridge.rs`, and the
+driver's contracts (`host/entry.rs`, `host/state_machine.rs`). Five negative controls
+(`scripts/qdrant/negative_controls.py`), all rejected. `theorem_p3` and the two lemmas only it used removed (the
+user asked): the case's agreement theorem is `theorem_exec_qdrant`. Left as it was: the model-level history and
+the event log (guarded resources of their own shape); after a service error the agreement log is not live again
+in that incarnation.
+

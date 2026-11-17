@@ -392,7 +392,8 @@ Contracts P3 adds (gate-condition taxonomy):
 | Contract | Category | Where |
 |---|---|---|
 | R-Agree: two peers' WALs hold the same entry at every index both queued for application (raft-rs's state machine safety, through Qdrant's `on_ready` order) | 2: a correct Raft and Ready loop meet it; the raft-rs port's output contract on a Ready's committed entries, which would discharge it, is open (3a until 2026-11-10) | `host/p3.rs`, `theorem_p3` |
-| L5: every peer has the same `NodeContext` except `peer_id` | 2 (the operator's configuration) | `theorem_p3` |
+| [QD9] The committed log (R-Agree as a node): consensus gives every peer the operation of one committed sequence at each index (`committed_ok`: its log certified as the apply layer's committed log, the per-call guarantees) | 2, as R-Agree | `host/dist_bridge.rs` |
+| L5: every peer has the same `NodeContext` except `peer_id` | 2 (the operator's configuration) | `theorem_exec_qdrant`: a peer's agreement log is bound to `ctx_shared` of its context, the configuration's one constant (`theorem_p3` until QD9) |
 | B45, B30: the host persists before it sends, batching off | 3b (D2): they mask raft-rs's findings, counted in raft-rs's row; Qdrant's host sends first and batches (3a until 2026-11-10) | host.md §3 |
 | a fixed peer set, no configuration change in range (R1) | 3a | `no_conf_changes` |
 | no restart, no snapshot install | 3a | host.md §3 |

@@ -229,7 +229,7 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
      `apply_normal_entry`. `apply_entries` gains a clause: with no configuration change in range, every queued entry
      applied (`Ok(false)`), and every operation in scope where it is applied (`p3_scoped`), the node's storage ends at
      `p3_run` of the queued entries' operations from where it started.
-   - *The theorem.* `theorem_p3` covers two peers that applied the same queued range from the same compared part,
+   - *The theorem (until QD9; removed 2026-11-17, see §5: agreement is now `theorem_exec_qdrant`).* `theorem_p3` covered two peers that applied the same queued range from the same compared part,
      with contexts that differ in `peer_id` only (L5), and whose WALs agree on the range (R-Agree). Their runs are the
      same run: the same operations, the same scope, and the same compared part after them. With `apply_entries`'s
      clause, the two peers' storage agrees on the model's view, the aliases, and the peers with their metadata.
@@ -346,8 +346,9 @@ the same compared part.
 entries on a range. Here that premise is the committed log as one node: every peer's entries are served by it,
 so they agree by the spec's invariant, and what is trusted is that node's contract (Raft's state-machine safety
 through L1 to L3) and P1 to P3. The L5 premise (contexts differ in `peer_id` only) is the configuration's one
-shared constant: a peer's log is bound to `ctx_shared` of its context. `theorem_p3`, `p3_run` and the driver's
-QD5c-3 clauses stay in the tree; `theorem_exec_qdrant` is the case's agreement theorem.
+shared constant: a peer's log is bound to `ctx_shared` of its context. `theorem_p3` and the two lemmas only it
+used were removed on 2026-11-17 (the user asked); `p3_run` and the driver's QD5c-3 clauses stay (a node's
+storage after a scoped full pass). `theorem_exec_qdrant` is the case's agreement theorem.
 
 **Negative controls** (`scripts/qdrant/negative_controls.py`, each must fail): an answer handed out with no
 segment recorded; a segment for an operation outside the scope; a segment for an application that did not
