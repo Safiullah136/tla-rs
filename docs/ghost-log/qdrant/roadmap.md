@@ -309,3 +309,7 @@ model's state; an environment action that is not a stutter; `assert(false)` at t
 **Left as it was.** The model-level history (`NodeLog`, one segment per operation) is not merged into the ticket
 history. After a service error the operation's ticket stays open, as its segment did.
 
+**Gate and merge (2026-11-17).** Green on `5c787677`: 6/6 in one run; rolling 10,300 verified, 0 errors, no
+trigger notes; step contracts no new gap (logs `~/gate-logs/qdrant-tickets-5c787677`). Merged into main (the
+user asked).
+
