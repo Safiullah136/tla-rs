@@ -11,8 +11,8 @@
 //! segment's send.
 use vstd::prelude::*;
 use super::dist::*;
-use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, fully_closed, is_opener};
-use crate::protocol::ghost_log_local::{LocalInv, seg_sends, lemma_seg_open_from, lemma_seg_set_from, lemma_seg_send_from, lemma_seg_close_from};
+use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, fully_closed, is_opener, log_inv_from};
+use crate::protocol::ghost_log_local::{LocalInv, wf, seg_sends, lemma_seg_open_from, lemma_seg_set_from, lemma_seg_send_from, lemma_seg_close_from};
 use crate::protocol::ghost_log_node::Perm;
 use crate::protocol::ghost_log_handle::{GLog, GHist};
 use crate::protocol::ghost_log_exec::picks;
@@ -64,6 +64,19 @@ pub proof fn lemma_picks_push<M: Machine>(l: Seq<Entry<Apply<M>>>, e: Entry<Appl
     assert(l.push(e).drop_last() =~= l);
 }
 
+/// The four records of an `Apply` segment of a peer at node state `n0`: the entry's receipt, the peer's new state,
+/// the answer, the close.
+pub open spec fn apply_seg<M: Machine>(c: AConsts<M>, n0: ANode<M>, o: M::O, r: M::R) -> Seq<Entry<Apply<M>>> {
+    let idx = n0.ops.len() as int;
+    let post = ANode::<M> { ops: n0.ops.push(o), st: M::next(c.c, n0.st, o) };
+    seq![
+        Entry::<Apply<M>>::Recv(0, AMsg::<M>::Entry { to: c.me, idx, o }),
+        Entry::<Apply<M>>::Set(AField::Node(post), ()),
+        Entry::<Apply<M>>::Send(0, AMsg::<M>::Reply { from: c.me, idx, o, r }),
+        Entry::<Apply<M>>::Close(ALabel::<M>::Apply { me: c.me, idx, o, r }),
+    ]
+}
+
 /// THE PEER APPLIES the operation `o` at its next index, with the result `r` for its clients. Certified (the
 /// machine's scope admits `o` at the peer's state), then recorded: the entry's receipt, the peer's new state, the
 /// answer. The port hands the answer out through the send interface next.
@@ -73,6 +86,7 @@ pub proof fn al_apply<M: Machine>(tracked g: &mut GLog<Apply<M>>, o: M::O, r: M:
         M::scope(old(g).consts().c, pnode(*old(g)).st, o),
     ensures
         plog_ok(*g, old(g).consts()), g.start() == old(g).start(),
+        g@ == old(g)@ + apply_seg(old(g).consts(), pnode(*old(g)), o, r),
         pnode(*g) == (ANode::<M> { ops: pnode(*old(g)).ops.push(o), st: M::next(old(g).consts().c, pnode(*old(g)).st, o) }),
         old(g)@.is_prefix_of(g@),
         g@.len() > 0 && g@.last() is Close,
@@ -119,6 +133,220 @@ pub proof fn al_apply<M: Machine>(tracked g: &mut GLog<Apply<M>>, o: M::O, r: M:
     lemma_seg_close_from::<Apply<M>>(s0, l3, label, c);
     assert(l0.is_prefix_of(g@)) by {
         assert forall|k: int| 0 <= k < l0.len() implies #[trigger] l0[k] == g@[k] by {}
+    }
+    assert(g@ =~= l0 + apply_seg(c, n0, o, r));
+}
+
+// ---------------------------------------------------------------
+// [QD11] The peer's log as a reading of its record of applications
+// ---------------------------------------------------------------
+//
+// A peer that records every application of a committed operation (the operation, the result its clients were told,
+// and whether the application completed) need not keep this log beside that record: the log is a function of it
+// (`aread`). The log follows the record while every application completed and was in the machine's scope; at the
+// first that did not, the reading stops (`alive` falls) and says nothing of what comes after.
+
+/// One application, as the peer's record names it.
+pub struct ADone<M: Machine> {
+    pub o: M::O,
+    pub r: M::R,
+    pub completed: bool,
+}
+
+/// The reading: whether the log still follows the record, the peer's node, the results of the operations it
+/// applied, and its log.
+pub struct ARead<M: Machine> {
+    pub alive: bool,
+    pub node: ANode<M>,
+    pub rs: Seq<M::R>,
+    pub log: Seq<Entry<Apply<M>>>,
+}
+
+pub open spec fn aread<M: Machine>(c: AConsts<M>, s0: M::S, ds: Seq<ADone<M>>) -> ARead<M>
+    decreases ds.len(),
+{
+    if ds.len() == 0 {
+        ARead { alive: true, node: ANode { ops: Seq::empty(), st: s0 }, rs: Seq::empty(), log: Seq::empty() }
+    } else {
+        let p = aread::<M>(c, s0, ds.drop_last());
+        let d = ds.last();
+        if p.alive && d.completed && M::scope(c.c, p.node.st, d.o) {
+            ARead {
+                alive: true,
+                node: ANode { ops: p.node.ops.push(d.o), st: M::next(c.c, p.node.st, d.o) },
+                rs: p.rs.push(d.r),
+                log: p.log + apply_seg(c, p.node, d.o, d.r),
+            }
+        } else {
+            ARead { alive: false, ..p }
+        }
+    }
+}
+
+/// The answer the reading's log records for the operation at index `j`.
+pub open spec fn aread_reply<M: Machine>(c: AConsts<M>, a: ARead<M>, j: int) -> AMsg<M> {
+    AMsg::Reply { from: c.me, idx: j, o: a.node.ops[j], r: a.rs[j] }
+}
+
+/// The entry the reading's log names as received for index `j`.
+pub open spec fn aread_entry<M: Machine>(c: AConsts<M>, a: ARead<M>, j: int) -> AMsg<M> {
+    AMsg::Entry { to: c.me, idx: j, o: a.node.ops[j] }
+}
+
+/// What the handle guarantees of a log (`GLog::lemma_ok`), with the reading's own facts: the log is certified from
+/// the peer's start state, well formed and closed; it replays to the reading's node; its sends are the answers for
+/// the operations applied, in order, and its receipts their entries.
+pub open spec fn aread_cert<M: Machine>(c: AConsts<M>, s0: M::S, a: ARead<M>) -> bool {
+    let start = ANode::<M> { ops: Seq::empty(), st: s0 };
+    &&& log_inv_from::<Apply<M>>(start, a.log, c)
+    &&& wf::<Apply<M>>(a.log)
+    &&& fully_closed::<Apply<M>>(a.log)
+    &&& (a.log.len() == 0 || a.log.last() is Close)
+    &&& replay_from::<Apply<M>>(start, a.log) == a.node
+    &&& a.rs.len() == a.node.ops.len()
+    &&& sent_rec(a.log) == Seq::new(a.node.ops.len(), |j: int| aread_reply(c, a, j))
+    &&& recv_rec(a.log) == Seq::new(a.node.ops.len(), |j: int| aread_entry(c, a, j))
+}
+
+/// THE READING IS A CERTIFIED LOG, for every record. The proof builds the log through the handle, one `Apply`
+/// segment per application the reading keeps (`al_apply`: each certified before its answer is recorded), so the
+/// handle's invariant is the reading's.
+pub proof fn lemma_aread<M: Machine>(c: AConsts<M>, s0: M::S, ds: Seq<ADone<M>>) -> (tracked g: GLog<Apply<M>>)
+    requires !c.log,
+    ensures
+        g@ == aread::<M>(c, s0, ds).log, g.consts() == c, g.start() == (ANode::<M> { ops: Seq::empty(), st: s0 }),
+        plog_ok(g, c),
+        aread_cert::<M>(c, s0, aread::<M>(c, s0, ds)),
+    decreases ds.len(),
+{
+    let start = ANode::<M> { ops: Seq::empty(), st: s0 };
+    if ds.len() == 0 {
+        let tracked g = GLog::<Apply<M>>::new_from(start, c);
+        GLog::<Apply<M>>::lemma_spec_of_from(start, Seq::<Entry<Apply<M>>>::empty(), c);
+        g.lemma_ok();
+        let a = aread::<M>(c, s0, ds);
+        assert(sent_rec(a.log) =~= Seq::new(a.node.ops.len(), |j: int| aread_reply(c, a, j)));
+        assert(recv_rec(a.log) =~= Seq::new(a.node.ops.len(), |j: int| aread_entry(c, a, j)));
+        g
+    } else {
+        let tracked mut g = lemma_aread::<M>(c, s0, ds.drop_last());
+        let p = aread::<M>(c, s0, ds.drop_last());
+        let d = ds.last();
+        let a = aread::<M>(c, s0, ds);
+        if p.alive && d.completed && M::scope(c.c, p.node.st, d.o) {
+            al_apply::<M>(&mut g, d.o, d.r);
+            g.lemma_ok();
+            assert(sent_rec(a.log) =~= Seq::new(a.node.ops.len(), |j: int| aread_reply(c, a, j))) by {
+                assert forall|j: int| 0 <= j < a.node.ops.len() implies #[trigger] sent_rec(a.log)[j] == aread_reply(c, a, j) by {
+                    if j < p.node.ops.len() {
+                        assert(sent_rec(p.log)[j] == aread_reply(c, p, j));
+                        assert(a.node.ops[j] == p.node.ops[j] && a.rs[j] == p.rs[j]);
+                    }
+                }
+            }
+            assert(recv_rec(a.log) =~= Seq::new(a.node.ops.len(), |j: int| aread_entry(c, a, j))) by {
+                assert forall|j: int| 0 <= j < a.node.ops.len() implies #[trigger] recv_rec(a.log)[j] == aread_entry(c, a, j) by {
+                    if j < p.node.ops.len() {
+                        assert(recv_rec(p.log)[j] == aread_entry(c, p, j));
+                        assert(a.node.ops[j] == p.node.ops[j]);
+                    }
+                }
+            }
+        } else {
+            // the reading stops: the same node and log
+            assert(sent_rec(a.log) =~= Seq::new(a.node.ops.len(), |j: int| aread_reply(c, a, j))) by {
+                assert forall|j: int| 0 <= j < a.node.ops.len() implies #[trigger] sent_rec(a.log)[j] == aread_reply(c, a, j) by {
+                    assert(sent_rec(p.log)[j] == aread_reply(c, p, j));
+                }
+            }
+            assert(recv_rec(a.log) =~= Seq::new(a.node.ops.len(), |j: int| aread_entry(c, a, j))) by {
+                assert forall|j: int| 0 <= j < a.node.ops.len() implies #[trigger] recv_rec(a.log)[j] == aread_entry(c, a, j) by {
+                    assert(recv_rec(p.log)[j] == aread_entry(c, p, j));
+                }
+            }
+        }
+        g
+    }
+}
+
+/// The same, for a caller that needs the facts only.
+pub proof fn lemma_aread_cert<M: Machine>(c: AConsts<M>, s0: M::S, ds: Seq<ADone<M>>)
+    requires !c.log,
+    ensures aread_cert::<M>(c, s0, aread::<M>(c, s0, ds)),
+{
+    let tracked g = lemma_aread::<M>(c, s0, ds);
+}
+
+/// One more application in the record.
+pub proof fn lemma_aread_push<M: Machine>(c: AConsts<M>, s0: M::S, ds: Seq<ADone<M>>, d: ADone<M>)
+    ensures ({
+        let p = aread::<M>(c, s0, ds);
+        let a = aread::<M>(c, s0, ds.push(d));
+        if p.alive && d.completed && M::scope(c.c, p.node.st, d.o) {
+            &&& a.alive
+            &&& a.node == (ANode::<M> { ops: p.node.ops.push(d.o), st: M::next(c.c, p.node.st, d.o) })
+            &&& a.rs == p.rs.push(d.r)
+            &&& a.log == p.log + apply_seg(c, p.node, d.o, d.r)
+            &&& sent_last(a.log, AMsg::<M>::Reply { from: c.me, idx: p.node.ops.len() as int, o: d.o, r: d.r })
+        } else {
+            a == (ARead::<M> { alive: false, ..p })
+        }
+    }),
+{
+    assert(ds.push(d).drop_last() =~= ds);
+}
+
+/// The reading of a longer record extends the reading of a shorter one, and is alive only if that was.
+pub proof fn lemma_aread_grows<M: Machine>(c: AConsts<M>, s0: M::S, a: Seq<ADone<M>>, b: Seq<ADone<M>>)
+    requires a.is_prefix_of(b),
+    ensures
+        aread::<M>(c, s0, a).log.is_prefix_of(aread::<M>(c, s0, b).log),
+        aread::<M>(c, s0, a).node.ops.is_prefix_of(aread::<M>(c, s0, b).node.ops),
+        aread::<M>(c, s0, b).alive ==> aread::<M>(c, s0, a).alive,
+    decreases b.len(),
+{
+    if a.len() == b.len() {
+        assert(a =~= b);
+    } else {
+        let d = b.drop_last();
+        assert(a.is_prefix_of(d)) by {
+            assert forall|k: int| 0 <= k < a.len() implies a[k] == #[trigger] d[k] by { assert(a[k] == b[k]); }
+        }
+        lemma_aread_grows::<M>(c, s0, a, d);
+        lemma_aread_push::<M>(c, s0, d, b.last());
+        assert(d.push(b.last()) =~= b);
+        let x = aread::<M>(c, s0, a);
+        let y = aread::<M>(c, s0, d);
+        let z = aread::<M>(c, s0, b);
+        assert(x.log.is_prefix_of(z.log)) by {
+            assert forall|k: int| 0 <= k < x.log.len() implies x.log[k] == #[trigger] z.log[k] by { assert(x.log[k] == y.log[k]); }
+        }
+        assert(x.node.ops.is_prefix_of(z.node.ops)) by {
+            assert forall|k: int| 0 <= k < x.node.ops.len() implies x.node.ops[k] == #[trigger] z.node.ops[k] by { assert(x.node.ops[k] == y.node.ops[k]); }
+        }
+    }
+}
+
+/// The operations the reading applied are the record's first applications, with their results; all of them while
+/// the reading is alive.
+pub proof fn lemma_aread_first<M: Machine>(c: AConsts<M>, s0: M::S, ds: Seq<ADone<M>>)
+    ensures ({
+        let a = aread::<M>(c, s0, ds);
+        &&& a.node.ops.len() <= ds.len()
+        &&& a.rs.len() == a.node.ops.len()
+        &&& a.alive ==> a.node.ops.len() == ds.len()
+        &&& forall|j: int| 0 <= j < a.node.ops.len() ==> a.node.ops[j] == (#[trigger] ds[j]).o && a.rs[j] == ds[j].r
+    }),
+    decreases ds.len(),
+{
+    if ds.len() > 0 {
+        let d = ds.drop_last();
+        lemma_aread_first::<M>(c, s0, d);
+        let p = aread::<M>(c, s0, d);
+        let a = aread::<M>(c, s0, ds);
+        assert forall|j: int| 0 <= j < a.node.ops.len() implies a.node.ops[j] == (#[trigger] ds[j]).o && a.rs[j] == ds[j].r by {
+            if j < p.node.ops.len() { assert(ds[j] == d[j]); }
+        }
     }
 }
 
