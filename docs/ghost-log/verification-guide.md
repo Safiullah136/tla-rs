@@ -13,6 +13,33 @@ The steps below use the shared library and case studies in this repository. The
 available today. In particular, `Exchange`, `Segment`, and `Close` are names for proof responsibilities
 in the design, not necessarily functions you can import under those names.
 
+## The shape of a finished case: six obligations
+
+Every case on `main` is being brought to the same shape, and a new case should be built to it from the start.
+The six obligations below are what a reviewer checks first; Steps 5 to 8 say how to meet each one, and the
+table names the library interface and a case to copy from.
+
+| # | Obligation | What it means | Library | Copy from |
+|---|---|---|---|---|
+| 1 | **Ghost state is protected** | The log, the I/O records and any other ghost resource change only through an interface whose rule the verifier checks at every change. No code path can assign them | `GLog`, `GHist`, `guarded_resource!` in [ghost_log_handle](../../src/protocol/ghost_log_handle.rs) | [delta-rs `WLog`](../../src/ports/deltars/coupling/writer.rs), [OpenRaft `TlHandle`](../../src/ports/openraft/coupling/tlh.rs) |
+| 2 | **IOMatch is complete** | Both halves, as an invariant: every message the code handed out is a `Send` the log records, and every receipt the log names is a message the code was handed. The comparison is against the host's own records, not the log read twice | `GHist` for the two records; `picks` in [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) | [quinn `io_rec`](../../src/ports/quinn/connection/streams/couple.rs), [delta-rs `io_ok`](../../src/ports/deltars/coupling/writer.rs) |
+| 3 | **The network is wrapped** | Every place a message leaves goes through a send interface whose precondition is "this message stands in the log as a recorded send". Nothing reaches the wire unrecorded | a `sent_last`-style predicate per case | [quinn's six send interfaces](../../src/ports/quinn/connection/streams/state.rs), [delta-rs `put_opts`](../../src/ports/deltars/shims/object_store.rs) |
+| 4 | **Tickets carry permissions** | Where actions interleave and a ticket stands for an unfinished one, the ticket holds the permission of its action, and every record made under it is an event that permission allows | [ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs), [bridge](../../src/protocol/ghost_log_tickets_bridge.rs) | [OpenRaft `tl_ok`](../../src/ports/openraft/coupling/tickets.rs), kept by [`tl_rule_step`](../../src/ports/openraft/coupling/tlh.rs) |
+| 5 | **Certify before send; close only checks** | A segment is shown to be one spec action, with its post state and its messages, *before* its first message is recorded and handed out. The close proves nothing about legality: it checks that what the permission allowed is what was recorded | `GLog::certify`, `send`, `close`; `Perm` in [ghost_log_node](../../src/protocol/ghost_log_node.rs) | [delta-rs `wl_segment`](../../src/protocol/Delta/dist_log.rs), [raft-rs `ghost_send_cert`](../../src/ports/raftrs/coupling.rs) |
+| 6 | **Composition to the distributed spec** | The nodes' logs, under premises about single calls and single packets only, form a behavior of the distributed spec; the spec's safety theorem then gives the claimed properties | `ComposeProtocol` and `theorem_compose` in [ghost_log_compose](../../src/protocol/ghost_log_compose.rs); `RunProtocol` in [ghost_log_run](../../src/protocol/ghost_log_run.rs); `ExecBridge` and `theorem_exec_run` in [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) | [delta-rs `theorem_exec_delta`](../../src/ports/deltars/coupling/dist_bridge.rs), [quinn `theorem_exec_quinn`](../../src/ports/quinn/connection/streams/exec_bridge.rs) |
+
+The six are not independent. Protection (1) is what makes the send rule (5) hold between the two ends of a
+function, not only at its return. The send interface (3) is where IOMatch's send half (2) is established. The
+composition (6) reads only what 1 to 5 leave: certified logs and the two I/O records.
+
+A case that has no interleaving actions has no tickets, and point 4 is then a statement to record ("one segment
+at a time, each certified whole"), not work to do. delta-rs and quinn are such cases; OpenRaft is not.
+
+The smallest instance of the composition (obligation 6) is [the relay example](../../src/examples/relay.rs)
+(two nodes, one function each); it predates the handles, so read it for the run model only. The most recent
+full cases are delta-rs (`docs/ghost-log/delta-rs/roadmap.md` §9.1) and quinn
+(`docs/ghost-log/quinn/roadmap.md` §9); each records, point by point, what was built and where.
+
 ## 1. Define the verification target
 
 Choose a component with a clear boundary: a Raft protocol core, a DHT's lookup and routing logic, or a
@@ -220,6 +247,35 @@ tokens should be tied to that history rather than independently tracking protoco
 time, keep implementation-specific representation facts in the implementation's coupling relation; they
 do not need to become part of the generic library.
 
+### Put the ghost state behind an interface (obligation 1)
+
+A ghost field that code can assign is a field a proof can quietly repair. Declare the log and every other ghost
+resource as a handle from [ghost_log_handle](../../src/protocol/ghost_log_handle.rs), held in a `Tracked` field:
+
+| Handle | For | How it changes |
+|---|---|---|
+| `GLog<P>` | The node's ghost log | `open`, `set`, `mark`, `certify`, `send`, `close`, and the whole-segment forms `extend_closed` / `extend_to`. Its type invariant is the log's legality from its start state, well-formedness, and the send rule (Step 7), so they hold at every program point, with no clause in your invariant |
+| `GHist<A>` | A grow-only record: messages handed out, messages handed in, replies, a store's history | `push` and `extend_to` (a prefix must be kept); `checkpoint` / `rollback` for a path that did not happen |
+| `guarded_resource!(Name, Point, V, Env, ok, step, before)` | Any other ghost value with a rule of its own (a ticket history, a per-node event log) | `update` must show `step(old, new, env)`; `reset` must show `ok`; `rollback` must show `before` |
+
+Rules of use:
+
+- The fields of a handle are private. Code outside the library can read a handle (`g@`, `g.consts()`,
+  `g.start()`, `g.perm()`) and call its operations; it cannot build one with chosen contents or copy one back.
+- Take what the type guarantees with `lemma_ok()` where a specification needs it stated (for instance, a
+  boundary predicate the composition reads). Do not restate it as an assumption.
+- A fresh handle can still replace an old one, which the type cannot prevent. Keep the places that create one
+  (`GLog::new`, `new_from`, `from_log`, `GHist::new`, a resource's `new` and `reset`) few, and add them to the
+  list in [glog_negative_controls.sh](../../scripts/glog_negative_controls.sh), which fails when an unlisted
+  site appears.
+- Every ghost field of the port gets a kind in the census ([ghost_fields_lint.py](../../scripts/ghost_fields_lint.py)):
+  the history, an I/O record, a constant, and so on. A field that is none of these needs a reason to exist.
+- A constant (a node id, the spec constants) may stay a plain `Ghost` field if every function that takes the
+  struct ensures it unchanged; say so where it is declared.
+
+Not every log fits `GLog`. If legality is conditional, or the start view is fixed late (Timely's progress log),
+use `GHist` for the sequence and keep legality in the coupling; record why.
+
 Compare the toy's [Server::couple](../../src/examples/ghost_log_toy/server.rs) with raft-rs's
 [coupled](../../src/ports/raftrs/surface/couple.rs), [state and message views](../../src/ports/raftrs/surface/views.rs),
 and [mapping tables](raftrs/views.md). Once every relevant field and boundary effect has an interpretation,
@@ -246,8 +302,23 @@ consumed, what changed, and which message entered a queue. Merely finding a log 
 state is insufficient. Code that receives 10 but writes and records 20 might preserve a state invariant
 while failing to implement the request.
 
-Treat the log as append-only by default. [GLog::retract_opener](../../src/protocol/ghost_log_handle.rs) has a
-narrow exception: it may retract an opener that is the log's last record (no subsequent state writes or sends). This does not permit discarding certified segments, actual effects, or outputs.
+Record through the handle. The log is append-only: every operation of `GLog` ensures the new log is the old one
+with records pushed. [GLog::retract_opener](../../src/protocol/ghost_log_handle.rs) is the one narrow exception:
+it takes back an opener that is the log's last record (no state write or send after it). It does not permit
+discarding certified segments, actual effects, or outputs.
+
+Keep the two I/O records as the code runs (obligation 2). They are `GHist`s beside the log:
+
+- the **send record** grows where a message is handed out, inside the send interface (Step 8), not where the
+  log records the `Send`;
+- the **receive record** grows where a message is handed in, at the entry point or the read that received it.
+
+The coupling then says that the send record is the log's sends and the receive record is the log's receipts
+(`picks(log, sent_of)`, `picks(log, recv_of)` from [ghost_log_exec](../../src/protocol/ghost_log_exec.rs)). Because
+the two sides are written at different places, this is a fact the proof has to keep, and a missed send or an
+invented receipt breaks it. Reading both records off the log makes the comparison hold by construction and
+checks nothing; do that only where the host really keeps no record, and say what ties the log to the host's
+events instead (Kademlia's `sent_ok` and `recv_ok`).
 
 The shared core's `Entry<P>` contains `Recv/Tick/Set/Send/Close/Mark`. **Replay applies only `Set` records.**
 Action conditions, log-shape constraints, and I/O bindings give `Send/Recv` their meaning. The equality
@@ -291,10 +362,79 @@ may still have an open tail.
 
 ## 7. Prove segments valid and reuse the closure rules
 
-To close a segment, identify its spec action and establish the guard, parameters, state updates, sends,
-and unchanged fields. The shared core expresses this obligation as `action_holds` and extends `log_inv`
-through `lemma_log_inv_push_close`. Each core `Close(label)` certifies one action. The design's more general
-interface for closing several actions at once needs a concrete decomposition or an existing bridge.
+### The order inside a segment (obligation 5)
+
+A segment is recorded in this order, and the handle enforces it:
+
+```text
+g.open(opener)            a receipt or a tick; the log must be closed
+g.set(field, value) ...   the state writes
+g.certify(perm)           perm = Perm { label, post, sends }
+g.send(dst, m) ...        each m must be the next message of perm.sends
+g.close()                 requires: replay == perm.post, recorded sends == perm.sends
+```
+
+- **`certify` is where the action is proved.** Its precondition is `certified_from(start, log, consts, perm)`:
+  from the state at the segment's start, `perm.label` is a spec action (`action_holds`: guard, parameters,
+  updates, unchanged fields) that leaves `perm.post` and sends `perm.sends`. This is the whole action, proved
+  once, before anything leaves.
+- **`send` needs a certificate.** It is rejected in a segment with no permission, and for a message that is not
+  the permission's next one. So a message cannot be recorded, and through the send interface cannot leave,
+  unless the segment it belongs to is already known to be an action.
+- **`close` proves nothing about legality.** It checks that the state reached is the permission's post state
+  and that the messages recorded are all of the permission's messages: what was permitted is what was recorded.
+  A segment that forgot a message, or wrote a field the action does not write, fails here.
+- `certify` may be called again in the same segment (a later helper knows more); the sends already recorded must
+  be a prefix of the new permission's.
+
+Why this order, and not "check at close": between the first send and the close, other code runs, and with
+concurrency or an early return the close may never be reached. A message already on the wire must not depend
+on a proof that comes later. With the certificate first, every prefix of an execution has sent only messages of
+certified actions.
+
+When one helper produces a whole segment, write the five steps once and call it; delta-rs's
+[`wl_segment`](../../src/protocol/Delta/dist_log.rs) is twenty lines and serves every action of a writer. When
+the action spans functions, the first opens and writes, and the one that sends certifies; raft-rs's
+`ghost_send_cert` and `close_seg_cert` ([coupling.rs](../../src/ports/raftrs/coupling.rs)) are the two halves.
+Code that builds its segments whole at the end of a call (kad) uses `extend_closed` or `extend_to`, whose
+precondition is the same certificate for the complete segments; it must then show separately that no message
+left before they were recorded.
+
+### Tickets and permissions (obligation 4)
+
+One open segment at a time is the simple case. When an action's records are spread over several calls with
+other actions' records in between (OpenRaft's follower append: accept now, flush later, a step-down in
+between), a **ticket** stands for the unfinished action
+([ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs)). The spec's order is then the order in which
+tickets were opened, and a `Close` names its ticket and the positions of the records it certifies.
+
+The ticket holds the action's permission, and the invariant over the ticket map has four parts. Keep all four,
+as one predicate behind a `guarded_resource!` so that every change must show it
+(OpenRaft: `tl_ok` in [tickets.rs](../../src/ports/openraft/coupling/tickets.rs), required at every change by
+`tl_rule_step` in [tlh.rs](../../src/ports/openraft/coupling/tlh.rs)):
+
+1. **Ticket and segment correspond.** Each open ticket owns exactly the pending records made under it; each
+   record belongs to one ticket (`Book::wf`).
+2. **Recorded events are within the permission.** Every record made under a ticket is an event its permission
+   allows: a write the action makes, a message among the action's messages, in order.
+3. **Certification status.** Whether the ticket's action has been certified, and against which state; a send
+   under the ticket requires it, as `GLog::send` requires a permission.
+4. **Pending events and the close.** The close of a ticket consumes exactly its pending records and shows that
+   they are all the permission named; nothing is left pending under a retired ticket.
+
+A ticket may name what it depends on and what it releases (OpenRaft's tickets name two I/O ids: the
+certification it waits for, and the release condition on its replies). Messages owed under a ticket go out only
+when that condition holds, through the same send interface.
+
+If your case has no interleaving, do not introduce tickets. State in the case's record that segments do not
+interleave and why (one loop, one request at a time), and use `GLog` directly.
+
+### Closing and the library
+
+Each core `Close(label)` certifies one action. The shared core expresses the action obligation as
+`action_holds`; through the handle you meet it at `certify` (or at `extend_closed` for a whole segment). The
+design's more general interface for closing several actions at once needs a concrete decomposition or an
+existing bridge.
 
 Use the library for replay, prefix preservation, and composition rather than reimplementing their
 inductive proofs.
@@ -303,7 +443,7 @@ inductive proofs.
 |---|---|
 | Appending, replay, boundaries, closure, and the local execution theorem | [ghost_log_core](../../src/protocol/ghost_log_core.rs) |
 | Openers, labels, destinations, and whole-segment construction | [ghost_log_local](../../src/protocol/ghost_log_local.rs) |
-| Ghost operations called from executable code | [ghost_log_handle](../../src/protocol/ghost_log_handle.rs) (the log's handle, `GLog`); permissions in [ghost_log_node](../../src/protocol/ghost_log_node.rs) |
+| The log's handle, grow-only records and guarded resources (obligation 1); the segment order (obligation 5) | [ghost_log_handle](../../src/protocol/ghost_log_handle.rs) (`GLog`, `GHist`, `guarded_resource!`); permissions in [ghost_log_node](../../src/protocol/ghost_log_node.rs) (`Perm`, `certified_from`, `next_send`) |
 | Binding queued messages, application outputs, and batch messages to records | [ghost_log_bind](../../src/protocol/ghost_log_bind.rs), [ghost_log_wire](../../src/protocol/ghost_log_wire.rs), [ghost_log_outputs](../../src/protocol/ghost_log_outputs.rs) |
 | Persistence certificates and their preservation as the log grows | [ghost_log_certs](../../src/protocol/ghost_log_certs.rs) |
 | Typed event exchange | [ExchangeWith / lemma_exchange in ghost_log_core](../../src/protocol/ghost_log_core.rs) |
@@ -311,6 +451,7 @@ inductive proofs.
 | Tickets for unfinished actions and a bridge to a serial explanation | [ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs), [ghost_log_tickets_bridge](../../src/protocol/ghost_log_tickets_bridge.rs) |
 | Composing node certificates under a causal schedule | [ghost_log_compose](../../src/protocol/ghost_log_compose.rs) |
 | Building that schedule from a run: per-call and per-packet contracts instead of schedule premises | [ghost_log_run](../../src/protocol/ghost_log_run.rs) |
+| The run model: per-call guarantees and the two I/O records give those contracts (obligation 6) | [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) (`ExecBridge`, `NodeRun`, `theorem_exec_run`); runs with restarts in [ghost_log_crash](../../src/protocol/ghost_log_crash.rs) |
 
 The library supplies common contracts; each instance establishes their premises for its protocol and
 execution. Templates do not eliminate the reasoning about what an action means. When something is
@@ -345,10 +486,43 @@ nor guarantees that the work can eventually be closed.
 program's actual behavior. Work backward from the final theorem's premises and check where each one
 comes from.
 
-**Inputs and outputs.** Bind the consumed request to the segment's input. Bind outgoing messages and
-application results to records with the right contents, destination, and identity. Preserve that relation
-as outputs move through queues, wait, and are removed, all the way to the declared output boundary. If
-an unverified host performs physical transmission, state its obligation explicitly.
+**The send interface (obligation 3).** Find every place a message leaves the verified code: a write into a
+packet buffer, a push onto the queue the host drains, a call into a store or a transport shim. Route each
+through a function whose precondition says that the message is recorded:
+
+```text
+fn send_x(<the bytes or the message>, sent: &mut Tracked<GHist<Msg>>, Ghost(log), Ghost(m))
+    requires sent_last(log, m),          // m stands in the log as the last segment's send
+             m == view(<the bytes or the message>)
+    ensures  sent@ == old(sent)@.push(m) // the send record grows here, and only here
+```
+
+- The interface takes the log as a ghost argument (or the struct that holds its handle); it does not need to
+  change it. By obligation 5 the log holds that send only if its segment was certified.
+- If the thing that performs the send is a trusted shim (an object store's `put`, a socket), put the
+  precondition on the shim itself, so that it is checked where the bytes leave and not only in a wrapper a
+  caller could skip. delta-rs's `put_opts` requires `put_recorded`; before DL7 it required the guarantee
+  predicate directly, and an execution that put and never returned was covered only by that.
+- One interface per kind of message is fine (quinn has six). What matters is that no emission site is left
+  outside: list the sites in the case's record, and list the outputs the spec does not model (quinn's three
+  BLOCKED frames) as explicitly unbound.
+- While the coupling is not in force (before the node is configured, after the spec closed the connection)
+  the interface may ask nothing, under an explicit ghost condition; say where that condition comes from.
+
+**IOMatch, both halves (obligation 2).** With the send record written in the interface and the receive record
+at the entry points (Step 6), state the match once, in the invariant every entry point keeps:
+
+```text
+io_ok:  sent_record  == picks(log, sent_of)      // everything handed out is a recorded send, in order
+        recvd_record == picks(log, recv_of)      // every receipt the log names was handed in
+```
+
+Bind the consumed request to the segment's input and outgoing messages to records with the right contents,
+destination, and identity. Preserve that relation as outputs move through queues, wait, and are removed, all
+the way to the declared output boundary. At a point between a record and its hand-out the log is ahead of the
+send record by that one message; a boundary predicate may say so (delta-rs's `io_le`), but the invariant at an
+entry point's return is the equality. If an unverified host performs the physical transmission after the
+interface, state its obligation explicitly.
 
 The required relation depends on the observation model. Some network models allow logical sends that are
 never delivered, or several logical messages representing one batch. This does not justify treating all
@@ -368,21 +542,63 @@ at runtime and cannot recover lost data for the program. Its role is to retain p
 writes, failed writes, or crashes during recovery are allowed, include them in the storage model and
 function contracts.
 
-**Distributed composition.** The local `theorem_log_refines` produces a spec execution for a closed log.
-The shared `theorem_compose` additionally requires node certificates, a valid schedule, and message
-causality over the whole schedule. A theorem conditional on `causal` does not itself prove that the
-running system satisfies that condition, so do not leave those two as premises: instantiate `RunProtocol`
-and use `theorem_run` ([ghost_log_run](../../src/protocol/ghost_log_run.rs)), whose premises are about one
-call or one packet (C1: a node runs one segment at a time; C2: every consumed packet was emitted to the
-node by a closed segment that began earlier; a node-local scope). State how your code meets C2 (the
-segment that records a sent packet is closed by the end of the call that sends it) and which parts remain
-network or host assumptions. A network that consumes its messages (FIFO queues, pools) needs its own
-argument over the stamps' schedule (`stamp_sched`), as Timely's `run.rs` gives for its progress queues.
-The [contract framework §5.4](theory/contract-framework.md) lists how each case meets C2.
+**Distributed composition (obligation 6).** The local `theorem_log_refines` produces a spec execution for one
+closed log. The claim is about the system, so finish with one theorem per case that has no schedule and no
+causality among its premises. It is built in four layers; each is an instance of a library trait.
+
+1. **The distributed spec.** Nodes, messages, a network, `dnext`, an invariant `dinv`, and a safety theorem
+   from `dinv`. Write a component you do not verify (an object store, a peer) as a node too, with the actions
+   its contract allows.
+2. **`ComposeProtocol`** ([ghost_log_compose](../../src/protocol/ghost_log_compose.rs)): how one closed segment
+   of a node is one `dnext` step (`dstep`, `lemma_step`), what the network must hold before a segment runs
+   (`admits`), and `lemma_init`. `theorem_compose` then turns certified logs and a causal schedule into a
+   behavior with `dinv` at every point.
+3. **`RunProtocol`** ([ghost_log_run](../../src/protocol/ghost_log_run.rs)): which packet a segment consumes and
+   which it emits. `theorem_run` builds the schedule, so `sched_ok` and `causal` stop being premises; what is
+   left is C1 (a node runs one segment at a time) and C2 (every consumed packet was emitted by a closed segment
+   that began earlier).
+4. **`ExecBridge`** ([ghost_log_exec](../../src/protocol/ghost_log_exec.rs)): how the host's messages are read
+   and recorded. Describe each node's run as a `NodeRun`: its log and its two I/O records at every call
+   boundary, and the calls' times. `theorem_exec_run` derives C1 and C2 from:
+   - `node_ok`, which is yours to prove from the invariant: every call only grows the log and the records, and
+     at every boundary both halves of IOMatch hold. This is where obligations 1, 2, 3 and 5 are used;
+   - P1 to P3, which stay trusted: a node's calls do not overlap; a message a call was handed is addressed to
+     that node and was handed out by a call that had returned before.
+
+The case's theorem then has this form (delta-rs's `theorem_exec_delta`, quinn's `theorem_exec_quinn`):
+
+```text
+requires  every verified node's run is made of verified calls from a fresh state
+          every contract node keeps its contract          (a store, a peer: gate class 2)
+          P1..P3
+ensures   the logs form a behavior of the distributed spec, ending at the nodes the hosts hold
+          dinv there, hence the spec's safety properties
+          what each node reported agrees with that state
+```
+
+Things to get right:
+
+- **A component you do not verify is one certified node**, not a closed-world premise. Its contract is "its
+  log is certified as the spec's node and its calls keep the per-call guarantees". Before DL7, delta-rs assumed
+  that every version of the store was some writer's put and every view a prefix of the store's history; both
+  now follow from the store's node and P2/P3.
+- **Choose call boundaries where the log is closed and IOMatch holds**, and so that a message is handed out by
+  a call that ends before the receiver's call begins. For a sans-IO core these are its entry points. For a
+  loop that awaits its own I/O (delta-rs's commit loop), a call is the stretch that ends when a request has
+  been recorded and is about to be handed to the store.
+- **Tie the last state to the code.** The behavior's last state is each log replayed; state what the node told
+  its application as a field of that state, so that "reports agree" is a conclusion and not a separate lemma.
+- A network that consumes its messages (FIFO queues, pools) needs its own argument over the stamps' schedule
+  (`stamp_sched`), as Timely's `run.rs` gives for its progress queues. Runs with restarts use
+  [ghost_log_crash](../../src/protocol/ghost_log_crash.rs).
+- Check the theorem is not vacuous: an `assert(false)` at its end must fail (Step 11).
+
+The [contract framework §5.4 and §5.5](theory/contract-framework.md) list how each case meets C1 and C2.
 
 See raft-rs's [bindings](../../src/ports/raftrs/surface/bindings.rs),
-[composition bridge](../../src/ports/raftrs/compose_bridge.rs), and
-[composition notes](raftrs/composition.md). Timely's
+[composition bridge](../../src/ports/raftrs/compose_bridge.rs), [run-model bridge](../../src/ports/raftrs/exec_bridge.rs), and
+[composition notes](raftrs/composition.md); delta-rs's [bridge](../../src/ports/deltars/coupling/dist_bridge.rs) for a case
+with a contract node; OpenRaft's [bridge](../../src/ports/openraft/exec_bridge.rs) for one with tickets. Timely's
 [environment-event composition](../../src/protocol/Timely/ghost_log_compose.rs) shows how to include
 steps taken by the environment as well as by nodes.
 
@@ -428,10 +644,11 @@ src/ports/<case>/
     views.rs                 Interpretation of states, messages, and results
     scope.rs                 Supported configurations and boundary conditions
     couple.rs                Main coupling relation and invariant definitions
-    bindings.rs              Actual I/O related to log records
+    bindings.rs              Actual I/O related to log records (the send interfaces, IOMatch)
     trusted.txt              Trusted interfaces, assumptions, and reasons
   coupling.rs                Preservation and segment proofs
   compose_bridge.rs          Connection to system theorems, where needed
+  exec_bridge.rs             The run model's bridge and the case's end-to-end theorem
 
 docs/ghost-log/<case>/
   README.md                  Goals, versions, reading order, reproduction commands
@@ -454,7 +671,9 @@ reproduce the path from schema through generator to output.
 | Spec and target theorem | Do they express the requirements and establish the claimed properties? |
 | Views and `Couple` | Do they faithfully represent the implementation, including all relevant state? |
 | Event semantics, labels, and rule premises | Do the actions and exchange rules capture the intended behavior, observations, and equivalence? |
-| I/O bindings | Are actual messages and results covered with the required identity, order, and multiplicity? |
+| I/O bindings | Are actual messages and results covered with the required identity, order, and multiplicity? Are both halves of IOMatch stated against the host's records? Is any emission site outside a send interface? |
+| Ghost state | Is every ghost field behind a handle or a constant? Which sites install a fresh handle? |
+| The end-to-end theorem | Are its premises only the verified calls, the contract nodes and P1 to P3? Is anything about the schedule or the network's contents still assumed? |
 | Gate and host contracts | What behavior is excluded, and can callers satisfy the premises? |
 | Trusted interfaces and verification configuration | Which bodies or semantics remain unchecked, and what guarantees does the proof assume? |
 | Port changes | How does the verified version differ from the claimed upstream version? |
@@ -507,6 +726,14 @@ Include the following in the case's reproduction script or CI:
 - Verification results, exit codes, and counts, checked against the declared module and entry-point coverage.
 - Consistency checks for port changes, generated files, trusted manifests, and the review index.
 - Differential tests against upstream for changes that could affect port fidelity, using the same inputs, configurations, and observations.
+- The six obligations' negative controls, each of which the verifier must reject: a put or send with no record;
+  a record for another message than the one sent; a segment certified without the guarantee its action needs; a
+  report made while a message of the node may still take effect; `assert(false)` at the end of the end-to-end
+  theorem. delta-rs's are in [negative_controls.py](../../scripts/deltars/negative_controls.py) (`dl7-*`). The
+  handles' own controls ([glog_negative_controls.sh](../../scripts/glog_negative_controls.sh): a private field
+  written, a send in an uncertified segment, a history rewritten, an unlisted fresh-handle site) run for every
+  case; add your sites to its list. The ghost-field census
+  ([ghost_fields_lint.py](../../scripts/ghost_fields_lint.py)) must give every ghost field a kind.
 - A few meaningful negative tests for critical bindings or recovery guarantees. Sending the wrong payload, skipping persistence, or corrupting a compacted representation should fail the relevant proof obligation, not merely fail to compile. The [toy's negative-test script](../../scripts/ghost_log_toy_negatives.py) provides examples.
 
 Record the commit, full commands, toolchain versions, exit codes, verification scope, and results.
@@ -517,7 +744,7 @@ The handoff should let another developer find:
 
 1. The upstream revision, port changes, and precise verification scope.
 2. The spec, target properties, and every spec change.
-3. The proof chain from initialization through entry-point invariants, segment closure, and I/O bindings to the final theorem.
+3. The proof chain from initialization through entry-point invariants, segment certification, the send interfaces and IOMatch to the end-to-end theorem, with a point-by-point record of the six obligations (what stands, where, and what is left open).
 4. A review index covering semantic definitions, trusted contracts, and environmental assumptions.
 5. Reproduction commands and results for the delivered revision.
 6. Findings, unfinished obligations, and unsupported behavior.
