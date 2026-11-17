@@ -342,3 +342,5 @@ Q8-2, Q8-6, then the gate, the audit of the six points, and the merge into main 
   are outside the spec and are written as before, with no segment and no interface.
 - **Gate.** Green at `64e26daa` (Q8-0, Q8-1, Q8-3, Q8-5): 9,980 verified / 0 errors, no trigger notes; logs
   `~/gate-logs/quinn-64e26daa`.
+- **Final gate.** Green at `fa95f8e7` (all of Q8, with the census entries for `gsent` and `grecvd`): 6/6; rolling
+  9,990 verified / 0 errors, no trigger notes; logs `~/gate-logs/quinn-fa95f8e7`. Not merged into main.
