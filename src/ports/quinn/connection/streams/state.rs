@@ -2713,7 +2713,7 @@ impl StreamsState {
         proof { if live { couple::lemma_max_data(s0, *self, s0.g@, s0.glog@.consts(), vi(n)); } }
     }
 
-    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof at five exits (passes at 15, not at the default 10)
+    #[verifier::rlimit(60)] // [port, Q3] the coupling's proof at five exits (30 exceeded in the crate merged with delta-rs, 2026-11-17)
     pub(crate) fn received_max_stream_data(
         &mut self,
         id: StreamId,

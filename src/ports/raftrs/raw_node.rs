@@ -1505,7 +1505,7 @@ impl<T: Storage> RawNode<T> {
     /// `step`, `propose`, `campaign` to change internal state.
     ///
     /// [`Self::has_ready`] should be called first to check if it's necessary to handle the ready.
-    #[verifier::rlimit(20)] // [A13] the certificate and read-output clauses (default 10 exceeded)
+    #[verifier::rlimit(40)] // [A13] the certificate and read-output clauses (default 10 exceeded; 20 exceeded once quinn and delta-rs joined the crate, 2026-11-17)
     pub fn ready(&mut self) -> (rd: Ready)
         requires
             // [0b-0 B23] raft-rs's assertion on a fresh leader: the vote that won was sent after
