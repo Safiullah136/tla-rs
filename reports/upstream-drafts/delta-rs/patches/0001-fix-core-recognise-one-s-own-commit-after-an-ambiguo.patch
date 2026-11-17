@@ -1,0 +1,164 @@
+From ff0d7ed0e2c9993ff56c875dff990c590f8adf10 Mon Sep 17 00:00:00 2001
+From: ZhangZihao270 <zhangzihao270@gmail.com>
+Date: Wed, 4 Nov 2026 04:55:51 +0000
+Subject: [PATCH 1/3] fix(core): recognise one's own commit after an ambiguous
+ put
+
+A create-only put of a commit entry can land and still be answered AlreadyExists: the object
+store client retries a request whose response it lost (5xx, 429, 408), and the retry finds the
+object the first attempt wrote. The commit loop then treated its own commit as another writer's,
+checked against it and committed the same actions again at the next version (duplicated rows
+after a concurrent OPTIMIZE, deleted rows back after a concurrent DELETE), or reported a conflict
+for a commit that had landed.
+
+CommitData::new now puts a fresh txnId into the commitInfo (Spark's commitInfo.txnId), and on
+Conflict/AlreadyExists the loop reads the version back and reports it as committed when it carries
+this transaction's id.
+---
+ crates/core/src/kernel/transaction/mod.rs | 88 +++++++++++++++++++----
+ 1 file changed, 76 insertions(+), 12 deletions(-)
+
+diff --git a/crates/core/src/kernel/transaction/mod.rs b/crates/core/src/kernel/transaction/mod.rs
+index a133d691..82d362ba 100644
+--- a/crates/core/src/kernel/transaction/mod.rs
++++ b/crates/core/src/kernel/transaction/mod.rs
+@@ -100,6 +100,7 @@ use crate::kernel::{
+ use crate::logstore::ObjectStoreRef;
+ use crate::logstore::with_operation;
+ use crate::logstore::{CommitOrBytes, CommitResponse, Committer, LogStoreRef, PayloadKind};
++use crate::logstore::{LogStore, get_actions};
+ use crate::protocol::{DeltaOperation, operation_parameter_value};
+ use crate::protocol::{cleanup_expired_logs_for, create_checkpoint_for};
+ use crate::table::config::TablePropertiesExt as _;
+@@ -447,6 +448,36 @@ fn assign_commit_info_metadata(
+     commit_info.info = app_metadata.clone();
+ }
+ 
++/// The commitInfo key that identifies a transaction's commit.
++const COMMIT_TXN_ID: &str = "txnId";
++
++/// The transaction id the commitInfo of `actions` carries.
++fn commit_txn_id(actions: &[Action]) -> Option<&str> {
++    actions.iter().find_map(|action| match action {
++        Action::CommitInfo(info) => info.info.get(COMMIT_TXN_ID).and_then(|v| v.as_str()),
++        _ => None,
++    })
++}
++
++/// Whether `version` holds the commit of the transaction with id `txn_id`.
++///
++/// A create-only put can land and still be answered "already exists": the object store's client
++/// retries a request whose response was lost, and the retry finds the object the first request
++/// wrote. The writer must then treat the commit as its own, not retry it at the next version.
++async fn is_own_commit(
++    log_store: &dyn LogStore,
++    version: Version,
++    txn_id: Option<&str>,
++) -> DeltaResult<bool> {
++    let Some(txn_id) = txn_id else {
++        return Ok(false);
++    };
++    match log_store.read_commit_entry(version).await? {
++        Some(bytes) => Ok(commit_txn_id(&get_actions(version, &bytes)?) == Some(txn_id)),
++        None => Ok(false),
++    }
++}
++
+ impl CommitData {
+     /// Create new data to be committed
+     pub fn new(
+@@ -476,6 +507,19 @@ impl CommitData {
+             actions.insert(0, Action::CommitInfo(commit_info));
+         }
+ 
++        // Identify this transaction in its commit (Spark's `commitInfo.txnId`), so that a writer can
++        // recognise its own commit after an ambiguous put (see `is_own_commit`). Retries rewrite only
++        // `operationMetrics`, so every attempt carries the same id.
++        if let Some(Action::CommitInfo(commit_info)) = actions
++            .iter_mut()
++            .find(|action| matches!(action, Action::CommitInfo(..)))
++        {
++            commit_info
++                .info
++                .entry(COMMIT_TXN_ID.to_string())
++                .or_insert_with(|| Value::String(uuid::Uuid::new_v4().to_string()));
++        }
++
+         for txn in &app_transactions {
+             actions.push(Action::Txn(txn.clone()))
+         }
+@@ -835,6 +879,18 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
+                         }
+                         Ok(CommitResponse::Conflict { .. })
+                         | Err(TransactionError::VersionAlreadyExists(_)) => {
++                            // Version 0 may be this transaction's own commit (see `is_own_commit`).
++                            if is_own_commit(log_store.as_ref(), 0, commit_txn_id(&data.actions)).await? {
++                                return Ok(PostCommit {
++                                    version: 0,
++                                    data,
++                                    create_checkpoint: false,
++                                    cleanup_expired_logs: None,
++                                    log_store,
++                                    table_data: None,
++                                    metrics: CommitMetrics { num_retries: 0 },
++                                });
++                            }
+                             // Table was created by another writer since the `table_data.is_none()`
+                             // check. Load the current table state and continue with the retry loop.
+                             debug!("version 0 already exists, loading table state for retry");
+@@ -962,8 +1018,25 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
+                             }
+                         };
+ 
+-                        match committer.commit(version, updated_commit_or_bytes).await {
+-                            Ok(CommitResponse::Committed) => {
++                        let landed = match committer.commit(version, updated_commit_or_bytes).await {
++                            Ok(CommitResponse::Committed) => true,
++                            // The version may be this transaction's own commit (see `is_own_commit`).
++                            Ok(CommitResponse::Conflict { .. })
++                            | Err(TransactionError::VersionAlreadyExists(_)) => {
++                                is_own_commit(log_store.as_ref(), version, commit_txn_id(&data.actions))
++                                    .await?
++                            }
++                            Err(err) => {
++                                error!(
++                                    version = version,
++                                    error = %err,
++                                    "commit failed, aborting"
++                                );
++                                return Err(err.into());
++                            }
++                        };
++                        match landed {
++                            true => {
+                                 info!(
+                                     version = version,
+                                     num_retries = attempt_number - 1,
+@@ -985,8 +1058,7 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
+                                     },
+                                 });
+                             }
+-                            Ok(CommitResponse::Conflict { .. })
+-                            | Err(TransactionError::VersionAlreadyExists(_)) => {
++                            false => {
+                                 warn!(
+                                     version = version,
+                                     attempt = attempt_number,
+@@ -996,14 +1068,6 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
+                                 // conflicts
+                                 attempt_number += 1;
+                             }
+-                            Err(err) => {
+-                                error!(
+-                                    version = version,
+-                                    error = %err,
+-                                    "commit failed, aborting"
+-                                );
+-                                return Err(err.into());
+-                            }
+                         }
+                     }
+ 
+-- 
+2.43.0
+

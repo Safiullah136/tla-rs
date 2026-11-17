@@ -136,6 +136,10 @@ TABLE = {
     ('deltars', 'coupling/store.rs', 'StoreView.h'): ('H', "the store's versions as this writer learned them"),
     ('deltars', 'coupling/store.rs', 'StoreView.me'): ('K', "the writer's transaction id"),
     ('deltars', 'coupling/store.rs', 'StoreView.puts'): ('IO', 'the PUTs this writer issued (IOMatch, output half)'),
+    # [DL7] the writer's ghost log beside the store's view
+    ('deltars', 'coupling/writer.rs', 'WLog.log'): ('H', "the writer's ghost log (a node of the distributed spec)"),
+    ('deltars', 'coupling/writer.rs', 'WLog.recvd'): ('IO', 'the histories the writer learned (IOMatch, input half)'),
+    ('deltars', 'coupling/writer.rs', 'WLog.hk'): ('LOCAL', 'the bytes of the history the log last learned (its abstraction is the node\'s view)'),
     # quinn-proto (branch quinn): `coupled_ghost` has g == replay(g0, glog)
     ('quinn', 'connection/streams/state.rs', 'StreamsState.glog'): ('H', 'the ghost log'),
     # [Q8] the start endpoint and the constants are the log handle's (`GLog::start`, `GLog::consts`), no longer fields

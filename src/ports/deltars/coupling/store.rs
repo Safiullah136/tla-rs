@@ -1,0 +1,128 @@
+//! [DL2] The object store's history as ghost state (coupling.md §1, §4): the bytes of versions 0..n, and the writer's
+//! transaction id. Calls that touch the store take the view by `&mut`; each lets the history grow by entries that are
+//! not this transaction's, except where the call itself puts.
+use crate::ports::deltars::shims::bytes::Bytes;
+use crate::protocol::ghost_log_handle::GHist;
+use vstd::prelude::*;
+
+verus! {
+
+/// The transaction id a commit's bytes carry (`commitInfo.txnId`; host view). `CommitData::new` puts a fresh one per
+/// transaction (D1's fix, host part), and rewriting `num_retries` keeps it.
+pub uninterp spec fn owner(b: Bytes) -> int;
+
+pub struct StoreView {
+    /// The bytes of versions 0..h.len(), as this writer last learned them (a prefix of the store's).
+    /// [DL7-4] A grow-only history behind its handle: verified code cannot rewrite it; the store's shims extend it.
+    pub h: Tracked<GHist<Bytes>>,
+    /// This writer's transaction.
+    pub me: Ghost<int>,
+    /// [3c] The PUTs this writer issued, in order: the history it knew below the version it put (the version is that
+    /// prefix's length), and the bytes. A PUT may still land after the call that issued it returned (a request
+    /// delayed in the network); the record is what the composition reads (IOMatch, the output half).
+    /// [DL7-4] Behind its handle: only the store's put shim extends it.
+    pub puts: Tracked<GHist<(Seq<Bytes>, Bytes)>>,
+}
+
+impl StoreView {
+    /// A fresh view (the host glue's; in a verification build the caller's precondition fixes `h` and `me`).
+    pub fn new() -> Self {
+        let tracked h: GHist<Bytes> = GHist::new(Seq::empty());
+        let tracked puts: GHist<(Seq<Bytes>, Bytes)> = GHist::new(Seq::empty());
+        StoreView { h: Tracked(h), me: Ghost(0), puts: Tracked(puts) }
+    }
+}
+
+/// No version of `h` is `me`'s.
+pub open spec fn absent(h: Seq<Bytes>, me: int) -> bool {
+    forall|k: int| 0 <= k < h.len() ==> owner(#[trigger] h[k]) != me
+}
+
+/// Version `v` of `h` is `me`'s, and no other is.
+pub open spec fn mine_at(h: Seq<Bytes>, me: int, v: int) -> bool {
+    &&& 0 <= v < h.len()
+    &&& owner(h[v]) == me
+    &&& forall|k: int| 0 <= k < h.len() && owner(#[trigger] h[k]) == me ==> k == v
+}
+
+/// `new` is `old` grown by other writers' entries, and by `me`'s only at `put`, with bytes `b`.
+pub open spec fn grows_except(old: StoreView, new: StoreView, put: Option<(int, Bytes)>) -> bool {
+    &&& new.me@ == old.me@
+    &&& old.h@@.is_prefix_of(new.h@@)
+    &&& forall|k: int| 0 <= k < old.h@@.len() ==> #[trigger] new.h@@[k] == old.h@@[k]
+    // [3c] a put is recorded with the history below its version
+    &&& new.puts@@ == (match put {
+        Some((v, b)) => old.puts@@.push((old.h@@.take(v), b)),
+        None => old.puts@@,
+    })
+    &&& forall|k: int| old.h@@.len() <= k < new.h@@.len() && owner(#[trigger] new.h@@[k]) == old.me@ ==>
+            (put matches Some((v, b)) && k == v && new.h@@[k] == b)
+}
+
+/// Growth by other writers after a put keeps the put's account.
+pub proof fn lemma_grows_trans(a: StoreView, b: StoreView, c: StoreView, put: Option<(int, Bytes)>)
+    requires
+        grows_except(a, b, put),
+        grows_except(b, c, None),
+    ensures
+        grows_except(a, c, put),
+{
+    assert forall|k: int| a.h@@.len() <= k < c.h@@.len() && owner(#[trigger] c.h@@[k]) == a.me@ implies
+        (put matches Some((v, x)) && k == v && c.h@@[k] == x) by {
+        if k < b.h@@.len() {
+            assert(c.h@@[k] == b.h@@[k]);
+        }
+    }
+}
+
+/// After a put at `v`, if version `v` is `me`'s then `me` is there only (the put landed; the bytes may be another
+/// attempt's of the same transaction, which `own_entry` cannot tell apart and need not).
+pub proof fn lemma_landed(old: StoreView, new: StoreView, v: int, b: Bytes)
+    requires
+        grows_except(old, new, Some((v, b))),
+        absent(old.h@@, old.me@),
+        0 <= v < new.h@@.len(),
+        owner(new.h@@[v]) == old.me@,
+    ensures
+        mine_at(new.h@@, new.me@, v),
+{
+    assert forall|k: int| 0 <= k < new.h@@.len() && owner(#[trigger] new.h@@[k]) == new.me@ implies k == v by {
+        if k < old.h@@.len() {
+            assert(new.h@@[k] == old.h@@[k]);
+        }
+    }
+}
+
+/// After a put at `v` that did not land as `me`'s (version `v` is another's), `me` is still nowhere.
+pub proof fn lemma_not_landed(old: StoreView, new: StoreView, v: int, b: Bytes)
+    requires
+        grows_except(old, new, Some((v, b))),
+        absent(old.h@@, old.me@),
+        0 <= v < new.h@@.len(),
+        owner(new.h@@[v]) != old.me@,
+    ensures
+        absent(new.h@@, new.me@),
+{
+    assert forall|k: int| 0 <= k < new.h@@.len() implies owner(#[trigger] new.h@@[k]) != new.me@ by {
+        if k < old.h@@.len() {
+            assert(new.h@@[k] == old.h@@[k]);
+        }
+    }
+}
+
+/// Growth composes, and keeps `me` absent when no put of `me`'s is involved.
+pub proof fn lemma_grows_absent(a: StoreView, b: StoreView)
+    requires
+        grows_except(a, b, None),
+        absent(a.h@@, a.me@),
+    ensures
+        absent(b.h@@, b.me@),
+{
+    assert forall|k: int| 0 <= k < b.h@@.len() implies owner(#[trigger] b.h@@[k]) != b.me@ by {
+        if k < a.h@@.len() {
+            assert(b.h@@[k] == a.h@@[k]);
+        }
+    }
+}
+
+} // verus!

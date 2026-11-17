@@ -1,0 +1,27 @@
+  [proxy] listening on 127.0.0.1:18742, upstream 127.0.0.1:18741
+deltalake 1.2.1, pyarrow 26.0.1
+--- w7: Full overwrite vs OPTIMIZE (D3): no fault, only the order of two commits.
+  [proxy] create-only PUT /witness/w7/_delta_log/00000000000000000002.json held before it reaches the server
+[2026-11-04T00:13:49Z WARN  deltalake_core::kernel::transaction] version already exists, will retry version=2 attempt=1
+[2026-11-04T00:13:49Z WARN  deltalake_core::kernel::transaction] table updated during transaction, checking for conflicts base_version=1 latest_version=2 versions_behind=1
+[2026-11-04T00:13:49Z ERROR deltalake_core::kernel::transaction] conflict detected, aborting transaction conflicts_checked=1 error=Commit failed: a concurrent transaction deleted data this operation read.
+    Help: This transaction's query must be rerun to exclude the removed data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation.
+  OPTIMIZE (writer B): 2 files removed, 1 added
+  writer A was told: ('err', "CommitFailedError: Failed to commit transaction: Commit failed: a concurrent transaction deleted data this operation read.\nHelp: This transaction's query must be rerun to exclude the removed data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation.")
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: WRITE        add [('snappy.parquet', 10)] remove []
+  log v2: OPTIMIZE     add [('0.zstd.parquet', 20)] remove ['snappy.parquet', 'snappy.parquet']
+WITNESS D3-W7 (e2e): overwrite told ('err', "CommitFailedError: Failed to commit transaction: Commit failed: a concurrent transaction deleted data this operation read.\nHelp: This transaction's query must be rerun to exclude the removed data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation."); table has 20 rows (expected the 10 new ones); old rows still present: 20
+--- w8: DELETE without a predicate vs OPTIMIZE (D3).
+  [proxy] create-only PUT /witness/w8/_delta_log/00000000000000000002.json held before it reaches the server
+[2026-11-04T00:13:50Z WARN  deltalake_core::kernel::transaction] version already exists, will retry version=2 attempt=1
+[2026-11-04T00:13:50Z WARN  deltalake_core::kernel::transaction] table updated during transaction, checking for conflicts base_version=1 latest_version=2 versions_behind=1
+[2026-11-04T00:13:50Z ERROR deltalake_core::kernel::transaction] conflict detected, aborting transaction conflicts_checked=1 error=Commit failed: a concurrent transactions added new data.
+    Help: This transaction's query must be rerun to include the new data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation.
+  OPTIMIZE (writer B): 2 files removed, 1 added
+  writer A was told: ('err', "CommitFailedError: Failed to commit transaction: Commit failed: a concurrent transactions added new data.\nHelp: This transaction's query must be rerun to include the new data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation.")
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: WRITE        add [('snappy.parquet', 10)] remove []
+  log v2: OPTIMIZE     add [('0.zstd.parquet', 20)] remove ['snappy.parquet', 'snappy.parquet']
+WITNESS D3-W8 (e2e): delete() told ('err', "CommitFailedError: Failed to commit transaction: Commit failed: a concurrent transactions added new data.\nHelp: This transaction's query must be rerun to include the new data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation."); table has 20 rows (expected 0)
+SUMMARY w7=NOT-witnessed w8=NOT-witnessed

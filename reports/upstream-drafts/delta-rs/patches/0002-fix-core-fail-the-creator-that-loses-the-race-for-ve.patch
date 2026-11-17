@@ -1,0 +1,45 @@
+From 410e4b73fa1f5589a1413ae233806490137a7400 Mon Sep 17 00:00:00 2001
+From: ZhangZihao270 <zhangzihao270@gmail.com>
+Date: Wed, 4 Nov 2026 04:55:51 +0000
+Subject: [PATCH 2/3] fix(core): fail the creator that loses the race for
+ version 0
+
+Two writers creating the same table race for version 0. The loser loaded a snapshot at the latest
+version and continued with the retry loop, which checks only the versions after that snapshot:
+it committed with no conflict check against version 0, replacing the table's metadata (id,
+schema, configuration) or succeeding under SaveMode::ErrorIfExists. Version 0 carries the table's
+Metadata, so the check against it always fails; report the conflict (MetadataChanged).
+---
+ crates/core/src/kernel/transaction/mod.rs | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/crates/core/src/kernel/transaction/mod.rs b/crates/core/src/kernel/transaction/mod.rs
+index 82d362ba..170bcfb8 100644
+--- a/crates/core/src/kernel/transaction/mod.rs
++++ b/crates/core/src/kernel/transaction/mod.rs
+@@ -891,12 +891,16 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
+                                     metrics: CommitMetrics { num_retries: 0 },
+                                 });
+                             }
+-                            // Table was created by another writer since the `table_data.is_none()`
+-                            // check. Load the current table state and continue with the retry loop.
+-                            debug!("version 0 already exists, loading table state for retry");
+-                            attempt_number = 2;
+-                            let latest_version: Version = log_store.get_latest_version(0).await?;
+-                            EagerSnapshot::try_new(log_store.as_ref(), Some(latest_version)).await?
++                            // Another writer created the table since the `table_data.is_none()`
++                            // check. Its version 0 carries the table's Metadata, so the conflict
++                            // check against version 0 (no concurrent metadata change) fails this
++                            // transaction. Retrying from a snapshot at the latest version would
++                            // check none of the versions before it.
++                            debug!("version 0 already exists: the table was created concurrently");
++                            return Err(TransactionError::CommitConflict(
++                                CommitConflictError::MetadataChanged,
++                            )
++                            .into());
+                         }
+                         Err(e) => return Err(e.into()),
+                     }
+-- 
+2.43.0
+
