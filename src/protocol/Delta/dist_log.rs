@@ -15,6 +15,7 @@ use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, fully_clo
 use crate::protocol::ghost_log_local::{LocalInv, seg_state_from, seg_sends, seg_trigger, lemma_seg_open_from, lemma_seg_set_from, lemma_seg_send_from};
 use crate::protocol::ghost_log_node::Perm;
 use crate::protocol::ghost_log_handle::{GLog, GHist};
+use crate::protocol::ghost_log_exec::picks;
 
 verus! {
 
@@ -38,6 +39,32 @@ pub open spec fn sent_last(log: Seq<Entry<DeltaD>>, m: DMsg) -> bool {
     &&& log.last() is Close
 }
 
+// ---------------------------------------------------------------
+// The two I/O records, read off the log
+// ---------------------------------------------------------------
+
+/// The message a `Send` records.
+pub open spec fn sent_of() -> spec_fn(Entry<DeltaD>) -> Option<DMsg> {
+    |e: Entry<DeltaD>| match e { Entry::Send(_, m) => Some(m), _ => None }
+}
+
+/// The message a receipt names.
+pub open spec fn recv_of() -> spec_fn(Entry<DeltaD>) -> Option<DMsg> {
+    |e: Entry<DeltaD>| match e { Entry::Recv(_, m) => Some(m), _ => None }
+}
+
+/// The messages the log records as sent, in order.
+pub open spec fn sent_rec(log: Seq<Entry<DeltaD>>) -> Seq<DMsg> { picks(log, sent_of()) }
+
+/// The messages the log records as received, in order.
+pub open spec fn recv_rec(log: Seq<Entry<DeltaD>>) -> Seq<DMsg> { picks(log, recv_of()) }
+
+pub proof fn lemma_picks_push(l: Seq<Entry<DeltaD>>, e: Entry<DeltaD>, f: spec_fn(Entry<DeltaD>) -> Option<DMsg>)
+    ensures picks(l.push(e), f) == (match f(e) { Some(w) => picks(l, f).push(w), None => picks(l, f) }),
+{
+    assert(l.push(e).drop_last() =~= l);
+}
+
 /// One closed segment: the opener, the node's new state, at most one message, the close. The segment is certified
 /// as `label`'s action before the message is recorded.
 proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: DNode, label: DLabel, sends: Seq<DMsg>)
@@ -51,6 +78,8 @@ proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: D
         wnode(*g) == post,
         old(g)@.is_prefix_of(g@),
         sends.len() == 1 ==> sent_last(g@, sends[0]),
+        sent_rec(g@) == sent_rec(old(g)@) + sends,
+        recv_rec(g@) == (match recv_of()(opener) { Some(m) => recv_rec(old(g)@).push(m), None => recv_rec(old(g)@) }),
 {
     let s0 = g.start();
     let c = g.consts();
@@ -60,10 +89,14 @@ proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: D
     lemma_seg_open_from::<DeltaD>(s0, l0, opener, c);
     g.open(opener);
     let l1 = g@;
+    lemma_picks_push(l0, opener, sent_of());
+    lemma_picks_push(l0, opener, recv_of());
     g.lemma_ok();
     lemma_seg_set_from::<DeltaD>(s0, l1, DField::Node(post), (), c);
     g.set(DField::Node(post), ());
     let l2 = g@;
+    lemma_picks_push(l1, Entry::<DeltaD>::Set(DField::Node(post), ()), sent_of());
+    lemma_picks_push(l1, Entry::<DeltaD>::Set(DField::Node(post), ()), recv_of());
     let perm = Perm::<DeltaD> { label, post, sends };
     assert(perm.sends.take(0) =~= Seq::<DMsg>::empty());
     // certified: from the segment's start state, the permission is the label's action
@@ -72,12 +105,18 @@ proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: D
     if sends.len() == 1 {
         lemma_seg_send_from::<DeltaD>(s0, l2, 0, sends[0], c);
         g.send(0, sends[0]);
+        lemma_picks_push(l2, Entry::<DeltaD>::Send(0, sends[0]), sent_of());
+        lemma_picks_push(l2, Entry::<DeltaD>::Send(0, sends[0]), recv_of());
+        assert(sent_rec(l2) + sends =~= sent_rec(l2).push(sends[0]));
         assert(seg_sends::<DeltaD>(g@) =~= sends);
     } else {
         assert(seg_sends::<DeltaD>(g@) =~= sends);
+        assert(sent_rec(l2) + sends =~= sent_rec(l2));
     }
     let l3 = g@;
     g.close();
+    lemma_picks_push(l3, Entry::<DeltaD>::Close(label), sent_of());
+    lemma_picks_push(l3, Entry::<DeltaD>::Close(label), recv_of());
     g.lemma_ok();
     crate::protocol::ghost_log_local::lemma_seg_close_from::<DeltaD>(s0, l3, label, c);
     assert(l0.is_prefix_of(g@)) by {
@@ -96,11 +135,15 @@ pub proof fn wl_learn(tracked g: &mut GLog<DeltaD>, tracked recvd: &mut GHist<DM
         wnode(*g) == (DNode { hist: h, ..wnode(*old(g)) }),
         old(g)@.is_prefix_of(g@),
         recvd@ == old(recvd)@.push(DMsg::Hist { to: old(g).consts().me, h }),
+        recv_rec(g@) == recv_rec(old(g)@).push(DMsg::Hist { to: old(g).consts().me, h }),
+        sent_rec(g@) == sent_rec(old(g)@),
 {
     let c = g.consts();
     let n0 = wnode(*g);
     let m = DMsg::Hist { to: c.me, h };
+    let ghost l0 = g@;
     wl_segment(g, Entry::<DeltaD>::Recv(0, m), DNode { hist: h, ..n0 }, DLabel::Learn { to: c.me, h }, Seq::<DMsg>::empty());
+    assert(sent_rec(l0) + Seq::<DMsg>::empty() =~= sent_rec(l0));
     recvd.push(m);
 }
 
@@ -120,12 +163,16 @@ pub proof fn wl_attempt(tracked g: &mut GLog<DeltaD>, v: int, t: Txn, wf: bool)
         wnode(*g) == (DNode { puts: wnode(*old(g)).puts.push(PutRec { hv: wnode(*old(g)).hist.take(v), known: wnode(*old(g)).hist, t, wf }), ..wnode(*old(g)) }),
         old(g)@.is_prefix_of(g@),
         sent_last(g@, DMsg::Put { from: old(g).consts().me, v, d: put_commit(old(g).consts().id, t, wf) }),
+        sent_rec(g@) == sent_rec(old(g)@).push(DMsg::Put { from: old(g).consts().me, v, d: put_commit(old(g).consts().id, t, wf) }),
+        recv_rec(g@) == recv_rec(old(g)@),
 {
     let c = g.consts();
     let n0 = wnode(*g);
     let post = DNode { puts: n0.puts.push(PutRec { hv: n0.hist.take(v), known: n0.hist, t, wf }), ..n0 };
     let m = DMsg::Put { from: c.me, v, d: put_commit(c.id, t, wf) };
+    let ghost l0 = g@;
     wl_segment(g, Entry::<DeltaD>::Tick, post, DLabel::Attempt { v, t, wf }, seq![m]);
+    assert(sent_rec(l0) + seq![m] =~= sent_rec(l0).push(m));
 }
 
 /// THE WRITER TELLS its application.
@@ -138,9 +185,12 @@ pub proof fn wl_tell(tracked g: &mut GLog<DeltaD>, o: Outcome)
         wlog_ok(*g, old(g).consts()),
         wnode(*g) == (DNode { told: Some(o), ..wnode(*old(g)) }),
         old(g)@.is_prefix_of(g@),
+        sent_rec(g@) == sent_rec(old(g)@), recv_rec(g@) == recv_rec(old(g)@),
 {
     let n0 = wnode(*g);
+    let ghost l0 = g@;
     wl_segment(g, Entry::<DeltaD>::Tick, DNode { told: Some(o), ..n0 }, DLabel::Tell { o }, Seq::<DMsg>::empty());
+    assert(sent_rec(l0) + Seq::<DMsg>::empty() =~= sent_rec(l0));
 }
 
 } // verus!

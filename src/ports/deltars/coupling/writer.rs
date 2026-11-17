@@ -127,6 +127,20 @@ pub open spec fn widx(wl: WLog) -> int {
     wl.log@.consts().me
 }
 
+/// A put as the request the spec's writer sends: the version is the length of the history below it.
+pub open spec fn put_msg(i: int, p: (Seq<Bytes>, Bytes)) -> DMsg {
+    DMsg::Put { from: i, v: p.0.len() as int, d: dc(p.1) }
+}
+
+/// IOMATCH, both halves, between the log and the host's records: the receive record is the receipts the log
+/// names, and the sends the log records are the puts the store was handed (`StoreView::puts`, which the store's
+/// shim extends at every put), in order.
+pub open spec fn io_ok(wl: WLog, sv: StoreView) -> bool {
+    &&& wl.recvd@@ == recv_rec(wl.log@@)
+    &&& sent_rec(wl.log@@).len() == sv.puts@.len()
+    &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < sv.puts@.len() ==> sent_rec(wl.log@@)[j] == put_msg(widx(wl), sv.puts@[j])
+}
+
 /// THE COUPLING between the writer's log and the loop's view of the store: the log is the writer's, it has told
 /// nothing, its view is the history it last learned (a prefix of the one the loop knows), and its requests are the
 /// loop's puts.
@@ -139,6 +153,7 @@ pub open spec fn wl_coupled(wl: WLog, K: TxnIn, sv: StoreView) -> bool {
     &&& forall|j: int| 0 <= j < wl.hk@.len() ==> #[trigger] sv.h@[j] == wl.hk@[j]
     &&& n.puts.len() == sv.puts@.len()
     &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@[j].0)
+    &&& io_ok(wl, sv)
 }
 
 /// THE SEND INTERFACE'S CONDITION (`shims/object_store.rs::put_opts`, `FileSystemCommitter::commit`): the request
@@ -152,6 +167,7 @@ pub proof fn lemma_wl_fresh(wl: WLog, K: TxnIn, sv: StoreView)
     requires
         wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K)), wnode(wl.log@) == init_node(),
         wl.hk@ == Seq::<Bytes>::empty(), sv.puts@.len() == 0,
+        wl.log@@ == Seq::<Entry<DeltaD>>::empty(), wl.recvd@@ == Seq::<DMsg>::empty(),
     ensures wl_coupled(wl, K, sv),
 {
     assert(dh(wl.hk@) =~= init_node().hist);
@@ -180,8 +196,15 @@ pub proof fn lemma_wl_push(wl: WLog, wl0: WLog, K: TxnIn, a: StoreView, n: Store
         wnode(wl.log@).puts.len() == wnode(wl0.log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(wl0.log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(wl0.log@).puts[j],
         wnode(wl.log@).puts.last().hv == dh(a.h@.take(v)),
+        wl.recvd@@ == recv_rec(wl.log@@),
+        sent_rec(wl.log@@) == sent_rec(wl0.log@@).push(DMsg::Put { from: widx(wl0), v, d: dc(b) }),
     ensures wl_coupled(wl, K, n),
 {
+    assert forall|j: int| #![trigger n.puts@[j]] 0 <= j < n.puts@.len() implies sent_rec(wl.log@@)[j] == put_msg(widx(wl), n.puts@[j]) by {
+        if j < a.puts@.len() {
+            assert(n.puts@[j] == a.puts@[j]);
+        }
+    }
     assert forall|j: int| 0 <= j < wl.hk@.len() implies #[trigger] n.h@[j] == wl.hk@[j] by {}
     assert forall|j: int| #![trigger n.puts@[j]] 0 <= j < wnode(wl.log@).puts.len() implies wnode(wl.log@).puts[j].hv == dh(n.puts@[j].0) by {
         if j < a.puts@.len() {
@@ -215,6 +238,8 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         wnode(wl.log@).puts.len() == wnode(old(wl).log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(old(wl).log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(old(wl).log@).puts[j],
         wnode(wl.log@).puts.last().hv == dh(sv.h@.take(v)),
+        wl.recvd@@ == recv_rec(wl.log@@),
+        sent_rec(wl.log@@) == sent_rec(old(wl).log@@).push(DMsg::Put { from: widx(*old(wl)), v, d: dc(b) }),
 {
     let ghost c = wconsts(widx(*wl), sv.me@, K);
     let ghost n0 = wnode(wl.log@);
@@ -307,6 +332,7 @@ pub open spec fn wl_done(wl: WLog, K: TxnIn, sv: StoreView, o: model::Outcome) -
     &&& n.hist == dh(sv.h@)
     &&& n.puts.len() == sv.puts@.len()
     &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@[j].0)
+    &&& io_ok(wl, sv)
 }
 
 } // verus!
