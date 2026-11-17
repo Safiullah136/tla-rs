@@ -169,6 +169,8 @@ measured after the port.
 | 2026-11-04 | DL6 (in part): audit size 212 SLOC (IOMatch 184, LogRefines 11, the theorem's statement 17; `scripts/locality/audit_deltars.py`) and the channel completeness of the port's 81 public functions (one gap: `PostCommit`'s snapshot and metrics are not tied to the spec); performance in the numbers (§9). Left: the gate, the table row | this commit | `docs/ghost-log/paper/numbers/delta-rs.md` §5, §9 |
 | 2026-11-04 | DL5 on AWS (c6id.4xlarge, 16:43–17:44 UTC, terminated): ordinary operations cost nothing (delta-rs's own `write`/`merge`, fork/fix geometric means 0.980/0.993); commits that check thousands of files cost 3–5% (D3 1.032, M4 1.050, M5 1.040), the checker alone 4–32% (K1–K3); cause the T4 read-set `Vec` with cloned paths, a one-loop move recovers most in an experiment (not in the port). S3 not measured (the IAM user has no S3 permissions). Patch 0003 gained #4943's test update (29/0 checker tests on the fix) | this commit | `perf.md` §5, numbers §9 |
 | 2026-11-04 | P1 (port): the read-vs-remove loop drains the read files and moves the paths (`port-audit.md` §2); 274 verified stand-alone, negative controls as before; gate green on `2b28ad46` (6/6; rolling 8,912 verified, 0 errors, no trigger notes). Rerun on AWS (terminated): fork/fix lag 0.955–0.997, contention 0.991–1.028 (within spread), checker alone 1.03–1.17; S3 replaced by request counts (fork = fix) and an S3-like throttled store (fork/fix 0.992–1.000; the fixes +9% wall under 8-writer contention there, D1's read-back) | this commit | `perf.md` §6, numbers §9 |
+| 2026-11-16 | DL7 spec side: the distributed spec (`Delta/dist.rs`), its composition instance and safety (`dist_compose.rs`: `theorem_dist_safety`), the writer's log operations through the handle (`dist_log.rs`) | `9ac679e9`, `37f0ff32` | §9 |
+| 2026-11-17 | DL7 port side: the writer's log in the commit loop (`coupling/writer.rs`), the send interface requires the record, IOMatch both halves, the store view behind handles, the run-model bridge and `theorem_exec_delta` (`coupling/dist_bridge.rs`); five negative controls; 464 verified, 0 errors stand-alone | `d0f79f1b` .. this commit | §9.1 |
 
 ## 9. DL7: the case on the current framework (planned 2026-11-16; the user's six points)
 
@@ -207,3 +209,62 @@ the framework's shape instead:
 Order: DL7-0 main merged into the branch (done 2026-11-16, 2 conflicts, both "both sides"; 9,718 verified), then
 DL7-1, DL7-5 (the spec side, before the port is touched), DL7-2 to DL7-4 (the port), the negative controls and the
 gate. quinn (Q8) is done first: it already has the framework's shape.
+
+### 9.1 Record (2026-11-16/17)
+
+What was built, against the six points. Sizes: spec side 1,195 lines (`dist.rs` 430, `dist_compose.rs` 565,
+`dist_log.rs` 200); port side 747 (`coupling/writer.rs` 352, `coupling/dist_bridge.rs` 395); the stand-alone
+build verifies 464 obligations, 0 errors (440 before DL7).
+
+| Point | What stands | Where |
+|---|---|---|
+| 1. Ghost state behind an interface | The writer's log is a `GLog<DeltaD>` (`WLog::log`): it changes only through the handle's operations, whose type invariant is the log's legality and the send rule. Its receive record is a `GHist`. The store view's history and put record (`StoreView::h`, `puts`) are `GHist`s too: verified code cannot rewrite them, only the store's shims extend them | `coupling/writer.rs`, `coupling/store.rs` |
+| 2. IOMatch complete | Both halves, in the coupling the loop keeps (`io_ok`): the receive record is the receipts the log names; the sends the log records are the puts the store was handed, in order, with their versions and bytes. At a boundary between a record and its put the log is ahead by that one request (`io_le`) | `coupling/writer.rs`, `coupling/dist_bridge.rs` |
+| 3. Network wrapper | The send interface is the store's `put_opts` and `FileSystemCommitter::commit`: both take the writer's log and require `put_recorded` (the request for this version with these bytes is the last segment's send). They no longer take the transaction or require `lands`: the record carries it | `shims/object_store.rs`, `logstore/committer.rs` |
+| 4. Tickets and permissions | No tickets in this case: a writer's segments do not interleave (one loop, one request at a time), so each segment is certified whole, with its permission (label, post state, the one request), before its send | `protocol/Delta/dist_log.rs` (`wl_segment`) |
+| 5. Certify before send; close checks only | `wl_segment`: open, write the node's state, `certify` (the handle checks `node_step` from the segment's start state), `send`, `close`. The close's precondition is only that the state and the sends are the permission's. `lands` is what certifies an `Attempt` (`lemma_guar`: `lands` gives the spec's `guar`) | `dist_log.rs`, `coupling/writer.rs` (`wl_put`) |
+| 6. Composition to the distributed spec | `DeltaD` is a `ComposeProtocol` and a `RunProtocol`; `DeltaWire` is its `ExecBridge`. `theorem_exec_delta`: a store that keeps its contract and writers whose loops are the verified ones, under P1 to P3, form a behavior of the distributed spec; it ends in a state that satisfies the distributed invariant, so the store's log is a run of the abstract model (`theorem_dist_safety`) and every writer's report agrees with it | `protocol/Delta/dist_compose.rs`, `coupling/dist_bridge.rs` |
+
+**The distributed spec (DL7-1).** Nodes: the store (node 0) and the writers. Messages: `Put { from, v, d }` and
+`Hist { to, h }`. The store lands a request at its next version, refuses one below it, serves a prefix of its
+history. A writer learns a history that extends its view; attempts at a version `v` at or below its view's length,
+under `guar` (if the history below `v` satisfies the rely, its commit lands at `v`; today's `lands`), when its view
+shows it nowhere and every earlier request is lost; tells `Committed(v)` when its view shows its commit at `v`,
+`Conflict` when it is in no version and every request is lost. Differences from the plan of §9: there is no
+response message (a writer learns whether its request landed from the history it reads next, which is what the
+loop's proof already uses: `lemma_landed`, `lemma_not_landed`), and an attempt may be at a version below the view's
+end (the loop retries at the version it computed before it read further).
+
+**The store (DL7-3).** `store_ok`: its final log is certified as the spec's store (`node_cert_from`), and its calls
+keep the run model's per-call guarantees. This is gate class 2 (the object store's conditional put and its
+listing), stated as one certified node. The closed world of `compose.rs` (`world_ok`: every version is some
+writer's put, every view a prefix of the store's history) is no longer a premise of the end-to-end theorem: it
+follows from the store's log and P2/P3. `theorem_store` and `writer_ok` stay in the tree (the loop's postcondition
+still gives `writer_ok`); `theorem_exec_delta` is the case's theorem.
+
+**The loop (DL7-2).** Two record points, both ghost: `wl_put` before each of the two puts (the writer learns the
+history the loop has read, then attempts), and `wl_finish` once, after the retry block returns (it learns and
+tells `report_of(result)`). The coupling `wl_coupled` joins the two loop invariants and the pre- and
+postconditions of `commit_with_retries`; `lemma_wl_push` and `lemma_wl_grow` sit beside `lemma_puts_push` and
+`lemma_puts_grow`. No executable line changed apart from the argument passed to `commit` (the writer's log in
+place of the ghost transaction) and the new parameter `wl` (a struct of ghost fields; `port-audit.md` §2).
+
+**Negative controls** (`scripts/deltars/negative_controls.py`, each must fail):
+
+| Control | Mutation | Rejected at |
+|---|---|---|
+| `dl7-norecord` | the loop puts without `wl_put` | `commit`'s precondition (`put_recorded`) |
+| `dl7-version` | the record is for version `v - 1` | `wl_put`'s precondition (`lands` at that version) |
+| `dl7-nolands` | `wl_put` does not require `lands` | `lemma_guar`'s precondition: the segment cannot be certified |
+| `dl7-conflict` | `Conflict` told while a request may still land | `wl_finish` (`put_lost`) |
+| `dl7-vacuity` | `assert(false)` at the end of `theorem_exec_delta` | not proved (resource limit) |
+
+The handle's own controls (`scripts/glog_negative_controls.sh`: a private field written, a send in an uncertified
+segment, a history rewritten) cover `WLog` and `StoreView` as they cover every case; the sites that install a fresh
+handle (in `WLog::new` and `StoreView::new`) are on its list.
+
+**Left open.** (a) The glue (`IntoFuture`, ordinary builds only) starts every commit from an empty view and a
+fresh log, as it did for the view before DL7; the preconditions of `into_future_body` are the caller's. (b) The
+store view's `me` is still a plain ghost field (a constant: every function that takes the view ensures it kept).
+(c) The verbatim share was not recomputed (the original sources are not checked out in this worktree); DL7 adds
+lines and changes the two `commit` call lines, which were diff-2 lines already.

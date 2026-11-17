@@ -202,6 +202,10 @@ Negative controls (`scripts/deltars/negative_controls.py`). Each fails at exactl
   a precondition of `FileSystemCommitter::commit` and of the store's `put_opts` (a ghost argument names the
   transaction), so it is checked where the bytes leave, not only where the loop returns: an execution that put and
   did not return, a dropped future included, wrote only a commit its transaction may land.
+  **Since DL7 (2026-11-17)** the precondition is `put_recorded`: the request stands in the writer's ghost log as its
+  last segment's send, and the log's handle admits a send only in a segment certified as the writer's `Attempt`
+  (`lands` is what certifies it). The guarantee at the write is the same; it is now a fact about the log
+  (`roadmap.md` §9.1).
 - **The put record (IOMatch, the output half).** A PUT can land after the call that issued it returned (a request
   delayed in the network), so the store view records every put: the history below its version, and its bytes
   (`StoreView::puts`, kept by `grows_except`). `into_future_body` ensures `writer_ok`:

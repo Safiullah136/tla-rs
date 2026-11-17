@@ -14,6 +14,11 @@
 //! - so every version is landed, and `theorem_compose` gives the run;
 //! - the reports: `Committed(v)` names the writer's version; after `Conflict` the writer is in no version, a put
 //!   delayed in the network included.
+//!
+//! [DL7, 2026-11-17] The case's end-to-end theorem is now `dist_bridge.rs::theorem_exec_delta`: the writers' ghost
+//! logs and the store's, composed by the library into a behavior of the distributed spec. There the closed world
+//! (`world_ok`) is not a premise: the store is one certified node and the network's premises are P1 to P3. This
+//! module stays: the loop's postcondition still gives `writer_ok`, and `theorem_store` is the direct argument.
 use crate::ports::deltars::coupling::history::*;
 use crate::ports::deltars::coupling::landing::*;
 use crate::ports::deltars::coupling::store::{mine_at, owner, StoreView};

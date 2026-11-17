@@ -75,6 +75,19 @@ Marker counts in the seeded files (`grep -o '\[port, [^]]*\]'`; one marker can n
 | committer.rs | T4 8, T8 4, T9-import 3, T6 1, T1 1, DT1 1; diff-2 1 |
 | protocol.rs | DT0 4, T9-import 3, T1 1 |
 
+**DL7 (2026-11-17), specification lines only.** The commit loop carries the writer's ghost log (`roadmap.md` §9.1).
+Markers `[port, DL7-2]`: mod.rs 17, committer.rs 2. What they mark:
+- a parameter `wl: &mut WLog` on `into_future_body` and `commit_with_retries`, and `wl: &WLog` on
+  `FileSystemCommitter::commit` and the store's `put_opts`, in place of the ghost transaction `gk` of SB-4 (`WLog`
+  has ghost and tracked fields only: it compiles to nothing);
+- two calls of `wl_put` (before each put) and one of `wl_finish` (after the retry block): new wrapper functions of
+  the coupling (`coupling/writer.rs`), ghost bodies;
+- `wl_coupled` in the two loop invariants and in the contracts, and `lemma_wl_push` / `lemma_wl_grow` beside the
+  existing put lemmas.
+
+No executable statement of the original changed. The `IntoFuture` glue passes a fresh `WLog` beside the fresh
+`StoreView`.
+
 ## 3. Diff-1 (verbatim share)
 
 `scripts/port_diff_deltars.py` at DL1. "Removed" counts carried original lines that do not appear unchanged in the
@@ -104,7 +117,8 @@ committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
 - **Host functions** (`external_body`), 32 in total:
   - snapshot: 14 (`kernel/snapshot.rs`);
   - log store: 7, including `get_actions`, `commit_uri_from_version`, and the `TmpCommit` rename and delete;
-  - `put_opts`: 1;
+  - `put_opts`: 1 (since DL7 its precondition is `put_recorded`: the request is the last send of the writer's
+    log; before, `lands`);
   - DataFusion: 3 (`delta_datafusion.rs`, `state.rs`);
   - `CommitData`'s methods: 3;
   - the checker's formatting and sort functions: 4.
