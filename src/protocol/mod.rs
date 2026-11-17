@@ -36,3 +36,4 @@ pub mod ghost_log_defer; // [X] deferred segments: an effect logged after the se
 pub mod ghost_log_tickets; // [T] tickets: one action per Close over interleaved records (the single-action-close experiment, generic)
 pub mod ghost_log_group; // [O10] one closed group appended at once (openraft's segment.rs, generic)
 pub mod ghost_log_tickets_bridge; // [O10-6] the sequential discipline as a ticket history (the bridge)
+pub mod ghost_log_tickets_env; // [T-env] one open action with the environment's stutters between its effects, over the ticket library
