@@ -670,6 +670,51 @@ pub open spec fn transfer_op_view(s: ClusterState, name: Seq<char>, op: ShardTra
     }
 }
 
+// [QD12-5] The operations with moves in scope
+
+/// An operation on a move, as the model's, on the resolved collection.
+pub open spec fn move_op_view(s: ClusterState, name: Seq<char>, op: ShardTransferOperations) -> Option<qm::Op> {
+    let c = resolve(s, name)@;
+    match op {
+        ShardTransferOperations::Start(t) => if rmove(t) { Some(qm::Op::StartMove { c, mv: move_view(t) }) } else { None },
+        ShardTransferOperations::Finish(t) => if rmove(t) { Some(qm::Op::FinishMove { c, mv: move_view(t) }) } else { None },
+        ShardTransferOperations::Abort { transfer, reason: _ } =>
+            if transfer.to_shard_id is Some { Some(qm::Op::AbortMove { c, mv: mkey_view(transfer) }) } else { None },
+        _ => None,
+    }
+}
+
+pub open spec fn meta_op_view_w(s: ClusterState, o: CollectionMetaOperations) -> Option<qm::Op> {
+    match o {
+        CollectionMetaOperations::TransferShard(name, op) => match move_op_view(s, name@, op) {
+            Some(x) => Some(x),
+            None => meta_op_view(s, o),
+        },
+        _ => meta_op_view(s, o),
+    }
+}
+
+/// A committed operation as the model's, with moves in scope (`None`: outside).
+pub open spec fn op_view_w(s: ClusterState, o: ConsensusOperations) -> Option<qm::Op> {
+    match o {
+        ConsensusOperations::CollectionMeta(m) => meta_op_view_w(s, *m),
+        _ => None,
+    }
+}
+
+/// The operations proved with moves registered: resharding and the moves themselves.
+pub open spec fn wide_op(op: qm::Op) -> bool {
+    op is StartResharding || op is CommitRead || op is CommitWrite || op is FinishResharding || op is AbortResharding
+        || op is StartMove || op is FinishMove || op is AbortMove
+}
+
+/// The premises with moves in scope. The first slice's operations are proved where no move is registered (scope,
+/// category 3a): a start's conflict check and a deactivation's or a removal's aborts look at every registered
+/// transfer, moves included, and the model does not say so yet.
+pub open spec fn premises_w(s: ClusterState, op: qm::Op) -> bool {
+    premises(s, op) && (!wide_op(op) ==> calm(view(s)))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Lemmas
 // ---------------------------------------------------------------------------------------------

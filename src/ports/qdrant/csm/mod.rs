@@ -130,6 +130,12 @@ impl ConsensusStateMachine {
                 && op_view(self.spec_state(), *operation) is Some
                 && premises(self.spec_state(), op_view(self.spec_state(), *operation).unwrap())
                 ==> refines(self.spec_state(), op_view(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
+            // [QD12-5] the same with moves registered: resharding and the moves anywhere, the first slice where no
+            // move is registered (`premises_w`)
+            r is Ok && gate_w(self.spec_state()) && qs::inv(view(self.spec_state()))
+                && op_view_w(self.spec_state(), *operation) is Some
+                && premises_w(self.spec_state(), op_view_w(self.spec_state(), *operation).unwrap())
+                ==> refines_w(self.spec_state(), op_view_w(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
             // [QD5a-2] P1 (QD4-2), at any state of the slice: when the plan accepts an operation P1 covers, and what
             // it does
             gate(self.spec_state()) && rp::p1_scope(self.spec_state(), self.spec_context(), *operation) ==> {
@@ -257,6 +263,10 @@ impl ConsensusStateMachine {
             r is Ok && gate(self.state) && qs::inv(view(self.state)) && meta_op_view(self.state, *operation) is Some
                 && premises(self.state, meta_op_view(self.state, *operation).unwrap())
                 ==> refines(self.state, meta_op_view(self.state, *operation).unwrap(), r.unwrap()@),
+            // [QD12-5]
+            r is Ok && gate_w(self.state) && qs::inv(view(self.state)) && meta_op_view_w(self.state, *operation) is Some
+                && premises_w(self.state, meta_op_view_w(self.state, *operation).unwrap())
+                ==> refines_w(self.state, meta_op_view_w(self.state, *operation).unwrap(), r.unwrap()@),
             // [QD5a-2]
             gate(self.state) && rp::meta_p1_scope(self.state, self.context, *operation) ==> {
                 &&& r is Ok <==> rp::meta_p1_accepts(self.state, self.context, *operation)
@@ -281,7 +291,8 @@ impl ConsensusStateMachine {
                 &&& r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@)
             },
     {
-        match operation {
+        // [port, QT16] the result bound to a name
+        let r = match operation {
             CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),
 
             CollectionMetaOperations::CreateCollection(operation) => {
@@ -332,7 +343,20 @@ impl ConsensusStateMachine {
             CollectionMetaOperations::DropPayloadIndex(operation) => {
                 self.state.plan_drop_payload_index(operation)
             }
+        };
+        proof { // [QD12-5] the first slice's operations where no move is registered: the narrow scope's refinement
+            let st = self.state;
+            if r is Ok && gate_w(st) && qs::inv(view(st)) && meta_op_view_w(st, *operation) is Some
+                && premises_w(st, meta_op_view_w(st, *operation).unwrap()) {
+                let opv = meta_op_view_w(st, *operation).unwrap();
+                if !wide_op(opv) {
+                    lemma_gate_calm(st);
+                    assert(meta_op_view(st, *operation) == Some(opv));
+                    lemma_slice_w(r.unwrap()@);
+                }
+            }
         }
+        r
     }
 }
 

@@ -117,6 +117,24 @@ proved for it (`p2.rs`, `lemma_abort_resharding`), and `plan_set_shard_replica_s
 (QD12-4b). The premises: no shard loses its source of truth by the whole operation (K1, restated on
 `set_outcome`), and an aborted scale-up's new shard is named by no transfer (R2).
 
-**Not yet.** Resharding transfers (the model's transfers have no target shard and no resharding method); P1 for
-the five operations, and for a deactivation that aborts a resharding (P1's scope for `SetShardReplicaState` is
+**Resharding transfers** (QD12-5). A collection keeps its resharding transfers, the *moves*, apart from the
+ordinary transfers (`moves`). A move is named by its source shard, its target shard and its two peers.
+
+| Operation | Precondition | Effect |
+|---|---|---|
+| `StartMove(c, mv)` | both shards exist; a resharding is in progress; **no shard loses its source of truth** | the destination replica takes the resharding's state (`Resharding` for a scale-up, `ReshardingScaleDown` for a scale-down); the move is registered |
+| `FinishMove(c, mv)` | the move is registered; **no shard loses its source of truth** | the destination replica, if it exists, takes the resharding's state, or `Dead` when no resharding is in progress any more; the source stays; the move is unregistered |
+| `AbortMove(c, mv)` | the move is registered; the resharding in progress, if any, can still be aborted | the resharding in progress is aborted (below), then the move is unregistered |
+
+The abort of a resharding (`AbortResharding`, a deactivation, `AbortMove`) also unregisters the resharding's
+moves: those into a scale-up's new shard, those out of a scale-down's shard. The drop guards of R2 count moves.
+P2 gains: every move names two existing shards (`coll_moves_ok`).
+
+The two guards in bold are on the state after, as S1. Qdrant checks neither: a move may target a shard other
+than the resharding's own, and a move finished after its resharding ended marks its destination `Dead`
+(findings K4, K5).
+
+**Not yet.** The first slice's operations with moves registered (a start's conflict check and a deactivation's or
+a removal's aborts look at every registered transfer, moves included; the model does not say so, and the port
+proves those operations where no move is registered); P1 for the five operations and the moves, and for a deactivation that aborts a resharding (P1's scope for `SetShardReplicaState` is
 "no resharding in progress when a replica is deactivated", `quiet_for`).

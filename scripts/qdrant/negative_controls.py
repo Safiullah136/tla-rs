@@ -7,7 +7,8 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
       (controls: qd9-norecord, qd9-noscope, qd9-incomplete, qd9-otherresult, qd9-vacuity,
                  qd10-stutter, qd10-env, qd10-vacuity,
                  qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity,
-                 qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10)
+                 qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10,
+                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity)
 """
 import os, re, subprocess, sys
 
@@ -84,6 +85,21 @@ CONTROLS = {
     "qd12-l10": (COUPLE, "        m::Dir::Up => !coll.shards.contains_key(k.shard),\n        m::Dir::Down => m::belongs(coll, k.shard, k.key),\n", "        m::Dir::Up => true,\n        m::Dir::Down => true,\n",
         "ports::qdrant::csm::state::plan",
         "L10: without the premise, a scale-up started onto an existing shard does not refine the model"),
+    # QD12-5: resharding transfers (moves)
+    "qd12-mv-start": (COUPLE, "        qm::Op::StartMove { c: _, mv } => qm::keeps_sources(coll, qm::start_move_after(coll, mv)),\n", "        qm::Op::StartMove { c: _, mv } => true,\n",
+        "ports::qdrant::csm::state::plan",
+        "K4: without the premise, a move started onto a shard's last source of truth does not refine the model"),
+    "qd12-mv-finish": (COUPLE, "        qm::Op::FinishMove { c: _, mv } => qm::keeps_sources(coll, qm::finish_move_after(coll, mv)),\n", "        qm::Op::FinishMove { c: _, mv } => true,\n",
+        "ports::qdrant::csm::state::plan",
+        "K5: without the premise, a move finished after its resharding ended (the destination set Dead) does not refine the model"),
+    "qd12-mv-norelated": ("src/ports/qdrant/reshard.rs", "            && Some(spec_key(list[i])) != skip\n    &&& forall|t: ShardTransfer| #[trigger] ts.contains(t) && code_related(t, key) && Some(spec_key(t)) != skip\n            ==> exists|i: int| 0 <= i < list.len() && spec_key(#[trigger] list[i]) == spec_key(t)\n",
+        "            && Some(spec_key(list[i])) != skip\n",
+        "ports::qdrant::reshard",
+        "the abort unregisters every related move: a listing that may leave some out is not the model's abort"),
+    "qd12-mv-vacuity": (PLAN, "                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));\n                assert(qm::move_step(collw, mop) == Some(cur));",
+        "                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));\n                assert(qm::move_step(collw, mop) == Some(cur));\n                assert(false);",
+        "ports::qdrant::csm::state::plan",
+        "vacuity: a move's finish premises do not prove false"),
 }
 
 def run(name, verus):

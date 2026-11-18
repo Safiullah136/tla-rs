@@ -1814,6 +1814,10 @@ impl ClusterState {
             r is Ok && gate(*self) && qs::inv(view(*self)) && transfer_op_view(*self, collection_name@, *op) is Some
                 && op_premises(view(*self), transfer_op_view(*self, collection_name@, *op).unwrap())
                 ==> refines(*self, transfer_op_view(*self, collection_name@, *op).unwrap(), r.unwrap()@),
+            // [QD12-5] the operations on a move refine the model's, with moves registered, under the premises
+            r is Ok && gate_w(*self) && qs::inv(view(*self)) && move_op_view(*self, collection_name@, *op) is Some
+                && op_premises(view(*self), move_op_view(*self, collection_name@, *op).unwrap())
+                ==> refines_w(*self, move_op_view(*self, collection_name@, *op).unwrap(), r.unwrap()@),
             // [QD4-2] the transfer operations P1 covers, at any state of the slice: when one is accepted, and what
             // it does
             gate(*self) && context.is_distributed && transfer_in_scope(*op)
@@ -1844,9 +1848,16 @@ impl ClusterState {
                 "Can't handle transfer, this is a single node deployment",
             ));
         }
-        proof { lemma_view_coll(*self, collection); } // [QD4-2]
+        let ghost cs = collection;
+        proof { // [QD4-2]; [QD12-5] P2 of the cluster is P2 of this collection
+            lemma_view_coll(*self, collection);
+            if qs::inv(view(*self)) {
+                assert(qs::coll_resharding_ok(view(*self).collections[collection@]));
+            }
+        }
 
-        match op {
+        // [port, QT16] the result bound to a name
+        let r = match op {
             ShardTransferOperations::Start(transfer) => {
                 self.plan_start_transfer(context, collection, transfer)
             }
@@ -1879,7 +1890,14 @@ impl ClusterState {
                 }
                 self.plan_abort_transfer(context, collection, transfer)
             }
+        };
+        proof { // [QD12-5] a move's step on its collection is the model's step
+            if r is Ok && gate_w(*self) && qs::inv(view(*self)) && move_op_view(*self, collection_name@, *op) is Some
+                && op_premises(view(*self), move_op_view(*self, collection_name@, *op).unwrap()) {
+                lemma_mv_refines(*self, cs, move_op_view(*self, collection_name@, *op).unwrap(), r.unwrap()@);
+            }
         }
+        r
     }
 
     fn plan_start_transfer(

@@ -185,6 +185,18 @@ pub open spec fn mv_refines(s: ClusterState, c: String, op: qm::Op, acts: Seq<Ac
     &&& qa::apply_all(view(s), acts_view_w(acts)) == qa::on_coll(view(s), c@, qm::move_step(coll, op).unwrap())
 }
 
+/// An operation on a move of an existing collection: the collection's step is the model's step.
+pub proof fn lemma_mv_refines(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>)
+    requires
+        s.collections@.contains_key(c),
+        op is StartMove || op is FinishMove || op is AbortMove,
+        qm::op_coll(op) == c@,
+        mv_refines(s, c, op, acts),
+    ensures refines_w(s, op, acts),
+{
+    lemma_view_coll(s, c);
+}
+
 /// A registered move is in the view.
 pub proof fn lemma_move_in_view(st: State, t: ShardTransfer)
     requires st.transfers@.contains(t), rmove(t),
