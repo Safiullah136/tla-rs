@@ -9,6 +9,8 @@ use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::support_specs::*;
 use crate::ports::qdrant::couple::*;
 use crate::protocol::Qdrant::actions as qa;
+use crate::protocol::Qdrant::model as qm;
+use crate::protocol::Qdrant::types as qt;
 
 verus! {
 
@@ -28,6 +30,10 @@ impl ClusterState {
                 view(*final(self)) == qa::apply(view(*old(self)), act_view(*action).unwrap()),
             // [QD3-2] and stays inside the slice
             gate(*old(self)) && act_view(*action) is Some ==> gate(*final(self)),
+            // [QD12-2] the same with a resharding in progress, and for the five actions resharding adds
+            gate2(*old(self)) && act_view2(*action) is Some ==>
+                view(*final(self)) == qa::apply(view(*old(self)), act_view2(*action).unwrap()),
+            gate2(*old(self)) && act_view2(*action) is Some ==> gate2(*final(self)),
             // [QD4-2] the frame replays rely on: only the alias action changes the aliases, only peer actions the peers
             !(*action is UpdateAliases) ==> final(self).aliases == old(self).aliases,
             !(*action is AddPeer || *action is RemovePeer || *action is SetPeerMetadata) ==>
@@ -147,13 +153,24 @@ impl ClusterState {
                 shard_key,
                 shards,
             } => {
+                proof { lemma_collections_view(old(self).collections@, str_key(collection@)); } // [QD12-2]
                 let Some(state) = self.collection_mut(collection) else {
                     return;
                 };
+                let ghost st0 = *state;
 
                 // [port, QT8] `for &(shard_id, ref peers, init_state) in shards`: by index
                 let mut i: usize = 0;
                 while i < shards.len()
+                    invariant
+                        0 <= i <= shards.len(),
+                        // [QD12-2] one shard: put with its replicas, nothing else touched
+                        i == 0 ==> *state == st0,
+                        state.transfers == st0.transfers, state.resharding == st0.resharding,
+                        state.shards_key_mapping == st0.shards_key_mapping,
+                        shards@.len() == 1 && i == 1 ==> state.shards@.contains_key(shards@[0].0)
+                            && state.shards@ == st0.shards@.insert(shards@[0].0, state.shards@[shards@[0].0])
+                            && replicas_view(state.shards@[shards@[0].0].replicas@) == uniform(shards@[0].1@, shards@[0].2),
                     decreases shards.len() - i,
                 {
                     let shard_id = shards[i].0;
@@ -161,6 +178,7 @@ impl ClusterState {
                     let init_state = shards[i].2;
                     // [port, QT8] `peers.iter().map(|&peer_id| (peer_id, init_state)).collect()`: a loop
                     let replicas = replicas_with_state(peers, init_state);
+                    proof { assert(replicas_view(replicas@) =~= uniform(peers@, init_state)); } // [QD12-2]
                     state.shards.insert(shard_id, ShardInfo { replicas });
                     i += 1;
                 }
@@ -168,6 +186,34 @@ impl ClusterState {
                 if let Some(shard_key) = shard_key {
                     // [port, QT8] `.entry(shard_key.clone()).or_default().extend(shards.iter().map(..))`: a loop
                     extend_key_mapping(&mut state.shards_key_mapping, shard_key, shards);
+                }
+                proof { // [QD12-2] the view: one shard put, and listed under its key
+                    if gate2(*old(self)) && shards@.len() == 1 {
+                        let k = str_key(collection@);
+                        let id = shards@[0].0;
+                        let km0 = st0.shards_key_mapping.shard_key_to_shard_ids@;
+                        let km = state.shards_key_mapping.shard_key_to_shard_ids@;
+                        lemma_shards_view_insert(st0.shards@, id, state.shards@[id]);
+                        match *shard_key {
+                            Some(sk) => {
+                                lemma_keys_view_insert(km0, km, sk);
+                                lemma_keys_view(km0, sk);
+                                let idseq = shards@.map_values(|x: (ShardId, Vec<PeerId>, ReplicaState)| x.0);
+                                assert(idseq.to_set() =~= Set::<ShardId>::empty().insert(id)) by {
+                                    assert(idseq.len() == 1 && idseq[0] == id);
+                                    assert(idseq.to_set().contains(id)) by { assert(idseq.contains(idseq[0])); }
+                                    assert forall|x: ShardId| idseq.to_set().contains(x) implies x == id by {
+                                        let j = choose|j: int| 0 <= j < idseq.len() && idseq[j] == x;
+                                    }
+                                }
+                                assert(km[sk]@ =~= listed_under(km0, sk).insert(id));
+                            },
+                            None => {},
+                        }
+                        assert(coll_view(*state) == qm::put_shard(coll_view(st0), id, uniform(shards@[0].1@, shards@[0].2),
+                            opt_key_view(*shard_key)));
+                        lemma_collections_view_insert(old(self).collections@, k, *state);
+                    }
                 }
             }
 
@@ -199,11 +245,18 @@ impl ClusterState {
                 collection,
                 shard_id,
             } => {
+                proof { lemma_collections_view(old(self).collections@, str_key(collection@)); } // [QD12-2]
                 let Some(state) = self.collection_mut(collection) else {
                     return;
                 };
+                let ghost st0 = *state;
 
                 state.shards.remove(shard_id);
+                proof { // [QD12-2] the view: one shard dropped
+                    lemma_shards_view_remove(st0.shards@, *shard_id);
+                    assert(coll_view(*state) == qt::Coll { shards: coll_view(st0).shards.remove(*shard_id), ..coll_view(st0) });
+                    lemma_collections_view_insert(old(self).collections@, str_key(collection@), *state);
+                }
             }
 
             Action::SetShardNumber {
@@ -223,15 +276,29 @@ impl ClusterState {
                 shard_id,
                 shard_key,
             } => {
+                proof { lemma_collections_view(old(self).collections@, str_key(collection@)); } // [QD12-2]
                 let Some(state) = self.collection_mut(collection) else {
                     return;
                 };
+                let ghost st0 = *state;
+                proof { lemma_keys_view(st0.shards_key_mapping.shard_key_to_shard_ids@, *shard_key); } // [QD12-2]
 
                 let Some(shard_ids) = state.shards_key_mapping.shard_key_to_shard_ids.get_mut(shard_key) else { // [port, QT3]
+                    proof { // [QD12-2] an unknown key: nothing to take off
+                        lemma_collections_view_same(old(self).collections@, str_key(collection@), *state);
+                        lemma_on_coll_same(view(*old(self)), collection@);
+                    }
                     return;
                 };
 
                 shard_ids.remove(shard_id);
+                proof { // [QD12-2] the view: the shard off the key's list
+                    let km0 = st0.shards_key_mapping.shard_key_to_shard_ids@;
+                    let km = state.shards_key_mapping.shard_key_to_shard_ids@;
+                    lemma_keys_view_insert(km0, km, *shard_key);
+                    assert(coll_view(*state) == qm::unlist(coll_view(st0), *shard_id, skey_id(*shard_key)));
+                    lemma_collections_view_insert(old(self).collections@, str_key(collection@), *state);
+                }
             }
 
             Action::SetReplicaState {
@@ -344,23 +411,41 @@ impl ClusterState {
                 collection,
                 state: resharding,
             } => {
+                proof { lemma_collections_view(old(self).collections@, str_key(collection@)); } // [QD12-2]
                 let Some(state) = self.collection_mut(collection) else {
                     return;
                 };
+                let ghost st0 = *state;
 
-                state.resharding = resharding.clone();
+                state.resharding = clone_resharding(resharding); // [port, QT18] `resharding.clone()`
+                proof { // [QD12-2] the view: the resharding's record set
+                    assert(coll_view(*state) == qt::Coll { resharding: opt_reshard_view(*resharding), ..coll_view(st0) });
+                    lemma_collections_view_insert(old(self).collections@, str_key(collection@), *state);
+                }
             }
 
             Action::SetReshardingStage { collection, stage } => {
+                proof { lemma_collections_view(old(self).collections@, str_key(collection@)); } // [QD12-2]
                 let Some(state) = self.collection_mut(collection) else {
                     return;
                 };
+                let ghost st0 = *state;
 
                 let Some(resharding) = &mut state.resharding else {
+                    proof { // [QD12-2] no resharding in progress: no stage to set
+                        lemma_collections_view_same(old(self).collections@, str_key(collection@), *state);
+                    }
                     return;
                 };
 
                 resharding.stage = *stage;
+                proof { // [QD12-2] the view: the resharding's stage set
+                    assert(coll_view(*state) == qt::Coll {
+                        resharding: Some(qt::Reshard { stage: stage_view(*stage), ..coll_view(st0).resharding.unwrap() }),
+                        ..coll_view(st0)
+                    });
+                    lemma_collections_view_insert(old(self).collections@, str_key(collection@), *state);
+                }
             }
 
             Action::UnregisterTransfer {
@@ -375,7 +460,7 @@ impl ClusterState {
                 retain_other_transfers(&mut state.transfers, *key); // [port, QT8] `.retain(|transfer| !key.check(transfer))`
                 proof { // [QD3-2] the view: the transfers named `key` unregistered, in one collection
                     let k = str_key(collection@);
-                    if gate(*old(self)) && act_view(*action) is Some {
+                    if gate2(*old(self)) && act_view(*action) is Some {
                         assert(old(self).collections@.contains_key(k));
                         lemma_transfers_view_filter(old(self).collections@[k].transfers@, *key);
                     }

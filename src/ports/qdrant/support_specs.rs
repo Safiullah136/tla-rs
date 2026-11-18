@@ -26,13 +26,25 @@ pub fn log_error(msg: &str) {}
 
 /// `peers.iter().map(|&peer_id| (peer_id, init_state)).collect()` (apply.rs, `CreateAndRegisterShards`).
 #[verifier::external_body]
-pub fn replicas_with_state(peers: &Vec<PeerId>, init_state: ReplicaState) -> HashMap<PeerId, ReplicaState> {
+pub fn replicas_with_state(peers: &Vec<PeerId>, init_state: ReplicaState) -> (r: HashMap<PeerId, ReplicaState>)
+    ensures // [QD12-2] every listed peer, in the given state
+        r@.dom() == peers@.to_set(),
+        forall|p: PeerId| #[trigger] r@.contains_key(p) ==> r@[p] == init_state,
+{
     peers.iter().map(|&peer_id| (peer_id, init_state)).collect()
 }
 
 /// `state.shards_key_mapping.entry(shard_key.clone()).or_default().extend(shards.iter().map(|&(shard_id, _, _)| shard_id))`.
 #[verifier::external_body]
-pub fn extend_key_mapping(mapping: &mut ShardKeyMapping, shard_key: &ShardKey, shards: &Vec<(ShardId, Vec<PeerId>, ReplicaState)>) {
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn extend_key_mapping(mapping: &mut ShardKeyMapping, shard_key: &ShardKey, shards: &Vec<(ShardId, Vec<PeerId>, ReplicaState)>)
+    ensures // [QD12-2] the key's list gains the shards' ids; the other keys keep theirs
+        final(mapping).shard_key_to_shard_ids@.dom() == old(mapping).shard_key_to_shard_ids@.dom().insert(*shard_key),
+        final(mapping).shard_key_to_shard_ids@[*shard_key]@ == listed_under(old(mapping).shard_key_to_shard_ids@, *shard_key)
+            .union(shards@.map_values(|x: (ShardId, Vec<PeerId>, ReplicaState)| x.0).to_set()),
+        forall|k: ShardKey| k != *shard_key && #[trigger] old(mapping).shard_key_to_shard_ids@.contains_key(k)
+            ==> final(mapping).shard_key_to_shard_ids@[k] == old(mapping).shard_key_to_shard_ids@[k],
+{
     mapping
         .shard_key_to_shard_ids
         .entry(shard_key.clone())
@@ -834,6 +846,43 @@ pub fn extend_vec<T>(v: &mut Vec<T>, more: Vec<T>)
     let mut more = more;
     v.append(&mut more);
     proof { assert(v@.subrange(old(v)@.len() as int, v@.len() as int) =~= m); }
+}
+
+// ---- [QD12-2, R5] opaque identifiers as the model's integers. `ShardKey` (a keyword or a number) and `Uuid` are
+// opaque here; the model only compares them. Each has an injection into the integers (both types are countable),
+// given by a function and its inverse (category 1a).
+
+pub uninterp spec fn skey_id(k: ShardKey) -> int;
+
+pub uninterp spec fn skey_of(i: int) -> ShardKey;
+
+pub broadcast proof fn axiom_skey(k: ShardKey)
+    ensures skey_of(#[trigger] skey_id(k)) == k,
+{
+    admit();
+}
+
+pub uninterp spec fn uuid_id(u: Uuid) -> int;
+
+pub uninterp spec fn uuid_of(i: int) -> Uuid;
+
+pub broadcast proof fn axiom_uuid(u: Uuid)
+    ensures uuid_of(#[trigger] uuid_id(u)) == u,
+{
+    admit();
+}
+
+/// The shards listed under a key (none when the key is unknown).
+pub open spec fn listed_under(m: Map<ShardKey, HashSet<ShardId>>, k: ShardKey) -> Set<ShardId> {
+    if m.contains_key(k) { m[k]@ } else { Set::empty() }
+}
+
+/// [QT18] `Option<ReshardState>::clone` (the derived `Clone`), trusted to return an equal value.
+#[verifier::external_body]
+pub fn clone_resharding(r: &Option<ReshardState>) -> (c: Option<ReshardState>)
+    ensures c == *r,
+{
+    r.clone()
 }
 
 // ---- the key model: the derived `Hash` and `Eq` of the map keys agree with structural equality

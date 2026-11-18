@@ -101,7 +101,8 @@ impl ClusterState {
             resharding: None,
             transfers: Default::default(),
             // Shard keys are set up after the collection is created
-            shards_key_mapping: Default::default(),
+            // [port, QT16] `Default::default()`: the derived default, written out
+            shards_key_mapping: ShardKeyMapping { shard_key_to_shard_ids: std::collections::HashMap::new() },
             payload_index_schema: Default::default(),
         };
         proof { // [QD3-3]

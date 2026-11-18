@@ -11,7 +11,8 @@ use crate::protocol::Qdrant::safety as qs;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::csm::state::ClusterState;
-use crate::ports::qdrant::support_specs::{str_key, conflicts, replica_filter, removed_replica_filter, spec_update_aliases};
+use crate::ports::qdrant::support_specs::{str_key, conflicts, replica_filter, removed_replica_filter, spec_update_aliases,
+    skey_id, skey_of, uuid_id, listed_under};
 use crate::ports::qdrant::ops::{ShardTransferOperations, SetShardReplicaState, UpdateCollectionOperation, Change,
     CreateCollectionOperation, CollectionMetaOperations, ConsensusOperations, ChangeAliasesOperation};
 use crate::ports::qdrant::support_specs::dist_view;
@@ -76,8 +77,62 @@ pub open spec fn transfers_view(ts: Set<ShardTransfer>) -> Set<m::Transfer> {
     ts.map(|t: ShardTransfer| transfer_view(t))
 }
 
+// [QD12-2] shard keys and the resharding in progress
+
+pub open spec fn dir_view(d: ReshardingDirection) -> m::Dir {
+    match d {
+        ReshardingDirection::Up => m::Dir::Up,
+        ReshardingDirection::Down => m::Dir::Down,
+    }
+}
+
+pub open spec fn stage_view(s: ReshardingStage) -> m::Stage {
+    match s {
+        ReshardingStage::MigratingPoints => m::Stage::Migrating,
+        ReshardingStage::ReadHashRingCommitted => m::Stage::ReadCommitted,
+        ReshardingStage::WriteHashRingCommitted => m::Stage::WriteCommitted,
+    }
+}
+
+pub open spec fn opt_key_view(k: Option<ShardKey>) -> Option<m::SKey> {
+    match k {
+        Some(x) => Some(skey_id(x)),
+        None => None,
+    }
+}
+
+pub open spec fn rkey_view(k: ReshardKey) -> m::RKey {
+    m::RKey { id: uuid_id(k.uuid), dir: dir_view(k.direction), peer: k.peer_id, shard: k.shard_id, key: opt_key_view(k.shard_key) }
+}
+
+/// `ReshardState::key`.
+pub open spec fn spec_rkey(r: ReshardState) -> ReshardKey {
+    ReshardKey { uuid: r.uuid, direction: r.direction, peer_id: r.peer_id, shard_id: r.shard_id, shard_key: r.shard_key }
+}
+
+pub open spec fn reshard_view(r: ReshardState) -> m::Reshard {
+    m::Reshard { k: rkey_view(spec_rkey(r)), stage: stage_view(r.stage) }
+}
+
+pub open spec fn opt_reshard_view(r: Option<ReshardState>) -> Option<m::Reshard> {
+    match r {
+        Some(x) => Some(reshard_view(x)),
+        None => None,
+    }
+}
+
+/// The shard keys by their identifiers.
+pub open spec fn keys_view(km: Map<ShardKey, std::collections::HashSet<ShardId>>) -> Map<m::SKey, Set<ShardId>> {
+    Map::new(km.dom().map(|k: ShardKey| skey_id(k)), |i: int| km[skey_of(i)]@)
+}
+
 pub open spec fn coll_view(st: State) -> m::Coll {
-    m::Coll { shards: shards_view(st.shards@), transfers: transfers_view(st.transfers@) }
+    m::Coll {
+        shards: shards_view(st.shards@),
+        transfers: transfers_view(st.transfers@),
+        keys: keys_view(st.shards_key_mapping.shard_key_to_shard_ids@),
+        resharding: opt_reshard_view(st.resharding),
+    }
 }
 
 /// Collections by name: the key is the name's characters.
@@ -118,6 +173,39 @@ pub open spec fn act_view(a: Action) -> Option<qa::Act> {
     }
 }
 
+/// [QD12-2] The replicas `CreateAndRegisterShards` gives a shard: every listed peer, in the one state.
+pub open spec fn uniform(peers: Seq<PeerId>, st: ReplicaState) -> m::Replicas {
+    Map::new(peers.to_set(), |p: PeerId| rstate_view(st))
+}
+
+/// [QD12-2] A storage action as the model's, with resharding: the first slice's actions, and the five that create
+/// one shard, drop one, take one off a key's list, and set the resharding's record or its stage.
+pub open spec fn act_view2(a: Action) -> Option<qa::Act> {
+    match a {
+        Action::CreateAndRegisterShards { collection, shard_key, shards } =>
+            if shards@.len() == 1 {
+                Some(qa::Act::PutShard { c: collection@, shard: shards@[0].0, r: uniform(shards@[0].1@, shards@[0].2),
+                    key: opt_key_view(shard_key) })
+            } else { None },
+        Action::DropShard { collection, shard_id } => Some(qa::Act::DropShard { c: collection@, shard: shard_id }),
+        Action::RemoveShardFromKeyMapping { collection, shard_id, shard_key } =>
+            Some(qa::Act::Unlist { c: collection@, shard: shard_id, key: skey_id(shard_key) }),
+        Action::SetReshardingState { collection, state } =>
+            Some(qa::Act::SetResharding { c: collection@, r: opt_reshard_view(state) }),
+        Action::SetReshardingStage { collection, stage } =>
+            Some(qa::Act::SetStage { c: collection@, stage: stage_view(stage) }),
+        _ => act_view(a),
+    }
+}
+
+pub open spec fn in_slice2(acts: Seq<Action>) -> bool {
+    forall|i: int| 0 <= i < acts.len() ==> #[trigger] act_view2(acts[i]) is Some
+}
+
+pub open spec fn acts_view2(acts: Seq<Action>) -> Seq<qa::Act> {
+    acts.map_values(|a: Action| act_view2(a).unwrap())
+}
+
 /// [QD3-3] Every action of a sequence is inside the first slice.
 pub open spec fn in_slice(acts: Seq<Action>) -> bool {
     forall|i: int| 0 <= i < acts.len() ==> #[trigger] act_view(acts[i]) is Some
@@ -140,6 +228,15 @@ pub open spec fn coll_gate(st: State) -> bool {
 
 pub open spec fn gate(s: ClusterState) -> bool {
     forall|k: String| #[trigger] s.collections@.contains_key(k) ==> coll_gate(s.collections@[k])
+}
+
+/// [QD12-2] The scope with resharding: the transfers are ordinary; a resharding may be in progress.
+pub open spec fn coll_gate2(st: State) -> bool {
+    forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t) ==> ordinary(t)
+}
+
+pub open spec fn gate2(s: ClusterState) -> bool {
+    forall|k: String| #[trigger] s.collections@.contains_key(k) ==> coll_gate2(s.collections@[k])
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -386,6 +483,63 @@ pub proof fn lemma_shards_view_insert(sh: Map<ShardId, ShardInfo>, k: ShardId, s
     ensures shards_view(sh.insert(k, si)) == shards_view(sh).insert(k, replicas_view(si.replicas@)),
 {
     assert(shards_view(sh.insert(k, si)) =~= shards_view(sh).insert(k, replicas_view(si.replicas@)));
+}
+
+/// [QD12-2] The view commutes with dropping one shard.
+pub proof fn lemma_shards_view_remove(sh: Map<ShardId, ShardInfo>, k: ShardId)
+    ensures shards_view(sh.remove(k)) == shards_view(sh).remove(k),
+{
+    assert(shards_view(sh.remove(k)) =~= shards_view(sh).remove(k));
+}
+
+/// [QD12-2] Looking a key up in the view by its identifier finds the shards listed under the key.
+pub proof fn lemma_keys_view(km: Map<ShardKey, std::collections::HashSet<ShardId>>, k: ShardKey)
+    ensures
+        keys_view(km).contains_key(skey_id(k)) == km.contains_key(k),
+        km.contains_key(k) ==> keys_view(km)[skey_id(k)] == km[k]@,
+{
+    broadcast use crate::ports::qdrant::support_specs::axiom_skey;
+    if km.contains_key(k) {
+        assert(km.dom().map(|x: ShardKey| skey_id(x)).contains(skey_id(k)));
+    }
+    if keys_view(km).contains_key(skey_id(k)) {
+        let x = choose|x: ShardKey| km.dom().contains(x) && #[trigger] skey_id(x) == skey_id(k);
+        assert(skey_of(skey_id(x)) == x && skey_of(skey_id(k)) == k);
+    }
+}
+
+/// [QD12-2] The view commutes with replacing one key's list.
+pub proof fn lemma_keys_view_insert(old_m: Map<ShardKey, std::collections::HashSet<ShardId>>,
+    new_m: Map<ShardKey, std::collections::HashSet<ShardId>>, k: ShardKey)
+    requires
+        new_m.dom() == old_m.dom().insert(k),
+        forall|j: ShardKey| j != k && #[trigger] old_m.contains_key(j) ==> new_m[j] == old_m[j],
+    ensures keys_view(new_m) == keys_view(old_m).insert(skey_id(k), new_m[k]@),
+{
+    broadcast use crate::ports::qdrant::support_specs::axiom_skey;
+    let l = keys_view(new_m);
+    let r = keys_view(old_m).insert(skey_id(k), new_m[k]@);
+    assert forall|i: int| #[trigger] l.contains_key(i) == r.contains_key(i) by {
+        if l.contains_key(i) {
+            let x = choose|x: ShardKey| new_m.dom().contains(x) && #[trigger] skey_id(x) == i;
+            if x != k { lemma_keys_view(old_m, x); }
+        }
+        if r.contains_key(i) && i != skey_id(k) {
+            let x = choose|x: ShardKey| old_m.dom().contains(x) && #[trigger] skey_id(x) == i;
+            assert(new_m.dom().contains(x));
+            lemma_keys_view(new_m, x);
+        }
+        lemma_keys_view(new_m, k);
+    }
+    assert forall|i: int| #[trigger] l.contains_key(i) implies l[i] == r[i] by {
+        let x = choose|x: ShardKey| new_m.dom().contains(x) && #[trigger] skey_id(x) == i;
+        lemma_keys_view(new_m, x);
+        if x != k {
+            lemma_keys_view(old_m, x);
+            assert(old_m.contains_key(x));
+        }
+    }
+    assert(l =~= r);
 }
 
 /// The view commutes with updating one collection (by name).
@@ -828,8 +982,10 @@ pub proof fn lemma_new_coll(st: State, d: Seq<(ShardId, Vec<PeerId>)>)
                 ==> st.shards@[sh].replicas@[p] == ReplicaState::Initializing,
         st.transfers@ == Set::<ShardTransfer>::empty(),
         st.resharding is None,
+        st.shards_key_mapping.shard_key_to_shard_ids@ == Map::<ShardKey, std::collections::HashSet<ShardId>>::empty(), // [QD12-2]
     ensures coll_gate(st), coll_view(st) == qm::new_coll(dist_view(d)),
 {
+    assert(keys_view(st.shards_key_mapping.shard_key_to_shard_ids@) =~= Map::<m::SKey, Set<ShardId>>::empty());
     let dv = dist_view(d);
     let l = shards_view(st.shards@);
     let r = qm::new_coll(dv).shards;
