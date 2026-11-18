@@ -453,3 +453,7 @@ with moves registered (QD12-5d).
 before the host moved to the wide scope; the plans and the model are the same):
 `~/gate-logs/qdrant-resharding-94246e53/negative-controls-83aeafe5.out`. The eight controls of QD9 and QD10 last
 ran on `e71bb9c2`, before the host's change; they were not rerun.
+
+**Merged into main on 2026-11-19 (the user asked):** QD12-1 to QD12-5c and QD12-6a, on the gate of `94246e53`
+(only documents and witness tests changed after it). Next, on a new branch: QD12-5d, the first slice's operations
+with moves registered.
