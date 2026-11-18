@@ -299,23 +299,28 @@ pub open spec fn touched(coll: Coll, shard: ShardId, peer: PeerId) -> bool {
     exists|mv: Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && touches(mv, shard, peer)
 }
 
-/// The move the replica takes part in (the operations are stated where there is one at most).
+/// A move the replica takes part in (the one, where there is one only).
 pub open spec fn touching(coll: Coll, shard: ShardId, peer: PeerId) -> Move {
     choose|mv: Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && touches(mv, shard, peer)
 }
 
-/// [QD12-5e] The move the replica takes part in aborted, as `AbortMove` does it: the resharding in progress, if
-/// any, is aborted with it (`None`: it cannot be aborted any more). Nothing to do when the replica is in no move.
+/// [QD12-5g] The moves the replica takes part in unregistered.
+pub open spec fn untouched(coll: Coll, shard: ShardId, peer: PeerId) -> Coll {
+    Coll { moves: coll.moves.filter(|mv: Move| !touches(mv, shard, peer)), ..coll }
+}
+
+/// [QD12-5e] The moves the replica takes part in aborted, as `AbortMove` does it: the resharding in progress, if
+/// any, is aborted with them (`None`: it cannot be aborted any more). Nothing to do when the replica is in no move.
+/// [QD12-5g] All of them, in no order: the abort of a resharding happens once, and unregistering commutes.
 pub open spec fn abort_touching(coll: Coll, shard: ShardId, peer: PeerId) -> Option<Coll> {
     if touched(coll, shard, peer) {
-        let mv = touching(coll, shard, peer);
         if coll.resharding is Some {
             match abort_resharding(coll, None) {
-                Some(c1) => Some(Coll { moves: c1.moves.remove(mv), ..c1 }),
+                Some(c1) => Some(untouched(c1, shard, peer)),
                 None => None,
             }
         } else {
-            Some(Coll { moves: coll.moves.remove(mv), ..coll })
+            Some(untouched(coll, shard, peer))
         }
     } else {
         Some(coll)

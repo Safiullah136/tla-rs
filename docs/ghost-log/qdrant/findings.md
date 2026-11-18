@@ -18,6 +18,7 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | L11 | availability | the pin | Qdrant's own TODOs | read, low priority; the panics are logged in the port (QT21) |
 | K4 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5 (moves); witnessed at the CSM level (W10); a premise of the refinement |
 | K5 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5; witnessed at the CSM level (W11); a premise of the refinement |
+| L12 | availability (a deactivation rejected) | the pin | not searched yet | from QD12-5g; read, no witness; needs a move left over from an earlier resharding (K3, K5); low priority |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
 
@@ -364,3 +365,19 @@ one, into `Resharding`, which is neither active nor founding.
 and to `Dead` when none is in progress. `plan_finish_resharding` does not unregister the resharding's moves (K3),
 so a move can outlive its resharding; finishing it then marks its destination replica `Dead`. For a scale-down the
 destinations are the replicas of the ring's other shards.
+
+### L12: a deactivation is rejected when an abort unregisters a later listed move (read, low priority)
+
+`plan_set_shard_replica_state`, for `Dead`, lists the names of the replica's transfers and moves on the planned
+state, sorts them, and aborts them one by one with `plan_abort_transfer(..)?`. The abort of a move aborts the
+resharding in progress, which unregisters every move of that resharding. If a later listed name was one of them,
+its abort fails ("missing transfer") and the whole operation is rejected: the replica cannot be marked `Dead`.
+`plan_replica_changes`, which runs the same loop for a removal, passes such a name over (`transfer_by_key` is
+`None`, `continue`). The two loops differ in nothing else.
+
+Reach, from reading: the start check (`validate_transfer`) lets a replica be the source of one move at most (two
+transfers of one source shard share no peer), and a move's destination takes a resharding state, so its
+deactivation aborts the resharding before the list is made. The rejection therefore needs a listed move that is not
+of the resharding in progress, before a listed move that is: a move left registered by an earlier resharding (K3,
+K5). Not witnessed. The model accepts the deactivation (it aborts all the moves, in no order); the refinement is
+stated for accepted plans, so this lead is no premise of it.

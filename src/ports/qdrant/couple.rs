@@ -605,26 +605,33 @@ pub open spec fn quiet_for(s: m::CState, c: m::CId, st: m::RState) -> bool {
     st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None
 }
 
-/// [QD12-5e] The replica takes part in exactly one registered thing, a move, and its abort is allowed: no other move
-/// touches it (nor has it as the peer of a move out of the shard), it is in no ordinary transfer, it is not in a
-/// resharding state with a resharding in progress (that abort comes first and is proved apart), and an aborted
-/// scale-up's shard is named by no transfer (R2).
+/// [QD12-5e] The replica takes part in moves and in nothing else, and their abort is allowed: it is in no ordinary
+/// transfer, it is not in a resharding state with a resharding in progress (that abort comes first and is proved
+/// apart), and an aborted scale-up's shard is named by no transfer (R2). [QD12-5g] Any number of moves (one before).
 pub open spec fn touch_ok(coll: m::Coll, shard: ShardId, peer: PeerId) -> bool {
     &&& qm::touched(coll, shard, peer)
-    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv)
-        && (qm::touches(mv, shard, peer) || (mv.shard == shard && mv.to == peer)) ==> mv == qm::touching(coll, shard, peer)
     &&& !qm::involved(coll, shard, peer)
     &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)
     &&& coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k)
 }
 
-/// [QD12-5e] In that case, a registered transfer Qdrant's filter picks for the replica is the move.
+/// [QD12-5g] The deactivated replica is in a resharding state with a resharding in progress (its abort comes first),
+/// and every move it takes part in belongs to that resharding: the abort unregisters them all. This is the replica
+/// a resharding fills or drains into, the destination of the resharding's moves.
+pub open spec fn touch_related(coll: m::Coll, shard: ShardId, peer: PeerId) -> bool {
+    &&& qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)
+    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv)
+        && ((mv.from == peer && mv.shard == shard) || (mv.to == peer && mv.to_shard == shard) || (mv.shard == shard && mv.to == peer))
+        ==> m::related(mv, coll.resharding.unwrap().k)
+}
+
+/// [QD12-5e] In that case, a registered transfer Qdrant's filter picks for the replica is one of its moves.
 pub proof fn lemma_touch_key(st: State, shard: ShardId, peer: PeerId, t: ShardTransfer)
     requires
         coll_gate_w(st), touch_ok(coll_view(st), shard, peer),
         st.transfers@.contains(t), replica_filter(t, peer, shard, true),
     ensures
-        rmove(t), move_view(t) == qm::touching(coll_view(st), shard, peer),
+        rmove(t), coll_view(st).moves.contains(move_view(t)), qm::touches(move_view(t), shard, peer),
         spec_key(t).to_shard_id is Some, mkey_view(spec_key(t)) == move_view(t),
 {
     let coll = coll_view(st);
@@ -649,7 +656,7 @@ pub open spec fn touch_free(s: m::CState, op: qm::Op) -> bool {
     let coll = s.collections[qm::op_coll(op)];
     match op {
         qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } =>
-            state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),
+            state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer) || touch_related(coll, shard, peer),
         qm::Op::RemoveReplica { c: _, shard, peer } => mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),
         _ => true,
     }

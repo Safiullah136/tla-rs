@@ -385,8 +385,8 @@ The host's statements are in the scope that admits resharding transfers ("moves"
 - **The invariant** (`host_inv`, `coupled`) and C1 hold with a resharding in progress and with moves registered.
 - **`applied_one`** covers the five resharding operations and a move's start, finish and abort, under their
   premises (`rs_free`), and the first slice's operations with moves registered (since QD12-5d), under one more
-  premise: a deactivated or removed replica takes part in no move, or in exactly one and in nothing else
-  (`touch_free`; QD12-5e, QD12-5f).
+  premise: a deactivated or removed replica takes part in no move, or in moves and in no ordinary transfer, or (a
+  deactivation that aborts the resharding first) only in moves of that resharding (`touch_free`; QD12-5e to 5g).
 - **`retried_one`** (P1) covers the first slice's operations where no move is registered; its scope stays calm at
   every crash point. It does not cover resharding or moves.
 - **Agreement** (`p3_one`, the run theorems) covers the first slice's operations where no move is registered, the

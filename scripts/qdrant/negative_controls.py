@@ -9,7 +9,8 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity,
                  qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10,
                  qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch, qd12-touch-two, qd12-touch-vacuity,
-                 qd12-rm-touch, qd12-rm-vacuity)
+                 qd12-rm-touch, qd12-rm-vacuity,
+                 qd12-multi-listing, qd12-related, qd12-multi-vacuity)
 """
 import os, re, subprocess, sys
 
@@ -101,7 +102,7 @@ CONTROLS = {
         "                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));\n                assert(qm::move_step(collw, mop) == Some(cur));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: a move's finish premises do not prove false"),
-    "qd12-touch": (COUPLE, "            state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),\n",
+    "qd12-touch": (COUPLE, "            state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer) || touch_related(coll, shard, peer),\n",
         "            true,\n",
         "ports::qdrant::csm::state::plan",
         "the premise is needed: a deactivated replica in several moves, or in a move and a transfer, is outside the model's step"),
@@ -121,6 +122,18 @@ CONTROLS = {
         "                assert(qm::remove_outcome(coll0, shard0, peer0) == Some(fin));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the removal's one-move case's premises do not prove false"),
+    "qd12-multi-listing": ("src/ports/qdrant/reshard.rs", "    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && qm::touches(mv, shard, peer)\n        ==> named(keys, keys.len() as int, mv)\n",
+        "",
+        "ports::qdrant::reshard",
+        "the list names every move of the replica: a list that may leave one out is not the model's abort of them all"),
+    "qd12-related": (COUPLE, "        ==> m::related(mv, coll.resharding.unwrap().k)\n",
+        "        ==> true\n",
+        "ports::qdrant::csm::state::plan",
+        "the abort-first case needs the replica's moves to be the aborted resharding's: another move stays registered"),
+    "qd12-multi-vacuity": (PLAN, "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@);",
+        "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@);\n                    assert(false);",
+        "ports::qdrant::csm::state::plan",
+        "vacuity: the several-moves case's premises do not prove false"),
 }
 
 def run(name, verus):

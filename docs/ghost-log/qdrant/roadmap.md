@@ -494,8 +494,9 @@ that touches a move on a cluster without the cancellation fix. The removal: QD12
 ### QD12-5f: a removed replica that takes part in a move (2026-11-19)
 
 **What Qdrant does.** `plan_replica_changes` (the removals of `UpdateCollection`) lists, for the removed replica,
-the names of its transfers and moves, aborts them one by one on the planned state, then removes the replica. As for
-a deactivation, a listed name that is gone by its turn makes the plan fail.
+the names of its transfers and moves, aborts them one by one on the planned state, then removes the replica. A
+listed name that is gone by its turn is passed over (corrected in QD12-5g: this record first said the plan fails,
+as a deactivation's does).
 
 **What the port proves.** `plan_replica_changes` gains the case `tm`: the removed replica takes part in exactly one
 move and in nothing else (`touch_ok`; the cluster has the cancellation fix, as for every removal). The plan is then
@@ -517,3 +518,32 @@ The mistake was in the control, not in the proof.
 
 **Merged into main on 2026-11-19 (the user asked):** QD12-5e and QD12-5f, on the gate of `0aa012c4`. Next, on a new
 branch: QD12-5g, a deactivated or removed replica in several moves, or in a move and an ordinary transfer.
+
+### QD12-5g: a replica in several moves; the replica a resharding fills (2026-11-19; the user: go on with the rest)
+
+**The model** (`abort_touching`, `untouched`): a deactivation or a removal aborts *every* move the replica takes
+part in, in no order: the resharding in progress is aborted once, then the replica's moves are unregistered. With
+one move this is the step of QD12-5e. P2 is proved as before (31 verified stand-alone; no proof changed).
+
+**What Qdrant does, and where the order shows.** Both plans list the names sorted and abort them on the planned
+state. The first move's abort aborts the resharding in progress, which unregisters that resharding's other moves.
+A later listed name may then be gone: the removal passes it over (`plan_replica_changes`: `transfer_by_key` is
+`None`, `continue`); the deactivation fails (`plan_abort_transfer`'s error goes up with `?`) and the operation is
+rejected. The refinement is stated for accepted plans, so nothing is assumed about the order: an accepted plan leads
+where the model's step does. The rejection itself is recorded as lead L12 (`findings.md`); by the start check
+(`validate_transfer`: two transfers of one source shard share no peer, and a move's destination takes a resharding
+state) it needs a move left over from an earlier resharding.
+
+**What the port proves.**
+- `plan_set_shard_replica_state` and `plan_replica_changes`, case `tm`: the replica takes part in any number of
+  moves and in no ordinary transfer (`touch_ok`, without "exactly one"). The loop's state after `n` names is
+  `aborted_n` (`reshard.rs`); each accepted abort is the model's `AbortMove` from there (`lemma_touch_step`), a name
+  passed over changes nothing (`lemma_touch_skip`, the removal only), and the whole list is the model's
+  `abort_touching` (`lemma_touch_all`; the list names exactly the replica's moves, `touch_listing`).
+- `plan_set_shard_replica_state`, case `rs` (the deactivated replica is in a resharding state with a resharding in
+  progress, whose abort comes first): the replica may take part in moves of that resharding (`touch_related`), which
+  the abort unregisters. This is the common case: the replica a scale-up fills, or a scale-down drains into, is the
+  destination of the resharding's moves. Before, the case asked for a replica in no move at all.
+
+**Scope left** (`touch_free`): a replica in a move and an ordinary transfer at once; a replica in a resharding
+state with a resharding in progress that also takes part in a move of another (earlier) resharding.

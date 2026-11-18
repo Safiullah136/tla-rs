@@ -133,6 +133,11 @@ pub proof fn lemma_move_pre(ts: Set<ShardTransfer>, x: m::Move)
     assert(ts.contains(e) && rmove(e) && move_view(e) == x);
 }
 
+/// The name of the registered move whose view is `x`.
+pub open spec fn mkey_of(ts: Set<ShardTransfer>, x: m::Move) -> ShardTransferKey {
+    spec_key(move_pre(ts, x))
+}
+
 /// The whole list unregistered: the model's `unrelated`.
 pub proof fn lemma_related_all(st: State, key: ReshardKey, skip: Option<ShardTransferKey>, list: Seq<ShardTransfer>)
     requires coll_gate_w(st), related_listing(st.transfers@, key, skip, list),
@@ -204,6 +209,143 @@ pub proof fn lemma_move_in_view(st: State, t: ShardTransfer)
 {
     assert(st.transfers@.filter(|x: ShardTransfer| rmove(x)).contains(t));
     assert(moves_view(st.transfers@).contains(move_view(t)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD12-5g] The moves of a deactivated or removed replica, aborted one by one
+// ---------------------------------------------------------------------------------------------
+
+/// One of the first `n` listed names is move `mv`'s.
+pub open spec fn named(keys: Seq<ShardTransferKey>, n: int, mv: m::Move) -> bool {
+    exists|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == mv
+}
+
+/// What the abort of the first listed move leaves but the moves: the resharding in progress is aborted with it.
+pub open spec fn touch_base(coll: m::Coll) -> m::Coll {
+    if coll.resharding is Some {
+        match qm::abort_resharding(coll, None) {
+            Some(c1) => c1,
+            None => coll,
+        }
+    } else {
+        coll
+    }
+}
+
+/// The collection after the aborts of the first `n` listed moves.
+pub open spec fn aborted_n(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int) -> m::Coll {
+    if n <= 0 {
+        coll
+    } else {
+        let b = touch_base(coll);
+        m::Coll { moves: b.moves.filter(|mv: m::Move| !named(keys, n, mv)), ..b }
+    }
+}
+
+/// The list names moves the replica takes part in, and all of them.
+pub open spec fn touch_listing(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>) -> bool {
+    &&& forall|j: int| 0 <= j < keys.len() ==> (#[trigger] keys[j]).to_shard_id is Some
+        && qm::touches(mkey_view(keys[j]), shard, peer)
+    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && qm::touches(mv, shard, peer)
+        ==> named(keys, keys.len() as int, mv)
+}
+
+/// The abort of the next listed move, from what the aborts before it left (the name is still registered there: Qdrant
+/// rejects the operation otherwise).
+pub proof fn lemma_touch_step(coll: m::Coll, c: m::CId, keys: Seq<ShardTransferKey>, n: int)
+    requires
+        crate::protocol::Qdrant::p2::coll_inv(coll),
+        0 <= n < keys.len(),
+        aborted_n(coll, keys, n).moves.contains(mkey_view(keys[n])),
+        coll.resharding is Some ==> qm::abort_resharding(coll, None) is Some,
+    ensures
+        qm::move_step(aborted_n(coll, keys, n), qm::Op::AbortMove { c, mv: mkey_view(keys[n]) })
+            == Some(aborted_n(coll, keys, n + 1)),
+        aborted_n(coll, keys, n + 1).resharding is None,
+        crate::protocol::Qdrant::p2::coll_inv(aborted_n(coll, keys, n + 1)),
+{
+    let mv = mkey_view(keys[n]);
+    let cur = aborted_n(coll, keys, n);
+    let nxt = aborted_n(coll, keys, n + 1);
+    let b = touch_base(coll);
+    if coll.resharding is Some {
+        crate::protocol::Qdrant::p2::lemma_abort_resharding(coll, None);
+    }
+    assert(b.resharding is None);
+    assert(crate::protocol::Qdrant::p2::coll_inv(b));
+    assert(nxt.moves.subset_of(b.moves));
+    crate::protocol::Qdrant::p2::lemma_fewer_moves(b, nxt);
+    if n == 0 {
+        assert forall|x: m::Move| named(keys, 1, x) <==> x == mv by {
+            if x == mv { assert(mkey_view(keys[0]) == x); }
+        }
+        assert(b.moves.remove(mv) =~= nxt.moves);
+    } else {
+        assert forall|x: m::Move| named(keys, n + 1, x) <==> (named(keys, n, x) || x == mv) by {
+            if named(keys, n, x) {
+                let j = choose|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == x;
+                assert(0 <= j < n + 1);
+            }
+            if x == mv { assert(mkey_view(keys[n]) == x); }
+        }
+        assert(cur.moves.remove(mv) =~= nxt.moves);
+    }
+}
+
+/// A listed name that is registered no more (an abort before it unregistered its move) is passed over: nothing
+/// changes. (The removal passes it over; the deactivation rejects the operation.)
+pub proof fn lemma_touch_skip(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int)
+    requires
+        0 < n < keys.len(),
+        !aborted_n(coll, keys, n).moves.contains(mkey_view(keys[n])),
+    ensures aborted_n(coll, keys, n + 1) == aborted_n(coll, keys, n),
+{
+    let mv = mkey_view(keys[n]);
+    assert forall|x: m::Move| named(keys, n + 1, x) <==> (named(keys, n, x) || x == mv) by {
+        if named(keys, n, x) {
+            let j = choose|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == x;
+            assert(0 <= j < n + 1);
+        }
+        if x == mv { assert(mkey_view(keys[n]) == x); }
+    }
+    assert(aborted_n(coll, keys, n + 1).moves =~= aborted_n(coll, keys, n).moves);
+}
+
+/// All the listed moves aborted: the model's `abort_touching`.
+pub proof fn lemma_touch_all(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>)
+    requires
+        crate::protocol::Qdrant::p2::coll_inv(coll),
+        qm::touched(coll, shard, peer),
+        touch_listing(coll, shard, peer, keys),
+        keys.len() >= 1,
+        coll.resharding is Some ==> qm::abort_resharding(coll, None) is Some,
+    ensures
+        qm::abort_touching(coll, shard, peer) == Some(aborted_n(coll, keys, keys.len() as int)),
+        aborted_n(coll, keys, keys.len() as int).transfers == coll.transfers,
+{
+    let b = touch_base(coll);
+    let n = keys.len() as int;
+    if coll.resharding is Some {
+        crate::protocol::Qdrant::p2::lemma_abort_resharding(coll, None);
+    }
+    assert forall|mv: m::Move| b.moves.contains(mv) implies (named(keys, n, mv) <==> qm::touches(mv, shard, peer)) by {
+        assert(coll.moves.contains(mv));
+        if named(keys, n, mv) {
+            let j = choose|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == mv;
+            assert(qm::touches(mkey_view(keys[j]), shard, peer));
+        }
+    }
+    assert(aborted_n(coll, keys, n).moves =~= qm::untouched(b, shard, peer).moves);
+}
+
+/// A move's abort is under its premise where no resharding is in progress, or where the resharding's abort is
+/// (R2).
+pub proof fn lemma_abort_move_free(s: m::CState, c: m::CId, mv: m::Move)
+    requires
+        s.collections[c].resharding is Some ==> abort_wf(s.collections[c], s.collections[c].resharding.unwrap().k),
+    ensures rs_free(s, qm::Op::AbortMove { c, mv }),
+{
+    reveal(rs_free);
 }
 
 /// Node-local actions, then the move's unregistration (what the abort of a move's record plans).
