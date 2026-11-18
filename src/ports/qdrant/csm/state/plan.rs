@@ -927,8 +927,9 @@ impl ClusterState {
     ) -> (r: StorageResult<Actions>)
         ensures
             // [QD12-3] the resharding operations refine the model's, with ordinary transfers, under the premises
-            r is Ok && gate2(*self) && qs::inv(view(*self)) && rs_premises(*self, resolve(*self, collection_name@), *op)
-                ==> refines2(*self, rs_op_view(resolve(*self, collection_name@)@, *op), r.unwrap()@),
+            r is Ok && gate(*self) && qs::inv(view(*self))
+                && premises(*self, rs_op_view(resolve(*self, collection_name@)@, *op))
+                ==> refines(*self, rs_op_view(resolve(*self, collection_name@)@, *op), r.unwrap()@),
     {
         let collection = self.resolve_collection(collection_name)?;
         let ghost cs = collection;
@@ -969,7 +970,7 @@ impl ClusterState {
             ),
         };
         proof {
-            if r is Ok && gate2(*self) && qs::inv(view(*self)) && rs_premises(*self, cs, *op) {
+            if r is Ok && gate(*self) && qs::inv(view(*self)) && premises(*self, rs_op_view(cs@, *op)) {
                 lemma_rs_refines(*self, cs, *op, r.unwrap()@);
             }
         }
@@ -984,7 +985,7 @@ impl ClusterState {
         requires self.collections@.contains_key(collection), // the `expect` below
         ensures
             // [QD12-3] the model's start, under premise R3 (`start_wf`)
-            r is Ok && gate2(*self) && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
+            r is Ok && gate(*self) && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
                 && start_wf(coll_view(self.collections@[collection]), rkey_view(*key))
                 ==> rs_refines(*self, collection, qm::Op::StartResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
     {
@@ -1068,14 +1069,14 @@ impl ClusterState {
                 let sv = a->shards@;
                 assert(sv.len() == 1 && sv[0].0 == key.shard_id && sv[0].2 == ReplicaState::Resharding);
                 assert(sv[0].1@ =~= seq![key.peer_id]);
-                assert(act_view2(a) == Some(qa::Act::PutShard {
+                assert(act_view(a) == Some(qa::Act::PutShard {
                     c: cs@,
                     shard: key.shard_id,
                     r: Map::<PeerId, qt::RState>::empty().insert(key.peer_id, qt::RState::Resharding),
                     key: opt_key_view(key.shard_key),
                 }));
                 lemma_step2(g0, cs@, cur, before, actions@, a);
-                cur = coll_apply(cur, act_view2(a).unwrap());
+                cur = coll_apply(cur, act_view(a).unwrap());
                 assert(cur == qm::add_shard(coll, kv.shard, kv.peer, kv.key));
             }
         }
@@ -1100,7 +1101,7 @@ impl ClusterState {
                 assert(spec_rkey(rs) == *key);
                 assert(reshard_view(rs) == qt::Reshard { k: kv, stage: qt::Stage::Migrating });
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                 assert(cur == qt::Coll { resharding: Some(qt::Reshard { k: kv, stage: qt::Stage::Migrating }), ..c_before });
             }
         }
@@ -1117,13 +1118,13 @@ impl ClusterState {
                 });
                 proof {
                     lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                    cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                    cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                 }
             }
         }
 
         proof {
-            if gate2(*self) && qs::coll_resharding_ok(coll) && start_wf(coll, kv) {
+            if gate(*self) && qs::coll_resharding_ok(coll) && start_wf(coll, kv) {
                 let op = qm::Op::StartResharding { c: cs@, k: kv };
                 if st.resharding is None && key.direction is Up {
                     assert(cur == qt::Coll {
@@ -1146,7 +1147,7 @@ impl ClusterState {
         requires self.collections@.contains_key(collection), // the `expect` below
         ensures
             // [QD12-3] the model's read hash-ring commit
-            r is Ok && gate2(*self)
+            r is Ok && gate(*self)
                 ==> rs_refines(*self, collection, qm::Op::CommitRead { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
     {
         let ghost g0 = view(*self);
@@ -1197,7 +1198,7 @@ impl ClusterState {
             let a0 = e.push(actions@[0]);
             assert(actions@ =~= a0.push(actions@[1]));
             lemma_step2(g0, cs@, coll, e, a0, actions@[0]);
-            let c1 = coll_apply(coll, act_view2(actions@[0]).unwrap());
+            let c1 = coll_apply(coll, act_view(actions@[0]).unwrap());
             lemma_step2(g0, cs@, c1, a0, actions@, actions@[1]);
         }
         Ok(actions)
@@ -1211,7 +1212,7 @@ impl ClusterState {
         requires self.collections@.contains_key(collection), // the `expect` below
         ensures
             // [QD12-3] the model's write hash-ring commit
-            r is Ok && gate2(*self)
+            r is Ok && gate(*self)
                 ==> rs_refines(*self, collection, qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
     {
         let ghost g0 = view(*self);
@@ -1260,7 +1261,7 @@ impl ClusterState {
         requires self.collections@.contains_key(collection), // the `expect` below
         ensures
             // [QD12-3] the model's finish, under premise R2 (`finish_wf`)
-            r is Ok && gate2(*self) && finish_wf(coll_view(self.collections@[collection]), rkey_view(*key))
+            r is Ok && gate(*self) && finish_wf(coll_view(self.collections@[collection]), rkey_view(*key))
                 ==> rs_refines(*self, collection, qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
     {
         let ghost g0 = view(*self);
@@ -1298,7 +1299,7 @@ impl ClusterState {
                         });
                         proof {
                             lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                            cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                            cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                             unlisted = true;
                         }
                     }
@@ -1326,7 +1327,7 @@ impl ClusterState {
                     });
                     proof {
                         lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                        cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                        cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                     }
                 }
             }
@@ -1339,7 +1340,7 @@ impl ClusterState {
                 });
                 proof {
                     lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                    cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                    cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                     dropped = true;
                 }
             }
@@ -1353,8 +1354,8 @@ impl ClusterState {
         });
         proof {
             lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-            cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
-            if gate2(*self) && finish_wf(coll, kv) {
+            cur = coll_apply(cur, act_view(actions@.last()).unwrap());
+            if gate(*self) && finish_wf(coll, kv) {
                 let op = qm::Op::FinishResharding { c: cs@, k: kv };
                 assert(qm::resharding_step(coll, op) == Some(cur));
             }
@@ -1374,9 +1375,10 @@ impl ClusterState {
         requires self.collections@.contains_key(collection), // the `expect` below
         ensures
             r is Ok ==> keeps_collections(r.unwrap()@),
-            // [QD12-3] the model's abort, under premises R2 (`abort_wf`) and R4 (`method_ok`)
-            r is Ok && !force && scope.skip_replica is None && gate2(*self)
-                && abort_wf(coll_view(self.collections@[collection]), rkey_view(*key)) && method_ok(self.collections@[collection])
+            // [QD12-3] the model's abort, under premise R2 (`abort_wf`), from a state that satisfies P2
+            r is Ok && !force && scope.skip_replica is None && gate(*self)
+                && abort_wf(coll_view(self.collections@[collection]), rkey_view(*key))
+                && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
                 ==> rs_refines(*self, collection, qm::Op::AbortResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
     {
         let ghost g0 = view(*self);
@@ -1385,7 +1387,7 @@ impl ClusterState {
         let ghost coll = coll_view(st);
         let ghost kv = rkey_view(*key);
         // what the refinement is proved under
-        let ghost ok = !force && scope.skip_replica is None && gate2(*self) && abort_wf(coll, kv) && method_ok(st);
+        let ghost ok = !force && scope.skip_replica is None && gate(*self) && abort_wf(coll, kv) && qs::coll_resharding_ok(coll);
         proof {
             lemma_view_coll(*self, cs);
             if st.resharding is Some {
@@ -1470,7 +1472,9 @@ impl ClusterState {
             extend_vec(&mut actions, up); // [port, QT16] `actions.extend(..)`
             proof {
                 if ok {
-                    // nothing changed so far; the resharding in progress is `key`'s, so R4 speaks of its shard key
+                    // nothing changed so far; the resharding in progress is `key`'s, and P2 says it has a shard key
+                    // exactly under custom sharding
+                    assert(key.shard_key is Some ==> !auto(st));
                     lemma_extended2(g0, before, more);
                     cur = qm::drop_shard(coll, kv.shard, kv.key);
                 }
@@ -1479,13 +1483,13 @@ impl ClusterState {
 
         proof { // the actions so far lead to `cur`
             if ok {
-                assert(in_slice2(actions@) && qa::apply_all(g0, acts_view2(actions@)) == qa::on_coll(g0, cs@, cur));
+                assert(in_slice(actions@) && qa::apply_all(g0, acts_view(actions@)) == qa::on_coll(g0, cs@, cur));
             }
         }
         // [port, QT8] `state.transfers.iter().filter(..).collect()`, then `sort_by_key(..)`
         let transfers = related_transfers(&state.transfers, key, scope.skip_transfer);
         proof { // [QD12-3] with ordinary transfers only, none is related to a resharding
-            if gate2(*self) && transfers@.len() > 0 {
+            if gate(*self) && transfers@.len() > 0 {
                 assert(st.transfers@.contains(*transfers@[0]));
                 assert(ordinary(*transfers@[0]));
             }
@@ -1497,9 +1501,9 @@ impl ClusterState {
             invariant
                 0 <= i <= transfers.len(),
                 keeps_collections(actions@),
-                gate2(*self) ==> transfers@.len() == 0,
-                ok ==> gate2(*self),
-                ok ==> in_slice2(actions@) && qa::apply_all(g0, acts_view2(actions@)) == qa::on_coll(g0, cs@, cur),
+                gate(*self) ==> transfers@.len() == 0,
+                ok ==> gate(*self),
+                ok ==> in_slice(actions@) && qa::apply_all(g0, acts_view(actions@)) == qa::on_coll(g0, cs@, cur),
             decreases transfers.len() - i,
         {
             let transfer = transfers[i];
@@ -1533,7 +1537,7 @@ impl ClusterState {
         proof {
             if ok {
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                 let op = qm::Op::AbortResharding { c: cs@, k: kv };
                 assert(qm::resharding_step(coll, op) == Some(cur));
             }
@@ -1603,8 +1607,8 @@ impl ClusterState {
         ensures
             keeps_collections(r@),
             // [QD12-3] the new shard off its key's list and dropped; under custom sharding when it has a key (R4)
-            (key.shard_key is Some ==> !auto(self.collections@[str_key(collection@)])) ==> in_slice2(r@)
-                && qa::apply_all(view(*self), acts_view2(r@)) == qa::on_coll(view(*self), collection@,
+            (key.shard_key is Some ==> !auto(self.collections@[str_key(collection@)])) ==> in_slice(r@)
+                && qa::apply_all(view(*self), acts_view(r@)) == qa::on_coll(view(*self), collection@,
                     qm::drop_shard(coll_view(self.collections@[str_key(collection@)]), key.shard_id, opt_key_view(key.shard_key))),
     {
         let ghost g0 = view(*self);
@@ -1641,7 +1645,7 @@ impl ClusterState {
                 });
                 proof {
                     lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                    cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                    cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                 }
             }
         } else if let Some(shard_key) = &key.shard_key { // [port, QT10] a let chain, nested
@@ -1655,7 +1659,7 @@ impl ClusterState {
                     });
                     proof {
                         lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                        cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                        cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                         unlisted = true;
                     }
                 }
@@ -1670,7 +1674,7 @@ impl ClusterState {
             });
             proof {
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
-                cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                cur = coll_apply(cur, act_view(actions@.last()).unwrap());
                 dropped = true;
             }
         }
@@ -2481,7 +2485,8 @@ impl ClusterState {
             r is Ok && gate(*self) && qs::inv(view(*self)) && op_premises(view(*self), set_op_view(*self, *op))
                 ==> refines(*self, set_op_view(*self, *op), r.unwrap()@),
             // [QD4-2] for P1, at any state of the slice: when it is accepted, and what it does
-            gate(*self) && coll_ok(view(*self), resolve(*self, op.collection_name@)@) ==> {
+            gate(*self) && coll_ok(view(*self), resolve(*self, op.collection_name@)@)
+                && quiet_for(view(*self), resolve(*self, op.collection_name@)@, rstate_view(op.state)) ==> {
                 let c = resolve(*self, op.collection_name@)@;
                 let st = rstate_view(op.state);
                 &&& r is Ok <==> set_accepts(view(*self), c, op.shard_id, op.peer_id, st, opt_rstate_view(op.from_state))
@@ -2491,7 +2496,10 @@ impl ClusterState {
             },
     {
         let ghost g0 = view(*self);
-        let ghost slice0 = gate(*self) && qs::inv(view(*self));
+        // [QD12-4] no resharding is in progress when the replica is deactivated (`quiet_free`): the two aborts of a
+        // resharding below are outside the proofs
+        let ghost quiet = quiet_for(view(*self), resolve(*self, op.collection_name@)@, rstate_view(op.state));
+        let ghost slice0 = gate(*self) && qs::inv(view(*self)) && quiet;
         proof { lemma_collections_view(self.collections@, resolve(*self, op.collection_name@)); } // [QD4-2]
         let &SetShardReplicaState {
             ref collection_name,
@@ -2511,10 +2519,11 @@ impl ClusterState {
             }
         }
         // [QD4-2] what the abort loop needs: the gate and well-formed transfers in this collection
-        let ghost slice = gate(*self) && qs::coll_transfers_ok(coll0);
+        let ghost slice = gate(*self) && qs::coll_transfers_ok(coll0) && quiet;
         proof {
             if slice {
                 assert(coll_gate(self.collections@[collection]));
+                assert(new_state is Dead ==> self.collections@[collection].resharding is None); // [QD12-4]
             }
             lemma_last_source_view(self.collections@[collection].shards@[op.shard_id].replicas@, op.peer_id);
         }
@@ -2638,7 +2647,8 @@ impl ClusterState {
                     // [QD3-3] at most one transfer is aborted: the one the replica takes part in
                     g0 == view(*self), cs == collection, coll0 == coll_view(self.collections@[cs]),
                     cs == resolve(*self, op.collection_name@), g0.collections.contains_key(cs@), g0.collections[cs@] == coll0,
-                    slice == (gate(*self) && qs::coll_transfers_ok(coll0)),
+                    slice == (gate(*self) && qs::coll_transfers_ok(coll0) && quiet),
+                    quiet == quiet_for(g0, cs@, rstate_view(op.state)), new_state == op.state, // [QD12-4]
                     slice ==> coll_gate(self.collections@[cs]) && qs::coll_transfers_ok(coll0),
                     slice ==> forall|j: int| 0 <= j < transfers@.len()
                         ==> #[trigger] involving_key(self.collections@[cs], transfers@[j], shard_id, peer_id),

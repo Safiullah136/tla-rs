@@ -777,7 +777,7 @@ pub open spec fn create_accepts(s: ClusterState, ctx: NodeContext, op: CreateCol
 pub open spec fn create_acts(op: CreateCollectionOperation) -> Seq<qa::Act> {
     seq![qa::Act::CreateCollection {
         c: op.collection_name@,
-        coll: crate::protocol::Qdrant::model::new_coll(dist_view(op.distribution.unwrap().distribution@)),
+        coll: crate::protocol::Qdrant::model::new_coll(dist_view(op.distribution.unwrap().distribution@), create_auto(op)),
     }]
 }
 
@@ -928,6 +928,44 @@ pub open spec fn e1b_free(s: m::CState, c: m::CId, shard: m::ShardId, peer: m::P
     set_aborts(coll, shard, peer, st) ==> !(last_source(discarded(coll, shard, peer), peer) && !st.active())
 }
 
+/// [QD12-4] The action leaves every collection's resharding record alone (and creates no collection).
+pub open spec fn keeps_resharding(a: qa::Act) -> bool {
+    !(a is SetResharding || a is SetStage || a is CreateCollection)
+}
+
+/// [QD12-4] Such actions change no collection's resharding record.
+pub proof fn lemma_frame_resharding(s: m::CState, acts: Seq<qa::Act>, c: m::CId)
+    requires forall|i: int| 0 <= i < acts.len() ==> keeps_resharding(#[trigger] acts[i]),
+    ensures ({
+        let t = qa::apply_all(s, acts);
+        t.collections.contains_key(c) ==> s.collections.contains_key(c) && t.collections[c].resharding == s.collections[c].resharding
+    }),
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        lemma_frame_resharding(s, acts.drop_last(), c);
+        assert(keeps_resharding(acts[acts.len() - 1]));
+    }
+}
+
+/// [QD12-4] A replica-state change's actions leave the resharding record alone: quiet before, quiet at every crash
+/// point.
+pub proof fn lemma_set_quiet(s: m::CState, c: m::CId, shard: m::ShardId, peer: m::PeerId, st: m::RState, j: int)
+    requires 0 <= j <= set_acts(s, c, shard, peer, st).len(), quiet_for(s, c, st),
+    ensures quiet_for(qa::apply_all(s, set_acts(s, c, shard, peer, st).take(j)), c, st),
+{
+    let acts = set_acts(s, c, shard, peer, st);
+    let coll = s.collections[c];
+    assert forall|i: int| 0 <= i < acts.take(j).len() implies keeps_resharding(#[trigger] acts.take(j)[i]) by {
+        assert(acts.take(j)[i] == acts[i]);
+        if set_aborts(coll, shard, peer, st) {
+            let ab = abort_acts(coll, c, crate::protocol::Qdrant::model::involving(coll, shard, peer), None);
+            if i < ab.len() { assert(acts[i] == ab[i]); }
+        }
+    }
+    lemma_frame_resharding(s, acts.take(j), c);
+}
+
 /// A collection's transfers are well formed, if it exists.
 pub open spec fn coll_ok(s: m::CState, c: m::CId) -> bool {
     s.collections.contains_key(c) ==> crate::protocol::Qdrant::safety::coll_transfers_ok(s.collections[c])
@@ -944,6 +982,7 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
         let mid = qa::apply_all(s, acts.take(j));
         let goal = qa::apply_all(s, acts);
         &&& coll_ok(mid, c)
+        &&& quiet_for(s, c, st) ==> quiet_for(mid, c, st) // [QD12-4]
         &&& if set_accepts(mid, c, shard, peer, st, from) {
             qa::apply_all(mid, set_acts(mid, c, shard, peer, st)) == goal
                 && replay_shaped(s, acts, j, set_acts(mid, c, shard, peer, st)) // [QD5a-2]
@@ -956,6 +995,7 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
     let acts = set_acts(s, c, shard, peer, st);
     let sa = qa::Act::SetReplicaState { c, shard, peer, st };
     let mid = qa::apply_all(s, acts.take(j));
+    if quiet_for(s, c, st) { lemma_set_quiet(s, c, shard, peer, st, j); } // [QD12-4]
     if j == 0 {
         assert(acts.take(0) =~= Seq::<qa::Act>::empty());
         assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
@@ -1390,6 +1430,8 @@ pub fn replay_set_state(state: &ClusterState, context: &NodeContext, op: &SetSha
         e1b_free(view(*state), resolve(*state, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state)),
         e1c_free(view(*state), resolve(*state, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state),
             opt_rstate_view(op.from_state)),
+        // [QD12-4] no resharding in progress when the replica is deactivated
+        quiet_for(view(*state), resolve(*state, op.collection_name@)@, rstate_view(op.state)),
 {
     let ghost c = resolve(*state, op.collection_name@)@;
     let ghost s0 = view(*state);
@@ -1492,7 +1534,8 @@ pub open spec fn meta_p1_scope(s: ClusterState, ctx: NodeContext, o: CollectionM
     match o {
         CollectionMetaOperations::TransferShard(name, op) =>
             ctx.is_distributed && transfer_in_scope(op) && transfers_ok_for(view(s), resolve(s, name@)@, op),
-        CollectionMetaOperations::SetShardReplicaState(op) => coll_ok(view(s), resolve(s, op.collection_name@)@),
+        CollectionMetaOperations::SetShardReplicaState(op) => coll_ok(view(s), resolve(s, op.collection_name@)@)
+            && quiet_for(view(s), resolve(s, op.collection_name@)@, rstate_view(op.state)), // [QD12-4]
         CollectionMetaOperations::UpdateCollection(op) =>
             coll_ok(view(s), resolve(s, op.collection_name@)@) && cancellation_fixed(s)
                 && crate::ports::qdrant::csm::action::update_is_empty(op.update_collection)

@@ -382,7 +382,10 @@ impl NodeContext {
         op: &CreateCollection,
         shards: usize,
     ) -> (r: Result<CollectionConfigInternal, StorageError>)
-        ensures r == spec_collection_config(ctx_shared(*self), *op, shards), // [QD4-2] a function of its inputs; [QD5c-3] not of `peer_id`
+        ensures
+            r == spec_collection_config(ctx_shared(*self), *op, shards), // [QD4-2] a function of its inputs; [QD5c-3] not of `peer_id`
+            // [QD12-4] the new collection's sharding method is the operation's
+            r is Ok ==> r.unwrap().params.sharding_method == op.sharding_method,
     {
         node_collection_config(self, op, shards)
     }

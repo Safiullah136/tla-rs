@@ -262,7 +262,10 @@ impl CollectionConfigDiff {
     // [port, QT6] the configuration's contents are opaque (deps.rs): the body, which merges configuration diffs field
     // by field, is trusted; the model reads no configuration in the first slice
     #[verifier::external_body]
-    pub fn apply(&self, config: &mut CollectionConfigInternal) -> Result<(), StorageError> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn apply(&self, config: &mut CollectionConfigInternal) -> Result<(), StorageError>
+        ensures final(config).params.sharding_method == old(config).params.sharding_method, // [QD12-4] no diff names it
+    {
         crate::ports::qdrant::support_specs::config_diff_apply(self, config)
     }
 }

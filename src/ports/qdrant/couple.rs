@@ -14,7 +14,7 @@ use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::support_specs::{str_key, conflicts, replica_filter, removed_replica_filter, spec_update_aliases,
     skey_id, skey_of, uuid_id, listed_under};
 use crate::ports::qdrant::ops::{ShardTransferOperations, SetShardReplicaState, UpdateCollectionOperation, Change,
-    CreateCollectionOperation, CollectionMetaOperations, ConsensusOperations, ChangeAliasesOperation};
+    CreateCollectionOperation, CollectionMetaOperations, ConsensusOperations, ChangeAliasesOperation, ReshardingOperation};
 use crate::ports::qdrant::support_specs::dist_view;
 
 verus! {
@@ -127,6 +127,7 @@ pub open spec fn coll_view(st: State) -> m::Coll {
         transfers: transfers_view(st.transfers@),
         keys: keys_view(st.shards_key_mapping.shard_key_to_shard_ids@),
         resharding: opt_reshard_view(st.resharding),
+        auto: auto(st),
     }
 }
 
@@ -161,22 +162,8 @@ pub open spec fn act_view(a: Action) -> Option<qa::Act> {
         | Action::UnproxifyShard { .. } | Action::SpawnTransferDriver { .. } | Action::UpdateAliases { .. }
         | Action::SetPeerMetadata { .. } | Action::SetClusterMetadataKey { .. } | Action::SetQuotaConfig { .. } =>
             Some(qa::Act::Local),
-        // peers, shard keys, shard numbers' shards, transfer restarts, resharding: later slices
-        Action::AddPeer { .. } | Action::RemovePeer { .. } | Action::CreateAndRegisterShards { .. }
-        | Action::RemoveShardKey { .. } | Action::DropShard { .. } | Action::RemoveShardFromKeyMapping { .. }
-        | Action::SetTransferMethod { .. } | Action::SetReshardingState { .. } | Action::SetReshardingStage { .. } => None,
-    }
-}
-
-/// [QD12-2] The replicas `CreateAndRegisterShards` gives a shard: every listed peer, in the one state.
-pub open spec fn uniform(peers: Seq<PeerId>, st: ReplicaState) -> m::Replicas {
-    Map::new(peers.to_set(), |p: PeerId| rstate_view(st))
-}
-
-/// [QD12-2] A storage action as the model's, with resharding: the first slice's actions, and the five that create
-/// one shard, drop one, take one off a key's list, and set the resharding's record or its stage.
-pub open spec fn act_view2(a: Action) -> Option<qa::Act> {
-    match a {
+        // [QD12-4] resharding: one shard created, one dropped, one taken off a key's list, the resharding's record
+        // and its stage
         Action::CreateAndRegisterShards { collection, shard_key, shards } =>
             if shards@.len() == 1 {
                 Some(qa::Act::PutShard { c: collection@, shard: shards@[0].0, r: uniform(shards@[0].1@, shards@[0].2),
@@ -189,19 +176,18 @@ pub open spec fn act_view2(a: Action) -> Option<qa::Act> {
             Some(qa::Act::SetResharding { c: collection@, r: opt_reshard_view(state) }),
         Action::SetReshardingStage { collection, stage } =>
             Some(qa::Act::SetStage { c: collection@, stage: stage_view(stage) }),
-        _ => act_view(a),
+        // peers, shard keys, transfer restarts: later slices
+        Action::AddPeer { .. } | Action::RemovePeer { .. } | Action::RemoveShardKey { .. }
+        | Action::SetTransferMethod { .. } => None,
     }
 }
 
-pub open spec fn in_slice2(acts: Seq<Action>) -> bool {
-    forall|i: int| 0 <= i < acts.len() ==> #[trigger] act_view2(acts[i]) is Some
+/// [QD12-2] The replicas `CreateAndRegisterShards` gives a shard: every listed peer, in the one state.
+pub open spec fn uniform(peers: Seq<PeerId>, st: ReplicaState) -> m::Replicas {
+    Map::new(peers.to_set(), |p: PeerId| rstate_view(st))
 }
 
-pub open spec fn acts_view2(acts: Seq<Action>) -> Seq<qa::Act> {
-    acts.map_values(|a: Action| act_view2(a).unwrap())
-}
-
-/// [QD3-3] Every action of a sequence is inside the first slice.
+/// [QD3-3] Every action of a sequence is inside the scope.
 pub open spec fn in_slice(acts: Seq<Action>) -> bool {
     forall|i: int| 0 <= i < acts.len() ==> #[trigger] act_view(acts[i]) is Some
 }
@@ -215,23 +201,13 @@ pub open spec fn acts_view(acts: Seq<Action>) -> Seq<qa::Act> {
 // The first slice's scope
 // ---------------------------------------------------------------------------------------------
 
-/// A collection inside the slice: its transfers are ordinary, and no resharding is in progress.
+/// A collection inside the scope: its transfers are ordinary. [QD12-4] A resharding may be in progress.
 pub open spec fn coll_gate(st: State) -> bool {
-    &&& forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t) ==> ordinary(t)
-    &&& st.resharding is None
+    forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t) ==> ordinary(t)
 }
 
 pub open spec fn gate(s: ClusterState) -> bool {
     forall|k: String| #[trigger] s.collections@.contains_key(k) ==> coll_gate(s.collections@[k])
-}
-
-/// [QD12-2] The scope with resharding: the transfers are ordinary; a resharding may be in progress.
-pub open spec fn coll_gate2(st: State) -> bool {
-    forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t) ==> ordinary(t)
-}
-
-pub open spec fn gate2(s: ClusterState) -> bool {
-    forall|k: String| #[trigger] s.collections@.contains_key(k) ==> coll_gate2(s.collections@[k])
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -265,7 +241,7 @@ pub open spec fn coll_refines(s: ClusterState, c: String, op: qm::Op, acts: Seq<
 pub open spec fn op_wf(op: qm::Op) -> bool {
     match op {
         qm::Op::StartTransfer { c: _, t } => t.from != t.to,
-        qm::Op::CreateCollection { c: _, shards } =>
+        qm::Op::CreateCollection { c: _, shards, auto: _ } =>
             forall|sh: m::ShardId| #[trigger] shards.contains_key(sh) ==> shards[sh] != Set::<m::PeerId>::empty(),
         _ => true,
     }
@@ -293,9 +269,75 @@ pub open spec fn l8_free(s: m::CState, op: qm::Op) -> bool {
     }
 }
 
+// [QD12-3] resharding: the operations and their premises
+
+/// A resharding operation on collection `c` as the model's.
+pub open spec fn rs_op_view(c: Seq<char>, op: ReshardingOperation) -> qm::Op {
+    match op {
+        ReshardingOperation::Start(k) => qm::Op::StartResharding { c, k: rkey_view(k) },
+        ReshardingOperation::CommitRead(k) => qm::Op::CommitRead { c, k: rkey_view(k) },
+        ReshardingOperation::CommitWrite(k) => qm::Op::CommitWrite { c, k: rkey_view(k) },
+        ReshardingOperation::Finish(k) => qm::Op::FinishResharding { c, k: rkey_view(k) },
+        ReshardingOperation::Abort(k) => qm::Op::AbortResharding { c, k: rkey_view(k) },
+    }
+}
+
+/// Premise R3 (category 2, the proposer's contract): a new scale-up names a shard that does not exist yet, a new
+/// scale-down a shard on the ring it shrinks. Qdrant checks neither.
+pub open spec fn start_wf(coll: m::Coll, k: m::RKey) -> bool {
+    coll.resharding is None ==> match k.dir {
+        m::Dir::Up => !coll.shards.contains_key(k.shard),
+        m::Dir::Down => m::belongs(coll, k.shard, k.key),
+    }
+}
+
+/// Premise R2: a finished scale-up leaves its new shard a source of truth; a finished scale-down drops a shard no
+/// registered transfer names. Qdrant checks neither; the model does, on the state after (spec.md S1).
+pub open spec fn finish_wf(coll: m::Coll, k: m::RKey) -> bool {
+    coll.resharding is Some ==> match k.dir {
+        m::Dir::Up => coll.shards.contains_key(k.shard) ==> m::has_source(coll.shards[k.shard]),
+        m::Dir::Down => !qm::names_shard(coll, k.shard),
+    }
+}
+
+/// Premise R2, for the abort of a scale-up, which drops the new shard.
+pub open spec fn abort_wf(coll: m::Coll, k: m::RKey) -> bool {
+    coll.resharding is Some && k.dir is Up ==> !qm::names_shard(coll, k.shard)
+}
+
+/// The collection shards automatically (Qdrant's default).
+pub open spec fn auto(st: State) -> bool {
+    st.config.params.sharding_method is None || st.config.params.sharding_method.unwrap() is Auto
+}
+
+/// Premises R2 and R3 on a resharding operation.
+pub open spec fn rs_free(s: m::CState, op: qm::Op) -> bool {
+    let coll = s.collections[qm::op_coll(op)];
+    match op {
+        qm::Op::StartResharding { c: _, k } => start_wf(coll, k),
+        qm::Op::FinishResharding { c: _, k } => finish_wf(coll, k),
+        qm::Op::AbortResharding { c: _, k } => abort_wf(coll, k),
+        _ => true,
+    }
+}
+
+/// Premise (scope, category 3a; [QD12-4]): a replica is not deactivated while a resharding is in progress in its
+/// collection. Qdrant then aborts the resharding first; the model's `SetReplicaState` does not say so yet.
+pub open spec fn quiet_free(s: m::CState, op: qm::Op) -> bool {
+    match op {
+        qm::Op::SetReplicaState { c, shard: _, peer: _, state, from: _ } => quiet_for(s, c, state),
+        _ => true,
+    }
+}
+
+/// No resharding is in progress in collection `c` when one of its replicas is set `Dead`.
+pub open spec fn quiet_for(s: m::CState, c: m::CId, st: m::RState) -> bool {
+    st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None
+}
+
 /// The premises on an operation, together.
 pub open spec fn op_premises(s: m::CState, op: qm::Op) -> bool {
-    op_wf(op) && k1_free(s, op) && l8_free(s, op)
+    op_wf(op) && k1_free(s, op) && l8_free(s, op) && rs_free(s, op) && quiet_free(s, op)
 }
 
 /// `Option<ReplicaState>` as the model's.
@@ -361,11 +403,17 @@ pub open spec fn validated_ok(st: State, fixed: bool, ch: Change, v: (ShardId, P
         ==> v.2@.contains(spec_key(t))
 }
 
+/// [QD12-4] The sharding method a creation asks for is automatic (Qdrant's default).
+pub open spec fn create_auto(op: CreateCollectionOperation) -> bool {
+    op.create_collection.sharding_method is None || op.create_collection.sharding_method.unwrap() is Auto
+}
+
 /// `CreateCollection` as the model's operation: the shards the proposer placed. `None`: no distribution (a single
 /// node puts every shard on itself from its own configuration; not in the first slice, findings.md L5).
 pub open spec fn create_op_view(op: CreateCollectionOperation) -> Option<qm::Op> {
     match op.distribution {
-        Some(d) => Some(qm::Op::CreateCollection { c: op.collection_name@, shards: dist_view(d.distribution@) }),
+        Some(d) => Some(qm::Op::CreateCollection { c: op.collection_name@, shards: dist_view(d.distribution@),
+            auto: create_auto(op) }),
         None => None,
     }
 }
@@ -379,6 +427,8 @@ pub open spec fn meta_op_view(s: ClusterState, o: CollectionMetaOperations) -> O
         CollectionMetaOperations::DeleteCollection(op) => Some(qm::Op::DeleteCollection { c: op.0@ }),
         CollectionMetaOperations::TransferShard(name, op) => transfer_op_view(s, name@, op),
         CollectionMetaOperations::SetShardReplicaState(op) => Some(set_op_view(s, op)),
+        // [QD12-3]
+        CollectionMetaOperations::Resharding(name, op) => Some(rs_op_view(resolve(s, name@)@, op)),
         _ => None,
     }
 }
@@ -393,7 +443,8 @@ pub open spec fn op_view(s: ClusterState, o: ConsensusOperations) -> Option<qm::
 
 /// All the premises the refinement takes, on an operation of the first slice.
 pub open spec fn premises(s: ClusterState, op: qm::Op) -> bool {
-    op_premises(view(s), op) && (op is RemoveReplica ==> cancellation_fixed(s))
+    &&& op_premises(view(s), op)
+    &&& op is RemoveReplica ==> cancellation_fixed(s)
 }
 
 /// A one-action plan that creates collection `name` with state `st`.
@@ -978,12 +1029,12 @@ pub proof fn lemma_new_coll(st: State, d: Seq<(ShardId, Vec<PeerId>)>)
         st.transfers@ == Set::<ShardTransfer>::empty(),
         st.resharding is None,
         st.shards_key_mapping.shard_key_to_shard_ids@ == Map::<ShardKey, std::collections::HashSet<ShardId>>::empty(), // [QD12-2]
-    ensures coll_gate(st), coll_view(st) == qm::new_coll(dist_view(d)),
+    ensures coll_gate(st), coll_view(st) == qm::new_coll(dist_view(d), auto(st)),
 {
     assert(keys_view(st.shards_key_mapping.shard_key_to_shard_ids@) =~= Map::<m::SKey, Set<ShardId>>::empty());
     let dv = dist_view(d);
     let l = shards_view(st.shards@);
-    let r = qm::new_coll(dv).shards;
+    let r = qm::new_coll(dv, auto(st)).shards;
     assert forall|sh: ShardId| #[trigger] l.contains_key(sh) implies l[sh] == r[sh] by {
         let a = replicas_view(st.shards@[sh].replicas@);
         let b = r[sh];
@@ -1003,7 +1054,7 @@ pub proof fn lemma_create_refines(s: ClusterState, name: String, st: State, op: 
         coll_gate(st),
         op is CreateCollection,
         op->CreateCollection_c == name@,
-        coll_view(st) == qm::new_coll(op->CreateCollection_shards),
+        coll_view(st) == qm::new_coll(op->CreateCollection_shards, op->CreateCollection_auto),
         op_wf(op),
     ensures
         forall|acts: Seq<Action>| acts.len() == 1 && creates(acts[0], name@, st) ==> #[trigger] refines(s, op, acts),

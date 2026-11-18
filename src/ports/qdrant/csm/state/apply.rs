@@ -25,15 +25,12 @@ impl ClusterState {
                 Action::DropCollection { collection } => old(self).collections@.dom().remove(collection),
                 _ => old(self).collections@.dom(),
             },
-            // [QD3-2] the refinement of the model's storage actions, for every action of the first slice
+            // [QD3-2] the refinement of the model's storage actions, for every action in the scope ([QD12-2] the five
+            // actions resharding adds among them)
             gate(*old(self)) && act_view(*action) is Some ==>
                 view(*final(self)) == qa::apply(view(*old(self)), act_view(*action).unwrap()),
             // [QD3-2] and stays inside the slice
             gate(*old(self)) && act_view(*action) is Some ==> gate(*final(self)),
-            // [QD12-2] the same with a resharding in progress, and for the five actions resharding adds
-            gate2(*old(self)) && act_view2(*action) is Some ==>
-                view(*final(self)) == qa::apply(view(*old(self)), act_view2(*action).unwrap()),
-            gate2(*old(self)) && act_view2(*action) is Some ==> gate2(*final(self)),
             // [QD4-2] the frame replays rely on: only the alias action changes the aliases, only peer actions the peers
             !(*action is UpdateAliases) ==> final(self).aliases == old(self).aliases,
             !(*action is AddPeer || *action is RemovePeer || *action is SetPeerMetadata) ==>
@@ -188,7 +185,7 @@ impl ClusterState {
                     extend_key_mapping(&mut state.shards_key_mapping, shard_key, shards);
                 }
                 proof { // [QD12-2] the view: one shard put, and listed under its key
-                    if gate2(*old(self)) && shards@.len() == 1 {
+                    if gate(*old(self)) && shards@.len() == 1 {
                         let k = str_key(collection@);
                         let id = shards@[0].0;
                         let km0 = st0.shards_key_mapping.shard_key_to_shard_ids@;
@@ -460,7 +457,7 @@ impl ClusterState {
                 retain_other_transfers(&mut state.transfers, *key); // [port, QT8] `.retain(|transfer| !key.check(transfer))`
                 proof { // [QD3-2] the view: the transfers named `key` unregistered, in one collection
                     let k = str_key(collection@);
-                    if gate2(*old(self)) && act_view(*action) is Some {
+                    if gate(*old(self)) && act_view(*action) is Some {
                         assert(old(self).collections@.contains_key(k));
                         lemma_transfers_view_filter(old(self).collections@[k].transfers@, *key);
                     }

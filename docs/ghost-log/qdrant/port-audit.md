@@ -452,5 +452,5 @@ Contracts QD12 adds (gate-condition taxonomy):
 | `related_transfers` returns registered transfers with the resharding method | 1b | `plan.rs` |
 | R3: a new scale-up names a shard that does not exist; a new scale-down names a shard on the ring it shrinks | 2 (the proposer) | `couple.rs` (`start_wf`) |
 | R2: a finished scale-up leaves the new shard a source of truth; a dropped shard is named by no transfer | premise, lead (`findings.md`) | `couple.rs` (`finish_wf`, `abort_wf`) |
-| R4: a resharding with a shard key runs on a collection with custom sharding | 3a | `couple.rs` (`method_ok`) |
+| the sharding method (R4): `CollectionConfigDiff::apply`, `add_vector_to_config` and `remove_vector_from_config` keep it; `NodeContext::collection_config` gives a new collection the operation's (QS6, more) | 1b | `csm/action.rs`, `support_specs.rs`, `csm/mod.rs` |
 | a replica is not deactivated while a resharding is in progress in its collection | 3a, until the model's `SetReplicaState` gains the abort | `couple.rs` (`quiet_free`) |

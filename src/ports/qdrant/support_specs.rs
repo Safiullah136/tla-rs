@@ -135,13 +135,19 @@ pub fn json_is_null(value: &JsonValue) -> bool {
 
 /// collection's `vector_name_schema::add_vector_to_config` (a stand-in: the fork calls the real one).
 #[verifier::external_body]
-pub fn add_vector_to_config(params: &mut CollectionParams, vector_name: &VectorNameBuf, config: &VectorNameConfig) -> Result<(), StorageError> {
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn add_vector_to_config(params: &mut CollectionParams, vector_name: &VectorNameBuf, config: &VectorNameConfig) -> Result<(), StorageError>
+    ensures final(params).sharding_method == old(params).sharding_method, // [QD12-4] it touches the vectors only
+{
     Ok(())
 }
 
 /// collection's `vector_name_schema::remove_vector_from_config` (a stand-in).
 #[verifier::external_body]
-pub fn remove_vector_from_config(params: &mut CollectionParams, vector_name: &VectorNameBuf) {}
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn remove_vector_from_config(params: &mut CollectionParams, vector_name: &VectorNameBuf)
+    ensures final(params).sharding_method == old(params).sharding_method, // [QD12-4] it touches the vectors only
+{}
 
 /// The body of `CollectionConfigDiff::apply` (a stand-in: it merges configuration diffs field by field).
 #[verifier::external_body]

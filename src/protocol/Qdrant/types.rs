@@ -146,6 +146,9 @@ pub struct Coll {
     pub keys: Map<SKey, Set<ShardId>>,
     /// [QD12]
     pub resharding: Option<Reshard>,
+    /// [QD12] the collection shards automatically: one ring, no shard keys (Qdrant's sharding method `Auto`; the
+    /// other is `Custom`). Set at creation, never changed.
+    pub auto: bool,
 }
 
 /// The cluster (the slice of Qdrant's `ClusterState` this model keeps).

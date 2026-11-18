@@ -90,18 +90,19 @@ that drives it, the shard it adds or removes, and the shard key whose ring chang
 
 | Operation | Precondition | Effect |
 |---|---|---|
-| `StartResharding(c, k)` | the key, if any, is known. No resharding in progress: a scale-up names a shard that does not exist; a scale-down names a shard on the key's ring. One in progress: it is `k` | new: a scale-up creates the shard with one replica, `Resharding`, on `k`'s peer and lists it under the key; the resharding is recorded at `Migrating`. In progress already: nothing |
+| `StartResharding(c, k)` | the key fits the sharding method (a key exactly under custom sharding) and, if any, is known. No resharding in progress: a scale-up names a shard that does not exist; a scale-down names a shard on the key's ring. One in progress: it is `k` | new: a scale-up creates the shard with one replica, `Resharding`, on `k`'s peer and lists it under the key; the resharding is recorded at `Migrating`. In progress already: nothing |
 | `CommitRead(c, k)`, `CommitWrite(c, k)` | none in progress, or `k` is in progress at the stage before or at a later one | the stage moves to `ReadCommitted`, or to `WriteCommitted`; committing again changes nothing |
 | `FinishResharding(c, k)` | none in progress, or `k` is in progress at `WriteCommitted`; **a scale-up's new shard has a source of truth; no transfer names a scale-down's shard** | a scale-down's shard goes, off its key's list; the record is cleared |
 | `AbortResharding(c, k)` | none in progress, another one in progress (nothing to abort), or `k` in progress before `ReadCommitted`; **no transfer names a scale-up's shard** | a scale-up's new shard goes, off its key's list; a scale-down gives the other shards of the ring their replicas back (those in a resharding state become `Active`); the record is cleared |
 
 **Decisions** (roadmap §13, R1–R4; mine, for the user to confirm). R1: P2's "every shard has a source of truth"
 excepts the shard a running scale-up is filling. R2: the two guards in bold are on the state after, as S1; Qdrant
-checks neither. R3: what a start may name; Qdrant accepts more. R4: the sharding method is not in the model; a
-start's check of it is a rejection the model does not make.
+checks neither. R3: what a start may name; Qdrant accepts more. R4: a collection has a sharding method, automatic
+or custom (`auto`), set by `CreateCollection` and never changed; a start's key must fit it.
 
 **P2 gains** (`safety.rs`): every shard listed under a key exists, and under one key at most (`coll_keys_ok`); the
-resharding in progress names an existing shard on its key's ring (`coll_resharding_ok`). Proved for the twelve
+resharding in progress names an existing shard on its key's ring and has a key exactly under custom sharding
+(`coll_resharding_ok`). Proved for the twelve
 operations (`p2.rs`).
 
 **Storage actions** (`actions.rs`): `PutShard`, `Unlist`, `DropShard`, `SetResharding`, `SetStage`.

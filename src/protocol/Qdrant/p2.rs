@@ -67,6 +67,7 @@ pub proof fn lemma_inv_on_coll(s: CState, c: CId, coll: Coll)
 /// resharding stay.
 pub open spec fn frame(coll: Coll, after: Coll) -> bool {
     after.shards.dom() == coll.shards.dom() && after.keys == coll.keys && after.resharding == coll.resharding
+        && after.auto == coll.auto
 }
 
 /// Fewer transfers over the same shards stay well formed.
@@ -250,6 +251,7 @@ pub proof fn lemma_add_shard(coll: Coll, k: RKey)
         coll.resharding is None,
         !coll.shards.contains_key(k.shard),
         k.key is Some ==> coll.keys.contains_key(k.key.unwrap()),
+        coll.auto == (k.key is None),
     ensures
         coll_inv(Coll { resharding: Some(Reshard { k: RKey { dir: Dir::Up, ..k }, stage: Stage::Migrating }),
             ..add_shard(coll, k.shard, k.peer, k.key) }),
@@ -426,7 +428,9 @@ pub proof fn lemma_frame_stage(coll: Coll, after: Coll)
     requires
         coll_inv(coll),
         after.shards == coll.shards, after.transfers == coll.transfers, after.keys == coll.keys,
+        after.auto == coll.auto,
         after.resharding is Some,
+        coll.auto == (after.resharding.unwrap().k.key is None),
         coll.shards.contains_key(after.resharding.unwrap().k.shard),
         belongs(coll, after.resharding.unwrap().k.shard, after.resharding.unwrap().k.key),
         // the same resharding as before, or a new scale-down: no shard starts or stops being filled
@@ -477,11 +481,11 @@ pub proof fn lemma_coll_step(s: CState, coll: Coll, op: Op)
 }
 
 /// A new collection keeps P2: every listed replica is a founding one, and every shard lists one.
-pub proof fn lemma_new_coll(shards: Map<ShardId, Set<PeerId>>)
+pub proof fn lemma_new_coll(shards: Map<ShardId, Set<PeerId>>, auto: bool)
     requires forall|sh: ShardId| #[trigger] shards.contains_key(sh) ==> shards[sh] != Set::<PeerId>::empty(),
-    ensures coll_inv(new_coll(shards)),
+    ensures coll_inv(new_coll(shards, auto)),
 {
-    let coll = new_coll(shards);
+    let coll = new_coll(shards, auto);
     assert forall|sh: ShardId| #[trigger] coll.shards.contains_key(sh) implies has_source(coll.shards[sh]) by {
         assert(shards[sh] != Set::<PeerId>::empty());
         let p = shards[sh].choose();
@@ -501,9 +505,9 @@ pub proof fn theorem_p2_step(s: CState, op: Op)
     match step(s, op) {
         None => {},
         Some(s2) => match op {
-            Op::CreateCollection { c, shards } => {
-                lemma_new_coll(shards);
-                lemma_inv_on_coll(s, c, new_coll(shards));
+            Op::CreateCollection { c, shards, auto } => {
+                lemma_new_coll(shards, auto);
+                lemma_inv_on_coll(s, c, new_coll(shards, auto));
             },
             Op::DeleteCollection { c } => {
                 lemma_inv_colls(s2);

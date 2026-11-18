@@ -13,7 +13,8 @@ use super::types::*;
 verus! {
 
 pub enum Op {
-    CreateCollection { c: CId, shards: Map<ShardId, Set<PeerId>> },
+    /// [QD12] `auto`: the new collection's sharding method.
+    CreateCollection { c: CId, shards: Map<ShardId, Set<PeerId>>, auto: bool },
     DeleteCollection { c: CId },
     StartTransfer { c: CId, t: Transfer },
     /// [S3] Qdrant's `Finish` carries the transfer it finishes; its `sync` decides whether the source goes.
@@ -183,7 +184,8 @@ pub open spec fn commit(coll: Coll, k: RKey, to: Stage) -> Option<Coll> {
 pub open spec fn resharding_step(coll: Coll, op: Op) -> Option<Coll> {
     match op {
         Op::StartResharding { c: _, k } => {
-            let key_ok = k.key is Some ==> coll.keys.contains_key(k.key.unwrap());
+            // the key fits the sharding method (a key exactly under custom sharding), and is known
+            let key_ok = coll.auto == (k.key is None) && (k.key is Some ==> coll.keys.contains_key(k.key.unwrap()));
             match coll.resharding {
                 // started already: nothing to do; another one in progress: rejected
                 Some(r) => if key_ok && r.k == k { Some(coll) } else { None },
@@ -267,12 +269,13 @@ pub open spec fn resharding_step(coll: Coll, op: Op) -> Option<Coll> {
 // ---------------------------------------------------------------------------------------------
 
 /// A new collection: every listed replica `Initializing` (its peer activates it once the shard is built).
-pub open spec fn new_coll(shards: Map<ShardId, Set<PeerId>>) -> Coll {
+pub open spec fn new_coll(shards: Map<ShardId, Set<PeerId>>, auto: bool) -> Coll {
     Coll {
         shards: Map::new(shards.dom(), |sh: ShardId| Map::new(shards[sh], |p: PeerId| RState::Initializing)),
         transfers: Set::empty(),
         keys: Map::empty(),
         resharding: None,
+        auto,
     }
 }
 
@@ -339,11 +342,11 @@ pub open spec fn op_coll(op: Op) -> CId {
 /// One committed operation. `None`: rejected (the state does not change).
 pub open spec fn step(s: CState, op: Op) -> Option<CState> {
     match op {
-        Op::CreateCollection { c, shards } => {
+        Op::CreateCollection { c, shards, auto } => {
             let ok = !s.collections.contains_key(c)
                 && (forall|sh: ShardId| #![trigger shards.contains_key(sh)] shards.contains_key(sh) ==>
                         shards[sh] != Set::<PeerId>::empty());
-            if ok { Some(CState { collections: s.collections.insert(c, new_coll(shards)), ..s }) } else { None }
+            if ok { Some(CState { collections: s.collections.insert(c, new_coll(shards, auto)), ..s }) } else { None }
         },
         // deleting an absent collection is accepted and changes nothing (Qdrant answers `false`)
         Op::DeleteCollection { c } => Some(CState { collections: s.collections.remove(c), ..s }),

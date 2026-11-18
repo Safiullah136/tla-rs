@@ -20,76 +20,13 @@ verus! {
 // Operations, premises, the refinement statement
 // ---------------------------------------------------------------------------------------------
 
-/// A resharding operation on collection `c` as the model's.
-pub open spec fn rs_op_view(c: Seq<char>, op: ReshardingOperation) -> qm::Op {
-    match op {
-        ReshardingOperation::Start(k) => qm::Op::StartResharding { c, k: rkey_view(k) },
-        ReshardingOperation::CommitRead(k) => qm::Op::CommitRead { c, k: rkey_view(k) },
-        ReshardingOperation::CommitWrite(k) => qm::Op::CommitWrite { c, k: rkey_view(k) },
-        ReshardingOperation::Finish(k) => qm::Op::FinishResharding { c, k: rkey_view(k) },
-        ReshardingOperation::Abort(k) => qm::Op::AbortResharding { c, k: rkey_view(k) },
-    }
-}
-
-/// Premise R3 (category 2, the proposer's contract): a new scale-up names a shard that does not exist yet, a new
-/// scale-down a shard on the ring it shrinks. Qdrant checks neither.
-pub open spec fn start_wf(coll: m::Coll, k: m::RKey) -> bool {
-    coll.resharding is None ==> match k.dir {
-        m::Dir::Up => !coll.shards.contains_key(k.shard),
-        m::Dir::Down => m::belongs(coll, k.shard, k.key),
-    }
-}
-
-/// Premise R2: a finished scale-up leaves its new shard a source of truth; a finished scale-down drops a shard no
-/// registered transfer names. Qdrant checks neither; the model does, on the state after (spec.md S1).
-pub open spec fn finish_wf(coll: m::Coll, k: m::RKey) -> bool {
-    coll.resharding is Some ==> match k.dir {
-        m::Dir::Up => coll.shards.contains_key(k.shard) ==> m::has_source(coll.shards[k.shard]),
-        m::Dir::Down => !qm::names_shard(coll, k.shard),
-    }
-}
-
-/// Premise R2, for the abort of a scale-up, which drops the new shard.
-pub open spec fn abort_wf(coll: m::Coll, k: m::RKey) -> bool {
-    coll.resharding is Some && k.dir is Up ==> !qm::names_shard(coll, k.shard)
-}
-
-/// The collection shards automatically (Qdrant's default).
-pub open spec fn auto(st: State) -> bool {
-    st.config.params.sharding_method is None || st.config.params.sharding_method.unwrap() is Auto
-}
-
-/// Premise R4 (on the state): a resharding with a shard key runs on a collection with custom sharding. A start
-/// checks it, and nothing changes a collection's sharding method.
-pub open spec fn method_ok(st: State) -> bool {
-    st.resharding is Some && st.resharding.unwrap().shard_key is Some ==> !auto(st)
-}
-
-/// The premises on a resharding operation, together.
-pub open spec fn rs_premises(s: ClusterState, c: String, op: ReshardingOperation) -> bool {
-    let coll = coll_view(s.collections@[c]);
-    match op {
-        ReshardingOperation::Start(k) => start_wf(coll, rkey_view(k)),
-        ReshardingOperation::Finish(k) => finish_wf(coll, rkey_view(k)),
-        ReshardingOperation::Abort(k) => abort_wf(coll, rkey_view(k)) && method_ok(s.collections@[c]),
-        _ => true,
-    }
-}
-
 /// The plan refines the model's resharding step on collection `c`: its actions are in the scope, the model accepts
 /// the operation, and the actions lead where the model's step does.
 pub open spec fn rs_refines(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>) -> bool {
     let coll = coll_view(s.collections@[c]);
-    &&& in_slice2(acts)
+    &&& in_slice(acts)
     &&& qm::resharding_step(coll, op) is Some
-    &&& qa::apply_all(view(s), acts_view2(acts)) == qa::on_coll(view(s), c@, qm::resharding_step(coll, op).unwrap())
-}
-
-/// The plan refines the model's step (as `couple.rs`'s `refines`, in the wider scope).
-pub open spec fn refines2(s: ClusterState, op: qm::Op, acts: Seq<Action>) -> bool {
-    &&& in_slice2(acts)
-    &&& qm::step(view(s), op) is Some
-    &&& qa::apply_all(view(s), acts_view2(acts)) == qm::step(view(s), op).unwrap()
+    &&& qa::apply_all(view(s), acts_view(acts)) == qa::on_coll(view(s), c@, qm::resharding_step(coll, op).unwrap())
 }
 
 /// A resharding operation on an existing collection: the collection's step is the model's step.
@@ -97,7 +34,7 @@ pub proof fn lemma_rs_refines(s: ClusterState, c: String, op: ReshardingOperatio
     requires
         s.collections@.contains_key(c),
         rs_refines(s, c, rs_op_view(c@, op), acts),
-    ensures refines2(s, rs_op_view(c@, op), acts),
+    ensures refines(s, rs_op_view(c@, op), acts),
 {
     lemma_view_coll(s, c);
 }
@@ -207,9 +144,9 @@ pub proof fn lemma_coll_apply(g0: m::CState, c: m::CId, cur: m::Coll, a: qa::Act
 /// No actions yet: the collection is as it was.
 pub proof fn lemma_start2(g0: m::CState, c: m::CId, acts: Seq<Action>)
     requires acts.len() == 0, g0.collections.contains_key(c),
-    ensures in_slice2(acts), qa::apply_all(g0, acts_view2(acts)) == qa::on_coll(g0, c, g0.collections[c]),
+    ensures in_slice(acts), qa::apply_all(g0, acts_view(acts)) == qa::on_coll(g0, c, g0.collections[c]),
 {
-    assert(acts_view2(acts).len() == 0);
+    assert(acts_view(acts).len() == 0);
     lemma_on_coll_same(g0, c);
 }
 
@@ -217,18 +154,18 @@ pub proof fn lemma_start2(g0: m::CState, c: m::CId, acts: Seq<Action>)
 pub proof fn lemma_step2(g0: m::CState, c: m::CId, cur: m::Coll, before: Seq<Action>, after: Seq<Action>, a: Action)
     requires
         after == before.push(a),
-        act_view2(a) is Some,
-        act_on(act_view2(a).unwrap(), c),
-        in_slice2(before),
-        qa::apply_all(g0, acts_view2(before)) == qa::on_coll(g0, c, cur),
+        act_view(a) is Some,
+        act_on(act_view(a).unwrap(), c),
+        in_slice(before),
+        qa::apply_all(g0, acts_view(before)) == qa::on_coll(g0, c, cur),
     ensures
-        in_slice2(after),
-        qa::apply_all(g0, acts_view2(after)) == qa::on_coll(g0, c, coll_apply(cur, act_view2(a).unwrap())),
+        in_slice(after),
+        qa::apply_all(g0, acts_view(after)) == qa::on_coll(g0, c, coll_apply(cur, act_view(a).unwrap())),
 {
-    assert(acts_view2(after) =~= acts_view2(before).push(act_view2(a).unwrap()));
-    lemma_apply_all_push(g0, acts_view2(before), act_view2(a).unwrap());
-    lemma_coll_apply(g0, c, cur, act_view2(a).unwrap());
-    assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view2(after[i]) is Some by {
+    assert(acts_view(after) =~= acts_view(before).push(act_view(a).unwrap()));
+    lemma_apply_all_push(g0, acts_view(before), act_view(a).unwrap());
+    lemma_coll_apply(g0, c, cur, act_view(a).unwrap());
+    assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view(after[i]) is Some by {
         if i < before.len() { assert(after[i] == before[i]); }
     }
 }
@@ -338,15 +275,15 @@ pub proof fn lemma_restore_prefix(g0: m::CState, c: m::CId, st: State, key: Resh
         restore_listing(st, c, key, skip, list),
         0 <= n <= list.len(),
     ensures
-        in_slice2(list.take(n)),
-        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view2(list.take(n)))
+        in_slice(list.take(n)),
+        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view(list.take(n)))
             == qa::on_coll(g0, c, activated(coll_view(st), listed(list, n))),
     decreases n,
 {
     let coll = coll_view(st);
     let g1 = qa::on_coll(g0, c, coll);
     if n == 0 {
-        assert(acts_view2(list.take(0)).len() == 0);
+        assert(acts_view(list.take(0)).len() == 0);
         assert(listed(list, 0) =~= Set::<(ShardId, PeerId)>::empty()) by {
             assert(pairs(list).take(0).len() == 0);
             assert forall|x: (ShardId, PeerId)| !listed(list, 0).contains(x) by {
@@ -372,13 +309,13 @@ pub proof fn lemma_restore_prefix(g0: m::CState, c: m::CId, st: State, key: Resh
         let s0 = listed(list, n - 1);
         let s1 = listed(list, n);
         let cur = activated(coll, s0);
-        let act = act_view2(a).unwrap();
+        let act = act_view(a).unwrap();
         assert(act == qa::Act::SetReplicaState { c, shard: sh, peer: p, st: m::RState::Active });
         // the list so far, applied from `g1`
-        assert(acts_view2(after) =~= acts_view2(before).push(act));
-        lemma_apply_all_push(g1, acts_view2(before), act);
+        assert(acts_view(after) =~= acts_view(before).push(act));
+        lemma_apply_all_push(g1, acts_view(before), act);
         lemma_coll_apply(g0, c, cur, act);
-        assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view2(after[i]) is Some by {
+        assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view(after[i]) is Some by {
             if i < before.len() { assert(after[i] == before[i]); }
         }
         // one more replica active
@@ -409,8 +346,8 @@ pub proof fn lemma_resharding_state(r: ReplicaState)
 pub proof fn lemma_restore_all(g0: m::CState, c: m::CId, st: State, key: ReshardKey, list: Seq<Action>)
     requires restore_listing(st, c, key, None, list),
     ensures
-        in_slice2(list),
-        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view2(list))
+        in_slice(list),
+        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view(list))
             == qa::on_coll(g0, c, qm::restore(coll_view(st), rkey_view(key))),
 {
     let coll = coll_view(st);
@@ -497,13 +434,13 @@ pub proof fn lemma_drop_shard_code(st: State, sh: ShardId, key: Option<ShardKey>
 /// Appended actions: the model applies them after the others (as `lemma_extended`, in the wider scope).
 pub proof fn lemma_extended2(s: m::CState, before: Seq<Action>, more: Seq<Action>)
     ensures
-        in_slice2(before) && in_slice2(more) ==> in_slice2(before + more),
-        qa::apply_all(s, acts_view2(before + more)) == qa::apply_all(qa::apply_all(s, acts_view2(before)), acts_view2(more)),
+        in_slice(before) && in_slice(more) ==> in_slice(before + more),
+        qa::apply_all(s, acts_view(before + more)) == qa::apply_all(qa::apply_all(s, acts_view(before)), acts_view(more)),
 {
-    assert(acts_view2(before + more) =~= acts_view2(before) + acts_view2(more));
-    lemma_apply_all_append(s, acts_view2(before), acts_view2(more));
-    if in_slice2(before) && in_slice2(more) {
-        assert forall|i: int| 0 <= i < (before + more).len() implies #[trigger] act_view2((before + more)[i]) is Some by {
+    assert(acts_view(before + more) =~= acts_view(before) + acts_view(more));
+    lemma_apply_all_append(s, acts_view(before), acts_view(more));
+    if in_slice(before) && in_slice(more) {
+        assert forall|i: int| 0 <= i < (before + more).len() implies #[trigger] act_view((before + more)[i]) is Some by {
             if i < before.len() { assert((before + more)[i] == before[i]); } else { assert((before + more)[i] == more[i - before.len()]); }
         }
     }

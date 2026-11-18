@@ -23,11 +23,12 @@ pub open spec fn coll_keys_ok(coll: Coll) -> bool {
             ==> k == j
 }
 
-/// [QD12] The resharding in progress names an existing shard on its key's ring.
+/// [QD12] The resharding in progress names an existing shard on its key's ring, and has a key exactly under custom
+/// sharding.
 pub open spec fn coll_resharding_ok(coll: Coll) -> bool {
     coll.resharding is Some ==> {
         let k = coll.resharding.unwrap().k;
-        coll.shards.contains_key(k.shard) && belongs(coll, k.shard, k.key)
+        coll.shards.contains_key(k.shard) && belongs(coll, k.shard, k.key) && coll.auto == (k.key is None)
     }
 }
 
