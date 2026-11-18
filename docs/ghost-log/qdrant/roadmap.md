@@ -374,3 +374,41 @@ expected. In the controls that mutate `entry.rs`, the apply loop also exceeds it
 module verifies alone at the default limit and at half of it, so that is the mutation's effect, not a thin
 margin. Merged into main on 2026-11-18 (the user asked).
 
+
+## 13. QD12: resharding (2026-11-18, the user)
+
+The first slice (QD1–QD4) covers seven operations: collections, replicas and ordinary transfers. QD12 adds
+resharding, the one remaining group of operations that interacts with transfers, replica states and shard keys
+(the other operations outside the slice update one map each). The plan functions exist in the port since QD2 and
+are trusted (`external_body`, `[QD2-c]`); QD12 verifies them.
+
+**Steps.**
+
+| Step | What | Done when |
+|---|---|---|
+| QD12-1 | the model: shard-key lists and the resharding in progress in a collection; the five operations (start, the two hash-ring commits, finish, abort) and five storage actions; P2 extended | the model verifies with P2 proved. **Done 2026-11-18** (`1f0ad304`): 24 verified, 0 errors stand-alone |
+| QD12-2 | the coupling: the view of shard keys and the resharding state; a wider scope (`gate2`: ordinary transfers, a resharding may be in progress); `apply_action` refines the five new storage actions | `couple.rs` and `apply.rs` verify |
+| QD12-3 | the five plans (`plan_start_resharding`, the two commits, finish, abort, with `check_resharding_state`, `shard_ids_for_key`, `shard_belongs_to_key`, the two abort helpers) verified and proved to refine the model, with ordinary transfers only | no `external_body` left on them; the refinement theorem stated on `plan_resharding` |
+| QD12-4 | the calls into the abort from the first slice (`plan_set_shard_replica_state`, twice) with a resharding in progress | the first slice's contracts hold under `gate2` |
+| QD12-5 | resharding transfers: the target shard and the resharding method in the model's transfers; start, finish and abort of such a transfer; the abort's loop over the related transfers | the transfer contracts hold with resharding transfers |
+| QD12-6 | P1 (replay) for the five operations (`replay.rs`) | proved, or the failing premise diagnosed |
+| QD12-7 | the host: the operations enter `op_view`, so the driver, the agreement theorem and the responses cover them; negative controls; documents; gate | gate green |
+
+**Decisions (QD12-1, mine; for the user to confirm).**
+
+- **R1, the filling shard.** A scale-up creates its new shard with one replica in state `Resharding`, which is
+  neither active nor founding. P2's "every shard has a source of truth" therefore excepts the shard a running
+  scale-up is filling (`filling`). The exception ends with the resharding.
+- **R2, guards on the state after** (as S1). `FinishResharding` of a scale-up is accepted only if the new shard has
+  a source of truth; `FinishResharding` of a scale-down and `AbortResharding` of a scale-up, which drop a shard,
+  only if no registered transfer names it. Qdrant checks neither. Each is a premise of the refinement and a lead
+  to confirm (`findings.md`, to be numbered when confirmed).
+- **R3, what a start names.** A new scale-up names a shard that does not exist; a new scale-down names a shard on
+  the ring it shrinks. Qdrant accepts a scale-up onto an existing shard (its own TODO) and a scale-down of a shard
+  on another key's ring. Premises on the proposer.
+- **R4, the sharding method stays out of the model.** Qdrant rejects a start whose key does not fit the
+  collection's sharding method; the model accepts more (a rejection is always a refinement). Where the method
+  decides an action (the abort of a scale-up takes the shard off its key's list only under custom sharding), the
+  proof takes "a resharding with a key runs on a collection with custom sharding" as a premise on the state.
+- **R5, opaque identifiers.** `ShardKey` and the resharding's `Uuid` are opaque types in the port. Their view into
+  the model's integers is an uninterpreted injection (one axiom, with the key-model axiom in `support_specs.rs`).
