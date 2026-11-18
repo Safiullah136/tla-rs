@@ -79,7 +79,7 @@ CONTROLS = {
     "qd12-k3-finish": (COUPLE, "        m::Dir::Down => !qm::names_shard(coll, k.shard),\n", "        m::Dir::Down => true,\n",
         "ports::qdrant::csm::state::plan",
         "K3: without the premise, a finished scale-down that drops a shard a transfer names does not refine the model"),
-    "qd12-k3-abort": (COUPLE, "    coll.resharding is Some && k.dir is Up ==> !qm::names_shard(coll, k.shard)\n", "    true\n",
+    "qd12-k3-abort": (COUPLE, "    coll.resharding is Some && k.dir is Up ==> !qm::names_shard(qm::unrelated(coll, k, None), k.shard)\n", "    true\n",
         "ports::qdrant::csm::state::plan",
         "K3: without the premise, an aborted scale-up that drops a shard a transfer names does not refine the model"),
     "qd12-l10": (COUPLE, "        m::Dir::Up => !coll.shards.contains_key(k.shard),\n        m::Dir::Down => m::belongs(coll, k.shard, k.key),\n", "        m::Dir::Up => true,\n        m::Dir::Down => true,\n",
