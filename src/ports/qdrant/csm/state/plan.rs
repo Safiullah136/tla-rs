@@ -1894,6 +1894,10 @@ impl ClusterState {
             r is Ok && gate(*self) && ordinary(*transfer)
                 && op_premises(view(*self), qm::Op::StartTransfer { c: collection@, t: transfer_view(*transfer) })
                 ==> refines(*self, qm::Op::StartTransfer { c: collection@, t: transfer_view(*transfer) }, r.unwrap()@),
+            // [QD12-5] a move's start, with moves registered, under its premise
+            r is Ok && gate_w(*self) && rmove(*transfer)
+                && rs_free(view(*self), qm::Op::StartMove { c: collection@, mv: move_view(*transfer) })
+                ==> mv_refines(*self, collection, qm::Op::StartMove { c: collection@, mv: move_view(*transfer) }, r.unwrap()@),
             // [QD4-2] for P1, at any state of the slice: when the start is accepted, and what it does
             gate(*self) && ordinary(*transfer) ==>
                 (r is Ok <==> start_accepts(view(*self), collection@, transfer_view(*transfer))),
@@ -1906,9 +1910,14 @@ impl ClusterState {
         let ghost t0 = *transfer;
         let ghost slice = ordinary(*transfer);
         let ghost mut g = g0;
+        // [QD12-5] the move's case
+        let ghost mw = gate_w(*self) && rmove(*transfer);
+        let ghost collw = coll_view(self.collections@[collection]);
+        let ghost mut cur = collw;
         proof {
+            lemma_view_coll(*self, cs);
+            reveal(rs_free);
             if gate(*self) && slice {
-                lemma_view_coll(*self, cs);
                 lemma_validate_view(self.collections@[cs], self.peer_address_by_id@, t0, g0, cs@);
             }
         }
@@ -1919,12 +1928,13 @@ impl ClusterState {
 
         let mut transfer = transfer.clone();
         transfer.method = Some(method);
-        proof { if slice { assert(transfer == t0); } }
+        proof { if slice || mw { assert(transfer == t0); } }
 
         let mut actions = Actions::new();
         proof {
             lemma_acts_empty(g0, actions@);
             assert(acts_view(actions@).len() == 0);
+            lemma_start2(g0, cs@, actions@); // [QD12-5]
         }
 
         #[cfg(feature = "staging")]
@@ -1944,6 +1954,10 @@ impl ClusterState {
                 lemma_pushed_strip(before, actions@, actions@.last());
                 lemma_keeps_push(before, actions@, actions@.last());
             }
+            if mw { // [QD12-5] the move registered
+                lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
+            }
         }
 
         let destination_shard = transfer.to_shard_id.unwrap_or(transfer.shard_id);
@@ -1959,6 +1973,7 @@ impl ClusterState {
                 lemma_pushed(g0, before, actions@, actions@.last());
                 lemma_pushed_strip(before, actions@, actions@.last());
                 lemma_keeps_push(before, actions@, actions@.last());
+                if mw { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); }
             }
         }
 
@@ -1976,6 +1991,10 @@ impl ClusterState {
             g = qa::apply(g, act_view(actions@.last()).unwrap());
             lemma_pushed_strip(before, actions@, actions@.last());
             lemma_keeps_push(before, actions@, actions@.last());
+            if mw { // [QD12-5] the destination replica in the resharding's state
+                lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
+            }
         }
 
         if context.peer_id == transfer.from {
@@ -1988,10 +2007,17 @@ impl ClusterState {
                 lemma_pushed(g0, before, actions@, actions@.last());
                 lemma_pushed_strip(before, actions@, actions@.last());
                 lemma_keeps_push(before, actions@, actions@.last());
+                if mw { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); }
             }
         }
 
         proof {
+            let mop = qm::Op::StartMove { c: cs@, mv: move_view(t0) };
+            if mw && rs_free(g0, mop) { // [QD12-5]
+                assert(rstate_view(initial_state) == qm::move_state(collw));
+                assert(cur == qm::start_move_after(collw, move_view(t0)));
+                assert(qm::move_step(collw, mop) == Some(cur));
+            }
             if gate(*self) && slice {
                 let tv = transfer_view(t0);
                 assert(rstate_view(initial_state) == tv.running_state());
@@ -2169,6 +2195,10 @@ impl ClusterState {
             // [QD3-3] in the first slice: the model's finish
             r is Ok && gate(*self) && ordinary(*transfer)
                 ==> refines(*self, qm::Op::FinishTransfer { c: collection@, t: transfer_view(*transfer) }, r.unwrap()@),
+            // [QD12-5] a move's finish, with moves registered, under its premise
+            r is Ok && gate_w(*self) && rmove(*transfer)
+                && rs_free(view(*self), qm::Op::FinishMove { c: collection@, mv: move_view(*transfer) })
+                ==> mv_refines(*self, collection, qm::Op::FinishMove { c: collection@, mv: move_view(*transfer) }, r.unwrap()@),
             // [QD4-2] for P1, at any state of the slice: accepted exactly when the name is registered; its
             // state-changing actions
             gate(*self) && ordinary(*transfer) ==>
@@ -2182,7 +2212,13 @@ impl ClusterState {
         let ghost cs = collection;
         let ghost slice = ordinary(*transfer);
         let ghost mut g = g0;
+        // [QD12-5] the move's case
+        let ghost mw = gate_w(*self) && rmove(*transfer);
+        let ghost collw = coll_view(self.collections@[collection]);
+        let ghost mut cur = collw;
         proof {
+            lemma_view_coll(*self, cs);
+            reveal(rs_free);
             if gate(*self) && slice {
                 lemma_registered_key(self.collections@[cs], spec_key(*transfer));
             }
@@ -2203,6 +2239,10 @@ impl ClusterState {
             lemma_acts_empty(g0, Seq::<Action>::empty());
             assert(actions@ =~= Seq::<Action>::empty().push(actions@[0]));
             lemma_pushed(g0, Seq::<Action>::empty(), actions@, actions@[0]);
+            if mw { // [QD12-5]
+                lemma_start2(g0, cs@, Seq::<Action>::empty());
+                lemma_step2(g0, cs@, cur, Seq::<Action>::empty(), actions@, actions@[0]);
+            }
         }
 
         let is_resharding = transfer.is_resharding();
@@ -2235,6 +2275,11 @@ impl ClusterState {
                 proof {
                     lemma_pushed(g0, before, actions@, actions@.last());
                     g = qa::apply(g, act_view(actions@.last()).unwrap());
+                    if mw { // [QD12-5] the destination replica in the resharding's state
+                        assert(rstate_view(replica_state) == qm::move_state(collw));
+                        lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                        cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
+                    }
                 }
 
                 is_destination_active = replica_state == ReplicaState::Active;
@@ -2250,7 +2295,10 @@ impl ClusterState {
                 collection: collection.clone(),
                 shard_id: transfer.shard_id,
             });
-            proof { lemma_pushed(g0, before, actions@, actions@.last()); }
+            proof {
+                lemma_pushed(g0, before, actions@, actions@.last());
+                if mw { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); }
+            }
         }
 
         if source_exists && !keep_source && is_destination_active {
@@ -2282,6 +2330,17 @@ impl ClusterState {
             outcome: TransferOutcome::Finish,
         });
         proof {
+            let mop = qm::Op::FinishMove { c: cs@, mv: move_view(*transfer) };
+            if mw && rs_free(g0, mop) { // [QD12-5] the registered move unregistered
+                let st = self.collections@[cs];
+                let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == key;
+                assert(rmove(e));
+                lemma_move_in_view(st, e);
+                lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
+                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));
+                assert(qm::move_step(collw, mop) == Some(cur));
+            }
             let tv = transfer_view(*transfer);
             let op = qm::Op::FinishTransfer { c: cs@, t: tv };
             if gate(*self) && slice {
@@ -2396,6 +2455,12 @@ impl ClusterState {
                 strip(acts_view(r.unwrap()@)) == abort_acts(coll_view(self.collections@[collection]), collection@,
                     qm::transfer_of(coll_view(self.collections@[collection]), key_view(key)), None)
                 && keeps_aliases_and_peers(r.unwrap()@),
+            // [QD12-5] a move's abort, with moves registered, under its premise, from a state that satisfies P2: the
+            // resharding in progress is aborted with it
+            r is Ok && gate_w(*self) && key.to_shard_id is Some
+                && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
+                && rs_free(view(*self), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) })
+                ==> mv_refines(*self, collection, qm::Op::AbortMove { c: collection@, mv: mkey_view(key) }, r.unwrap()@),
     {
         // [port, QT16] `AbortTransferScope::default()`: its one field written out
         self.plan_abort_transfer_scoped(context, collection, key, AbortTransferScope { skip_replica: None })
@@ -2425,19 +2490,47 @@ impl ClusterState {
                 strip(acts_view(r.unwrap()@)) == abort_acts(coll_view(self.collections@[collection]), collection@,
                     qm::transfer_of(coll_view(self.collections@[collection]), key_view(key)), scope.skip_replica)
                 && keeps_aliases_and_peers(r.unwrap()@),
+            // [QD12-5] a move's abort, with moves registered, under its premise, from a state that satisfies P2: the
+            // resharding in progress is aborted with it
+            r is Ok && gate_w(*self) && key.to_shard_id is Some
+                && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
+                && rs_free(view(*self), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) })
+                ==> mv_refines(*self, collection, qm::Op::AbortMove { c: collection@, mv: mkey_view(key) }, r.unwrap()@),
     {
         let ghost cs = collection;
+        let ghost g0 = view(*self);
+        let ghost st = self.collections@[collection];
+        let ghost collw = coll_view(st);
+        let ghost mv = mkey_view(key);
+        let ghost mop = qm::Op::AbortMove { c: collection@, mv: mkey_view(key) };
+        // [QD12-5] the move's case
+        let ghost mw = gate_w(*self) && key.to_shard_id is Some && qs::coll_resharding_ok(collw) && rs_free(view(*self), mop);
+        let ghost mut cur = collw;
+        proof {
+            lemma_view_coll(*self, cs);
+            reveal(rs_free);
+            lemma_start2(g0, cs@, Seq::<Action>::empty());
+        }
         let state = self.collection(&collection).expect("collection exists");
 
         let Some(transfer) = transfer_by_key(state, key).cloned() else {
             return Err(missing_transfer(key));
         };
-        proof { assert(self.collections@[cs].transfers@.contains(transfer) && spec_key(transfer) == key); }
+        proof {
+            assert(self.collections@[cs].transfers@.contains(transfer) && spec_key(transfer) == key);
+            if mw { // [QD12-5] the registered transfer of that name is a move
+                assert(rmove(transfer));
+                lemma_move_in_view(st, transfer);
+            }
+        }
 
         let mut actions = Actions::new();
 
         if transfer.is_resharding() { // [port, QT10] a let chain, nested
             if let Some(resharding) = &state.resharding {
+                proof { // [QD12-5] the resharding in progress, whatever it is
+                    if mw { lemma_rkey_view(spec_rkey(*resharding), spec_rkey(*resharding)); }
+                }
                 let abort = self.plan_abort_resharding(
                     context,
                     collection.clone(),
@@ -2450,13 +2543,29 @@ impl ClusterState {
                     },
                 )?;
 
+                let ghost ab = abort@;
                 extend_vec(&mut actions, abort); // [port, QT16] `actions.extend(abort)`
+                proof { // [QD12-5] the resharding aborted, this move left registered
+                    if mw {
+                        assert(actions@ =~= ab);
+                        assert(keep_view(Some(key)) == Some(mv));
+                        cur = qm::abort_resharding_keep(collw, None, Some(mv)).unwrap();
+                        lemma_keep_remove(collw, None, mv);
+                    }
+                }
             }
         }
 
         let ghost before = actions@;
-        extend_vec(&mut actions, self.plan_abort_transfer_record(context, collection, &transfer, scope)); // [port, QT16]
+        let rec = self.plan_abort_transfer_record(context, collection, &transfer, scope); // [port, QT16] bound to a name
+        let ghost recs = rec@;
+        extend_vec(&mut actions, rec); // [port, QT16]
         proof {
+            if mw { // [QD12-5] then the move's record: the move unregistered
+                lemma_unreg_shape(g0, cs@, cur, before, recs, mv);
+                assert(actions@ =~= before + recs);
+                assert(qm::move_step(collw, mop) == Some(qt::Coll { moves: cur.moves.remove(mv), ..cur }));
+            }
             if gate(*self) && qs::coll_transfers_ok(coll_view(self.collections@[cs])) {
                 assert(ordinary(transfer));
                 assert(before.len() == 0);
@@ -2488,6 +2597,8 @@ impl ClusterState {
                 strip(acts_view(r@)) == abort_acts(coll_view(self.collections@[collection]), collection@,
                     transfer_view(*transfer), scope.skip_replica)
                 && keeps_aliases_and_peers(r@),
+            // [QD12-5] a move's record: node-local actions, then its unregistration
+            rmove(*transfer) ==> unreg_shape(r@, collection@, move_view(*transfer)),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -2505,6 +2616,7 @@ impl ClusterState {
             lemma_acts_empty(g0, Seq::<Action>::empty());
             assert(actions@ =~= Seq::<Action>::empty().push(actions@[0]));
             lemma_pushed(g0, Seq::<Action>::empty(), actions@, actions@[0]);
+            assert(stop_or_revert(actions@)); // [QD12-5]
         }
 
         let destination_shard = key.to_shard_id.unwrap_or(key.shard_id);
@@ -2554,13 +2666,17 @@ impl ClusterState {
             }
         }
 
+        proof { assert(rmove(*transfer) ==> stop_or_revert(actions@)); } // [QD12-5] a move discards nothing
         if context.peer_id == transfer.from {
             let ghost before = actions@;
             actions.push(Action::RevertProxyShard {
                 collection: collection.clone(),
                 shard_id: transfer.shard_id,
             });
-            proof { lemma_pushed(g0, before, actions@, actions@.last()); }
+            proof {
+                lemma_pushed(g0, before, actions@, actions@.last());
+                assert(rmove(*transfer) ==> stop_or_revert(actions@));
+            }
         }
 
         let ghost before = actions@;
@@ -2570,6 +2686,14 @@ impl ClusterState {
             outcome: TransferOutcome::Abort,
         });
         proof {
+            if rmove(*transfer) { // [QD12-5] node-local actions, then the move's unregistration
+                assert forall|i: int| 0 <= i < actions@.len() - 1 implies #[trigger] act_view_w(actions@[i]) == Some(qa::Act::Local) by {
+                    assert(actions@[i] == before[i]);
+                    assert(before[i] is StopTransferDriver || before[i] is RevertProxyShard);
+                }
+                assert(key == spec_key(*transfer));
+                assert(act_view_w(actions@.last()) == Some(qa::Act::UnregisterMove { c: cs@, mv: move_view(*transfer) }));
+            }
             if slice {
                 lemma_view_coll(*self, cs);
                 let tv = transfer_view(*transfer);
@@ -3295,6 +3419,12 @@ fn initial_replica_state_for_transfer(
     ensures // [QD3-3] an ordinary method's running state
         method is StreamRecords ==> r is Ok && r.unwrap() == ReplicaState::Partial,
         method is Snapshot || method is WalDelta ==> r is Ok && r.unwrap() == ReplicaState::Recovery,
+        // [QD12-5] a move takes the state of the resharding in progress
+        method is ReshardingStreamRecords ==> (r is Ok <==> state.resharding is Some),
+        method is ReshardingStreamRecords && r is Ok ==> r.unwrap() == match state.resharding.unwrap().direction {
+            ReshardingDirection::Up => ReplicaState::Resharding,
+            ReshardingDirection::Down => ReplicaState::ReshardingScaleDown,
+        },
 {
     match method {
         ShardTransferMethod::StreamRecords => Ok(ReplicaState::Partial),
@@ -3335,6 +3465,8 @@ fn validate_transfer(
         },
         // [QD4-2] for an ordinary transfer, exactly when
         ordinary(*transfer) ==> (r is Ok <==> validate_ok(*transfer, peer_addresses@, *state)),
+        // [QD12-5] a move's destination shard exists
+        r is Ok && rmove(*transfer) ==> state.shards@.contains_key(transfer.to_shard_id.unwrap()),
 {
     // [port, QT16] `.get(..).map(|shard| &shard.replicas)`: matched
     let source_replicas = match state.shards.get(&transfer.shard_id) {

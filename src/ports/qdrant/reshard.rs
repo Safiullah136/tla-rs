@@ -173,6 +173,102 @@ pub proof fn lemma_related_all(st: State, key: ReshardKey, skip: Option<ShardTra
     assert(l =~= r);
 }
 
+// ---------------------------------------------------------------------------------------------
+// [QD12-5] Operations on a move
+// ---------------------------------------------------------------------------------------------
+
+/// The plan refines the model's step on a move of collection `c`.
+pub open spec fn mv_refines(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>) -> bool {
+    let coll = coll_view(s.collections@[c]);
+    &&& in_slice_w(acts)
+    &&& qm::move_step(coll, op) is Some
+    &&& qa::apply_all(view(s), acts_view_w(acts)) == qa::on_coll(view(s), c@, qm::move_step(coll, op).unwrap())
+}
+
+/// A registered move is in the view.
+pub proof fn lemma_move_in_view(st: State, t: ShardTransfer)
+    requires st.transfers@.contains(t), rmove(t),
+    ensures coll_view(st).moves.contains(move_view(t)), move_view(t) == mkey_view(spec_key(t)),
+{
+    assert(st.transfers@.filter(|x: ShardTransfer| rmove(x)).contains(t));
+    assert(moves_view(st.transfers@).contains(move_view(t)));
+}
+
+/// Node-local actions, then the move's unregistration (what the abort of a move's record plans).
+pub open spec fn unreg_shape(acts: Seq<Action>, c: Seq<char>, mv: m::Move) -> bool {
+    &&& acts.len() >= 1
+    &&& act_view_w(acts.last()) == Some(qa::Act::UnregisterMove { c, mv })
+    &&& forall|i: int| 0 <= i < acts.len() - 1 ==> #[trigger] act_view_w(acts[i]) == Some(qa::Act::Local)
+}
+
+/// Only driver stops and proxy reverts (node-local actions).
+pub open spec fn stop_or_revert(acts: Seq<Action>) -> bool {
+    forall|i: int| 0 <= i < acts.len() ==> (#[trigger] acts[i] is StopTransferDriver || acts[i] is RevertProxyShard)
+}
+
+/// Local actions change nothing.
+pub proof fn lemma_local_prefix(s: m::CState, v: Seq<qa::Act>, n: int)
+    requires 0 <= n <= v.len(), forall|i: int| 0 <= i < n ==> #[trigger] v[i] == qa::Act::Local,
+    ensures qa::apply_all(s, v.take(n)) == s,
+    decreases n,
+{
+    if n > 0 {
+        lemma_local_prefix(s, v, n - 1);
+        assert(v.take(n).drop_last() =~= v.take(n - 1));
+        assert(v.take(n).last() == v[n - 1]);
+    }
+}
+
+/// Such a list, applied after `before`: the move is unregistered, nothing else changes.
+pub proof fn lemma_unreg_shape(g0: m::CState, c: m::CId, cur: m::Coll, before: Seq<Action>, acts: Seq<Action>, mv: m::Move)
+    requires
+        unreg_shape(acts, c, mv),
+        in_slice_w(before),
+        qa::apply_all(g0, acts_view_w(before)) == qa::on_coll(g0, c, cur),
+    ensures
+        in_slice_w(before + acts),
+        qa::apply_all(g0, acts_view_w(before + acts)) == qa::on_coll(g0, c, m::Coll { moves: cur.moves.remove(mv), ..cur }),
+{
+    let v = acts_view_w(acts);
+    let n = acts.len() as int;
+    assert forall|i: int| 0 <= i < acts.len() implies #[trigger] act_view_w(acts[i]) is Some by {
+        if i < n - 1 {} else { assert(acts[i] == acts.last()); }
+    }
+    lemma_extended2(g0, before, acts);
+    let s1 = qa::on_coll(g0, c, cur);
+    assert forall|i: int| 0 <= i < n - 1 implies #[trigger] v[i] == qa::Act::Local by {
+        assert(act_view_w(acts[i]) == Some(qa::Act::Local));
+    }
+    lemma_local_prefix(s1, v, n - 1);
+    assert(v =~= v.take(n - 1).push(v[n - 1]));
+    lemma_apply_all_push(s1, v.take(n - 1), v[n - 1]);
+    lemma_coll_apply(g0, c, cur, v[n - 1]);
+}
+
+/// The abort that keeps move `mv` registered and the plain abort differ in `mv` only.
+pub proof fn lemma_keep_remove(coll: m::Coll, skip: Option<(ShardId, PeerId)>, mv: m::Move)
+    requires coll.resharding is Some, qm::abort_resharding_keep(coll, skip, Some(mv)) is Some,
+    ensures
+        qm::abort_resharding(coll, skip) is Some,
+        ({
+            let a = qm::abort_resharding_keep(coll, skip, Some(mv)).unwrap();
+            let b = qm::abort_resharding(coll, skip).unwrap();
+            m::Coll { moves: a.moves.remove(mv), ..a } == m::Coll { moves: b.moves.remove(mv), ..b }
+        }),
+{
+    let k = coll.resharding.unwrap().k;
+    let c1 = qm::unrelated(coll, k, Some(mv));
+    let c0 = qm::unrelated(coll, k, None);
+    assert(c1.moves.remove(mv) =~= c0.moves.remove(mv));
+    assert forall|sh: ShardId| m::belongs(c1, sh, k.key) == m::belongs(c0, sh, k.key) by {}
+    match k.dir {
+        m::Dir::Up => {},
+        m::Dir::Down => {
+            assert(qm::restore(c1, k, skip).shards =~= qm::restore(c0, k, skip).shards);
+        },
+    }
+}
+
 /// The abort of resharding `k` in collection `c`, as the plans call it (`skip`: a replica the caller deactivates
 /// anyway): if `k` is in progress, the model's abort; otherwise nothing.
 pub open spec fn abort_refines(s: ClusterState, c: String, k: m::RKey, skip: Option<(ShardId, PeerId)>, keep: Option<m::Move>,

@@ -184,21 +184,33 @@ pub open spec fn move_state(coll: Coll) -> RState {
     }
 }
 
+/// [QD12-5] What starting move `mv` leaves (before the guard): the destination replica in the resharding's state,
+/// the move registered.
+pub open spec fn start_move_after(coll: Coll, mv: Move) -> Coll {
+    let c1 = set_replica(coll, mv.to_shard, mv.to, move_state(coll));
+    Coll { moves: c1.moves.insert(mv), ..c1 }
+}
+
+/// [QD12-5] What finishing move `mv` leaves (before the guard): the destination replica, if it exists, in the
+/// resharding's state (`Dead` when no resharding is in progress any more); the move unregistered.
+pub open spec fn finish_move_after(coll: Coll, mv: Move) -> Coll {
+    let dest = coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to);
+    let c1 = if dest { set_replica(coll, mv.to_shard, mv.to, move_state(coll)) } else { coll };
+    Coll { moves: c1.moves.remove(mv), ..c1 }
+}
+
 /// [QD12-5] The collection after an accepted operation on a move (`None`: rejected).
 pub open spec fn move_step(coll: Coll, op: Op) -> Option<Coll> {
     match op {
         // both shards exist and a resharding is in progress: the destination replica takes the resharding's state
         Op::StartMove { c: _, mv } => {
             let ok = coll.shards.contains_key(mv.shard) && coll.shards.contains_key(mv.to_shard) && coll.resharding is Some;
-            let c1 = set_replica(coll, mv.to_shard, mv.to, move_state(coll));
-            let after = Coll { moves: c1.moves.insert(mv), ..c1 };
+            let after = start_move_after(coll, mv);
             if ok && keeps_sources(coll, after) { Some(after) } else { None }
         },
         // the destination replica, if it exists, takes the resharding's state; the source stays
         Op::FinishMove { c: _, mv } => {
-            let dest = coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to);
-            let c1 = if dest { set_replica(coll, mv.to_shard, mv.to, move_state(coll)) } else { coll };
-            let after = Coll { moves: c1.moves.remove(mv), ..c1 };
+            let after = finish_move_after(coll, mv);
             if coll.moves.contains(mv) && keeps_sources(coll, after) { Some(after) } else { None }
         },
         // the resharding in progress, if any, is aborted with it

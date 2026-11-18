@@ -509,6 +509,12 @@ pub open spec fn rs_free(s: m::CState, op: qm::Op) -> bool {
         // [QD12-4b] a deactivation that aborts a scale-up drops its new shard too
         qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } =>
             qm::deactivates_resharding(coll, shard, peer, state) ==> abort_wf(coll, coll.resharding.unwrap().k),
+        // [QD12-5] a move's start and finish leave every shard its source of truth (Qdrant checks neither that a
+        // move's destination is the resharding's own shard, nor that a resharding is still in progress at a finish);
+        // a move's abort aborts the resharding in progress
+        qm::Op::StartMove { c: _, mv } => qm::keeps_sources(coll, qm::start_move_after(coll, mv)),
+        qm::Op::FinishMove { c: _, mv } => qm::keeps_sources(coll, qm::finish_move_after(coll, mv)),
+        qm::Op::AbortMove { c: _, mv } => coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k),
         _ => true,
     }
 }
