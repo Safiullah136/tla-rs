@@ -105,11 +105,6 @@ pub open spec fn rkey_view(k: ReshardKey) -> m::RKey {
     m::RKey { id: uuid_id(k.uuid), dir: dir_view(k.direction), peer: k.peer_id, shard: k.shard_id, key: opt_key_view(k.shard_key) }
 }
 
-/// `ReshardState::key`.
-pub open spec fn spec_rkey(r: ReshardState) -> ReshardKey {
-    ReshardKey { uuid: r.uuid, direction: r.direction, peer_id: r.peer_id, shard_id: r.shard_id, shard_key: r.shard_key }
-}
-
 pub open spec fn reshard_view(r: ReshardState) -> m::Reshard {
     m::Reshard { k: rkey_view(spec_rkey(r)), stage: stage_view(r.stage) }
 }

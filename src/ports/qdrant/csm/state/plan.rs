@@ -14,6 +14,7 @@ use crate::ports::qdrant::csm::{NodeContext, Plan};
 use crate::ports::qdrant::csm::aliases::apply_alias_actions;
 use crate::ports::qdrant::log;
 use crate::ports::qdrant::couple::*;
+use crate::ports::qdrant::reshard::*;
 use crate::ports::qdrant::replay::*;
 use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::model as qm;
@@ -918,22 +919,34 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     pub fn plan_resharding(
         &self,
         context: &NodeContext,
         collection_name: &str,
         op: &ReshardingOperation,
-    ) -> StorageResult<Actions> {
+    ) -> (r: StorageResult<Actions>)
+        ensures
+            // [QD12-3] the resharding operations refine the model's, with ordinary transfers, under the premises
+            r is Ok && gate2(*self) && qs::inv(view(*self)) && rs_premises(*self, resolve(*self, collection_name@), *op)
+                ==> refines2(*self, rs_op_view(resolve(*self, collection_name@)@, *op), r.unwrap()@),
+    {
         let collection = self.resolve_collection(collection_name)?;
+        let ghost cs = collection;
 
         if !context.is_distributed {
             return Err(StorageError::service_error(
                 "Can't handle resharding, this is a single node deployment",
             ));
         }
+        proof { // [QD12-3] P2 of the cluster is P2 of this collection
+            lemma_view_coll(*self, collection);
+            if qs::inv(view(*self)) {
+                assert(qs::coll_resharding_ok(view(*self).collections[collection@]));
+            }
+        }
 
-        match op {
+        // [port, QT16] the result bound to a name
+        let r = match op {
             ReshardingOperation::Start(key) => self.plan_start_resharding(collection, key),
 
             ReshardingOperation::CommitRead(key) => {
@@ -951,29 +964,57 @@ impl ClusterState {
                 collection,
                 key,
                 false,
-                AbortReshardingScope::default(),
+                // [port, QT16] `AbortReshardingScope::default()`: its fields written out
+                AbortReshardingScope { skip_replica: None, skip_transfer: None },
             ),
+        };
+        proof {
+            if r is Ok && gate2(*self) && qs::inv(view(*self)) && rs_premises(*self, cs, *op) {
+                lemma_rs_refines(*self, cs, *op, r.unwrap()@);
+            }
         }
+        r
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_start_resharding(
         &self,
         collection: String,
         key: &ReshardKey,
-    ) -> StorageResult<Actions> {
+    ) -> (r: StorageResult<Actions>)
+        requires self.collections@.contains_key(collection), // the `expect` below
+        ensures
+            // [QD12-3] the model's start, under premise R3 (`start_wf`)
+            r is Ok && gate2(*self) && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
+                && start_wf(coll_view(self.collections@[collection]), rkey_view(*key))
+                ==> rs_refines(*self, collection, qm::Op::StartResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+    {
+        let ghost g0 = view(*self);
+        let ghost cs = collection;
+        let ghost st = self.collections@[collection];
+        let ghost coll = coll_view(st);
+        let ghost kv = rkey_view(*key);
+        proof {
+            lemma_view_coll(*self, cs);
+            match key.shard_key {
+                Some(sk) => { lemma_keys_view(st.shards_key_mapping.shard_key_to_shard_ids@, sk); },
+                None => {},
+            }
+            if st.resharding is Some { lemma_rkey_view(spec_rkey(st.resharding.unwrap()), *key); }
+        }
         let state = self.collection(&collection).expect("collection exists");
 
-        let sharding_method = state.config.params.sharding_method.unwrap_or_default();
+        // [port, QT16] `.unwrap_or_default()`: the default (`Auto`) written out
+        let sharding_method = match state.config.params.sharding_method {
+            Some(method) => method,
+            None => ShardingMethod::Auto,
+        };
 
         match (sharding_method, &key.shard_key) {
             (ShardingMethod::Auto, None) => (),
             (ShardingMethod::Custom, Some(_)) => (),
 
             (ShardingMethod::Auto, Some(shard_key)) => {
-                return Err(StorageError::bad_request(format!(
-                    "cannot specify shard key {shard_key} on collection with auto sharding",
-                )));
+                return Err(err_shard_key_on_auto(shard_key)); // [port, QT17]
             }
 
             (ShardingMethod::Custom, None) => {
@@ -985,18 +1026,14 @@ impl ClusterState {
 
         // The shard key may have been dropped after Start was proposed
         if let Some(shard_key) = &key.shard_key { // [port, QT10] a let chain, nested
-            if !state.shards_key_mapping.contains_key(shard_key) {
-                return Err(StorageError::bad_request(format!(
-                    "{shard_key} hashring does not exist"
-                )));
+            if !state.shards_key_mapping.shard_key_to_shard_ids.contains_key(shard_key) { // [port, QT3]
+                return Err(err_hashring_missing(shard_key)); // [port, QT17]
             }
         }
 
         if let Some(current) = &state.resharding { // [port, QT10] a let chain, nested
             if !current.matches(key) {
-                return Err(StorageError::bad_request(format!(
-                    "another resharding is in progress:\n{current:#?}"
-                )));
+                return Err(err_another_resharding(current)); // [port, QT17]
             }
         }
 
@@ -1006,28 +1043,41 @@ impl ClusterState {
             let shard_ids = shard_ids_for_key(state, key.shard_key.as_ref());
 
             if shard_ids.len() <= 1 {
-                return Err(StorageError::bad_request(format!(
-                    "cannot remove shard {} by resharding down, it is the last shard",
-                    key.shard_id,
-                )));
+                return Err(err_last_shard(key.shard_id)); // [port, QT17]
             }
 
             if !state.shards.contains_key(&key.shard_id) {
-                return Err(StorageError::bad_request(format!(
-                    "shard holder does not contain shard {} replica set",
-                    key.shard_id,
-                )));
+                return Err(err_no_replica_set(key.shard_id)); // [port, QT17]
             }
         }
 
         let mut actions = Actions::new();
+        let ghost mut cur = coll;
+        proof { lemma_start2(g0, cs@, actions@); }
 
         if key.direction == ReshardingDirection::Up && !state.shards.contains_key(&key.shard_id) {
+            let ghost before = actions@;
             actions.push(Action::CreateAndRegisterShards {
                 collection: collection.clone(),
-                shard_key: key.shard_key.clone(),
+                shard_key: clone_opt_shard_key(&key.shard_key), // [port, QT18] `key.shard_key.clone()`
                 shards: vec![(key.shard_id, vec![key.peer_id], ReplicaState::Resharding)],
             });
+            proof {
+                lemma_uniform_one(key.peer_id, ReplicaState::Resharding);
+                let a = actions@.last();
+                let sv = a->shards@;
+                assert(sv.len() == 1 && sv[0].0 == key.shard_id && sv[0].2 == ReplicaState::Resharding);
+                assert(sv[0].1@ =~= seq![key.peer_id]);
+                assert(act_view2(a) == Some(qa::Act::PutShard {
+                    c: cs@,
+                    shard: key.shard_id,
+                    r: Map::<PeerId, qt::RState>::empty().insert(key.peer_id, qt::RState::Resharding),
+                    key: opt_key_view(key.shard_key),
+                }));
+                lemma_step2(g0, cs@, cur, before, actions@, a);
+                cur = coll_apply(cur, act_view2(a).unwrap());
+                assert(cur == qm::add_shard(coll, kv.shard, kv.peer, kv.key));
+            }
         }
 
         if is_new_resharding {
@@ -1036,61 +1086,103 @@ impl ClusterState {
                 key.direction,
                 key.peer_id,
                 key.shard_id,
-                key.shard_key.clone(),
+                clone_opt_shard_key(&key.shard_key), // [port, QT18] `key.shard_key.clone()`
             );
 
+            let ghost before = actions@;
+            let ghost rs = resharding;
+            let ghost c_before = cur;
             actions.push(Action::SetReshardingState {
                 collection: collection.clone(),
                 state: Some(resharding),
             });
+            proof {
+                assert(spec_rkey(rs) == *key);
+                assert(reshard_view(rs) == qt::Reshard { k: kv, stage: qt::Stage::Migrating });
+                lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                assert(cur == qt::Coll { resharding: Some(qt::Reshard { k: kv, stage: qt::Stage::Migrating }), ..c_before });
+            }
         }
 
         if key.direction == ReshardingDirection::Up && sharding_method == ShardingMethod::Auto {
-            let shard_number = key
-                .shard_id
-                .checked_add(1)
-                .and_then(NonZeroU32::new)
-                .expect("cannot have more than u32::MAX shards after resharding");
+            // [port, QT21] `.checked_add(1).and_then(NonZeroU32::new).expect(..)`
+            let shard_number = shard_number_after(key.shard_id);
 
-            if state.config.params.shard_number != shard_number {
+            if shard_number_differs(state.config.params.shard_number, shard_number) { // [port, QT21] `!=`
+                let ghost before = actions@;
                 actions.push(Action::SetShardNumber {
                     collection,
                     shard_number,
                 });
+                proof {
+                    lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                    cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                }
+            }
+        }
+
+        proof {
+            if gate2(*self) && qs::coll_resharding_ok(coll) && start_wf(coll, kv) {
+                let op = qm::Op::StartResharding { c: cs@, k: kv };
+                if st.resharding is None && key.direction is Up {
+                    assert(cur == qt::Coll {
+                        resharding: Some(qt::Reshard { k: kv, stage: qt::Stage::Migrating }),
+                        ..qm::add_shard(coll, kv.shard, kv.peer, kv.key)
+                    });
+                }
+                assert(qm::resharding_step(coll, op) == Some(cur));
             }
         }
 
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_commit_read_resharding(
         &self,
         collection: String,
         key: &ReshardKey,
-    ) -> StorageResult<Actions> {
+    ) -> (r: StorageResult<Actions>)
+        requires self.collections@.contains_key(collection), // the `expect` below
+        ensures
+            // [QD12-3] the model's read hash-ring commit
+            r is Ok && gate2(*self)
+                ==> rs_refines(*self, collection, qm::Op::CommitRead { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+    {
+        let ghost g0 = view(*self);
+        let ghost cs = collection;
+        let ghost st = self.collections@[collection];
+        let ghost coll = coll_view(st);
+        proof {
+            lemma_view_coll(*self, cs);
+            if st.resharding is Some {
+                lemma_rkey_view(spec_rkey(st.resharding.unwrap()), *key);
+                lemma_stage_rank(st.resharding.unwrap().stage);
+            }
+            lemma_start2(g0, cs@, Seq::<Action>::empty());
+        }
         let state = self.collection(&collection).expect("collection exists");
 
         let Some(resharding) = &state.resharding else {
             return Ok(Actions::new());
         };
 
-        if resharding.matches(key) && resharding.stage >= ReshardingStage::ReadHashRingCommitted {
+        // [port, QT20] `resharding.stage >= ReshardingStage::ReadHashRingCommitted`
+        if resharding.matches(key) && stage_ge(resharding.stage, ReshardingStage::ReadHashRingCommitted) {
             return Ok(Actions::new());
         }
 
         check_resharding_state(resharding, key, ReshardingStage::MigratingPoints)?;
 
         let shard_ids = match key.direction {
-            ReshardingDirection::Up => shard_ids_for_key(state, key.shard_key.as_ref())
-                .into_iter()
-                .filter(|&shard_id| shard_id != key.shard_id)
-                .collect(),
+            // [port, QT8] `.into_iter().filter(|&shard_id| shard_id != key.shard_id).collect()`
+            ReshardingDirection::Up => other_shard_ids(shard_ids_for_key(state, key.shard_key.as_ref()), key.shard_id),
 
             ReshardingDirection::Down => vec![key.shard_id],
         };
 
-        Ok(vec![
+        // [port, QT16] the returned vector bound to a name
+        let actions = vec![
             Action::SetReshardingStage {
                 collection: collection.clone(),
                 stage: ReshardingStage::ReadHashRingCommitted,
@@ -1099,39 +1191,88 @@ impl ClusterState {
                 collection,
                 shard_ids,
             },
-        ])
+        ];
+        proof {
+            let e = Seq::<Action>::empty();
+            let a0 = e.push(actions@[0]);
+            assert(actions@ =~= a0.push(actions@[1]));
+            lemma_step2(g0, cs@, coll, e, a0, actions@[0]);
+            let c1 = coll_apply(coll, act_view2(actions@[0]).unwrap());
+            lemma_step2(g0, cs@, c1, a0, actions@, actions@[1]);
+        }
+        Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_commit_write_resharding(
         &self,
         collection: String,
         key: &ReshardKey,
-    ) -> StorageResult<Actions> {
+    ) -> (r: StorageResult<Actions>)
+        requires self.collections@.contains_key(collection), // the `expect` below
+        ensures
+            // [QD12-3] the model's write hash-ring commit
+            r is Ok && gate2(*self)
+                ==> rs_refines(*self, collection, qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+    {
+        let ghost g0 = view(*self);
+        let ghost cs = collection;
+        let ghost st = self.collections@[collection];
+        let ghost coll = coll_view(st);
+        proof {
+            lemma_view_coll(*self, cs);
+            if st.resharding is Some {
+                lemma_rkey_view(spec_rkey(st.resharding.unwrap()), *key);
+                lemma_stage_rank(st.resharding.unwrap().stage);
+            }
+            lemma_start2(g0, cs@, Seq::<Action>::empty());
+        }
         let state = self.collection(&collection).expect("collection exists");
 
         let Some(resharding) = &state.resharding else {
             return Ok(Actions::new());
         };
 
-        if resharding.matches(key) && resharding.stage >= ReshardingStage::WriteHashRingCommitted {
+        // [port, QT20] `resharding.stage >= ReshardingStage::WriteHashRingCommitted`
+        if resharding.matches(key) && stage_ge(resharding.stage, ReshardingStage::WriteHashRingCommitted) {
             return Ok(Actions::new());
         }
 
         check_resharding_state(resharding, key, ReshardingStage::ReadHashRingCommitted)?;
 
-        Ok(vec![Action::SetReshardingStage {
+        // [port, QT16] the returned vector bound to a name
+        let actions = vec![Action::SetReshardingStage {
             collection,
             stage: ReshardingStage::WriteHashRingCommitted,
-        }])
+        }];
+        proof {
+            let e = Seq::<Action>::empty();
+            assert(actions@ =~= e.push(actions@[0]));
+            lemma_step2(g0, cs@, coll, e, actions@, actions@[0]);
+        }
+        Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_finish_resharding(
         &self,
         collection: String,
         key: &ReshardKey,
-    ) -> StorageResult<Actions> {
+    ) -> (r: StorageResult<Actions>)
+        requires self.collections@.contains_key(collection), // the `expect` below
+        ensures
+            // [QD12-3] the model's finish, under premise R2 (`finish_wf`)
+            r is Ok && gate2(*self) && finish_wf(coll_view(self.collections@[collection]), rkey_view(*key))
+                ==> rs_refines(*self, collection, qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+    {
+        let ghost g0 = view(*self);
+        let ghost cs = collection;
+        let ghost st = self.collections@[collection];
+        let ghost coll = coll_view(st);
+        let ghost kv = rkey_view(*key);
+        proof {
+            lemma_view_coll(*self, cs);
+            if st.resharding is Some { lemma_rkey_view(spec_rkey(st.resharding.unwrap()), *key); }
+            lemma_start2(g0, cs@, Seq::<Action>::empty());
+        }
         let state = self.collection(&collection).expect("collection exists");
 
         let Some(resharding) = &state.resharding else {
@@ -1141,54 +1282,87 @@ impl ClusterState {
         check_resharding_state(resharding, key, ReshardingStage::WriteHashRingCommitted)?;
 
         let mut actions = Actions::new();
+        let ghost mut cur = coll;
+        let ghost mut unlisted = false;
+        let ghost mut dropped = false;
 
         if key.direction == ReshardingDirection::Down {
             if let Some(shard_key) = &key.shard_key { // [port, QT10] a let chain, nested
-                if let Some(shard_ids) = state.shards_key_mapping.get(shard_key) {
+                if let Some(shard_ids) = state.shards_key_mapping.shard_key_to_shard_ids.get(shard_key) { // [port, QT3]
                     if shard_ids.contains(&key.shard_id) {
+                        let ghost before = actions@;
                         actions.push(Action::RemoveShardFromKeyMapping {
                             collection: collection.clone(),
                             shard_id: key.shard_id,
-                            shard_key: shard_key.clone(),
+                            shard_key: clone_shard_key(shard_key), // [port, QT18] `shard_key.clone()`
                         });
+                        proof {
+                            lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                            cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                            unlisted = true;
+                        }
                     }
                 }
             }
 
-            let is_auto_sharding =
-                state.config.params.sharding_method.unwrap_or_default() == ShardingMethod::Auto;
+            // [port, QT16] `.unwrap_or_default()`: the default (`Auto`) written out
+            let sharding_method = match state.config.params.sharding_method {
+                Some(method) => method,
+                None => ShardingMethod::Auto,
+            };
+            let is_auto_sharding = sharding_method == ShardingMethod::Auto;
 
             if is_auto_sharding {
                 // TODO: When starting resharding, validate that auto-sharding scale-down targets
                 // the last nonzero shard, so a malformed entry cannot panic here
-                let shard_number = NonZeroU32::new(key.shard_id)
-                    .expect("cannot have zero shards after finishing resharding down");
+                // [port, QT21] `NonZeroU32::new(key.shard_id).expect(..)`
+                let shard_number = shard_number_of(key.shard_id, "cannot have zero shards after finishing resharding down");
 
-                if state.config.params.shard_number != shard_number {
+                if shard_number_differs(state.config.params.shard_number, shard_number) { // [port, QT21] `!=`
+                    let ghost before = actions@;
                     actions.push(Action::SetShardNumber {
                         collection: collection.clone(),
                         shard_number,
                     });
+                    proof {
+                        lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                        cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                    }
                 }
             }
 
             if state.shards.contains_key(&key.shard_id) {
+                let ghost before = actions@;
                 actions.push(Action::DropShard {
                     collection: collection.clone(),
                     shard_id: key.shard_id,
                 });
+                proof {
+                    lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                    cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                    dropped = true;
+                }
             }
+            proof { lemma_drop_shard_code(st, key.shard_id, key.shard_key, cur, unlisted, dropped); }
         }
 
+        let ghost before = actions@;
         actions.push(Action::SetReshardingState {
             collection,
             state: None,
         });
+        proof {
+            lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+            cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+            if gate2(*self) && finish_wf(coll, kv) {
+                let op = qm::Op::FinishResharding { c: cs@, k: kv };
+                assert(qm::resharding_step(coll, op) == Some(cur));
+            }
+        }
 
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified; its `ensures` is trusted until it is (QT19)
     fn plan_abort_resharding(
         &self,
         context: &NodeContext,
@@ -1197,8 +1371,30 @@ impl ClusterState {
         force: bool,
         scope: AbortReshardingScope,
     ) -> (r: StorageResult<Actions>)
-        ensures r is Ok ==> keeps_collections(r.unwrap()@),
+        requires self.collections@.contains_key(collection), // the `expect` below
+        ensures
+            r is Ok ==> keeps_collections(r.unwrap()@),
+            // [QD12-3] the model's abort, under premises R2 (`abort_wf`) and R4 (`method_ok`)
+            r is Ok && !force && scope.skip_replica is None && gate2(*self)
+                && abort_wf(coll_view(self.collections@[collection]), rkey_view(*key)) && method_ok(self.collections@[collection])
+                ==> rs_refines(*self, collection, qm::Op::AbortResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
     {
+        let ghost g0 = view(*self);
+        let ghost cs = collection;
+        let ghost st = self.collections@[collection];
+        let ghost coll = coll_view(st);
+        let ghost kv = rkey_view(*key);
+        // what the refinement is proved under
+        let ghost ok = !force && scope.skip_replica is None && gate2(*self) && abort_wf(coll, kv) && method_ok(st);
+        proof {
+            lemma_view_coll(*self, cs);
+            if st.resharding is Some {
+                lemma_rkey_view(spec_rkey(st.resharding.unwrap()), *key);
+                lemma_stage_rank(st.resharding.unwrap().stage);
+            }
+            lemma_start2(g0, cs@, Seq::<Action>::empty());
+            lemma_on_coll_same(g0, cs@);
+        }
         let state = self.collection(&collection).expect("collection exists");
 
         if !force {
@@ -1210,11 +1406,9 @@ impl ClusterState {
                 return Ok(Actions::new());
             }
 
-            if resharding.stage >= ReshardingStage::ReadHashRingCommitted {
-                return Err(StorageError::bad_request(format!(
-                    "can't abort resharding {key}, because read hash ring has been committed \
-                     already, resharding must be completed",
-                )));
+            // [port, QT20] `resharding.stage >= ReshardingStage::ReadHashRingCommitted`
+            if stage_ge(resharding.stage, ReshardingStage::ReadHashRingCommitted) {
+                return Err(err_abort_committed(key)); // [port, QT17]
             }
         }
 
@@ -1227,38 +1421,88 @@ impl ClusterState {
             collection: collection.clone(),
             shard_ids,
         }];
+        let ghost mut cur = coll;
+        proof {
+            let e = Seq::<Action>::empty();
+            assert(actions@ =~= e.push(actions@[0]));
+            lemma_step2(g0, cs@, cur, e, actions@, actions@[0]);
+        }
 
         if key.direction == ReshardingDirection::Down {
-            actions.extend(self.plan_restore_resharding_replicas(&collection, key, scope));
+            let restore = self.plan_restore_resharding_replicas(&collection, key, scope);
+            let ghost before = actions@;
+            let ghost more = restore@;
+            proof {
+                assert forall|i: int| 0 <= i < more.len() implies !creates_or_drops(#[trigger] more[i]) by {
+                    assert(gives_back(st, cs@, *key, scope.skip_replica, more[i]));
+                    let (sh, p) = choose|sh: ShardId, p: PeerId| #[trigger] activates(more[i], cs@, sh, p)
+                        && restorable(st, *key, scope.skip_replica, sh, p);
+                }
+            }
+            extend_vec(&mut actions, restore); // [port, QT16] `actions.extend(..)`
+            proof {
+                if ok {
+                    lemma_restore_all(g0, cs@, st, *key, more);
+                    lemma_extended2(g0, before, more);
+                    cur = qm::restore(coll, kv);
+                }
+            }
 
+            let ghost before = actions@;
             actions.push(Action::DeleteMigratedPoints {
                 collection: collection.clone(),
-                key: key.clone(),
+                key: clone_reshard_key(key), // [port, QT18] `key.clone()`
             });
+            proof { if ok { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); } }
         }
 
+        let ghost before = actions@;
         actions.push(Action::RevertHashRing {
             collection: collection.clone(),
-            key: key.clone(),
+            key: clone_reshard_key(key), // [port, QT18] `key.clone()`
         });
+        proof { if ok { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); } }
 
         if key.direction == ReshardingDirection::Up {
-            actions.extend(self.plan_abort_resharding_up(&collection, key));
+            let up = self.plan_abort_resharding_up(&collection, key);
+            let ghost before = actions@;
+            let ghost more = up@;
+            extend_vec(&mut actions, up); // [port, QT16] `actions.extend(..)`
+            proof {
+                if ok {
+                    // nothing changed so far; the resharding in progress is `key`'s, so R4 speaks of its shard key
+                    lemma_extended2(g0, before, more);
+                    cur = qm::drop_shard(coll, kv.shard, kv.key);
+                }
+            }
         }
 
-        let mut transfers: Vec<_> = state
-            .transfers
-            .iter()
-            .filter(|transfer| {
-                let is_related = transfer.is_related_to_resharding(key);
-                let should_skip = scope.skip_transfer == Some(transfer.key());
-                is_related && !should_skip
-            })
-            .collect();
+        proof { // the actions so far lead to `cur`
+            if ok {
+                assert(in_slice2(actions@) && qa::apply_all(g0, acts_view2(actions@)) == qa::on_coll(g0, cs@, cur));
+            }
+        }
+        // [port, QT8] `state.transfers.iter().filter(..).collect()`, then `sort_by_key(..)`
+        let transfers = related_transfers(&state.transfers, key, scope.skip_transfer);
+        proof { // [QD12-3] with ordinary transfers only, none is related to a resharding
+            if gate2(*self) && transfers@.len() > 0 {
+                assert(st.transfers@.contains(*transfers@[0]));
+                assert(ordinary(*transfers@[0]));
+            }
+        }
 
-        transfers.sort_by_key(|transfer| transfer_sort_key(transfer.key()));
-
-        for transfer in transfers {
+        // [port, QT16] `for transfer in transfers`: by index
+        let mut i: usize = 0;
+        while i < transfers.len()
+            invariant
+                0 <= i <= transfers.len(),
+                keeps_collections(actions@),
+                gate2(*self) ==> transfers@.len() == 0,
+                ok ==> gate2(*self),
+                ok ==> in_slice2(actions@) && qa::apply_all(g0, acts_view2(actions@)) == qa::on_coll(g0, cs@, cur),
+            decreases transfers.len() - i,
+        {
+            let transfer = transfers[i];
             let transfer_key = transfer.key();
 
             actions.push(Action::StopTransferDriver {
@@ -1278,12 +1522,22 @@ impl ClusterState {
                 key: transfer_key,
                 outcome: TransferOutcome::Abort,
             });
+            i += 1;
         }
 
+        let ghost before = actions@;
         actions.push(Action::SetReshardingState {
             collection,
             state: None,
         });
+        proof {
+            if ok {
+                lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                let op = qm::Op::AbortResharding { c: cs@, k: kv };
+                assert(qm::resharding_step(coll, op) == Some(cur));
+            }
+        }
 
         #[cfg(feature = "staging")]
         if let Some(resharding) = &state.resharding { // [port, QT10] a let chain, nested
@@ -1299,13 +1553,18 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
+    // [QD12-3, QT8] the loops over the two hash maps stay trusted; the contract says what they list: one activation
+    // for every replica to give back, and nothing else (`restore_listing`)
+    #[verifier::external_body]
     fn plan_restore_resharding_replicas(
         &self,
         collection: &str,
         key: &ReshardKey,
         scope: AbortReshardingScope,
-    ) -> Actions {
+    ) -> (r: Actions)
+        requires self.collections@.contains_key(str_key(collection@)),
+        ensures restore_listing(self.collections@[str_key(collection@)], collection@, *key, scope.skip_replica, r@),
+    {
         let state = self.collection(collection).expect("collection exists");
 
         let mut actions = Actions::new();
@@ -1339,44 +1598,86 @@ impl ClusterState {
         actions
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    fn plan_abort_resharding_up(&self, collection: &str, key: &ReshardKey) -> Actions {
+    fn plan_abort_resharding_up(&self, collection: &str, key: &ReshardKey) -> (r: Actions)
+        requires self.collections@.contains_key(str_key(collection@)), // the `expect` below
+        ensures
+            keeps_collections(r@),
+            // [QD12-3] the new shard off its key's list and dropped; under custom sharding when it has a key (R4)
+            (key.shard_key is Some ==> !auto(self.collections@[str_key(collection@)])) ==> in_slice2(r@)
+                && qa::apply_all(view(*self), acts_view2(r@)) == qa::on_coll(view(*self), collection@,
+                    qm::drop_shard(coll_view(self.collections@[str_key(collection@)]), key.shard_id, opt_key_view(key.shard_key))),
+    {
+        let ghost g0 = view(*self);
+        let ghost cs = str_key(collection@);
+        let ghost st = self.collections@[cs];
+        let ghost coll = coll_view(st);
+        proof { lemma_view_coll(*self, cs); }
         let state = self.collection(collection).expect("collection exists");
 
         let mut actions = Actions::new();
+        let ghost mut cur = coll;
+        let ghost mut unlisted = false;
+        let ghost mut dropped = false;
+        proof { lemma_start2(g0, cs@, actions@); }
 
-        let is_auto_sharding =
-            state.config.params.sharding_method.unwrap_or_default() == ShardingMethod::Auto;
+        // [port, QT16] `.unwrap_or_default()`: the default (`Auto`) written out
+        let sharding_method = match state.config.params.sharding_method {
+            Some(method) => method,
+            None => ShardingMethod::Auto,
+        };
+        let is_auto_sharding = sharding_method == ShardingMethod::Auto;
 
         if is_auto_sharding {
             // TODO: When starting resharding, validate that auto-sharding scale-up targets
             //       the next shard ID, so a malformed entry targeting shard 0 cannot panic here
-            let shard_number = NonZeroU32::new(key.shard_id)
-                .expect("cannot have zero shards after aborting resharding up");
+            // [port, QT21] `NonZeroU32::new(key.shard_id).expect(..)`
+            let shard_number = shard_number_of(key.shard_id, "cannot have zero shards after aborting resharding up");
 
-            if state.config.params.shard_number != shard_number {
+            if shard_number_differs(state.config.params.shard_number, shard_number) { // [port, QT21] `!=`
+                let ghost before = actions@;
                 actions.push(Action::SetShardNumber {
-                    collection: collection.into(),
+                    collection: collection.to_string(), // [port, QT16] `collection.into()`
                     shard_number,
                 });
+                proof {
+                    lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                    cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                }
             }
         } else if let Some(shard_key) = &key.shard_key { // [port, QT10] a let chain, nested
-            if let Some(shard_ids) = state.shards_key_mapping.get(shard_key) {
+            if let Some(shard_ids) = state.shards_key_mapping.shard_key_to_shard_ids.get(shard_key) { // [port, QT3]
                 if shard_ids.contains(&key.shard_id) {
+                    let ghost before = actions@;
                     actions.push(Action::RemoveShardFromKeyMapping {
-                        collection: collection.into(),
+                        collection: collection.to_string(), // [port, QT16] `collection.into()`
                         shard_id: key.shard_id,
-                        shard_key: shard_key.clone(),
+                        shard_key: clone_shard_key(shard_key), // [port, QT18] `shard_key.clone()`
                     });
+                    proof {
+                        lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                        cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                        unlisted = true;
+                    }
                 }
             }
         }
 
         if state.shards.contains_key(&key.shard_id) {
+            let ghost before = actions@;
             actions.push(Action::DropShard {
-                collection: collection.into(),
+                collection: collection.to_string(), // [port, QT16] `collection.into()`
                 shard_id: key.shard_id,
             });
+            proof {
+                lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
+                cur = coll_apply(cur, act_view2(actions@.last()).unwrap());
+                dropped = true;
+            }
+        }
+        proof {
+            if key.shard_key is Some ==> !auto(st) {
+                lemma_drop_shard_code(st, key.shard_id, key.shard_key, cur, unlisted, dropped);
+            }
         }
 
         actions
@@ -2587,26 +2888,57 @@ impl ClusterState {
     }
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
 fn check_resharding_state(
     state: &ReshardState,
     key: &ReshardKey,
     expected_stage: ReshardingStage,
-) -> StorageResult<()> {
+) -> (r: StorageResult<()>)
+    ensures r is Ok ==> spec_rkey(*state) == *key && state.stage == expected_stage, // [QD12-3]
+{
     if !state.matches(key) {
-        return Err(StorageError::bad_request(format!(
-            "another resharding is in progress:\n{state:#?}"
-        )));
+        return Err(err_another_resharding(state)); // [port, QT17]
     }
 
     if state.stage != expected_stage {
-        return Err(StorageError::bad_request(format!(
-            "expected resharding stage {expected_stage:?}, got {:?}",
-            state.stage,
-        )));
+        return Err(err_resharding_stage(expected_stage, state.stage)); // [port, QT17]
     }
 
     Ok(())
+}
+
+/// [QD12-3, QT8] `plan_commit_read_resharding`: `.into_iter().filter(|&shard_id| shard_id != key.shard_id).collect()`.
+#[verifier::external_body]
+fn other_shard_ids(shard_ids: Vec<ShardId>, shard_id: ShardId) -> Vec<ShardId> {
+    shard_ids
+        .into_iter()
+        .filter(|&id| id != shard_id)
+        .collect()
+}
+
+/// [QD12-3, QT8] `plan_abort_resharding`: the registered transfers related to the resharding, but the skipped one,
+/// sorted (`.iter().filter(..).collect()`, then `sort_by_key(|transfer| transfer_sort_key(transfer.key()))`). The
+/// contract keeps what the proof needs: each is registered and has the resharding method.
+#[verifier::external_body]
+fn related_transfers<'a>(
+    transfers: &'a HashSet<ShardTransfer>,
+    key: &ReshardKey,
+    skip_transfer: Option<ShardTransferKey>,
+) -> (r: Vec<&'a ShardTransfer>)
+    ensures
+        forall|i: int| 0 <= i < r@.len() ==> transfers@.contains(*#[trigger] r@[i])
+            && r@[i].method == Some(ShardTransferMethod::ReshardingStreamRecords),
+{
+    let mut transfers: Vec<_> = transfers
+        .iter()
+        .filter(|transfer| {
+            let is_related = transfer.is_related_to_resharding(key);
+            let should_skip = skip_transfer == Some(transfer.key());
+            is_related && !should_skip
+        })
+        .collect();
+
+    transfers.sort_by_key(|transfer| transfer_sort_key(transfer.key()));
+    transfers
 }
 
 #[verifier::external_body] // [QD2-c] not yet verified

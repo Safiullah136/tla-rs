@@ -339,8 +339,17 @@ pub struct ReshardState {
     pub stage: ReshardingStage,
 }
 
+/// [QD12-3] `ReshardState::key`.
+pub open spec fn spec_rkey(r: ReshardState) -> ReshardKey {
+    ReshardKey { uuid: r.uuid, direction: r.direction, peer_id: r.peer_id, shard_id: r.shard_id, shard_key: r.shard_key }
+}
+
 impl ReshardState {
-    pub fn key(&self) -> ReshardKey {
+    // [QD12-3, QT18] the fields copied (`shard_key.clone()` is the derived `Clone`, trusted to return an equal value)
+    #[verifier::external_body]
+    pub fn key(&self) -> (r: ReshardKey)
+        ensures r == spec_rkey(*self),
+    {
         let ReshardState {
             uuid,
             peer_id,
@@ -665,14 +674,21 @@ impl AliasMapping {
 // ---- the rest of the copied types' methods, verbatim (outside `verus!` until the plan functions that call them are
 // verified)
 
+verus! {
+
+// [QD12-3] `new` and `matches`, verbatim; their bodies stay trusted (the derived `PartialEq` of `Uuid` and
+// `ShardKey` is structural equality), their contracts say what they compute
 impl ReshardState {
+    #[verifier::external_body]
     pub fn new(
         uuid: Uuid,
         direction: ReshardingDirection,
         peer_id: PeerId,
         shard_id: ShardId,
         shard_key: Option<ShardKey>,
-    ) -> Self {
+    ) -> (r: Self)
+        ensures r == (ReshardState { uuid, peer_id, shard_id, shard_key, direction, stage: ReshardingStage::MigratingPoints }),
+    {
         Self {
             uuid,
             direction,
@@ -683,7 +699,10 @@ impl ReshardState {
         }
     }
 
-    pub fn matches(&self, key: &ReshardKey) -> bool {
+    #[verifier::external_body]
+    pub fn matches(&self, key: &ReshardKey) -> (r: bool)
+        ensures r == (spec_rkey(*self) == *key),
+    {
         let ReshardKey {
             uuid,
             direction,
@@ -700,6 +719,8 @@ impl ReshardState {
     }
 
 }
+
+} // verus!
 
 impl std::fmt::Display for ReshardKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

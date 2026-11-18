@@ -885,6 +885,142 @@ pub fn clone_resharding(r: &Option<ReshardState>) -> (c: Option<ReshardState>)
     r.clone()
 }
 
+// ---- [QD12-3, QT17] the resharding plans' errors that build their message with `format!`: the variant is the
+// contract
+
+#[verifier::external_body]
+pub fn err_shard_key_on_auto(shard_key: &ShardKey) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "cannot specify shard key {shard_key} on collection with auto sharding",
+    ))
+}
+
+#[verifier::external_body]
+pub fn err_hashring_missing(shard_key: &ShardKey) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "{shard_key} hashring does not exist"
+    ))
+}
+
+#[verifier::external_body]
+pub fn err_another_resharding(current: &ReshardState) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "another resharding is in progress:\n{current:#?}"
+    ))
+}
+
+#[verifier::external_body]
+pub fn err_last_shard(shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "cannot remove shard {} by resharding down, it is the last shard",
+        shard_id,
+    ))
+}
+
+#[verifier::external_body]
+pub fn err_no_replica_set(shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "shard holder does not contain shard {} replica set",
+        shard_id,
+    ))
+}
+
+#[verifier::external_body]
+pub fn err_resharding_stage(expected_stage: ReshardingStage, got: ReshardingStage) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "expected resharding stage {expected_stage:?}, got {:?}",
+        got,
+    ))
+}
+
+#[verifier::external_body]
+pub fn err_abort_committed(key: &ReshardKey) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "can't abort resharding {key}, because read hash ring has been committed \
+         already, resharding must be completed",
+    ))
+}
+
+// ---- [QD12-3, QT20] `ReshardingStage`'s derived order (declaration order; Qdrant: "This enum is ordered!")
+
+pub open spec fn stage_rank(s: ReshardingStage) -> int {
+    match s {
+        ReshardingStage::MigratingPoints => 0,
+        ReshardingStage::ReadHashRingCommitted => 1,
+        ReshardingStage::WriteHashRingCommitted => 2,
+    }
+}
+
+/// `a >= b`.
+#[verifier::external_body]
+pub fn stage_ge(a: ReshardingStage, b: ReshardingStage) -> (r: bool)
+    ensures r == (stage_rank(a) >= stage_rank(b)),
+{
+    a >= b
+}
+
+// ---- [QD12-3, QT21] the shard number a resharding leaves (`NonZeroU32`, opaque here). The first two panic on a
+// shard id the proposer must not send (`u32::MAX` for a scale-up, 0 for a scale-down or an aborted scale-up): the
+// panics are Qdrant's (its own TODOs), logged in findings.md.
+
+/// `shard_id.checked_add(1).and_then(NonZeroU32::new).expect("cannot have more than u32::MAX shards after resharding")`.
+#[verifier::external_body]
+pub fn shard_number_after(shard_id: ShardId) -> std::num::NonZeroU32 {
+    shard_id
+        .checked_add(1)
+        .and_then(std::num::NonZeroU32::new)
+        .expect("cannot have more than u32::MAX shards after resharding")
+}
+
+/// `NonZeroU32::new(shard_id).expect(msg)`.
+#[verifier::external_body]
+pub fn shard_number_of(shard_id: ShardId, msg: &str) -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::new(shard_id).expect(msg)
+}
+
+/// `a != b`.
+#[verifier::external_body]
+pub fn shard_number_differs(a: std::num::NonZeroU32, b: std::num::NonZeroU32) -> bool {
+    a != b
+}
+
+// ---- [QD12-3, QT18] derived `Clone`s of opaque or part-opaque values, trusted to return an equal value
+
+#[verifier::external_body]
+pub fn clone_opt_shard_key(k: &Option<ShardKey>) -> (c: Option<ShardKey>)
+    ensures c == *k,
+{
+    k.clone()
+}
+
+#[verifier::external_body]
+pub fn clone_shard_key(k: &ShardKey) -> (c: ShardKey)
+    ensures c == *k,
+{
+    k.clone()
+}
+
+#[verifier::external_body]
+pub fn clone_reshard_key(k: &ReshardKey) -> (c: ReshardKey)
+    ensures c == *k,
+{
+    k.clone()
+}
+
 // ---- the key model: the derived `Hash` and `Eq` of the map keys agree with structural equality
 
 pub broadcast proof fn axiom_qdrant_keys()
