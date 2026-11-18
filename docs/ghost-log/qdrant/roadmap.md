@@ -448,3 +448,8 @@ run; rolling 10,357 verified, 0 errors, no trigger notes; step contracts no new 
 `~/gate-logs/qdrant-resharding-94246e53`). K2, K3, L10, K4, K5 are witnessed (W7–W11). Not merged. Open: P1 and
 agreement for the moves' three operations, P1 for the five resharding operations, the first slice's operations
 with moves registered (QD12-5d).
+
+**Negative controls (2026-11-18).** The thirteen QD12 controls all fail as expected on `83aeafe5` (the commit
+before the host moved to the wide scope; the plans and the model are the same):
+`~/gate-logs/qdrant-resharding-94246e53/negative-controls-83aeafe5.out`. The eight controls of QD9 and QD10 last
+ran on `e71bb9c2`, before the host's change; they were not rerun.
