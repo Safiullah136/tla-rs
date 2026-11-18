@@ -505,3 +505,12 @@ if its shard is still there. `plan_update_collection` carries the plan in the wi
 
 **Scope left** (`touch_free`): a removed or deactivated replica in two or more moves, or in a move and an ordinary
 transfer at once; the deactivation cases listed under QD12-5e.
+
+**Gate (2026-11-19):** green on `0aa012c4` (10,366 verified, 0 errors; logs `~/gate-logs/qdrant-touch-0aa012c4`;
+only the controls script and this record changed after it).
+
+**Controls.** On `47359cf9`, the fourteen QD12 controls of the earlier steps all fail as expected. On `0aa012c4`:
+`qd12-touch`, `qd12-touch-vacuity`, `qd12-rm-touch`, `qd12-rm-vacuity` fail as expected. `qd12-touch-two` verified
+at first: it dropped the clause "in no ordinary transfer" but checked only the plan module, while the clause is
+used by `lemma_touch_key` in `couple.rs`. Pointed at `ports::qdrant::couple`, it fails there (`couple.rs:636`).
+The mistake was in the control, not in the proof.

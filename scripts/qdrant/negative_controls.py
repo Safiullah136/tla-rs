@@ -107,8 +107,8 @@ CONTROLS = {
         "the premise is needed: a deactivated replica in several moves, or in a move and a transfer, is outside the model's step"),
     "qd12-touch-two": (COUPLE, "    &&& !qm::involved(coll, shard, peer)\n    &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)\n",
         "    &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)\n",
-        "ports::qdrant::csm::state::plan",
-        "one move and nothing else: with an ordinary transfer of the replica as well, the plan aborts two things"),
+        "ports::qdrant::couple",  # the clause is used by lemma_touch_key, in couple.rs
+        "one move and nothing else: with an ordinary transfer of the replica as well, a listed name need not be the move's"),
     "qd12-touch-vacuity": (PLAN, "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));",
         "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
