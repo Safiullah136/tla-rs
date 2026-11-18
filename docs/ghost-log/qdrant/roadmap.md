@@ -457,3 +457,8 @@ ran on `e71bb9c2`, before the host's change; they were not rerun.
 **Merged into main on 2026-11-19 (the user asked):** QD12-1 to QD12-5c and QD12-6a, on the gate of `94246e53`
 (only documents and witness tests changed after it). Next, on a new branch: QD12-5d, the first slice's operations
 with moves registered.
+
+**Gate (2026-11-19), QD12-5d.** Green on `47359cf9`: 6/6 in one run; rolling 10,361 verified, 0 errors, no trigger
+notes; step contracts no new gap (logs `~/gate-logs/qdrant-moves-47359cf9`). The eight controls of QD9 and QD10 were
+rerun on main `96489c2f`, after the host moved to the wide scope: all fail as expected
+(`~/gate-logs/qdrant-resharding-96489c2f/negative-controls-qd9-qd10.out`). Branch `qdrant-moves`, not merged.
