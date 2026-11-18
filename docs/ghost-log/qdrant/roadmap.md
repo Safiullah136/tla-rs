@@ -514,3 +514,6 @@ only the controls script and this record changed after it).
 at first: it dropped the clause "in no ordinary transfer" but checked only the plan module, while the clause is
 used by `lemma_touch_key` in `couple.rs`. Pointed at `ports::qdrant::couple`, it fails there (`couple.rs:636`).
 The mistake was in the control, not in the proof.
+
+**Merged into main on 2026-11-19 (the user asked):** QD12-5e and QD12-5f, on the gate of `0aa012c4`. Next, on a new
+branch: QD12-5g, a deactivated or removed replica in several moves, or in a move and an ordinary transfer.
