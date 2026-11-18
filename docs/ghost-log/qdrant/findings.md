@@ -12,6 +12,10 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | K1 | P2 (every shard keeps an Active replica) | the pin | no report found (2026-11-08 searches) | lead, witnessed at the CSM level (W1); host-level witness pending |
 | L8 | P2 (one transfer per name), P3 (agreement) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W3); a premise of the refinement |
 | L9 | P1 (a partially applied operation is never rejected) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W4) |
+| K2 | P2 (every shard has a source of truth) | the pin | not searched yet | lead from QD12 (resharding), read, not run; a premise of the refinement (R2) |
+| K3 | P2 (transfers name existing shards) | the pin | not searched yet | lead from QD12, read, not run; a premise of the refinement (R2) |
+| L10 | P2 (shard keys), data | the pin | not searched yet; Qdrant's own TODO | lead from QD12, read, not run; a premise of the refinement (R3) |
+| L11 | availability | the pin | Qdrant's own TODOs | read, low priority; the panics are logged in the port (QT21) |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
 
@@ -266,3 +270,51 @@ every peer. Qdrant's own proposers set the method: `collection/mod.rs:955`, `sha
 upgrade makes `all_peers_at_version(1.18)` false, which takes the fallback branch. So the lead looks unreachable. To
 be settled in QD3, by checking every path that builds `ShardTransferOperations::Start`.
 
+
+## Leads from resharding (QD12, 2026-11-18; read, not run)
+
+The four below came out of stating P2 for the resharding operations and proving the plans refine them
+(`roadmap.md` §13). Each is where the proof needed a premise the code does not check. None has a witness yet, and
+none was searched for upstream; they are leads, not findings. Line numbers are the port's `plan.rs` unless said.
+
+### K2: a finished scale-up can leave its new shard with no source of truth
+
+`plan_start_resharding` creates the new shard with one replica in state `Resharding`. That state is neither active
+nor founding. The replica becomes `Active` through a separate `SetShardReplicaState(Resharding -> Active)`, which
+the API proposes on request (`src/common/collections.rs`, "finish migrating points"). `plan_finish_resharding`
+checks the resharding's key and its stage (`WriteHashRingCommitted`) and nothing about the replicas. If the
+activation was never proposed, or was rejected, the finish clears the resharding record and the shard stays with
+only a `Resharding` replica. The API's `FinishResharding` handler requires only that a resharding is in progress.
+In the model, `FinishResharding` of a scale-up is accepted only if the new shard has a source of truth (decision
+R2), and the refinement takes that as a premise (`finish_wf`).
+
+### K3: a dropped shard can still be named by a registered transfer
+
+A finished scale-down and an aborted scale-up drop a shard (`DropShard`). `plan_abort_resharding` unregisters the
+transfers related to the resharding, which are the ones with the resharding method; `plan_finish_resharding`
+unregisters none. An ordinary transfer of the dropped shard (a replication between two of its peers, started while
+the resharding ran) stays registered and names a shard that no longer exists. A later finish or abort of that
+transfer finds no shard and only removes the record, so the CSM recovers; what the transfer's driver does on the
+peer meanwhile is outside the CSM. In the model both operations are accepted only if no transfer names the shard
+(R2; `finish_wf`, `abort_wf`).
+
+### L10: a scale-up can start onto a shard that exists
+
+The API picks a scale-up's shard id as the largest existing id plus one, on the proposing peer, at proposal time
+(`src/common/collections.rs`, `StartResharding`). `plan_start_resharding` does not check that the shard is new: if
+it exists, the plan skips `CreateAndRegisterShards` and records the resharding. An operation that creates a shard
+with the same id between the proposal and its application (`CreateShardKey` allocates ids the same way) makes this
+happen. The existing shard is then the resharding's target: an abort drops it (`plan_abort_resharding_up`), and takes
+it off the resharding's key's list only, which is not the list it is on. Qdrant's own TODO in
+`plan_abort_resharding_up` asks for the start to validate the target. A scale-down's shard is likewise not checked
+to be on the ring the resharding shrinks. In the model a new scale-up names a shard that does not exist and a new
+scale-down a shard on its key's ring (R3; `start_wf`).
+
+### L11: shard ids that panic the plan (low priority)
+
+Three `expect`s on the shard number: a scale-up of shard id `u32::MAX` under auto sharding (start), and shard id 0
+under auto sharding at a scale-down's finish and at a scale-up's abort. A committed entry that reaches one panics
+every peer that applies it. The API cannot produce these ids from a well-formed collection (a scale-up's id is at
+least 1; a scale-down needs two shards, so its id is at least 1 when ids are contiguous); a malformed entry can.
+Qdrant's TODOs name the last two. The port keeps the three expressions in trusted helpers (QT21) and logs the
+panics instead of proving them absent.
