@@ -50,6 +50,67 @@ pub proof fn lemma_rs_refines(s: ClusterState, c: String, op: ReshardingOperatio
 }
 
 // ---------------------------------------------------------------------------------------------
+// [QD12-6] When the plans accept
+// ---------------------------------------------------------------------------------------------
+
+/// The shards on `key`'s ring.
+pub open spec fn ring(coll: m::Coll, key: Option<m::SKey>) -> Set<ShardId> {
+    match key {
+        Some(k) => if coll.keys.contains_key(k) { coll.keys[k] } else { Set::empty() },
+        None => coll.shards.dom().filter(|sh: ShardId| m::belongs(coll, sh, None)),
+    }
+}
+
+/// `shard_ids_for_key`'s result as a set: the shards listed under the key, or, for no key, those listed under none.
+pub open spec fn code_ring(st: State, key: Option<ShardKey>) -> Set<ShardId> {
+    match key {
+        Some(k) => crate::ports::qdrant::support_specs::listed_under(st.shards_key_mapping.shard_key_to_shard_ids@, k),
+        None => st.shards@.dom().filter(|sh: ShardId| code_belongs(st, sh, None)),
+    }
+}
+
+pub proof fn lemma_ring(st: State, key: Option<ShardKey>)
+    ensures code_ring(st, key) == ring(coll_view(st), opt_key_view(key)),
+{
+    let coll = coll_view(st);
+    match key {
+        Some(k) => { lemma_keys_view(st.shards_key_mapping.shard_key_to_shard_ids@, k); },
+        None => {
+            assert forall|sh: ShardId| code_ring(st, key).contains(sh) == ring(coll, None).contains(sh) by {
+                lemma_belongs(st, sh, None);
+            }
+            assert(code_ring(st, key) =~= ring(coll, None));
+        },
+    }
+}
+
+/// When Qdrant accepts a resharding operation on a collection (the plans' checks, on the view).
+pub open spec fn rs_coll_accepts(coll: m::Coll, op: qm::Op) -> bool {
+    match op {
+        qm::Op::StartResharding { c: _, k } => {
+            &&& coll.auto == (k.key is None)
+            &&& k.key is Some ==> coll.keys.contains_key(k.key.unwrap())
+            &&& coll.resharding is Some ==> coll.resharding.unwrap().k == k
+            &&& coll.resharding is None && k.dir is Down ==> ring(coll, k.key).len() > 1 && coll.shards.contains_key(k.shard)
+        },
+        qm::Op::CommitRead { c: _, k } => coll.resharding is Some ==> coll.resharding.unwrap().k == k,
+        qm::Op::CommitWrite { c: _, k } =>
+            coll.resharding is Some ==> coll.resharding.unwrap().k == k && coll.resharding.unwrap().stage.rank() >= 1,
+        qm::Op::FinishResharding { c: _, k } =>
+            coll.resharding is Some ==> coll.resharding.unwrap().k == k && coll.resharding.unwrap().stage is WriteCommitted,
+        qm::Op::AbortResharding { c: _, k } =>
+            coll.resharding is Some && coll.resharding.unwrap().k == k ==> coll.resharding.unwrap().stage.rank() < 1,
+        _ => false,
+    }
+}
+
+/// When the machine accepts a resharding operation: a distributed deployment, the collection exists, and the plan's
+/// checks pass.
+pub open spec fn rs_accepts(v: m::CState, distributed: bool, op: qm::Op) -> bool {
+    distributed && v.collections.contains_key(qm::op_coll(op)) && rs_coll_accepts(v.collections[qm::op_coll(op)], op)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Identifiers
 // ---------------------------------------------------------------------------------------------
 

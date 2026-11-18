@@ -455,4 +455,4 @@ Contracts QD12 adds (gate-condition taxonomy):
 | the sharding method (R4): `CollectionConfigDiff::apply`, `add_vector_to_config` and `remove_vector_from_config` keep it; `NodeContext::collection_config` gives a new collection the operation's (QS6, more) | 1b | `csm/action.rs`, `support_specs.rs`, `csm/mod.rs` |
 | P1's scope for a replica-state change: no resharding is in progress when a replica is deactivated (the refinement has no such premise since QD12-4b) | 3a | `couple.rs` (`quiet_for`), `replay.rs` (`meta_p1_scope`) |
 | `ReplicaState::is_resharding` states its result (verified) | — | `deps.rs` |
-| `apply_entries_impl` verifies with `rlimit(30)`: the premises a reading unfolds grew with resharding | — | `host/entry.rs` |
+| `set_keeps`, `rs_free` (premises) and `rs_next` (agreement) are opaque: only the plans' proofs reveal them, so the host's proofs do not unfold the resharding steps | — | `couple.rs`, `agree.rs` |

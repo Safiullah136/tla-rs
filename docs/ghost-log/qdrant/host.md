@@ -213,7 +213,9 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
 
    **QD5c-3 (2026-11-10): done.** `agree.rs`, `host/p3.rs`.
    - *Determinism of a plan.* `p3_next(s, ctx, o)` is the compared part after a completed application of an
-     operation in P3's scope (`p3_scope`: P1's seven in P1's scope, and the local operations). For P1's operations it
+     operation in P3's scope (`p3_scope`: P1's seven in P1's scope, the local operations, and, since QD12-6a, the
+     five resharding operations from a state that satisfies P2 under the refinement's premises, whose step is the
+     model's). For P1's operations it
      comes from P1's contract, plus a deletion's alias effect. For the local ones it is metadata set, aliases changed
      by `plan_change_aliases`'s result, or nothing. `ConsensusStateMachine::plan` states that a completed plan has
      this effect (`hsteps`). `lemma_p3_same_hview` shows that `p3_next` depends on the compared part only.

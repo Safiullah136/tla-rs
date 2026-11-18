@@ -147,6 +147,7 @@ impl ConsensusStateMachine {
                 &&& r is Err ==> agree::p3_next(self.spec_state(), self.spec_context(), *operation) == hview(self.spec_state())
             },
     {
+        proof { reveal(agree::rs_next); } // [QD12-6] a rejected resharding operation leaves the view
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
             ConsensusOperations::CollectionMeta(operation) => match operation.as_ref() {
@@ -192,7 +193,20 @@ impl ConsensusStateMachine {
             let h = hview(st);
             let acts = actions@;
             if gate(st) && agree::p3_scope(st, ctx, *operation) {
-                if rp::p1_scope(st, ctx, *operation) {
+                if agree::rs_scope(st, *operation) && !rp::p1_scope(st, ctx, *operation) {
+                    // [QD12-6] a resharding operation: the refinement gives the model's step; the aliases and the
+                    // metadata stay
+                    let opv = op_view(st, *operation).unwrap();
+                    assert(refines(st, opv, acts));
+                    lemma_hsteps_view(h, acts);
+                    lemma_hsteps_parts(h, acts);
+                    assert forall|i: int| 0 <= i < acts.len() implies
+                        !(#[trigger] acts[i] is UpdateAliases || acts[i] is SetPeerMetadata) by {
+                        assert(!(acts[i] is UpdateAliases || acts[i] is AddPeer || acts[i] is RemovePeer
+                            || acts[i] is SetPeerMetadata));
+                    }
+                    lemma_after_keeps(h.1, h.3, acts);
+                } else if rp::p1_scope(st, ctx, *operation) {
                     if rp::p1_deletes(*operation) {
                         agree::lemma_p1_effect(h, acts, rp::p1_acts(st, *operation),
                             h.1.remove_keys(spec_aliases_of(h.1, agree::deleted(*operation))), h.3);
@@ -260,6 +274,12 @@ impl ConsensusStateMachine {
                 r == spec_plan_change_aliases(self.state.aliases.0@, self.state.collections@.dom(), operation->ChangeAliases_0)
                 && (r is Ok ==> forall|i: int| 0 <= i < r.unwrap()@.len() ==> #[trigger] r.unwrap()@[i] is UpdateAliases),
             meta_local_op(*operation) && !(*operation is ChangeAliases) && r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@),
+            // [QD12-6] a resharding operation: when it is accepted; it touches neither the aliases nor the peers
+            *operation is Resharding ==> {
+                &&& r is Ok <==> crate::ports::qdrant::reshard::rs_accepts(view(self.state), self.context.is_distributed,
+                        meta_op_view(self.state, *operation).unwrap())
+                &&& r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@)
+            },
     {
         match operation {
             CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),

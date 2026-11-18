@@ -148,7 +148,6 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     }
 
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    #[verifier::rlimit(30)] // [QD12-4b] the premises a reading unfolds grew with resharding; the loop needs more than the default
     fn apply_entries_impl<T: Storage>(
         &mut self, // [port, QT-H1] `&self`
         raw_node: &mut RawNode<T>,

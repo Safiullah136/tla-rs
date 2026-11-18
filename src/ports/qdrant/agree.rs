@@ -7,6 +7,9 @@ use vstd::prelude::*;
 
 use crate::protocol::Qdrant::types as m;
 use crate::protocol::Qdrant::actions as qa;
+use crate::protocol::Qdrant::model as qm;
+use crate::protocol::Qdrant::safety as qs;
+use crate::ports::qdrant::reshard::rs_accepts;
 use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::csm::state::ClusterState;
@@ -18,9 +21,29 @@ use crate::ports::qdrant::support_specs::spec_aliases_of;
 
 verus! {
 
-/// The operations P3 covers: the seven P1 covers (in its scope at the state), and those the model does not see.
+/// [QD12-6] A resharding operation, from a state that satisfies P2, under the refinement's premises: its effect
+/// is the model's step (QD12-3), so it is a function of the view.
+pub open spec fn rs_scope(s: ClusterState, o: ConsensusOperations) -> bool {
+    &&& o is CollectionMeta && *(o->CollectionMeta_0) is Resharding
+    &&& qs::inv(view(s))
+    &&& premises(s, op_view(s, o).unwrap())
+}
+
+/// [QD12-6] The view after a completed application of a resharding operation: the model's step if the plan
+/// accepts it, the same view if it rejects it. Opaque: the host's proofs carry it whole.
+#[verifier::opaque]
+pub open spec fn rs_next(v: m::CState, distributed: bool, op: qm::Op) -> m::CState {
+    if rs_accepts(v, distributed, op) {
+        match qm::step(v, op) { Some(x) => x, None => v }
+    } else {
+        v
+    }
+}
+
+/// The operations P3 covers: the seven P1 covers (in its scope at the state), those the model does not see, and
+/// [QD12-6] the five of resharding.
 pub open spec fn p3_scope(s: ClusterState, ctx: NodeContext, o: ConsensusOperations) -> bool {
-    rp::p1_scope(s, ctx, o) || local_op(o)
+    rp::p1_scope(s, ctx, o) || local_op(o) || rs_scope(s, o)
 }
 
 /// The collection a deletion names.
@@ -40,6 +63,9 @@ pub open spec fn p3_next(s: ClusterState, ctx: NodeContext, o: ConsensusOperatio
         } else {
             h
         }
+    } else if rs_scope(s, o) {
+        // [QD12-6] the model's step on the view, if accepted; the aliases, the peers and the metadata stay
+        (rs_next(h.0, ctx.is_distributed, op_view(s, o).unwrap()), h.1, h.2, h.3)
     } else {
         match o {
             ConsensusOperations::UpdatePeerMetadata { peer_id, metadata } => (h.0, h.1, h.2, h.3.insert(peer_id, metadata)),
@@ -62,6 +88,9 @@ pub proof fn lemma_p3_same_hview(c: ClusterState, s: ClusterState, ctx: NodeCont
 {
     rp::lemma_p1_same_hview(c, s, ctx, o);
     rp::lemma_view_names(c, s);
+    if o is CollectionMeta && *(o->CollectionMeta_0) is Resharding { // [QD12-6]
+        lemma_same_hview(c, s, o, op_view(s, o).unwrap(), Seq::empty());
+    }
 }
 
 /// Actions that set no peer's metadata leave it where it was.

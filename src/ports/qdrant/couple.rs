@@ -247,17 +247,23 @@ pub open spec fn op_wf(op: qm::Op) -> bool {
     }
 }
 
+/// [QD12-4b] K1 for a replica-state change, with the abort of a resharding the deactivation may cause. Opaque: only
+/// the plan's proof looks inside (the host's proofs carry the premise whole).
+#[verifier::opaque]
+pub open spec fn set_keeps(coll: m::Coll, shard: m::ShardId, peer: m::PeerId, state: m::RState) -> bool {
+    match qm::set_outcome(coll, shard, peer, state) {
+        Some(after) => qm::keeps_sources(coll, after),
+        None => true,
+    }
+}
+
 /// Premise K1 (findings.md): the operations that take a replica away leave every shard a source of truth. Qdrant
 /// checks this on the state before the operation; the model on the state after (spec.md S1).
 pub open spec fn k1_free(s: m::CState, op: qm::Op) -> bool {
     let coll = s.collections[qm::op_coll(op)];
     match op {
         qm::Op::AbortTransfer { c: _, k } => qm::keeps_sources(coll, qm::abort_after(coll, k)),
-        // [QD12-4b] with the abort of a resharding the deactivation may cause
-        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => match qm::set_outcome(coll, shard, peer, state) {
-            Some(after) => qm::keeps_sources(coll, after),
-            None => true,
-        },
+        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => set_keeps(coll, shard, peer, state),
         qm::Op::RemoveReplica { c: _, shard, peer } => qm::keeps_sources(coll, qm::remove_after(coll, shard, peer)),
         _ => true,
     }
@@ -313,7 +319,8 @@ pub open spec fn auto(st: State) -> bool {
     st.config.params.sharding_method is None || st.config.params.sharding_method.unwrap() is Auto
 }
 
-/// Premises R2 and R3 on a resharding operation.
+/// Premises R2 and R3 on a resharding operation. Opaque: only the plans' proofs look inside.
+#[verifier::opaque]
 pub open spec fn rs_free(s: m::CState, op: qm::Op) -> bool {
     let coll = s.collections[qm::op_coll(op)];
     match op {

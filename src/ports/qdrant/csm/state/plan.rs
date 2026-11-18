@@ -930,7 +930,15 @@ impl ClusterState {
             r is Ok && gate(*self) && qs::inv(view(*self))
                 && premises(*self, rs_op_view(resolve(*self, collection_name@)@, *op))
                 ==> refines(*self, rs_op_view(resolve(*self, collection_name@)@, *op), r.unwrap()@),
+            // [QD12-6] when it is accepted (a function of the view, the deployment and the operation), and that
+            // it touches neither the aliases nor the peers
+            r is Ok <==> rs_accepts(view(*self), context.is_distributed, rs_op_view(resolve(*self, collection_name@)@, *op)),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
     {
+        proof { // [QD12-6]
+            lemma_collections_view(self.collections@, resolve(*self, collection_name@));
+            reveal(rs_free);
+        }
         let collection = self.resolve_collection(collection_name)?;
         let ghost cs = collection;
 
@@ -992,6 +1000,10 @@ impl ClusterState {
             r is Ok && gate(*self) && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
                 && start_wf(coll_view(self.collections@[collection]), rkey_view(*key))
                 ==> rs_refines(*self, collection, qm::Op::StartResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            // [QD12-6]
+            r is Ok <==> rs_coll_accepts(coll_view(self.collections@[collection]),
+                qm::Op::StartResharding { c: collection@, k: rkey_view(*key) }),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1005,6 +1017,7 @@ impl ClusterState {
                 None => {},
             }
             if st.resharding is Some { lemma_rkey_view(spec_rkey(st.resharding.unwrap()), *key); }
+            lemma_ring(st, key.shard_key); // [QD12-6]
         }
         let state = self.collection(&collection).expect("collection exists");
 
@@ -1153,6 +1166,10 @@ impl ClusterState {
             // [QD12-3] the model's read hash-ring commit
             r is Ok && gate(*self)
                 ==> rs_refines(*self, collection, qm::Op::CommitRead { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            // [QD12-6]
+            r is Ok <==> rs_coll_accepts(coll_view(self.collections@[collection]),
+                qm::Op::CommitRead { c: collection@, k: rkey_view(*key) }),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1218,6 +1235,10 @@ impl ClusterState {
             // [QD12-3] the model's write hash-ring commit
             r is Ok && gate(*self)
                 ==> rs_refines(*self, collection, qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            // [QD12-6]
+            r is Ok <==> rs_coll_accepts(coll_view(self.collections@[collection]),
+                qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) }),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1267,6 +1288,10 @@ impl ClusterState {
             // [QD12-3] the model's finish, under premise R2 (`finish_wf`)
             r is Ok && gate(*self) && finish_wf(coll_view(self.collections@[collection]), rkey_view(*key))
                 ==> rs_refines(*self, collection, qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            // [QD12-6]
+            r is Ok <==> rs_coll_accepts(coll_view(self.collections@[collection]),
+                qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) }),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1385,6 +1410,10 @@ impl ClusterState {
                 && abort_wf(coll_view(self.collections@[collection]), rkey_view(*key))
                 && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
                 ==> abort_refines(*self, collection, rkey_view(*key), scope.skip_replica, r.unwrap()@),
+            // [QD12-6]
+            !force ==> (r is Ok <==> rs_coll_accepts(coll_view(self.collections@[collection]),
+                qm::Op::AbortResharding { c: collection@, k: rkey_view(*key) })),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1441,6 +1470,12 @@ impl ClusterState {
             let ghost more = restore@;
             proof {
                 assert forall|i: int| 0 <= i < more.len() implies !creates_or_drops(#[trigger] more[i]) by {
+                    assert(gives_back(st, cs@, *key, scope.skip_replica, more[i]));
+                    let (sh, p) = choose|sh: ShardId, p: PeerId| #[trigger] activates(more[i], cs@, sh, p)
+                        && restorable(st, *key, scope.skip_replica, sh, p);
+                }
+                assert forall|i: int| 0 <= i < more.len() implies !(#[trigger] more[i] is UpdateAliases
+                    || more[i] is AddPeer || more[i] is RemovePeer || more[i] is SetPeerMetadata) by { // [QD12-6]
                     assert(gives_back(st, cs@, *key, scope.skip_replica, more[i]));
                     let (sh, p) = choose|sh: ShardId, p: PeerId| #[trigger] activates(more[i], cs@, sh, p)
                         && restorable(st, *key, scope.skip_replica, sh, p);
@@ -1506,6 +1541,7 @@ impl ClusterState {
             invariant
                 0 <= i <= transfers.len(),
                 keeps_collections(actions@),
+                keeps_aliases_and_peers(actions@), // [QD12-6]
                 gate(*self) ==> transfers@.len() == 0,
                 ok ==> gate(*self),
                 ok ==> in_slice(actions@) && qa::apply_all(g0, acts_view(actions@)) == qa::on_coll(g0, cs@, cur),
@@ -1610,6 +1646,7 @@ impl ClusterState {
         requires self.collections@.contains_key(str_key(collection@)), // the `expect` below
         ensures
             keeps_collections(r@),
+            keeps_aliases_and_peers(r@), // [QD12-6]
             // [QD12-3] the new shard off its key's list and dropped; under custom sharding when it has a key (R4)
             (key.shard_key is Some ==> !auto(self.collections@[str_key(collection@)])) ==> in_slice(r@)
                 && qa::apply_all(view(*self), acts_view(r@)) == qa::on_coll(view(*self), collection@,
@@ -2507,6 +2544,7 @@ impl ClusterState {
         let ghost mut took = false;
         let ghost mut rs = false;
         let ghost slice0 = gate(*self) && qs::inv(view(*self));
+        proof { reveal(set_keeps); reveal(rs_free); }
         proof { lemma_collections_view(self.collections@, resolve(*self, op.collection_name@)); } // [QD4-2]
         let &SetShardReplicaState {
             ref collection_name,
@@ -2973,7 +3011,7 @@ fn check_resharding_state(
     key: &ReshardKey,
     expected_stage: ReshardingStage,
 ) -> (r: StorageResult<()>)
-    ensures r is Ok ==> spec_rkey(*state) == *key && state.stage == expected_stage, // [QD12-3]
+    ensures r is Ok <==> spec_rkey(*state) == *key && state.stage == expected_stage, // [QD12-3], [QD12-6]
 {
     if !state.matches(key) {
         return Err(err_another_resharding(state)); // [port, QT17]
@@ -3021,11 +3059,15 @@ fn related_transfers<'a>(
     transfers
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
+// [QD12-6, QT8] the iterator chains stay trusted; the contract keeps the count: the ids are those of the ring's shards,
+// each once
+#[verifier::external_body]
 fn shard_ids_for_key(
     state: &State,
     shard_key: Option<&ShardKey>,
-) -> Vec<ShardId> {
+) -> (r: Vec<ShardId>)
+    ensures r@.len() == code_ring(*state, match shard_key { Some(k) => Some(*k), None => None }).len(),
+{
     let mut shard_ids: Vec<_> = match shard_key {
         Some(shard_key) => state
             .shards_key_mapping
