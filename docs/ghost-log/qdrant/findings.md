@@ -12,9 +12,9 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | K1 | P2 (every shard keeps an Active replica) | the pin | no report found (2026-11-08 searches) | lead, witnessed at the CSM level (W1); host-level witness pending |
 | L8 | P2 (one transfer per name), P3 (agreement) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W3); a premise of the refinement |
 | L9 | P1 (a partially applied operation is never rejected) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W4) |
-| K2 | P2 (every shard has a source of truth) | the pin | not searched yet | lead from QD12 (resharding), read, not run; a premise of the refinement (R2) |
-| K3 | P2 (transfers name existing shards) | the pin | not searched yet | lead from QD12, read, not run; a premise of the refinement (R2) |
-| L10 | P2 (shard keys), data | the pin | not searched yet; Qdrant's own TODO | lead from QD12, read, not run; a premise of the refinement (R3) |
+| K2 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12 (resharding); witnessed at the CSM level (W7); a premise of the refinement (R2), whose removal fails the proof |
+| K3 | P2 (transfers name existing shards) | the pin | not searched yet | from QD12; witnessed at the CSM level (W8, the finished scale-down); a premise of the refinement (R2), whose removal fails the proof |
+| L10 | P2 (shard keys), data | the pin | not searched yet; Qdrant's own TODO | from QD12; witnessed at the CSM level (W9); a premise of the refinement (R3), whose removal fails the proof |
 | L11 | availability | the pin | Qdrant's own TODOs | read, low priority; the panics are logged in the port (QT21) |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
@@ -271,11 +271,26 @@ upgrade makes `all_peers_at_version(1.18)` false, which takes the fallback branc
 be settled in QD3, by checking every path that builds `ShardTransferOperations::Start`.
 
 
-## Leads from resharding (QD12, 2026-11-18; read, not run)
+## Findings from resharding (QD12, 2026-11-18)
 
 The four below came out of stating P2 for the resharding operations and proving the plans refine them
-(`roadmap.md` §13). Each is where the proof needed a premise the code does not check. None has a witness yet, and
-none was searched for upstream; they are leads, not findings. Line numbers are the port's `plan.rs` unless said.
+(`roadmap.md` §13). Each is where the proof needed a premise the code does not check. None was searched for
+upstream yet.
+
+**Order of discovery.** I read the missing checks in the code while writing the model's guards, and wrote the
+premises before any proof failed. The verifier confirmed them afterwards: with each premise dropped, the plan's
+refinement fails at the operation's final assertion (`evidence/qd12-diagnostics.txt`: K2 and K3 at the finish,
+K3 at the abort, L10 at the start), and without the model's guard for K2, P2 itself fails (control `qd12-noguard`).
+
+**Witnesses** (`scripts/bench/qdrant/witness/w7`–`w9`, output in `evidence/qd12-witnesses.txt`): committed
+operations only, on Qdrant at the pin, appended to the suite's `tests/ops/resharding.rs`.
+- W7 (K2): start a scale-up, commit read, commit write, finish, all accepted; shard 1 is left with one replica,
+  `Resharding`, and no resharding in progress.
+- W8 (K3): a replication of shard 1 is registered; a scale-down of shard 1 is started, committed and finished,
+  all accepted; shard 1 is gone and the transfer still names it. The aborted scale-up's case is not witnessed.
+- W9 (L10): `CreateShardKey` north takes shard 1, `CreateShardKey` south takes shard 2; a scale-up of north onto
+  shard 2 is accepted, and so is its abort, which drops shard 2 and leaves it listed under south.
+L11 has no witness (low priority).
 
 ### K2: a finished scale-up can leave its new shard with no source of truth
 

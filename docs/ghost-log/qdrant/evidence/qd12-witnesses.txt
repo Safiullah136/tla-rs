@@ -1,0 +1,17 @@
+# QD12 witnesses W7-W9 (2026-11-18): Qdrant at the pin 0dc965af, each test appended to consensus_state_machine/tests/ops/resharding.rs,
+# cargo test -p storage --lib NAME -- --nocapture. A failing test is the witness.
+== qdrant pin 0dc965af w7_finish_up_without_source (appended to tests/ops/resharding.rs)
+W7: start ok=true read ok=true write ok=true finish ok=true | after: resharding in progress=false, shard 1 replicas=Some({42: Resharding}), sources of truth=0
+thread 'content_manager::consensus_state_machine::tests::ops::resharding::w7_finish_up_without_source' (545817) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/resharding.rs:494:5:
+P2: a finished scale-up left its new shard with no source of truth
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 225 filtered out; finished in 0.00s
+== qdrant pin 0dc965af w8_dropped_shard_named_by_transfer (appended to tests/ops/resharding.rs)
+W8: transfer start ok=true | resharding start ok=true read ok=true write ok=true finish ok=true | after: shards=[0], transfers naming a missing shard=[ShardTransferKey { shard_id: 1, to_shard_id: None, from: 42, to: 43 }]
+thread 'content_manager::consensus_state_machine::tests::ops::resharding::w8_dropped_shard_named_by_transfer' (546123) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/resharding.rs:510:5:
+P2: a finished scale-down dropped a shard that a registered transfer still names
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 225 filtered out; finished in 0.00s
+== qdrant pin 0dc965af w9_scale_up_onto_existing_shard (appended to tests/ops/resharding.rs)
+W9: create north ok=true (shards [1]) create south ok=true (shards [2]) | scale-up of north onto shard 2: start ok=true abort ok=true | after: shard 2 exists=false, south lists [2], resharding in progress=false
+thread 'content_manager::consensus_state_machine::tests::ops::resharding::w9_scale_up_onto_existing_shard' (546731) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/resharding.rs:513:5:
+a scale-up started onto another key's shard, and its abort dropped that shard and left it listed
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 225 filtered out; finished in 0.00s

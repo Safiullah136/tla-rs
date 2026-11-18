@@ -427,3 +427,6 @@ all fail as expected on `01201521` (`~/gate-logs/qdrant-resharding-01201521/nega
 notes; step contracts no new gap (logs `~/gate-logs/qdrant-resharding-e71bb9c2`). All thirteen negative controls
 (eight of QD9/QD10, five of QD12) fail as expected on the same commit (`negative-controls.out` there). Not merged.
 Open: QD12-5 (resharding transfers), QD12-6b (P1 for the five operations), witnesses for K2, K3, L10.
+
+**Leads confirmed (2026-11-18).** K2, K3 and L10 are witnessed at the CSM level (W7–W9) and each premise's removal
+fails the plan's refinement (`findings.md`, `evidence/qd12-witnesses.txt`, `evidence/qd12-diagnostics.txt`).
