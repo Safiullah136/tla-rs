@@ -394,7 +394,7 @@ are trusted (`external_body`, `[QD2-c]`); QD12 verifies them.
 | QD12-6 | agreement and replay for the five operations | **QD12-6a done 2026-11-18, agreement:** each resharding plan states exactly when it accepts (`rs_coll_accepts`, a function of the view; `shard_ids_for_key`, trusted, states its count) and that it leaves the aliases and the peers alone. P3's scope gains the five operations from a state that satisfies P2 under the refinement's premises (`agree::rs_scope`); their step on the compared part is the model's step if the plan accepts and nothing if it rejects (`rs_next`). So the host's determinism clause, `p3_one` and the agreement theorem cover them. The effect comes from the refinement, not from an action list: the abort of a scale-down lists its activations in hash-map order, so the first slice's "the state-changing actions are these" has no counterpart. **QD12-6b, P1 (replay), not started:** the retry theorem (`retried_one`, `replay.rs`) does not cover the five operations |
 | QD12-7 | the host: the operations enter `op_view`, so the driver, the agreement theorem and the responses cover them; negative controls; documents; gate | gate green |
 
-**Decisions (QD12-1, mine; for the user to confirm).**
+**Decisions (QD12-1, mine; confirmed by the user 2026-11-18).**
 
 - **R1, the filling shard.** A scale-up creates its new shard with one replica in state `Resharding`, which is
   neither active nor founding. P2's "every shard has a source of truth" therefore excepts the shard a running

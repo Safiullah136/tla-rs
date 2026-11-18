@@ -95,7 +95,7 @@ that drives it, the shard it adds or removes, and the shard key whose ring chang
 | `FinishResharding(c, k)` | none in progress, or `k` is in progress at `WriteCommitted`; **a scale-up's new shard has a source of truth; no transfer names a scale-down's shard** | a scale-down's shard goes, off its key's list; the record is cleared |
 | `AbortResharding(c, k)` | none in progress, another one in progress (nothing to abort), or `k` in progress before `ReadCommitted`; **no transfer names a scale-up's shard** | a scale-up's new shard goes, off its key's list; a scale-down gives the other shards of the ring their replicas back (those in a resharding state become `Active`); the record is cleared |
 
-**Decisions** (roadmap §13, R1–R4; mine, for the user to confirm). R1: P2's "every shard has a source of truth"
+**Decisions** (roadmap §13, R1–R4; mine, confirmed by the user 2026-11-18). R1: P2's "every shard has a source of truth"
 excepts the shard a running scale-up is filling. R2: the two guards in bold are on the state after, as S1; Qdrant
 checks neither. R3: what a start may name; Qdrant accepts more. R4: a collection has a sharding method, automatic
 or custom (`auto`), set by `CreateCollection` and never changed; a start's key must fit it.
