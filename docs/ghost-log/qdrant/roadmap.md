@@ -430,3 +430,15 @@ Open: QD12-5 (resharding transfers), QD12-6b (P1 for the five operations), witne
 
 **Leads confirmed (2026-11-18).** K2, K3 and L10 are witnessed at the CSM level (W7–W9) and each premise's removal
 fails the plan's refinement (`findings.md`, `evidence/qd12-witnesses.txt`, `evidence/qd12-diagnostics.txt`).
+
+### QD12-5: resharding transfers (plan, 2026-11-18; the user: do this block first)
+
+A resharding moves points with transfers of its own: from one shard to another (`to_shard_id`), with the method
+`ReshardingStreamRecords`. The first slice's proofs assume every registered transfer is ordinary.
+
+| Step | What | Done when |
+|---|---|---|
+| QD12-5a | the model: a collection's resharding transfers (`moves`), apart from the ordinary ones; three operations (start, finish, abort of a move); the abort of a resharding unregisters the moves related to it; the drop guards (R2) count moves; P2 | the model verifies with P2 proved |
+| QD12-5b | the port's scope: `gate` admits moves; the first slice's contracts keep their assumption as an explicit one (`gate1`: no move registered), so their proofs stand; the view splits the registered transfers into the two sets; `apply_action` registers and unregisters moves | the Qdrant modules verify; the first slice's theorems hold where no move is registered |
+| QD12-5c | the move's case in `plan_start_transfer`, `plan_finish_transfer`, `plan_abort_transfer`; the loop over the related transfers in `plan_abort_resharding` | the three operations and the abort refine the model with moves registered |
+| QD12-5d | the first slice's operations with moves registered (a start's conflicts, a deactivation's or a removal's transfers) | as far as it goes; the rest stays a stated scope |
