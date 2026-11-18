@@ -418,3 +418,7 @@ are trusted (`external_body`, `[QD2-c]`); QD12 verifies them.
 
 **Gate (2026-11-18), QD12-1 to QD12-4a.** Green on `01201521`: 6/6 in one run; rolling 10,333 verified, 0 errors, no
 trigger notes; step contracts no new gap (logs `~/gate-logs/qdrant-resharding-01201521`). Not merged.
+
+**Gate (2026-11-18), QD12-4b.** Green on `b1ec949b`: 6/6 in one run; rolling 10,334 verified, 0 errors, no trigger
+notes; step contracts no new gap (logs `~/gate-logs/qdrant-resharding-b1ec949b`). The five QD12 negative controls
+all fail as expected on `01201521` (`~/gate-logs/qdrant-resharding-01201521/negative-controls.out`). Not merged.
