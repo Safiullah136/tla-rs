@@ -466,3 +466,26 @@ rerun on main `96489c2f`, after the host moved to the wide scope: all fail as ex
 **Merged into main on 2026-11-19 (the user asked):** QD12-5d, on the gate of `47359cf9` (only this record changed
 after it). Next, on a new branch: QD12-5e, a deactivation or a removal of a replica that takes part in a move
 (`touch_free`).
+
+### QD12-5e: a deactivated replica that takes part in a move (2026-11-19; the user: go on with the case left)
+
+**What Qdrant does.** `plan_set_shard_replica_state`, for `Dead`, lists the names of every registered transfer its
+filter picks for the replica, ordinary ones and moves, sorts them, and aborts them one by one on the planned state.
+The abort of a move aborts the resharding in progress, which unregisters the resharding's other moves. A listed name
+that is gone by its turn makes the plan fail ("missing transfer"), and the operation is rejected. So the outcome
+depends on how many names there are and in which order.
+
+**What the model says** (`set_outcome`, `abort_touching`): after the abort of a resharding the replica's state may
+cause (QD12-4b), the move the replica takes part in is aborted as `AbortMove` does it; if that drops the replica's
+shard, nothing is left to deactivate; otherwise the ordinary transfer is aborted and the replica set `Dead`. P2 is
+proved for it (31 verified stand-alone). `RemoveReplica` has the same step in the model (`remove_outcome`).
+
+**What the port proves.** `plan_set_shard_replica_state` gains a third case (`tm`), next to "no abort of a
+resharding" and "the resharding aborted first": the replica takes part in exactly one move and in nothing else
+(`touch_ok`), on a cluster with the cancellation fix. Every listed name is then the move's name; its first abort is
+the model's `abort_touching`; a second abort of the same name cannot succeed, since the move is unregistered.
+
+**Scope left** (`touch_free`, `premises`): a deactivated replica in two or more moves, in a move and an ordinary
+transfer at once, or in a move while itself in a resharding state with a resharding in progress; a deactivation
+that touches a move on a cluster without the cancellation fix; a removed replica that takes part in a move (the
+model has the step, `plan_replica_changes` is proved for a replica in no move).

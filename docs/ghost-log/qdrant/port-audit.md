@@ -457,7 +457,7 @@ Contracts QD12 adds (gate-condition taxonomy):
 | `ReplicaState::is_resharding` states its result (verified) | — | `deps.rs` |
 | C1 (the executor's contract, `host/action_applier.rs`) is restated in the wide scope: an action in `act_view_w` applies as `hstep` says, moves included (QD12-5) | 1b | `host/action_applier.rs` |
 | `related_transfers` (trusted) lists exactly the registered transfers related to the resharding, but the skipped one (`related_listing`) | 1b | `plan.rs` |
-| a deactivated or removed replica takes part in no move (QD12-5d; before it: no move registered at all) | 3a | `couple.rs` (`touch_free`) |
+| a removed replica takes part in no move; a deactivated one in none, or in exactly one and nothing else, on a cluster with the cancellation fix (QD12-5e; QD12-5d: in none; before: no move registered at all) | 3a | `couple.rs` (`touch_free`, `touch_ok`, `touched_dead`) |
 | P1's scope: no move is registered | 3a | `replay.rs` (`meta_p1_scope`, `calm`) |
 | `transfers_of_replica` (trusted): its no-repeat clause is stated of the matching transfers (two moves may share a name) | 1b | `support_specs.rs` |
 | `plan_set_shard_replica_state` verifies with `rlimit(40)` | — | `plan.rs` |

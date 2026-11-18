@@ -8,7 +8,7 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd10-stutter, qd10-env, qd10-vacuity,
                  qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity,
                  qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10,
-                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch)
+                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch, qd12-touch-two, qd12-touch-vacuity)
 """
 import os, re, subprocess, sys
 
@@ -100,10 +100,18 @@ CONTROLS = {
         "                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));\n                assert(qm::move_step(collw, mop) == Some(cur));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: a move's finish premises do not prove false"),
-    "qd12-touch": (COUPLE, "        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => state is Dead ==> mv_untouched(coll, shard, peer),\n",
-        "        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => true,\n",
+    "qd12-touch": (COUPLE, "            state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),\n",
+        "            true,\n",
         "ports::qdrant::csm::state::plan",
-        "the premise is needed: a deactivated replica that takes part in a move aborts the move, which the model does not say"),
+        "the premise is needed: a deactivated replica in several moves, or in a move and a transfer, is outside the model's step"),
+    "qd12-touch-two": (COUPLE, "    &&& !qm::involved(coll, shard, peer)\n    &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)\n",
+        "    &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)\n",
+        "ports::qdrant::csm::state::plan",
+        "one move and nothing else: with an ordinary transfer of the replica as well, the plan aborts two things"),
+    "qd12-touch-vacuity": (PLAN, "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));",
+        "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));\n                assert(false);",
+        "ports::qdrant::csm::state::plan",
+        "vacuity: the one-move case's premises do not prove false"),
 }
 
 def run(name, verus):

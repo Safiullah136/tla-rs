@@ -427,6 +427,67 @@ pub proof fn lemma_abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>)
     }
 }
 
+/// [QD12-5e] `mid` is what an abort (of a resharding, of a move, or none) left of `coll`: it satisfies P2, its
+/// shards are `coll`'s, and each had a source of truth in `coll` unless `mid` is `coll`.
+pub open spec fn aborted_to(coll: Coll, mid: Coll) -> bool {
+    &&& coll_inv(mid)
+    &&& forall|sh: ShardId| #[trigger] mid.shards.contains_key(sh) ==> coll.shards.contains_key(sh)
+    &&& mid == coll || forall|sh: ShardId| #[trigger] mid.shards.contains_key(sh) ==> has_source(mid.shards[sh])
+    &&& mid == coll || forall|sh: ShardId| #[trigger] mid.shards.contains_key(sh) ==> has_source(coll.shards[sh])
+}
+
+/// The abort of the move a replica takes part in.
+pub proof fn lemma_abort_touching(coll: Coll, shard: ShardId, peer: PeerId)
+    requires coll_inv(coll), abort_touching(coll, shard, peer) is Some,
+    ensures aborted_to(coll, abort_touching(coll, shard, peer).unwrap()),
+{
+    let c2 = abort_touching(coll, shard, peer).unwrap();
+    if touched(coll, shard, peer) {
+        if coll.resharding is Some {
+            lemma_abort_resharding(coll, None);
+            let c1 = abort_resharding(coll, None).unwrap();
+            lemma_fewer_moves(c1, c2);
+            lemma_abort_sourced(coll, None);
+        } else {
+            lemma_fewer_moves(coll, c2);
+            assert forall|sh: ShardId| #[trigger] c2.shards.contains_key(sh) implies has_source(c2.shards[sh]) by {
+                assert(coll.shards.contains_key(sh));
+                assert(has_source(coll.shards[sh]) || filling(coll, sh));
+            }
+        }
+    }
+}
+
+/// The shards an aborted resharding leaves had a source of truth before it: only a scale-up's new shard had none,
+/// and the abort dropped it.
+pub proof fn lemma_abort_sourced(coll: Coll, skip: Option<(ShardId, PeerId)>)
+    requires coll_inv(coll), coll.resharding is Some, abort_resharding(coll, skip) is Some,
+    ensures
+        forall|sh: ShardId| #[trigger] abort_resharding(coll, skip).unwrap().shards.contains_key(sh)
+            ==> has_source(coll.shards[sh]),
+{
+    let c1 = abort_resharding(coll, skip).unwrap();
+    assert forall|sh: ShardId| #[trigger] c1.shards.contains_key(sh) implies has_source(coll.shards[sh]) by {
+        assert(coll.shards.contains_key(sh));
+        assert(has_source(coll.shards[sh]) || filling(coll, sh));
+    }
+}
+
+/// The guard on the whole operation is the guard on its last part.
+pub proof fn lemma_guard_through(coll: Coll, mid: Coll, after: Coll)
+    requires
+        keeps_sources(coll, after),
+        forall|sh: ShardId| #[trigger] mid.shards.contains_key(sh) ==> coll.shards.contains_key(sh),
+        forall|sh: ShardId| #[trigger] mid.shards.contains_key(sh) ==> has_source(coll.shards[sh]) || mid.shards[sh] == coll.shards[sh],
+    ensures keeps_sources(mid, after),
+{
+    assert forall|sh: ShardId| #![trigger after.shards.contains_key(sh)]
+        mid.shards.contains_key(sh) && after.shards.contains_key(sh) && has_source(mid.shards[sh])
+        implies has_source(after.shards[sh]) by {
+        assert(coll.shards.contains_key(sh));
+    }
+}
+
 /// [QD12-5] Every operation on a move keeps the collection's P2.
 pub proof fn lemma_move_step(coll: Coll, op: Op)
     requires coll_inv(coll), move_step(coll, op) is Some,
@@ -579,36 +640,33 @@ pub proof fn lemma_coll_step(s: CState, coll: Coll, op: Op)
             lemma_guarded(coll, abort_after(coll, k));
         },
         Op::SetReplicaState { c: _, shard, peer, state, from: _ } => {
-            if deactivates_resharding(coll, shard, peer, state) {
-                // [QD12-4b] the abort leaves a collection that satisfies P2; the deactivation is then guarded
-                let a = abort_resharding(coll, Some((shard, peer))).unwrap();
+            // [QD12-4b] an abort of the resharding first, [QD12-5e] then of the move the replica takes part in: each
+            // leaves a collection that satisfies P2, whose shards had a source before; the change itself is guarded
+            let c1 = if deactivates_resharding(coll, shard, peer, state) {
                 lemma_abort_resharding(coll, Some((shard, peer)));
-                if a.shards.contains_key(shard) {
-                    let after = set_after(a, shard, peer, state);
-                    let c1 = abort_involving(a, shard, peer, None);
-                    lemma_abort_involving_frame(a, shard, peer, None);
-                    lemma_set_replica_frame(c1, shard, peer, state);
-                    assert forall|sh: ShardId| a.shards.contains_key(sh) && #[trigger] after.shards.contains_key(sh)
-                        && has_source(a.shards[sh]) implies has_source(after.shards[sh]) by {
-                        // the shard had a source before the abort too: only a scale-up's new shard had none, and
-                        // the abort dropped it
-                        assert(coll.shards.contains_key(sh));
-                        assert(has_source(coll.shards[sh]) || filling(coll, sh));
-                    }
-                    lemma_guarded(a, after);
-                }
-            } else {
-                let c1 = if state is Dead { abort_involving(coll, shard, peer, None) } else { coll };
-                if state is Dead { lemma_abort_involving_frame(coll, shard, peer, None); }
-                lemma_set_replica_frame(c1, shard, peer, state);
-                lemma_guarded(coll, set_after(coll, shard, peer, state));
+                abort_resharding(coll, Some((shard, peer))).unwrap()
+            } else { coll };
+            let c2 = if state is Dead { lemma_abort_touching(c1, shard, peer); abort_touching(c1, shard, peer).unwrap() } else { c1 };
+            if c2.shards.contains_key(shard) {
+                let after = set_after(c2, shard, peer, state);
+                let c3 = if state is Dead { abort_involving(c2, shard, peer, None) } else { c2 };
+                if state is Dead { lemma_abort_involving_frame(c2, shard, peer, None); }
+                lemma_set_replica_frame(c3, shard, peer, state);
+                lemma_guard_through(coll, c2, after);
+                lemma_guarded(c2, after);
             }
         },
         Op::RemoveReplica { c: _, shard, peer } => {
-            let c1 = abort_involving(coll, shard, peer, Some((shard, peer)));
-            lemma_abort_involving_frame(coll, shard, peer, Some((shard, peer)));
-            lemma_drop_replica_frame(c1, shard, peer);
-            lemma_guarded(coll, remove_after(coll, shard, peer));
+            lemma_abort_touching(coll, shard, peer);
+            let c1 = abort_touching(coll, shard, peer).unwrap();
+            if c1.shards.contains_key(shard) {
+                let after = remove_after(c1, shard, peer);
+                let c2 = abort_involving(c1, shard, peer, Some((shard, peer)));
+                lemma_abort_involving_frame(c1, shard, peer, Some((shard, peer)));
+                lemma_drop_replica_frame(c2, shard, peer);
+                lemma_guard_through(coll, c1, after);
+                lemma_guarded(c1, after);
+            }
         },
         Op::StartResharding { .. } | Op::CommitRead { .. } | Op::CommitWrite { .. } | Op::FinishResharding { .. }
         | Op::AbortResharding { .. } => lemma_resharding_step(coll, op),

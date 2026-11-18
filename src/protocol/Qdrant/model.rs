@@ -108,14 +108,28 @@ pub open spec fn set_after(coll: Coll, shard: ShardId, peer: PeerId, state: RSta
 /// progress taken into account: deactivating a replica in a resharding state aborts the resharding first (the
 /// deactivated replica is not given back); `None` if it cannot be aborted any more. If the abort drops the
 /// replica's shard, there is nothing left to deactivate.
+/// [QD12-5e] Then, for a deactivation, the move the replica takes part in is aborted (`abort_touching`), which
+/// again may drop the replica's shard.
 pub open spec fn set_outcome(coll: Coll, shard: ShardId, peer: PeerId, state: RState) -> Option<Coll> {
-    if deactivates_resharding(coll, shard, peer, state) {
-        match abort_resharding(coll, Some((shard, peer))) {
-            None => None,
-            Some(c1) => Some(if c1.shards.contains_key(shard) { set_after(c1, shard, peer, state) } else { c1 }),
-        }
-    } else {
-        Some(set_after(coll, shard, peer, state))
+    let s1 = if deactivates_resharding(coll, shard, peer, state) { abort_resharding(coll, Some((shard, peer))) } else { Some(coll) };
+    match s1 {
+        None => None,
+        Some(c1) => {
+            let s2 = if state is Dead { abort_touching(c1, shard, peer) } else { Some(c1) };
+            match s2 {
+                None => None,
+                Some(c2) => Some(if c2.shards.contains_key(shard) { set_after(c2, shard, peer, state) } else { c2 }),
+            }
+        },
+    }
+}
+
+/// [QD12-5e] What removing replica `peer` of `shard` leaves (before the guard): the move it takes part in is aborted
+/// first; `None` if the resharding in progress cannot be aborted any more.
+pub open spec fn remove_outcome(coll: Coll, shard: ShardId, peer: PeerId) -> Option<Coll> {
+    match abort_touching(coll, shard, peer) {
+        None => None,
+        Some(c1) => Some(if c1.shards.contains_key(shard) { remove_after(c1, shard, peer) } else { c1 }),
     }
 }
 
@@ -275,6 +289,39 @@ pub open spec fn abort_resharding_keep(coll: Coll, skip: Option<(ShardId, PeerId
     }
 }
 
+/// [QD12-5e] Move `mv` has replica `(shard, peer)` as its source or its destination (Qdrant's
+/// `is_source_or_target` on a resharding transfer).
+pub open spec fn touches(mv: Move, shard: ShardId, peer: PeerId) -> bool {
+    (mv.from == peer && mv.shard == shard) || (mv.to == peer && mv.to_shard == shard)
+}
+
+pub open spec fn touched(coll: Coll, shard: ShardId, peer: PeerId) -> bool {
+    exists|mv: Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && touches(mv, shard, peer)
+}
+
+/// The move the replica takes part in (the operations are stated where there is one at most).
+pub open spec fn touching(coll: Coll, shard: ShardId, peer: PeerId) -> Move {
+    choose|mv: Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && touches(mv, shard, peer)
+}
+
+/// [QD12-5e] The move the replica takes part in aborted, as `AbortMove` does it: the resharding in progress, if
+/// any, is aborted with it (`None`: it cannot be aborted any more). Nothing to do when the replica is in no move.
+pub open spec fn abort_touching(coll: Coll, shard: ShardId, peer: PeerId) -> Option<Coll> {
+    if touched(coll, shard, peer) {
+        let mv = touching(coll, shard, peer);
+        if coll.resharding is Some {
+            match abort_resharding(coll, None) {
+                Some(c1) => Some(Coll { moves: c1.moves.remove(mv), ..c1 }),
+                None => None,
+            }
+        } else {
+            Some(Coll { moves: coll.moves.remove(mv), ..coll })
+        }
+    } else {
+        Some(coll)
+    }
+}
+
 /// [QD12-4b] Deactivating a replica that a resharding is filling or draining aborts the resharding first.
 pub open spec fn deactivates_resharding(coll: Coll, shard: ShardId, peer: PeerId, state: RState) -> bool {
     state is Dead && coll.resharding is Some && coll.shards.contains_key(shard) && coll.shards[shard].contains_key(peer)
@@ -429,8 +476,10 @@ pub open spec fn coll_step(s: CState, coll: Coll, op: Op) -> Option<Coll> {
         },
         Op::RemoveReplica { c: _, shard, peer } => {
             let ok = coll.shards.contains_key(shard) && coll.shards[shard].contains_key(peer);
-            let after = remove_after(coll, shard, peer);
-            if ok && keeps_sources(coll, after) { Some(after) } else { None }
+            match remove_outcome(coll, shard, peer) {
+                Some(after) => if ok && keeps_sources(coll, after) { Some(after) } else { None },
+                None => None,
+            }
         },
         Op::StartResharding { .. } | Op::CommitRead { .. } | Op::CommitWrite { .. } | Op::FinishResharding { .. }
         | Op::AbortResharding { .. } => resharding_step(coll, op),

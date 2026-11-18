@@ -520,7 +520,10 @@ pub open spec fn k1_free(s: m::CState, op: qm::Op) -> bool {
     match op {
         qm::Op::AbortTransfer { c: _, k } => qm::keeps_sources(coll, qm::abort_after(coll, k)),
         qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => set_keeps(coll, shard, peer, state),
-        qm::Op::RemoveReplica { c: _, shard, peer } => qm::keeps_sources(coll, qm::remove_after(coll, shard, peer)),
+        qm::Op::RemoveReplica { c: _, shard, peer } => match qm::remove_outcome(coll, shard, peer) {
+            Some(after) => qm::keeps_sources(coll, after),
+            None => true,
+        },
         _ => true,
     }
 }
@@ -602,14 +605,51 @@ pub open spec fn quiet_for(s: m::CState, c: m::CId, st: m::RState) -> bool {
     st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None
 }
 
-/// Premise (scope, category 3a; [QD12-5d]): a deactivated or removed replica takes part in no move. Qdrant then
-/// aborts those moves too (and with them the resharding in progress); the model's operations do not say so.
-/// Opaque: only the plans' proofs look inside.
+/// [QD12-5e] The replica takes part in exactly one registered thing, a move, and its abort is allowed: no other move
+/// touches it (nor has it as the peer of a move out of the shard), it is in no ordinary transfer, it is not in a
+/// resharding state with a resharding in progress (that abort comes first and is proved apart), and an aborted
+/// scale-up's shard is named by no transfer (R2).
+pub open spec fn touch_ok(coll: m::Coll, shard: ShardId, peer: PeerId) -> bool {
+    &&& qm::touched(coll, shard, peer)
+    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv)
+        && (qm::touches(mv, shard, peer) || (mv.shard == shard && mv.to == peer)) ==> mv == qm::touching(coll, shard, peer)
+    &&& !qm::involved(coll, shard, peer)
+    &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)
+    &&& coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k)
+}
+
+/// [QD12-5e] In that case, a registered transfer Qdrant's filter picks for the replica is the move.
+pub proof fn lemma_touch_key(st: State, shard: ShardId, peer: PeerId, t: ShardTransfer)
+    requires
+        coll_gate_w(st), touch_ok(coll_view(st), shard, peer),
+        st.transfers@.contains(t), replica_filter(t, peer, shard, true),
+    ensures
+        rmove(t), move_view(t) == qm::touching(coll_view(st), shard, peer),
+        spec_key(t).to_shard_id is Some, mkey_view(spec_key(t)) == move_view(t),
+{
+    let coll = coll_view(st);
+    if ordinary(t) {
+        lemma_filters(t, peer, shard, true);
+        lemma_transfer_in_view(st, t);
+        assert(coll.transfers.contains(transfer_view(t)) && transfer_view(t).involves(shard, peer));
+        assert(qm::involved(coll, shard, peer));
+    }
+    assert(st.transfers@.filter(|x: ShardTransfer| rmove(x)).contains(t));
+    assert(moves_view(st.transfers@).contains(move_view(t)));
+    assert(coll.moves.contains(move_view(t)));
+    assert(qm::touches(move_view(t), shard, peer));
+}
+
+/// Premise (scope, category 3a; [QD12-5d], [QD12-5e]): a removed replica takes part in no move; a deactivated one in
+/// none, or in exactly one and nothing else (`touch_ok`). Qdrant aborts every transfer and move of the replica, in
+/// the order of their names, and rejects the operation when one of them is gone by then; the model says what
+/// happens with one. Opaque: only the plans' proofs look inside.
 #[verifier::opaque]
 pub open spec fn touch_free(s: m::CState, op: qm::Op) -> bool {
     let coll = s.collections[qm::op_coll(op)];
     match op {
-        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => state is Dead ==> mv_untouched(coll, shard, peer),
+        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } =>
+            state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),
         qm::Op::RemoveReplica { c: _, shard, peer } => mv_untouched(coll, shard, peer),
         _ => true,
     }
@@ -725,6 +765,17 @@ pub open spec fn op_view(s: ClusterState, o: ConsensusOperations) -> Option<qm::
 pub open spec fn premises(s: ClusterState, op: qm::Op) -> bool {
     &&& op_premises(view(s), op)
     &&& op is RemoveReplica ==> cancellation_fixed(s)
+    // [QD12-5e] before the cancellation fix, a deactivation does not abort the moves into the replica
+    &&& touched_dead(view(s), op) ==> cancellation_fixed(s)
+}
+
+/// [QD12-5e] The operation deactivates a replica that takes part in a move.
+pub open spec fn touched_dead(s: m::CState, op: qm::Op) -> bool {
+    match op {
+        qm::Op::SetReplicaState { c, shard, peer, state, from: _ } =>
+            state is Dead && s.collections.contains_key(c) && qm::touched(s.collections[c], shard, peer),
+        _ => false,
+    }
 }
 
 /// A one-action plan that creates collection `name` with state `st`.
@@ -1209,6 +1260,8 @@ pub proof fn lemma_transfer_in_view(st: State, t: ShardTransfer)
 {
     assert(st.transfers@.filter(|z: ShardTransfer| ordinary(z)).contains(t));
     assert(transfers_view(st.transfers@).contains(transfer_view(t)));
+    let coll = coll_view(st);
+    assert(coll.transfers.contains(transfer_view(t)) && transfer_view(t).key() == key_view(spec_key(t)));
 }
 
 /// A name is registered in the code exactly when it is in the view (the slice's transfers have no target shard).
