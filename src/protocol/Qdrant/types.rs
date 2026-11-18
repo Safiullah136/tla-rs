@@ -40,6 +40,11 @@ impl RState {
     pub open spec fn founding(self) -> bool {
         self is Initializing || self is Listener
     }
+
+    /// [QD12] A copy a resharding is filling or draining (Qdrant's `is_resharding`).
+    pub open spec fn resharding(self) -> bool {
+        self is Resharding || self is ReshardingScaleDown
+    }
 }
 
 /// How a transfer moves the data. The method decides the destination's state while the transfer runs.
@@ -88,10 +93,59 @@ impl Transfer {
 /// A shard's replicas.
 pub type Replicas = Map<PeerId, RState>;
 
+/// [QD12] A shard key and a resharding's identifier (Qdrant's `ShardKey` and the `Uuid` of a `ReshardKey`): the
+/// model only compares them.
+pub type SKey = int;
+
+pub type RId = int;
+
+/// [QD12] A resharding adds a shard to a shard key's hash ring (`Up`) or takes one away (`Down`).
+pub enum Dir {
+    Up,
+    Down,
+}
+
+/// [QD12] How far a resharding is (Qdrant's `ReshardingStage`, in order).
+pub enum Stage {
+    Migrating,
+    ReadCommitted,
+    WriteCommitted,
+}
+
+impl Stage {
+    pub open spec fn rank(self) -> int {
+        match self {
+            Stage::Migrating => 0,
+            Stage::ReadCommitted => 1,
+            Stage::WriteCommitted => 2,
+        }
+    }
+}
+
+/// [QD12] What names a resharding (Qdrant's `ReshardKey`): the shard it adds or removes, the peer that drives it,
+/// and the shard key whose ring changes (`None`: the collection's one ring, auto sharding).
+pub struct RKey {
+    pub id: RId,
+    pub dir: Dir,
+    pub peer: PeerId,
+    pub shard: ShardId,
+    pub key: Option<SKey>,
+}
+
+/// [QD12] The resharding in progress (Qdrant's `ReshardState`): at most one per collection.
+pub struct Reshard {
+    pub k: RKey,
+    pub stage: Stage,
+}
+
 /// One collection (the slice of Qdrant's `collection_state::State` this model keeps).
 pub struct Coll {
     pub shards: Map<ShardId, Replicas>,
     pub transfers: Set<Transfer>,
+    /// [QD12] the shards of each shard key (custom sharding); a shard under no key is on the collection's one ring
+    pub keys: Map<SKey, Set<ShardId>>,
+    /// [QD12]
+    pub resharding: Option<Reshard>,
 }
 
 /// The cluster (the slice of Qdrant's `ClusterState` this model keeps).
@@ -104,6 +158,20 @@ pub struct CState {
 pub open spec fn has_source(r: Replicas) -> bool {
     (exists|p: PeerId| #![trigger r[p]] r.contains_key(p) && r[p].active())
         || (exists|p: PeerId| #![trigger r[p]] r.contains_key(p) && r[p].founding())
+}
+
+/// [QD12] The shard is on `key`'s ring: listed under the key, or, for no key, listed under none (Qdrant's
+/// `shard_belongs_to_key`).
+pub open spec fn belongs(coll: Coll, sh: ShardId, key: Option<SKey>) -> bool {
+    match key {
+        Some(k) => coll.keys.contains_key(k) && coll.keys[k].contains(sh),
+        None => forall|k: SKey| #![trigger coll.keys[k]] coll.keys.contains_key(k) ==> !coll.keys[k].contains(sh),
+    }
+}
+
+/// [QD12] The shard a running scale-up is filling: it serves nothing yet, so it needs no source of truth.
+pub open spec fn filling(coll: Coll, sh: ShardId) -> bool {
+    coll.resharding is Some && coll.resharding.unwrap().k.dir is Up && coll.resharding.unwrap().k.shard == sh
 }
 
 /// The registered transfer named `k`, if any.

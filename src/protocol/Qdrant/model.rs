@@ -21,6 +21,12 @@ pub enum Op {
     AbortTransfer { c: CId, k: TKey },
     SetReplicaState { c: CId, shard: ShardId, peer: PeerId, state: RState, from: Option<RState> },
     RemoveReplica { c: CId, shard: ShardId, peer: PeerId },
+    /// [QD12] Resharding (Qdrant's `ReshardingOperation`): start, the two hash-ring commits, finish, abort.
+    StartResharding { c: CId, k: RKey },
+    CommitRead { c: CId, k: RKey },
+    CommitWrite { c: CId, k: RKey },
+    FinishResharding { c: CId, k: RKey },
+    AbortResharding { c: CId, k: RKey },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -101,6 +107,162 @@ pub open spec fn remove_after(coll: Coll, shard: ShardId, peer: PeerId) -> Coll 
 }
 
 // ---------------------------------------------------------------------------------------------
+// [QD12] Pieces of resharding
+// ---------------------------------------------------------------------------------------------
+
+/// Shard `sh` put into the collection with replicas `r`, and listed under `key` if there is one.
+pub open spec fn put_shard(coll: Coll, sh: ShardId, r: Replicas, key: Option<SKey>) -> Coll {
+    let keys = match key {
+        Some(k) => {
+            let listed = if coll.keys.contains_key(k) { coll.keys[k] } else { Set::<ShardId>::empty() };
+            coll.keys.insert(k, listed.insert(sh))
+        },
+        None => coll.keys,
+    };
+    Coll { shards: coll.shards.insert(sh, r), keys, ..coll }
+}
+
+/// A new shard with one replica on `peer`, `Resharding`, listed under `key` if there is one.
+pub open spec fn add_shard(coll: Coll, sh: ShardId, peer: PeerId, key: Option<SKey>) -> Coll {
+    put_shard(coll, sh, Map::<PeerId, RState>::empty().insert(peer, RState::Resharding), key)
+}
+
+/// Shard `sh` taken off `k`'s list (nothing to do when the key is unknown).
+pub open spec fn unlist(coll: Coll, sh: ShardId, k: SKey) -> Coll {
+    if coll.keys.contains_key(k) { Coll { keys: coll.keys.insert(k, coll.keys[k].remove(sh)), ..coll } } else { coll }
+}
+
+/// Shard `sh` taken off `key`'s list and dropped.
+pub open spec fn drop_shard(coll: Coll, sh: ShardId, key: Option<SKey>) -> Coll {
+    let c1 = match key {
+        Some(k) => unlist(coll, sh, k),
+        None => coll,
+    };
+    Coll { shards: c1.shards.remove(sh), ..c1 }
+}
+
+/// Some registered transfer names shard `sh`.
+pub open spec fn names_shard(coll: Coll, sh: ShardId) -> bool {
+    exists|t: Transfer| #![trigger coll.transfers.contains(t)] coll.transfers.contains(t) && t.shard == sh
+}
+
+/// A replica a resharding was filling or draining, active again.
+pub open spec fn restored(r: Replicas) -> Replicas {
+    Map::new(r.dom(), |p: PeerId| if r[p].resharding() { RState::Active } else { r[p] })
+}
+
+/// An aborted scale-down gives the other shards of the ring their replicas back.
+pub open spec fn restore(coll: Coll, k: RKey) -> Coll {
+    Coll {
+        shards: Map::new(
+            coll.shards.dom(),
+            |sh: ShardId| if sh != k.shard && belongs(coll, sh, k.key) { restored(coll.shards[sh]) } else { coll.shards[sh] },
+        ),
+        ..coll
+    }
+}
+
+/// A hash-ring commit: the resharding named `k` moves from the stage before `to` to `to`; committing again changes
+/// nothing; with no resharding in progress there is nothing to commit.
+pub open spec fn commit(coll: Coll, k: RKey, to: Stage) -> Option<Coll> {
+    match coll.resharding {
+        None => Some(coll),
+        Some(r) => {
+            if r.k == k && r.stage.rank() >= to.rank() {
+                Some(coll)
+            } else if r.k == k && r.stage.rank() + 1 == to.rank() {
+                Some(Coll { resharding: Some(Reshard { stage: to, ..r }), ..coll })
+            } else {
+                None
+            }
+        },
+    }
+}
+
+/// [QD12] The collection after an accepted resharding operation (`None`: rejected).
+pub open spec fn resharding_step(coll: Coll, op: Op) -> Option<Coll> {
+    match op {
+        Op::StartResharding { c: _, k } => {
+            let key_ok = k.key is Some ==> coll.keys.contains_key(k.key.unwrap());
+            match coll.resharding {
+                // started already: nothing to do; another one in progress: rejected
+                Some(r) => if key_ok && r.k == k { Some(coll) } else { None },
+                None => {
+                    // a scale-up names a new shard; a scale-down names a shard of the ring it shrinks
+                    let ok = key_ok && match k.dir {
+                        Dir::Up => !coll.shards.contains_key(k.shard),
+                        Dir::Down => coll.shards.contains_key(k.shard) && belongs(coll, k.shard, k.key),
+                    };
+                    if ok {
+                        let c1 = if k.dir is Up { add_shard(coll, k.shard, k.peer, k.key) } else { coll };
+                        Some(Coll { resharding: Some(Reshard { k, stage: Stage::Migrating }), ..c1 })
+                    } else {
+                        None
+                    }
+                },
+            }
+        },
+        Op::CommitRead { c: _, k } => commit(coll, k, Stage::ReadCommitted),
+        Op::CommitWrite { c: _, k } => commit(coll, k, Stage::WriteCommitted),
+        Op::FinishResharding { c: _, k } => {
+            match coll.resharding {
+                None => Some(coll),
+                Some(r) => {
+                    if r.k == k && r.stage is WriteCommitted {
+                        match k.dir {
+                            // the new shard serves from now on: it has a source of truth
+                            Dir::Up => {
+                                if coll.shards.contains_key(k.shard) ==> has_source(coll.shards[k.shard]) {
+                                    Some(Coll { resharding: None, ..coll })
+                                } else {
+                                    None
+                                }
+                            },
+                            // the drained shard goes: no transfer names it any more
+                            Dir::Down => {
+                                if !names_shard(coll, k.shard) {
+                                    Some(Coll { resharding: None, ..drop_shard(coll, k.shard, k.key) })
+                                } else {
+                                    None
+                                }
+                            },
+                        }
+                    } else {
+                        None
+                    }
+                },
+            }
+        },
+        Op::AbortResharding { c: _, k } => {
+            match coll.resharding {
+                None => Some(coll),
+                Some(r) => {
+                    if r.k != k {
+                        // not the resharding in progress: nothing to abort
+                        Some(coll)
+                    } else if r.stage.rank() >= Stage::ReadCommitted.rank() {
+                        // readers use the new ring already: the resharding must be completed
+                        None
+                    } else {
+                        match k.dir {
+                            Dir::Up => {
+                                if !names_shard(coll, k.shard) {
+                                    Some(Coll { resharding: None, ..drop_shard(coll, k.shard, k.key) })
+                                } else {
+                                    None
+                                }
+                            },
+                            Dir::Down => Some(Coll { resharding: None, ..restore(coll, k) }),
+                        }
+                    }
+                },
+            }
+        },
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The operations
 // ---------------------------------------------------------------------------------------------
 
@@ -109,6 +271,8 @@ pub open spec fn new_coll(shards: Map<ShardId, Set<PeerId>>) -> Coll {
     Coll {
         shards: Map::new(shards.dom(), |sh: ShardId| Map::new(shards[sh], |p: PeerId| RState::Initializing)),
         transfers: Set::empty(),
+        keys: Map::empty(),
+        resharding: None,
     }
 }
 
@@ -156,6 +320,8 @@ pub open spec fn coll_step(s: CState, coll: Coll, op: Op) -> Option<Coll> {
             let after = remove_after(coll, shard, peer);
             if ok && keeps_sources(coll, after) { Some(after) } else { None }
         },
+        Op::StartResharding { .. } | Op::CommitRead { .. } | Op::CommitWrite { .. } | Op::FinishResharding { .. }
+        | Op::AbortResharding { .. } => resharding_step(coll, op),
         _ => None,
     }
 }
@@ -165,7 +331,8 @@ pub open spec fn op_coll(op: Op) -> CId {
     match op {
         Op::CreateCollection { c, .. } | Op::DeleteCollection { c } | Op::StartTransfer { c, .. }
         | Op::FinishTransfer { c, .. } | Op::AbortTransfer { c, .. } | Op::SetReplicaState { c, .. }
-        | Op::RemoveReplica { c, .. } => c,
+        | Op::RemoveReplica { c, .. } | Op::StartResharding { c, .. } | Op::CommitRead { c, .. }
+        | Op::CommitWrite { c, .. } | Op::FinishResharding { c, .. } | Op::AbortResharding { c, .. } => c,
     }
 }
 

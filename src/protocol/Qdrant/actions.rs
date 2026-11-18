@@ -17,6 +17,16 @@ pub enum Act {
     RemoveReplica { c: CId, shard: ShardId, peer: PeerId },
     RegisterTransfer { c: CId, t: Transfer },
     UnregisterTransfer { c: CId, k: TKey },
+    /// [QD12] One shard created with its replicas and listed under its shard key (`CreateAndRegisterShards`).
+    PutShard { c: CId, shard: ShardId, r: Replicas, key: Option<SKey> },
+    /// [QD12] `RemoveShardFromKeyMapping`.
+    Unlist { c: CId, shard: ShardId, key: SKey },
+    /// [QD12] `DropShard`.
+    DropShard { c: CId, shard: ShardId },
+    /// [QD12] `SetReshardingState`.
+    SetResharding { c: CId, r: Option<Reshard> },
+    /// [QD12] `SetReshardingStage` (nothing to do with no resharding in progress).
+    SetStage { c: CId, stage: Stage },
     /// Changes no cluster state: transfer drivers, proxies, local shards (`state/apply.rs:128, 225, 270-275`).
     Local,
 }
@@ -50,6 +60,29 @@ pub open spec fn apply(s: CState, a: Act) -> CState {
             if s.collections.contains_key(c) {
                 let coll = s.collections[c];
                 on_coll(s, c, Coll { transfers: coll.transfers.filter(|x: Transfer| x.key() != k), ..coll })
+            } else { s }
+        },
+        Act::PutShard { c, shard, r, key } => {
+            if s.collections.contains_key(c) { on_coll(s, c, put_shard(s.collections[c], shard, r, key)) } else { s }
+        },
+        Act::Unlist { c, shard, key } => {
+            if s.collections.contains_key(c) { on_coll(s, c, unlist(s.collections[c], shard, key)) } else { s }
+        },
+        Act::DropShard { c, shard } => {
+            if s.collections.contains_key(c) {
+                let coll = s.collections[c];
+                on_coll(s, c, Coll { shards: coll.shards.remove(shard), ..coll })
+            } else { s }
+        },
+        Act::SetResharding { c, r } => {
+            if s.collections.contains_key(c) {
+                on_coll(s, c, Coll { resharding: r, ..s.collections[c] })
+            } else { s }
+        },
+        Act::SetStage { c, stage } => {
+            if s.collections.contains_key(c) && s.collections[c].resharding is Some {
+                let coll = s.collections[c];
+                on_coll(s, c, Coll { resharding: Some(Reshard { stage, ..coll.resharding.unwrap() }), ..coll })
             } else { s }
         },
         Act::Local => s,
