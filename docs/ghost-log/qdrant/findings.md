@@ -303,8 +303,9 @@ peer meanwhile is outside the CSM. In the model both operations are accepted onl
 The API picks a scale-up's shard id as the largest existing id plus one, on the proposing peer, at proposal time
 (`src/common/collections.rs`, `StartResharding`). `plan_start_resharding` does not check that the shard is new: if
 it exists, the plan skips `CreateAndRegisterShards` and records the resharding. An operation that creates a shard
-with the same id between the proposal and its application (`CreateShardKey` allocates ids the same way) makes this
-happen. The existing shard is then the resharding's target: an abort drops it (`plan_abort_resharding_up`), and takes
+with that id between the proposal and its application makes this happen: `plan_create_shard_key` takes the ids
+after the largest listed one at the time it is applied, so a `CreateShardKey` committed in between can take the
+id the start was proposed with. (Read from the two functions; the interleaving was not run.) The existing shard is then the resharding's target: an abort drops it (`plan_abort_resharding_up`), and takes
 it off the resharding's key's list only, which is not the list it is on. Qdrant's own TODO in
 `plan_abort_resharding_up` asks for the start to validate the target. A scale-down's shard is likewise not checked
 to be on the ring the resharding shrinks. In the model a new scale-up names a shard that does not exist and a new
