@@ -134,13 +134,13 @@ The two guards in bold are on the state after, as S1. Qdrant checks neither: a m
 than the resharding's own, and a move finished after its resharding ended marks its destination `Dead`
 (findings K4, K5).
 
-**A deactivated or removed replica that takes part in a move** (QD12-5e). `SetReplicaState(Dead)` and
+**A deactivated or removed replica that takes part in a move** (QD12-5e, QD12-5f). `SetReplicaState(Dead)` and
 `RemoveReplica` first abort the move the replica is the source or the destination of, as `AbortMove` does
 (`abort_touching`: the resharding in progress goes with it; the operation is rejected if it cannot be aborted any
 more). If that drops the replica's shard, the operation ends there. The model states this for one move; Qdrant
 aborts every transfer and move of the replica in the order of their names and rejects the operation when one is
-gone by its turn, so the port proves the deactivation for a replica in exactly one move and nothing else
-(`touch_ok`), and the removal for a replica in no move.
+gone by its turn, so the port proves both for a replica in exactly one move and nothing else (`touch_ok`;
+the removal since QD12-5f).
 
 **Not yet.** A replica in several moves or in a move and a transfer at once; P1 for the five operations and
 the moves, and for a deactivation that aborts a resharding (P1's scope for `SetShardReplicaState` is

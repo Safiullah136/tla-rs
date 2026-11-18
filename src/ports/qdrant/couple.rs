@@ -650,7 +650,7 @@ pub open spec fn touch_free(s: m::CState, op: qm::Op) -> bool {
     match op {
         qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } =>
             state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),
-        qm::Op::RemoveReplica { c: _, shard, peer } => mv_untouched(coll, shard, peer),
+        qm::Op::RemoveReplica { c: _, shard, peer } => mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),
         _ => true,
     }
 }
@@ -1304,6 +1304,30 @@ pub proof fn lemma_coll_refines(s: ClusterState, c: String, op: qm::Op, acts: Se
     ensures refines(s, op, acts),
 {
     lemma_view_coll(s, c);
+}
+
+/// [QD12-5f] `coll_refines` in the wide scope.
+pub open spec fn coll_refines_w(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>) -> bool {
+    let coll = coll_view(s.collections@[c]);
+    &&& in_slice_w(acts)
+    &&& qm::coll_step(view(s), coll, op) is Some
+    &&& qa::apply_all(view(s), acts_view_w(acts)) == qa::on_coll(view(s), c@, qm::coll_step(view(s), coll, op).unwrap())
+}
+
+/// [QD12-5f] One pushed action in the wide scope (as `lemma_pushed`).
+pub proof fn lemma_pushed_w(s: m::CState, before: Seq<Action>, after: Seq<Action>, a: Action)
+    requires after == before.push(a), act_view_w(a) is Some,
+    ensures
+        in_slice_w(before) ==> in_slice_w(after),
+        qa::apply_all(s, acts_view_w(after)) == qa::apply(qa::apply_all(s, acts_view_w(before)), act_view_w(a).unwrap()),
+{
+    assert(acts_view_w(after) =~= acts_view_w(before).push(act_view_w(a).unwrap()));
+    lemma_apply_all_push(s, acts_view_w(before), act_view_w(a).unwrap());
+    if in_slice_w(before) {
+        assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view_w(after[i]) is Some by {
+            if i < before.len() { assert(after[i] == before[i]); }
+        }
+    }
 }
 
 /// [QD12-5d] The same in the wide scope.

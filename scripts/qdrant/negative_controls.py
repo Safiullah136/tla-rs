@@ -8,7 +8,8 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd10-stutter, qd10-env, qd10-vacuity,
                  qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity,
                  qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10,
-                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch, qd12-touch-two, qd12-touch-vacuity)
+                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch, qd12-touch-two, qd12-touch-vacuity,
+                 qd12-rm-touch, qd12-rm-vacuity)
 """
 import os, re, subprocess, sys
 
@@ -112,6 +113,14 @@ CONTROLS = {
         "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the one-move case's premises do not prove false"),
+    "qd12-rm-touch": (COUPLE, "        qm::Op::RemoveReplica { c: _, shard, peer } => mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),\n",
+        "        qm::Op::RemoveReplica { c: _, shard, peer } => true,\n",
+        "ports::qdrant::csm::state::plan",
+        "the premise is needed: a removed replica in several moves, or in a move and a transfer, is outside the model's step"),
+    "qd12-rm-vacuity": (PLAN, "                assert(qm::remove_outcome(coll0, shard0, peer0) == Some(fin));",
+        "                assert(qm::remove_outcome(coll0, shard0, peer0) == Some(fin));\n                assert(false);",
+        "ports::qdrant::csm::state::plan",
+        "vacuity: the removal's one-move case's premises do not prove false"),
 }
 
 def run(name, verus):

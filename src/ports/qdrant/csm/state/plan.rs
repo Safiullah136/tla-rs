@@ -199,7 +199,7 @@ impl ClusterState {
             // slice, under the premises: the model's removal
             r is Ok && gate_w(*self) && qs::inv(view(*self)) && cancellation_fixed(*self) && update_op_view(*self, *op) is Some
                 && op_premises(view(*self), update_op_view(*self, *op).unwrap())
-                ==> refines(*self, update_op_view(*self, *op).unwrap(), r.unwrap()@),
+                ==> refines_w(*self, update_op_view(*self, *op).unwrap(), r.unwrap()@),
             // [QD4-2] for P1: one removal with no configuration change, at any state of the slice
             gate(*self) && coll_ok(view(*self), resolve(*self, op.collection_name@)@) && cancellation_fixed(*self)
                 && update_is_empty(op.update_collection) && update_op_view(*self, *op) is Some ==> {
@@ -292,19 +292,25 @@ impl ClusterState {
         }
 
         let ghost before = planned@;
-        proof { lemma_view_coll(*self, collection); } // [QD4-2]
+        proof { lemma_view_coll(*self, collection); lemma_slice_w(before); } // [QD4-2], [QD12-5f]
         if let Some(changes) = shard_replica_changes {
-            extend_vec(&mut planned, self.plan_replica_changes(context, &collection, changes)?); // [port, QT16]
+            let rc = self.plan_replica_changes(context, &collection, changes)?; // [port, QT16] bound to a name
+            let ghost rcs = rc@;
+            extend_vec(&mut planned, rc); // [port, QT16]
             proof {
                 lemma_extended(g0, before, planned@);
                 if before.len() == 0 { // [QD4-2] no configuration action before
                     assert(planned@.subrange(0, planned@.len() as int) =~= planned@);
                 }
+                lemma_extended2(g0, before, rcs); // [QD12-5f] the removal's actions may be in the wide scope only
+                assert(planned@ =~= before + rcs);
             }
         }
         let ghost gm = qa::apply_all(g0, acts_view(planned@));
         let ghost mid_in_slice = in_slice(planned@);
         let ghost mid = planned@;
+        let ghost gmw = qa::apply_all(g0, acts_view_w(planned@));
+        let ghost mid_w = in_slice_w(planned@);
 
         // [port, QT16] `planned.extend(diffs[split..].iter().map(config_action))`: a loop
         let mut i: usize = split;
@@ -312,6 +318,7 @@ impl ClusterState {
             invariant
                 split <= i <= diffs.len(),
                 mid_in_slice ==> in_slice(planned@) && qa::apply_all(g0, acts_view(planned@)) == gm, // [QD3-3]
+                mid_w ==> in_slice_w(planned@) && qa::apply_all(g0, acts_view_w(planned@)) == gmw, // [QD12-5f]
                 diffs@.len() == 0 ==> planned@ == mid, // [QD4-2]
                 op.shard_replica_changes is None ==> all_local(planned@) && keeps_aliases_and_peers(planned@), // [QD5a-3, QD5c-3]
             decreases diffs.len() - i,
@@ -323,6 +330,7 @@ impl ClusterState {
             });
             proof {
                 lemma_pushed(g0, before, planned@, planned@.last());
+                lemma_pushed_w(g0, before, planned@, planned@.last()); // [QD12-5f]
                 if op.shard_replica_changes is None { // [QD5a-3, QD5c-3]
                     lemma_local_push(before, planned@, planned@.last());
                     lemma_keeps_push(before, planned@, planned@.last());
@@ -334,7 +342,7 @@ impl ClusterState {
             if gate_w(*self) && qs::inv(view(*self)) && cancellation_fixed(*self) && update_op_view(*self, *op) is Some
                 && op_premises(g0, update_op_view(*self, *op).unwrap()) {
                 assert(str_key(collection@) == collection);
-                lemma_coll_refines(*self, collection, update_op_view(*self, *op).unwrap(), planned@);
+                lemma_coll_refines_w(*self, collection, update_op_view(*self, *op).unwrap(), planned@);
             }
         }
 
@@ -353,7 +361,7 @@ impl ClusterState {
             r is Ok && gate_w(*self) && qs::inv(view(*self)) && changes@.len() == 1 && cancellation_fixed(*self)
                 && op_premises(view(*self), qm::Op::RemoveReplica {
                     c: collection@, shard: change_shard(changes@[0]), peer: change_peer(changes@[0]) })
-                ==> coll_refines(*self, str_key(collection@), qm::Op::RemoveReplica {
+                ==> coll_refines_w(*self, str_key(collection@), qm::Op::RemoveReplica {
                     c: collection@, shard: change_shard(changes@[0]), peer: change_peer(changes@[0]) }, r.unwrap()@),
             // [QD4-2] for P1, at any state of the slice: when one removal is accepted, and what it does
             gate(*self) && coll_ok(view(*self), collection@) && changes@.len() == 1 && cancellation_fixed(*self) ==> {
@@ -460,6 +468,37 @@ impl ClusterState {
         proof { lemma_acts_empty(g0, actions@); }
         let ghost shard0 = change_shard(changes@[0]);
         let ghost peer0 = change_peer(changes@[0]);
+        // [QD12-5f] the case of one move: the removed replica takes part in exactly one move and in nothing else
+        // (`touch_ok`); `mvv` is the move, `c2m` what its abort leaves, `fin` the removal's result
+        let ghost mop = qm::Op::AbortMove { c: cs@, mv: qm::touching(coll0, shard0, peer0) };
+        let ghost tm = gate_w(*self) && qs::inv(g0) && changes@.len() == 1 && cancellation_fixed(*self)
+            && op_premises(g0, qm::Op::RemoveReplica { c: collection@, shard: shard0, peer: peer0 })
+            && touch_ok(coll0, shard0, peer0);
+        let ghost mvv = qm::touching(coll0, shard0, peer0);
+        let ghost c2m = match qm::abort_touching(coll0, shard0, peer0) { Some(x) => x, None => coll0 };
+        let ghost fin = if c2m.shards.contains_key(shard0) { qm::drop_replica(c2m, shard0, peer0) } else { c2m };
+        proof {
+            if tm {
+                reveal(rs_free);
+                crate::protocol::Qdrant::p2::lemma_inv_colls(g0);
+                assert(crate::protocol::Qdrant::p2::coll_inv(g0.collections[cs@]));
+                assert(coll0.moves.contains(mvv) && qm::touches(mvv, shard0, peer0));
+                assert(qm::move_step(coll0, mop) == qm::abort_touching(coll0, shard0, peer0));
+                let st = self.collections@[cs];
+                assert forall|k: int| 0 <= k < validated@[0].2@.len() implies (#[trigger] validated@[0].2@[k]).to_shard_id is Some
+                    && mkey_view(validated@[0].2@[k]) == mvv by {
+                    assert(removed_replica_key(st.transfers@, validated@[0].2@[k], peer0, shard0, true));
+                    let t = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == validated@[0].2@[k]
+                        && removed_replica_filter(t, peer0, shard0, true);
+                    lemma_touch_key(st, shard0, peer0, t);
+                }
+                lemma_move_pre(st.transfers@, mvv);
+                let t = move_pre(st.transfers@, mvv);
+                assert(removed_replica_filter(t, peer0, shard0, true));
+                assert(validated@[0].2@.contains(spec_key(t)));
+                assert(validated@[0].2@.len() >= 1);
+            }
+        }
 
         // [port, QT16] `for (shard_id, peer_id, transfers) in validated` and `for key in transfers`: by index
         let mut v: usize = 0;
@@ -467,6 +506,23 @@ impl ClusterState {
             invariant
                 0 <= v <= validated.len(),
                 planned.collections@.contains_key(str_key(collection@)),
+                // [QD12-5f] what the ghost names stand for
+                c2m == (match qm::abort_touching(coll0, shard0, peer0) { Some(x) => x, None => coll0 }),
+                fin == (if c2m.shards.contains_key(shard0) { qm::drop_replica(c2m, shard0, peer0) } else { c2m }),
+                // [QD12-5f] one move: every listed name is its name; aborting it once unregisters it
+                tm ==> validated@.len() == 1 && validated@[0].0 == shard0 && validated@[0].1 == peer0 && validated@[0].2@.len() >= 1
+                    && coll0.moves.contains(mvv) && qs::coll_resharding_ok(coll0) && rs_free(g0, mop)
+                    && mop == (qm::Op::AbortMove { c: cs@, mv: mvv })
+                    && qm::move_step(coll0, mop) == qm::abort_touching(coll0, shard0, peer0)
+                    && self.collections@.contains_key(cs),
+                tm ==> forall|k: int| 0 <= k < validated@[0].2@.len() ==> (#[trigger] validated@[0].2@[k]).to_shard_id is Some
+                    && mkey_view(validated@[0].2@[k]) == mvv,
+                tm ==> forall|k: int| 0 <= k < validated@[0].2@.len()
+                    ==> #[trigger] removed_replica_key(self.collections@[cs].transfers@, validated@[0].2@[k], peer0, shard0, true),
+                tm ==> gate_w(planned) && in_slice_w(actions@) && view(planned) == qa::apply_all(g0, acts_view_w(actions@)),
+                tm && v == 0 ==> planned == *self && actions@.len() == 0,
+                tm && v > 0 ==> view(planned) == qa::on_coll(g0, cs@, fin)
+                    && qm::abort_touching(coll0, shard0, peer0) == Some(c2m),
                 // [QD4-2] the guard passed; the actions so far
                 cs@ == collection@, g0.collections.contains_key(collection@), g0.collections[collection@] == coll0,
                 slice ==> !(self.collections@[cs].shards@[shard0].replicas@.len() == 1
@@ -507,6 +563,24 @@ impl ClusterState {
                     0 <= v < validated.len(),
                     0 <= t <= validated@[v as int].2.len(),
                     planned.collections@.contains_key(str_key(collection@)),
+                    // [QD12-5f] what the ghost names stand for
+                    c2m == (match qm::abort_touching(coll0, shard0, peer0) { Some(x) => x, None => coll0 }),
+                    fin == (if c2m.shards.contains_key(shard0) { qm::drop_replica(c2m, shard0, peer0) } else { c2m }),
+                    // [QD12-5f] one move: every listed name is its name; aborting it once unregisters it
+                    tm ==> validated@.len() == 1 && validated@[0].0 == shard0 && validated@[0].1 == peer0 && validated@[0].2@.len() >= 1
+                        && coll0.moves.contains(mvv) && qs::coll_resharding_ok(coll0) && rs_free(g0, mop)
+                        && mop == (qm::Op::AbortMove { c: cs@, mv: mvv })
+                        && qm::move_step(coll0, mop) == qm::abort_touching(coll0, shard0, peer0)
+                        && self.collections@.contains_key(cs),
+                    tm ==> forall|k: int| 0 <= k < validated@[0].2@.len() ==> (#[trigger] validated@[0].2@[k]).to_shard_id is Some
+                        && mkey_view(validated@[0].2@[k]) == mvv,
+                    tm ==> forall|k: int| 0 <= k < validated@[0].2@.len()
+                        ==> #[trigger] removed_replica_key(self.collections@[cs].transfers@, validated@[0].2@[k], peer0, shard0, true),
+                    tm ==> gate_w(planned) && in_slice_w(actions@) && view(planned) == qa::apply_all(g0, acts_view_w(actions@)),
+                    tm ==> v == 0 && shard_id == shard0 && peer_id == peer0,
+                    tm && t == 0 ==> planned == *self && actions@.len() == 0,
+                    tm && t > 0 ==> qm::abort_touching(coll0, shard0, peer0) == Some(c2m)
+                        && view(planned) == qa::on_coll(g0, cs@, c2m) && !c2m.moves.contains(mvv),
                     // [QD4-2] the actions so far are the abort
                     cs@ == collection@, g0.collections.contains_key(collection@), g0.collections[collection@] == coll0,
                     slice && t > 0 ==> strip(acts_view(actions@))
@@ -536,6 +610,12 @@ impl ClusterState {
                 );
 
                 if transfer.is_none() {
+                    proof { // [QD12-5f] the first name is registered
+                        if tm && t == 0 {
+                            assert(removed_replica_key(self.collections@[cs].transfers@, validated@[0].2@[0], peer0, shard0, true));
+                            assert(false);
+                        }
+                    }
                     proof { // [QD3-3] the first key names a registered transfer
                         if slice && t == 0 {
                             assert(involving_key(self.collections@[cs], validated@[0].2@[0], shard0, peer0));
@@ -561,6 +641,18 @@ impl ClusterState {
                     }
                 }
 
+                proof { // [QD12-5f] the move is aborted once: after that its name is registered no more
+                    if tm {
+                        assert(key.to_shard_id is Some && mkey_view(key) == mvv);
+                        if t > 0 {
+                            let u = *transfer.unwrap();
+                            lemma_view_coll(planned, cs);
+                            assert(rmove(u));
+                            lemma_move_in_view(planned.collections@[cs], u);
+                            assert(false);
+                        }
+                    }
+                }
                 let abort = planned.plan_abort_transfer_scoped(
                     context,
                     collection.to_owned(), // [port, QT14] `collection.into()`
@@ -569,6 +661,7 @@ impl ClusterState {
                         skip_replica: Some((shard_id, peer_id)),
                     },
                 )?;
+                let ghost abt = abort@;
                 proof {
                     if slice {
                         lemma_at(self.collections@[cs], shard0, peer0); // [QD12-5d]
@@ -584,6 +677,17 @@ impl ClusterState {
                         lemma_view_coll(planned, cs);
                         // [QD12-5d] the abort leaves the moves alone
                         crate::protocol::Qdrant::p2::lemma_abort_involving_frame(coll0, shard0, peer0, Some((shard0, peer0)));
+                    }
+                    if tm { // [QD12-5f] the move's abort, from the plan's own state
+                        assert(actions@ =~= abt);
+                        assert(mv_refines(*self, cs, mop, abt));
+                        assert(qm::abort_touching(coll0, shard0, peer0) is Some);
+                        assert(in_slice_w(abt));
+                        assert(view(planned) == qa::apply_all(g0, acts_view_w(abt)));
+                        assert(qa::apply_all(g0, acts_view_w(abt)) == qa::on_coll(g0, cs@, qm::move_step(coll0, mop).unwrap()));
+                        assert(qm::move_step(coll0, mop).unwrap() == c2m);
+                        assert(view(planned) == qa::on_coll(g0, cs@, c2m));
+                        lemma_view_coll(planned, cs);
                     }
                 }
                 t += 1;
@@ -632,6 +736,14 @@ impl ClusterState {
                     lemma_view_coll(planned, cs);
                     assert(coll_view(planned.collections@[cs]).moves == coll0.moves);
                 }
+                if tm { // [QD12-5f] the removal, from what the move's abort left
+                    assert(shard_id == shard0 && peer_id == peer0);
+                    assert(gp == qa::on_coll(g0, cs@, c2m));
+                    lemma_step2(g0, cs@, c2m, before, actions@, actions@.last());
+                    lemma_coll_apply(g0, cs@, c2m, act_view_w(actions@.last()).unwrap());
+                    assert(act_view_w(actions@.last()) == Some(qa::Act::RemoveReplica { c: cs@, shard: shard0, peer: peer0 }));
+                    assert(coll_apply(c2m, act_view_w(actions@.last()).unwrap()) == fin);
+                }
             }
             v += 1;
         }
@@ -641,6 +753,16 @@ impl ClusterState {
                 lemma_view_coll(*self, cs);
                 assert(cs@ == collection@);
                 assert(!qm::touched(coll0, shard0, peer0)); // [QD12-5e] the removed replica is in no move
+                lemma_slice_w(actions@); // [QD12-5f]
+            }
+            if tm { // [QD12-5f] the model's removal: the move aborted, then the replica removed
+                lemma_view_coll(*self, cs);
+                assert(c2m.transfers == coll0.transfers) by {
+                    if coll0.resharding is Some { crate::protocol::Qdrant::p2::lemma_abort_resharding(coll0, None); }
+                }
+                assert(!qm::involved(c2m, shard0, peer0));
+                assert(qm::abort_involving(c2m, shard0, peer0, Some((shard0, peer0))) == c2m);
+                assert(qm::remove_outcome(coll0, shard0, peer0) == Some(fin));
             }
             if slice { // [QD4-2] the guard, on the view
                 let rr = self.collections@[cs].shards@[shard0].replicas@;

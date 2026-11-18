@@ -487,5 +487,21 @@ the model's `abort_touching`; a second abort of the same name cannot succeed, si
 
 **Scope left** (`touch_free`, `premises`): a deactivated replica in two or more moves, in a move and an ordinary
 transfer at once, or in a move while itself in a resharding state with a resharding in progress; a deactivation
-that touches a move on a cluster without the cancellation fix; a removed replica that takes part in a move (the
-model has the step, `plan_replica_changes` is proved for a replica in no move).
+that touches a move on a cluster without the cancellation fix. The removal: QD12-5f.
+
+**Gate (2026-11-19):** green on `45e930d8` (10,365 verified, 0 errors; logs `~/gate-logs/qdrant-touch-45e930d8`).
+
+### QD12-5f: a removed replica that takes part in a move (2026-11-19)
+
+**What Qdrant does.** `plan_replica_changes` (the removals of `UpdateCollection`) lists, for the removed replica,
+the names of its transfers and moves, aborts them one by one on the planned state, then removes the replica. As for
+a deactivation, a listed name that is gone by its turn makes the plan fail.
+
+**What the port proves.** `plan_replica_changes` gains the case `tm`: the removed replica takes part in exactly one
+move and in nothing else (`touch_ok`; the cluster has the cancellation fix, as for every removal). The plan is then
+the model's `remove_outcome`: the move aborted as `AbortMove` does it (`abort_touching`), then the replica dropped
+if its shard is still there. `plan_update_collection` carries the plan in the wide scope (`coll_refines_w`,
+`lemma_pushed_w`), since the move's abort is not an action of the narrow one.
+
+**Scope left** (`touch_free`): a removed or deactivated replica in two or more moves, or in a move and an ordinary
+transfer at once; the deactivation cases listed under QD12-5e.
