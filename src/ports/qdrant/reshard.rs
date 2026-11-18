@@ -29,6 +29,16 @@ pub open spec fn rs_refines(s: ClusterState, c: String, op: qm::Op, acts: Seq<Ac
     &&& qa::apply_all(view(s), acts_view(acts)) == qa::on_coll(view(s), c@, qm::resharding_step(coll, op).unwrap())
 }
 
+/// The abort of resharding `k` in collection `c`, as the plans call it (`skip`: a replica the caller deactivates
+/// anyway): if `k` is in progress, the model's abort; otherwise nothing.
+pub open spec fn abort_refines(s: ClusterState, c: String, k: m::RKey, skip: Option<(ShardId, PeerId)>, acts: Seq<Action>) -> bool {
+    let coll = coll_view(s.collections@[c]);
+    let want = if coll.resharding is Some && coll.resharding.unwrap().k == k { qm::abort_resharding(coll, skip) } else { Some(coll) };
+    &&& in_slice(acts)
+    &&& want is Some
+    &&& qa::apply_all(view(s), acts_view(acts)) == qa::on_coll(view(s), c@, want.unwrap())
+}
+
 /// A resharding operation on an existing collection: the collection's step is the model's step.
 pub proof fn lemma_rs_refines(s: ClusterState, c: String, op: ReshardingOperation, acts: Seq<Action>)
     requires

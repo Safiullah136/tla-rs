@@ -65,9 +65,9 @@ CONTROLS = {
         "P2 needs guard R2: a finished scale-up whose new shard has no source of truth (K2)"),
     "qd12-quiet": (COUPLE, "    st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None\n}", "    true\n}",
         "ports::qdrant::csm::state::plan",
-        "the premise is needed: a replica deactivated while a resharding is in progress aborts the resharding"),
-    "qd12-vacuity": (PLAN, "                let op = qm::Op::AbortResharding { c: cs@, k: kv };\n                assert(qm::resharding_step(coll, op) == Some(cur));",
-        "                let op = qm::Op::AbortResharding { c: cs@, k: kv };\n                assert(qm::resharding_step(coll, op) == Some(cur));\n                assert(false);",
+        "P1's scope is needed: a replica deactivated while a resharding is in progress aborts the resharding, whose replay is not proved"),
+    "qd12-vacuity": (PLAN, "                assert(qm::abort_resharding(coll, scope.skip_replica) == Some(cur));",
+        "                assert(qm::abort_resharding(coll, scope.skip_replica) == Some(cur));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the abort's premises do not prove false"),
 }

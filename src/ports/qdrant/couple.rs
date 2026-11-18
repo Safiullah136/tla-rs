@@ -253,8 +253,11 @@ pub open spec fn k1_free(s: m::CState, op: qm::Op) -> bool {
     let coll = s.collections[qm::op_coll(op)];
     match op {
         qm::Op::AbortTransfer { c: _, k } => qm::keeps_sources(coll, qm::abort_after(coll, k)),
-        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } =>
-            qm::keeps_sources(coll, qm::set_after(coll, shard, peer, state)),
+        // [QD12-4b] with the abort of a resharding the deactivation may cause
+        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => match qm::set_outcome(coll, shard, peer, state) {
+            Some(after) => qm::keeps_sources(coll, after),
+            None => true,
+        },
         qm::Op::RemoveReplica { c: _, shard, peer } => qm::keeps_sources(coll, qm::remove_after(coll, shard, peer)),
         _ => true,
     }
@@ -317,27 +320,22 @@ pub open spec fn rs_free(s: m::CState, op: qm::Op) -> bool {
         qm::Op::StartResharding { c: _, k } => start_wf(coll, k),
         qm::Op::FinishResharding { c: _, k } => finish_wf(coll, k),
         qm::Op::AbortResharding { c: _, k } => abort_wf(coll, k),
+        // [QD12-4b] a deactivation that aborts a scale-up drops its new shard too
+        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } =>
+            qm::deactivates_resharding(coll, shard, peer, state) ==> abort_wf(coll, coll.resharding.unwrap().k),
         _ => true,
     }
 }
 
-/// Premise (scope, category 3a; [QD12-4]): a replica is not deactivated while a resharding is in progress in its
-/// collection. Qdrant then aborts the resharding first; the model's `SetReplicaState` does not say so yet.
-pub open spec fn quiet_free(s: m::CState, op: qm::Op) -> bool {
-    match op {
-        qm::Op::SetReplicaState { c, shard: _, peer: _, state, from: _ } => quiet_for(s, c, state),
-        _ => true,
-    }
-}
-
-/// No resharding is in progress in collection `c` when one of its replicas is set `Dead`.
+/// [QD12-4] No resharding is in progress in collection `c` when one of its replicas is set `Dead`: the scope of
+/// P1 for a replica-state change (a deactivation may abort the resharding in progress; its replay is not proved).
 pub open spec fn quiet_for(s: m::CState, c: m::CId, st: m::RState) -> bool {
     st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None
 }
 
 /// The premises on an operation, together.
 pub open spec fn op_premises(s: m::CState, op: qm::Op) -> bool {
-    op_wf(op) && k1_free(s, op) && l8_free(s, op) && rs_free(s, op) && quiet_free(s, op)
+    op_wf(op) && k1_free(s, op) && l8_free(s, op) && rs_free(s, op)
 }
 
 /// `Option<ReplicaState>` as the model's.

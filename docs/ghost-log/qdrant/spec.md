@@ -113,8 +113,10 @@ step as `AbortResharding`, except that the deactivated replica is not given back
 aborted any more, the operation is rejected. If the abort drops the replica's shard (a scale-up's new shard),
 nothing is left to deactivate. Otherwise the deactivation goes on from the collection the abort left. The guard
 "no shard loses its source of truth" compares the collection before the operation with the one after. P2 is
-proved for it (`p2.rs`, `lemma_abort_resharding`). The port still takes the premise that excludes this case
-(`quiet_free`): the code path is verified, its refinement of this step is not yet.
+proved for it (`p2.rs`, `lemma_abort_resharding`), and `plan_set_shard_replica_state` is proved to refine it
+(QD12-4b). The premises: no shard loses its source of truth by the whole operation (K1, restated on
+`set_outcome`), and an aborted scale-up's new shard is named by no transfer (R2).
 
-**Not yet.** Resharding transfers (the model's transfers have no target shard and no resharding method); the
-refinement proof of the case above; P1 for the five operations.
+**Not yet.** Resharding transfers (the model's transfers have no target shard and no resharding method); P1 for
+the five operations, and for a deactivation that aborts a resharding (P1's scope for `SetShardReplicaState` is
+"no resharding in progress when a replica is deactivated", `quiet_for`).

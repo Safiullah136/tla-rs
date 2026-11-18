@@ -190,7 +190,9 @@ impl ReplicaState {
     }
 
     /// Returns `true` if the replica state is resharding, either up or down.
-    pub fn is_resharding(&self) -> bool {
+    pub fn is_resharding(&self) -> (r: bool)
+        ensures r == (*self is Resharding || *self is ReshardingScaleDown), // [QD12-4b]
+    {
         match self {
             ReplicaState::Resharding | ReplicaState::ReshardingScaleDown => true,
 

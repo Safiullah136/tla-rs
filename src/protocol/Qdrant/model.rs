@@ -100,6 +100,21 @@ pub open spec fn set_after(coll: Coll, shard: ShardId, peer: PeerId, state: RSta
     set_replica(c1, shard, peer, state)
 }
 
+/// [QD12-4b] What setting replica `peer` of `shard` to `state` leaves (before the guard), with a resharding in
+/// progress taken into account: deactivating a replica in a resharding state aborts the resharding first (the
+/// deactivated replica is not given back); `None` if it cannot be aborted any more. If the abort drops the
+/// replica's shard, there is nothing left to deactivate.
+pub open spec fn set_outcome(coll: Coll, shard: ShardId, peer: PeerId, state: RState) -> Option<Coll> {
+    if deactivates_resharding(coll, shard, peer, state) {
+        match abort_resharding(coll, Some((shard, peer))) {
+            None => None,
+            Some(c1) => Some(if c1.shards.contains_key(shard) { set_after(c1, shard, peer, state) } else { c1 }),
+        }
+    } else {
+        Some(set_after(coll, shard, peer, state))
+    }
+}
+
 /// What removing replica `peer` of `shard` leaves (before the guard): the transfers it takes part in are aborted,
 /// its own copy left to the removal.
 pub open spec fn remove_after(coll: Coll, shard: ShardId, peer: PeerId) -> Coll {
@@ -331,21 +346,9 @@ pub open spec fn coll_step(s: CState, coll: Coll, op: Op) -> Option<Coll> {
             let ok = coll.shards.contains_key(shard)
                 && (s.peers.contains(peer) || coll.shards[shard].contains_key(peer))
                 && (from is Some ==> coll.shards[shard].contains_key(peer) && coll.shards[shard][peer] == from.unwrap());
-            if !ok {
-                None
-            } else if deactivates_resharding(coll, shard, peer, state) {
-                // [QD12-4b] the resharding is aborted first (the deactivated replica is not given back); if that
-                // drops the replica's shard, there is nothing left to deactivate
-                match abort_resharding(coll, Some((shard, peer))) {
-                    None => None,
-                    Some(c1) => {
-                        let after = if c1.shards.contains_key(shard) { set_after(c1, shard, peer, state) } else { c1 };
-                        if keeps_sources(coll, after) { Some(after) } else { None }
-                    },
-                }
-            } else {
-                let after = set_after(coll, shard, peer, state);
-                if keeps_sources(coll, after) { Some(after) } else { None }
+            match set_outcome(coll, shard, peer, state) {
+                Some(after) => if ok && keeps_sources(coll, after) { Some(after) } else { None },
+                None => None,
             }
         },
         Op::RemoveReplica { c: _, shard, peer } => {
