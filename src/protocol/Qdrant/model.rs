@@ -167,9 +167,9 @@ pub open spec fn names_shard(coll: Coll, sh: ShardId) -> bool {
     ||| exists|mv: Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && (mv.shard == sh || mv.to_shard == sh)
 }
 
-/// [QD12-5] The moves of resharding `k` unregistered.
-pub open spec fn unrelated(coll: Coll, k: RKey) -> Coll {
-    Coll { moves: coll.moves.filter(|mv: Move| !related(mv, k)), ..coll }
+/// [QD12-5] The moves of resharding `k` unregistered, but `keep` (a move the caller unregisters itself).
+pub open spec fn unrelated(coll: Coll, k: RKey, keep: Option<Move>) -> Coll {
+    Coll { moves: coll.moves.filter(|mv: Move| !related(mv, k) || Some(mv) == keep), ..coll }
 }
 
 /// [QD12-5] The state a move gives its destination replica: the resharding's own state, or `Dead` when no resharding
@@ -238,15 +238,21 @@ pub open spec fn restore(coll: Coll, k: RKey, skip: Option<(ShardId, PeerId)>) -
 /// The resharding in progress aborted (`None`: it cannot be aborted). Its moves are unregistered. A scale-up's new
 /// shard goes, off its key's list; a scale-down gives the other shards of the ring their replicas back.
 pub open spec fn abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>) -> Option<Coll> {
+    abort_resharding_keep(coll, skip, None)
+}
+
+/// The same, with one of the resharding's moves left registered for the caller to unregister (the abort of that
+/// move). The guard does not count it.
+pub open spec fn abort_resharding_keep(coll: Coll, skip: Option<(ShardId, PeerId)>, keep: Option<Move>) -> Option<Coll> {
     let r = coll.resharding.unwrap();
-    let c0 = unrelated(coll, r.k);
+    let c0 = unrelated(coll, r.k, keep);
     if r.stage.rank() >= Stage::ReadCommitted.rank() {
         // readers use the new ring already: the resharding must be completed
         None
     } else {
         match r.k.dir {
             Dir::Up => {
-                if !names_shard(c0, r.k.shard) {
+                if !names_shard(unrelated(coll, r.k, None), r.k.shard) {
                     Some(Coll { resharding: None, ..drop_shard(c0, r.k.shard, r.k.key) })
                 } else {
                     None

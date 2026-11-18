@@ -415,7 +415,7 @@ pub proof fn lemma_abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>)
     }),
 {
     let r = coll.resharding.unwrap();
-    let c0 = unrelated(coll, r.k);
+    let c0 = unrelated(coll, r.k, None);
     let c1 = abort_resharding(coll, skip).unwrap();
     lemma_fewer_moves(coll, c0);
     match r.k.dir {

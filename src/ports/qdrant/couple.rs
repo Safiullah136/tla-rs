@@ -490,7 +490,7 @@ pub open spec fn finish_wf(coll: m::Coll, k: m::RKey) -> bool {
 
 /// Premise R2, for the abort of a scale-up, which drops the new shard.
 pub open spec fn abort_wf(coll: m::Coll, k: m::RKey) -> bool {
-    coll.resharding is Some && k.dir is Up ==> !qm::names_shard(coll, k.shard)
+    coll.resharding is Some && k.dir is Up ==> !qm::names_shard(qm::unrelated(coll, k, None), k.shard)
 }
 
 /// The collection shards automatically (Qdrant's default).

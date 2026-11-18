@@ -67,8 +67,8 @@ CONTROLS = {
     "qd12-quiet": (COUPLE, "    st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None\n}", "    true\n}",
         "ports::qdrant::csm::state::plan",
         "P1's scope is needed: a replica deactivated while a resharding is in progress aborts the resharding, whose replay is not proved"),
-    "qd12-vacuity": (PLAN, "                assert(qm::abort_resharding(coll, scope.skip_replica) == Some(cur));",
-        "                assert(qm::abort_resharding(coll, scope.skip_replica) == Some(cur));\n                assert(false);",
+    "qd12-vacuity": (PLAN, "                assert(qm::abort_resharding_keep(coll, scope.skip_replica, keep) == Some(cur));",
+        "                assert(qm::abort_resharding_keep(coll, scope.skip_replica, keep) == Some(cur));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the abort's premises do not prove false"),
     # the leads of QD12 (findings.md): each premise dropped, the plan's refinement must fail where the code lacks the check

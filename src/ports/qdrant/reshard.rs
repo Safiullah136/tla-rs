@@ -24,19 +24,168 @@ verus! {
 /// the operation, and the actions lead where the model's step does.
 pub open spec fn rs_refines(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>) -> bool {
     let coll = coll_view(s.collections@[c]);
-    &&& in_slice(acts)
+    &&& in_slice_w(acts)
     &&& qm::resharding_step(coll, op) is Some
-    &&& qa::apply_all(view(s), acts_view(acts)) == qa::on_coll(view(s), c@, qm::resharding_step(coll, op).unwrap())
+    &&& qa::apply_all(view(s), acts_view_w(acts)) == qa::on_coll(view(s), c@, qm::resharding_step(coll, op).unwrap())
+}
+
+/// No action registers or unregisters a transfer.
+pub open spec fn no_transfer_acts(acts: Seq<Action>) -> bool {
+    forall|i: int| 0 <= i < acts.len() ==> !(#[trigger] acts[i] is RegisterTransfer || acts[i] is UnregisterTransfer)
+}
+
+/// Actions in the wide scope that touch no transfer are in the narrow one, with the same view.
+pub proof fn lemma_narrow(acts: Seq<Action>)
+    requires in_slice_w(acts), no_transfer_acts(acts),
+    ensures in_slice(acts), acts_view(acts) == acts_view_w(acts),
+{
+    assert forall|i: int| 0 <= i < acts.len() implies #[trigger] act_view(acts[i]) == act_view_w(acts[i]) by {
+        assert(!(acts[i] is RegisterTransfer || acts[i] is UnregisterTransfer));
+    }
+    assert forall|i: int| 0 <= i < acts.len() implies #[trigger] act_view(acts[i]) is Some by {
+        assert(act_view_w(acts[i]) is Some);
+    }
+    assert(acts_view(acts) =~= acts_view_w(acts));
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD12-5] The abort's loop over the related transfers
+// ---------------------------------------------------------------------------------------------
+
+/// `ShardTransfer::is_related_to_resharding`.
+pub open spec fn code_related(t: ShardTransfer, key: ReshardKey) -> bool {
+    &&& t.method == Some(ShardTransferMethod::ReshardingStreamRecords)
+    &&& match key.direction {
+        ReshardingDirection::Up => t.to_shard_id == Some(key.shard_id),
+        ReshardingDirection::Down => t.shard_id == key.shard_id,
+    }
+}
+
+/// The move the abort leaves registered: the skipped transfer, if it is a move.
+pub open spec fn keep_view(skip: Option<ShardTransferKey>) -> Option<m::Move> {
+    match skip {
+        Some(k) => if k.to_shard_id is Some { Some(mkey_view(k)) } else { None },
+        None => None,
+    }
+}
+
+/// What `related_transfers` returns (its filter and sort are trusted to list exactly these): the registered
+/// transfers related to the resharding, but the skipped one; every such name appears.
+pub open spec fn related_listing(ts: Set<ShardTransfer>, key: ReshardKey, skip: Option<ShardTransferKey>, list: Seq<ShardTransfer>) -> bool {
+    &&& forall|i: int| 0 <= i < list.len() ==> ts.contains(#[trigger] list[i]) && code_related(list[i], key)
+            && Some(spec_key(list[i])) != skip
+    &&& forall|t: ShardTransfer| #[trigger] ts.contains(t) && code_related(t, key) && Some(spec_key(t)) != skip
+            ==> exists|i: int| 0 <= i < list.len() && spec_key(#[trigger] list[i]) == spec_key(t)
+}
+
+pub open spec fn mseq(list: Seq<ShardTransfer>) -> Seq<m::Move> {
+    list.map_values(|t: ShardTransfer| move_view(t))
+}
+
+/// The moves the first `n` listed transfers name.
+pub open spec fn done(list: Seq<ShardTransfer>, n: int) -> Set<m::Move> {
+    mseq(list).take(n).to_set()
+}
+
+/// The collection with the moves in `d` unregistered.
+pub open spec fn without(coll: m::Coll, d: Set<m::Move>) -> m::Coll {
+    m::Coll { moves: coll.moves.filter(|mv: m::Move| !d.contains(mv)), ..coll }
+}
+
+/// Nothing unregistered yet.
+pub proof fn lemma_without_none(coll: m::Coll, list: Seq<ShardTransfer>)
+    ensures without(coll, done(list, 0)) == coll,
+{
+    let t0 = mseq(list).take(0);
+    assert forall|x: m::Move| !done(list, 0).contains(x) by {
+        if done(list, 0).contains(x) {
+            let i = choose|i: int| 0 <= i < t0.len() && #[trigger] t0[i] == x;
+        }
+    }
+    assert(without(coll, done(list, 0)).moves =~= coll.moves);
+}
+
+/// One more move unregistered.
+pub proof fn lemma_without_next(coll: m::Coll, list: Seq<ShardTransfer>, n: int)
+    requires 0 <= n < list.len(),
+    ensures ({
+        let c1 = without(coll, done(list, n));
+        m::Coll { moves: c1.moves.remove(move_view(list[n])), ..c1 } == without(coll, done(list, n + 1))
+    }),
+{
+    lemma_take_set(mseq(list), n + 1);
+    let c1 = without(coll, done(list, n));
+    assert(mseq(list)[n] == move_view(list[n]));
+    assert(c1.moves.remove(move_view(list[n])) =~= without(coll, done(list, n + 1)).moves);
+}
+
+/// A registered move whose view is `x`.
+pub open spec fn move_pre(ts: Set<ShardTransfer>, x: m::Move) -> ShardTransfer {
+    choose|e: ShardTransfer| #[trigger] ts.contains(e) && rmove(e) && move_view(e) == x
+}
+
+pub proof fn lemma_move_pre(ts: Set<ShardTransfer>, x: m::Move)
+    requires moves_view(ts).contains(x),
+    ensures ts.contains(move_pre(ts, x)), rmove(move_pre(ts, x)), move_view(move_pre(ts, x)) == x,
+{
+    let f = ts.filter(|t: ShardTransfer| rmove(t));
+    let e = choose|e: ShardTransfer| #[trigger] f.contains(e) && move_view(e) == x;
+    assert(ts.contains(e) && rmove(e) && move_view(e) == x);
+}
+
+/// The whole list unregistered: the model's `unrelated`.
+pub proof fn lemma_related_all(st: State, key: ReshardKey, skip: Option<ShardTransferKey>, list: Seq<ShardTransfer>)
+    requires coll_gate_w(st), related_listing(st.transfers@, key, skip, list),
+    ensures
+        without(coll_view(st), done(list, list.len() as int)).moves
+            == qm::unrelated(coll_view(st), rkey_view(key), keep_view(skip)).moves,
+{
+    let coll = coll_view(st);
+    let kv = rkey_view(key);
+    let n = list.len() as int;
+    let ms = mseq(list);
+    assert(ms.take(n) =~= ms);
+    let d = done(list, n);
+    let l = without(coll, d).moves;
+    let r = qm::unrelated(coll, kv, keep_view(skip)).moves;
+    assert forall|mv: m::Move| l.contains(mv) == r.contains(mv) by {
+        if coll.moves.contains(mv) {
+            if d.contains(mv) {
+                let j = choose|j: int| 0 <= j < ms.len() && #[trigger] ms[j] == mv;
+                let t = list[j];
+                assert(st.transfers@.contains(t) && code_related(t, key) && Some(spec_key(t)) != skip);
+                assert(rmove(t));
+                assert(m::related(mv, kv));
+                assert(Some(mv) != keep_view(skip));
+            } else if m::related(mv, kv) && Some(mv) != keep_view(skip) {
+                lemma_move_pre(st.transfers@, mv);
+                let t = move_pre(st.transfers@, mv);
+                assert(code_related(t, key));
+                assert(Some(spec_key(t)) != skip);
+                let i = choose|i: int| 0 <= i < list.len() && spec_key(#[trigger] list[i]) == spec_key(t);
+                assert(st.transfers@.contains(list[i]) && code_related(list[i], key));
+                assert(rmove(list[i]));
+                assert(ms[i] == mv);
+                assert(ms.contains(mv));
+            }
+        }
+    }
+    assert(l =~= r);
 }
 
 /// The abort of resharding `k` in collection `c`, as the plans call it (`skip`: a replica the caller deactivates
 /// anyway): if `k` is in progress, the model's abort; otherwise nothing.
-pub open spec fn abort_refines(s: ClusterState, c: String, k: m::RKey, skip: Option<(ShardId, PeerId)>, acts: Seq<Action>) -> bool {
+pub open spec fn abort_refines(s: ClusterState, c: String, k: m::RKey, skip: Option<(ShardId, PeerId)>, keep: Option<m::Move>,
+    acts: Seq<Action>) -> bool {
     let coll = coll_view(s.collections@[c]);
-    let want = if coll.resharding is Some && coll.resharding.unwrap().k == k { qm::abort_resharding(coll, skip) } else { Some(coll) };
-    &&& in_slice(acts)
+    let want = if coll.resharding is Some && coll.resharding.unwrap().k == k {
+        qm::abort_resharding_keep(coll, skip, keep)
+    } else {
+        Some(coll)
+    };
+    &&& in_slice_w(acts)
     &&& want is Some
-    &&& qa::apply_all(view(s), acts_view(acts)) == qa::on_coll(view(s), c@, want.unwrap())
+    &&& qa::apply_all(view(s), acts_view_w(acts)) == qa::on_coll(view(s), c@, want.unwrap())
 }
 
 /// A resharding operation on an existing collection: the collection's step is the model's step.
@@ -44,7 +193,7 @@ pub proof fn lemma_rs_refines(s: ClusterState, c: String, op: ReshardingOperatio
     requires
         s.collections@.contains_key(c),
         rs_refines(s, c, rs_op_view(c@, op), acts),
-    ensures refines(s, rs_op_view(c@, op), acts),
+    ensures refines_w(s, rs_op_view(c@, op), acts),
 {
     lemma_view_coll(s, c);
 }
@@ -218,9 +367,9 @@ pub proof fn lemma_coll_apply(g0: m::CState, c: m::CId, cur: m::Coll, a: qa::Act
 /// No actions yet: the collection is as it was.
 pub proof fn lemma_start2(g0: m::CState, c: m::CId, acts: Seq<Action>)
     requires acts.len() == 0, g0.collections.contains_key(c),
-    ensures in_slice(acts), qa::apply_all(g0, acts_view(acts)) == qa::on_coll(g0, c, g0.collections[c]),
+    ensures in_slice_w(acts), qa::apply_all(g0, acts_view_w(acts)) == qa::on_coll(g0, c, g0.collections[c]),
 {
-    assert(acts_view(acts).len() == 0);
+    assert(acts_view_w(acts).len() == 0);
     lemma_on_coll_same(g0, c);
 }
 
@@ -228,18 +377,18 @@ pub proof fn lemma_start2(g0: m::CState, c: m::CId, acts: Seq<Action>)
 pub proof fn lemma_step2(g0: m::CState, c: m::CId, cur: m::Coll, before: Seq<Action>, after: Seq<Action>, a: Action)
     requires
         after == before.push(a),
-        act_view(a) is Some,
-        act_on(act_view(a).unwrap(), c),
-        in_slice(before),
-        qa::apply_all(g0, acts_view(before)) == qa::on_coll(g0, c, cur),
+        act_view_w(a) is Some,
+        act_on(act_view_w(a).unwrap(), c),
+        in_slice_w(before),
+        qa::apply_all(g0, acts_view_w(before)) == qa::on_coll(g0, c, cur),
     ensures
-        in_slice(after),
-        qa::apply_all(g0, acts_view(after)) == qa::on_coll(g0, c, coll_apply(cur, act_view(a).unwrap())),
+        in_slice_w(after),
+        qa::apply_all(g0, acts_view_w(after)) == qa::on_coll(g0, c, coll_apply(cur, act_view_w(a).unwrap())),
 {
-    assert(acts_view(after) =~= acts_view(before).push(act_view(a).unwrap()));
-    lemma_apply_all_push(g0, acts_view(before), act_view(a).unwrap());
-    lemma_coll_apply(g0, c, cur, act_view(a).unwrap());
-    assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view(after[i]) is Some by {
+    assert(acts_view_w(after) =~= acts_view_w(before).push(act_view_w(a).unwrap()));
+    lemma_apply_all_push(g0, acts_view_w(before), act_view_w(a).unwrap());
+    lemma_coll_apply(g0, c, cur, act_view_w(a).unwrap());
+    assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view_w(after[i]) is Some by {
         if i < before.len() { assert(after[i] == before[i]); }
     }
 }
@@ -349,15 +498,15 @@ pub proof fn lemma_restore_prefix(g0: m::CState, c: m::CId, st: State, key: Resh
         restore_listing(st, c, key, skip, list),
         0 <= n <= list.len(),
     ensures
-        in_slice(list.take(n)),
-        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view(list.take(n)))
+        in_slice_w(list.take(n)),
+        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view_w(list.take(n)))
             == qa::on_coll(g0, c, activated(coll_view(st), listed(list, n))),
     decreases n,
 {
     let coll = coll_view(st);
     let g1 = qa::on_coll(g0, c, coll);
     if n == 0 {
-        assert(acts_view(list.take(0)).len() == 0);
+        assert(acts_view_w(list.take(0)).len() == 0);
         assert(listed(list, 0) =~= Set::<(ShardId, PeerId)>::empty()) by {
             assert(pairs(list).take(0).len() == 0);
             assert forall|x: (ShardId, PeerId)| !listed(list, 0).contains(x) by {
@@ -383,13 +532,13 @@ pub proof fn lemma_restore_prefix(g0: m::CState, c: m::CId, st: State, key: Resh
         let s0 = listed(list, n - 1);
         let s1 = listed(list, n);
         let cur = activated(coll, s0);
-        let act = act_view(a).unwrap();
+        let act = act_view_w(a).unwrap();
         assert(act == qa::Act::SetReplicaState { c, shard: sh, peer: p, st: m::RState::Active });
         // the list so far, applied from `g1`
-        assert(acts_view(after) =~= acts_view(before).push(act));
-        lemma_apply_all_push(g1, acts_view(before), act);
+        assert(acts_view_w(after) =~= acts_view_w(before).push(act));
+        lemma_apply_all_push(g1, acts_view_w(before), act);
         lemma_coll_apply(g0, c, cur, act);
-        assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view(after[i]) is Some by {
+        assert forall|i: int| 0 <= i < after.len() implies #[trigger] act_view_w(after[i]) is Some by {
             if i < before.len() { assert(after[i] == before[i]); }
         }
         // one more replica active
@@ -421,8 +570,8 @@ pub proof fn lemma_restore_all(g0: m::CState, c: m::CId, st: State, key: Reshard
     list: Seq<Action>)
     requires restore_listing(st, c, key, skip, list),
     ensures
-        in_slice(list),
-        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view(list))
+        in_slice_w(list),
+        qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view_w(list))
             == qa::on_coll(g0, c, qm::restore(coll_view(st), rkey_view(key), skip)),
 {
     let coll = coll_view(st);
@@ -509,13 +658,13 @@ pub proof fn lemma_drop_shard_code(st: State, sh: ShardId, key: Option<ShardKey>
 /// Appended actions: the model applies them after the others (as `lemma_extended`, in the wider scope).
 pub proof fn lemma_extended2(s: m::CState, before: Seq<Action>, more: Seq<Action>)
     ensures
-        in_slice(before) && in_slice(more) ==> in_slice(before + more),
-        qa::apply_all(s, acts_view(before + more)) == qa::apply_all(qa::apply_all(s, acts_view(before)), acts_view(more)),
+        in_slice_w(before) && in_slice_w(more) ==> in_slice_w(before + more),
+        qa::apply_all(s, acts_view_w(before + more)) == qa::apply_all(qa::apply_all(s, acts_view_w(before)), acts_view_w(more)),
 {
-    assert(acts_view(before + more) =~= acts_view(before) + acts_view(more));
-    lemma_apply_all_append(s, acts_view(before), acts_view(more));
-    if in_slice(before) && in_slice(more) {
-        assert forall|i: int| 0 <= i < (before + more).len() implies #[trigger] act_view((before + more)[i]) is Some by {
+    assert(acts_view_w(before + more) =~= acts_view_w(before) + acts_view_w(more));
+    lemma_apply_all_append(s, acts_view_w(before), acts_view_w(more));
+    if in_slice_w(before) && in_slice_w(more) {
+        assert forall|i: int| 0 <= i < (before + more).len() implies #[trigger] act_view_w((before + more)[i]) is Some by {
             if i < before.len() { assert((before + more)[i] == before[i]); } else { assert((before + more)[i] == more[i - before.len()]); }
         }
     }
