@@ -77,3 +77,35 @@ not check it either, and the refinement takes it as the proposer's contract (`co
 
 **Refactoring for the coupling (no change in meaning).** The effects of the three guarded operations are named:
 `abort_after`, `set_after` and `remove_after`. The refinement's premise K1 is stated on them.
+
+## 5. Resharding (QD12, 2026-11-18)
+
+**State.** A collection also keeps the shards listed under each shard key (`keys`; a shard under no key is on the
+collection's one ring) and the resharding in progress, one at most (`resharding`: what names it, and its stage).
+A resharding is named by an identifier, a direction (`Up` adds a shard to a ring, `Down` takes one away), the peer
+that drives it, the shard it adds or removes, and the shard key whose ring changes. The stages, in order:
+`Migrating`, `ReadCommitted`, `WriteCommitted`.
+
+**Operations** (`model.rs`, `resharding_step`).
+
+| Operation | Precondition | Effect |
+|---|---|---|
+| `StartResharding(c, k)` | the key, if any, is known. No resharding in progress: a scale-up names a shard that does not exist; a scale-down names a shard on the key's ring. One in progress: it is `k` | new: a scale-up creates the shard with one replica, `Resharding`, on `k`'s peer and lists it under the key; the resharding is recorded at `Migrating`. In progress already: nothing |
+| `CommitRead(c, k)`, `CommitWrite(c, k)` | none in progress, or `k` is in progress at the stage before or at a later one | the stage moves to `ReadCommitted`, or to `WriteCommitted`; committing again changes nothing |
+| `FinishResharding(c, k)` | none in progress, or `k` is in progress at `WriteCommitted`; **a scale-up's new shard has a source of truth; no transfer names a scale-down's shard** | a scale-down's shard goes, off its key's list; the record is cleared |
+| `AbortResharding(c, k)` | none in progress, another one in progress (nothing to abort), or `k` in progress before `ReadCommitted`; **no transfer names a scale-up's shard** | a scale-up's new shard goes, off its key's list; a scale-down gives the other shards of the ring their replicas back (those in a resharding state become `Active`); the record is cleared |
+
+**Decisions** (roadmap §13, R1–R4; mine, for the user to confirm). R1: P2's "every shard has a source of truth"
+excepts the shard a running scale-up is filling. R2: the two guards in bold are on the state after, as S1; Qdrant
+checks neither. R3: what a start may name; Qdrant accepts more. R4: the sharding method is not in the model; a
+start's check of it is a rejection the model does not make.
+
+**P2 gains** (`safety.rs`): every shard listed under a key exists, and under one key at most (`coll_keys_ok`); the
+resharding in progress names an existing shard on its key's ring (`coll_resharding_ok`). Proved for the twelve
+operations (`p2.rs`).
+
+**Storage actions** (`actions.rs`): `PutShard`, `Unlist`, `DropShard`, `SetResharding`, `SetStage`.
+
+**Not yet.** Resharding transfers (the model's transfers have no target shard and no resharding method); a
+deactivated replica aborting the resharding in progress (the model's `SetReplicaState` does not say so; a premise
+excludes it); P1 for the five operations.

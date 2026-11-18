@@ -423,3 +423,34 @@ Contracts:
 
 A Verus note: `axiom_str_key_of_string` did not fire through its broadcast group in `resync_collections` and is
 instantiated by hand there.
+
+**QD12 (2026-11-18): resharding.** The five resharding plans, `plan_resharding`, `check_resharding_state` and
+`plan_abort_resharding_up` are verified; they were trusted since QD2-c. New port-owned file: `reshard.rs`. The
+executable changes are the transformations below; no branch, check or action changed.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT3 (more) | `state.shards_key_mapping.contains_key(..)` and `.get(..)` reach the field `shard_key_to_shard_ids` directly | the start, the finish, `plan_abort_resharding_up` | no `Deref` on the mapping in verified code |
+| QT8 (more) | the filter of the other shards' ids (`other_shard_ids`) and the filter, collect and sort of the related transfers (`related_transfers`) are trusted helpers with the chains verbatim | `plan.rs` | iterator chains with closures |
+| QT8 (more) | `plan_restore_resharding_replicas` keeps its two loops over hash maps, trusted, behind a contract that says what they list (`restore_listing`: one activation for every replica to give back, nothing else, in some order) | `plan.rs`, `reshard.rs` | no verified iteration over a hash map; the proof shows the listed activations are the model's restore |
+| QT10 (more) | let chains nested | the start, the finish, the abort, `plan_abort_resharding_up` | as before |
+| QT16 (more) | `.unwrap_or_default()` on the sharding method as a match (the default is `Auto`); `AbortReshardingScope::default()` with its fields written out; `actions.extend(..)` as `extend_vec`; `for transfer in transfers` by index; `collection.into()` as `collection.to_string()`; a returned `vec![..]` or `match` bound to a name; the new collection's `shards_key_mapping: Default::default()` as the empty mapping written out | `plan.rs` | Verus-rejected syntax, or a value the proof must name |
+| QT17 (more) | seven errors built with `format!` as trusted constructors (`err_shard_key_on_auto`, `err_hashring_missing`, `err_another_resharding`, `err_last_shard`, `err_no_replica_set`, `err_resharding_stage`, `err_abort_committed`), same messages | `support_specs.rs` | `format!`; the variant is the contract |
+| QT18 (more) | the derived `Clone` of `Option<ShardKey>`, `ShardKey`, `ReshardKey` and `Option<ReshardState>` as trusted functions that return an equal value; `ReshardState::key` trusted with its result stated | `support_specs.rs`, `deps.rs`, `apply.rs` | opaque fields |
+| QT19 (removed) | `plan_abort_resharding`'s `keeps_collections` clause is proved | `plan.rs` | the function is verified |
+| QT20 | `stage >= ReadHashRingCommitted` (the derived order of `ReshardingStage`) as the trusted `stage_ge`, stated by the declaration order | `support_specs.rs` | no derived `PartialOrd` in verified code; Qdrant: "This enum is ordered!" |
+| QT21 | the shard number computations as trusted helpers with the expressions verbatim: `shard_number_after` (`checked_add(1).and_then(NonZeroU32::new).expect(..)`), `shard_number_of` (`NonZeroU32::new(..).expect(..)`), `shard_number_differs` (`!=`) | `support_specs.rs` | `NonZeroU32` is opaque here. The two `expect`s can panic (shard id `u32::MAX` on a scale-up; 0 on a scale-down's finish or a scale-up's abort, auto sharding): the panics are Qdrant's, with its own TODOs, and are logged, not proved absent |
+| QS10 | `ShardKey` and `Uuid` are opaque; their views into the model's integers are uninterpreted injections (`skey_id`/`skey_of`, `uuid_id`/`uuid_of`, one axiom each) | `support_specs.rs` | the model only compares them (decision R5) |
+
+Contracts QD12 adds (gate-condition taxonomy):
+
+| Contract | Category | Where |
+|---|---|---|
+| `replicas_with_state` returns every listed peer in the given state; `extend_key_mapping` adds the shards' ids to the key's list and leaves the other keys alone | 1b | `support_specs.rs` (`CreateAndRegisterShards` in `apply_action`) |
+| `ReshardState::new` builds the record at stage `MigratingPoints`; `matches` is equality of the key's five fields | 1b | `deps.rs` |
+| `plan_restore_resharding_replicas` lists exactly the activations of the replicas to give back | 1b | `plan.rs` (`restore_listing`) |
+| `related_transfers` returns registered transfers with the resharding method | 1b | `plan.rs` |
+| R3: a new scale-up names a shard that does not exist; a new scale-down names a shard on the ring it shrinks | 2 (the proposer) | `couple.rs` (`start_wf`) |
+| R2: a finished scale-up leaves the new shard a source of truth; a dropped shard is named by no transfer | premise, lead (`findings.md`) | `couple.rs` (`finish_wf`, `abort_wf`) |
+| R4: a resharding with a shard key runs on a collection with custom sharding | 3a | `couple.rs` (`method_ok`) |
+| a replica is not deactivated while a resharding is in progress in its collection | 3a, until the model's `SetReplicaState` gains the abort | `couple.rs` (`quiet_free`) |
