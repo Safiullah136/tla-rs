@@ -31,6 +31,10 @@ impl ClusterState {
                 view(*final(self)) == qa::apply(view(*old(self)), act_view(*action).unwrap()),
             // [QD3-2] and stays inside the slice
             gate(*old(self)) && act_view(*action) is Some ==> gate(*final(self)),
+            // [QD12-5] the same with moves registered, and for registering and unregistering a move
+            gate_w(*old(self)) && act_view_w(*action) is Some ==>
+                view(*final(self)) == qa::apply(view(*old(self)), act_view_w(*action).unwrap()),
+            gate_w(*old(self)) && act_view_w(*action) is Some ==> gate_w(*final(self)),
             // [QD4-2] the frame replays rely on: only the alias action changes the aliases, only peer actions the peers
             !(*action is UpdateAliases) ==> final(self).aliases == old(self).aliases,
             !(*action is AddPeer || *action is RemovePeer || *action is SetPeerMetadata) ==>
@@ -185,7 +189,7 @@ impl ClusterState {
                     extend_key_mapping(&mut state.shards_key_mapping, shard_key, shards);
                 }
                 proof { // [QD12-2] the view: one shard put, and listed under its key
-                    if gate(*old(self)) && shards@.len() == 1 {
+                    if gate_w(*old(self)) && shards@.len() == 1 {
                         let k = str_key(collection@);
                         let id = shards@[0].0;
                         let km0 = st0.shards_key_mapping.shard_key_to_shard_ids@;
@@ -363,7 +367,17 @@ impl ClusterState {
                 state.transfers.insert(transfer.clone());
                 proof { // [QD3-2] the view: one transfer registered, in one collection
                     let k = str_key(collection@);
-                    lemma_transfers_view_insert(old(self).collections@[k].transfers@, *transfer);
+                    if ordinary(*transfer) {
+                        lemma_transfers_view_insert(old(self).collections@[k].transfers@, *transfer);
+                    }
+                    if rmove(*transfer) { // [QD12-5]
+                        let st0 = old(self).collections@[k];
+                        lemma_moves_view_insert(st0.transfers@, *transfer);
+                        assert(coll_view(*state) == qt::Coll {
+                            moves: coll_view(st0).moves.insert(move_view(*transfer)),
+                            ..coll_view(st0)
+                        });
+                    }
                     lemma_collections_view_insert(old(self).collections@, k, *state);
                     lemma_collections_view(old(self).collections@, k);
                 }
@@ -457,9 +471,15 @@ impl ClusterState {
                 retain_other_transfers(&mut state.transfers, *key); // [port, QT8] `.retain(|transfer| !key.check(transfer))`
                 proof { // [QD3-2] the view: the transfers named `key` unregistered, in one collection
                     let k = str_key(collection@);
-                    if gate(*old(self)) && act_view(*action) is Some {
-                        assert(old(self).collections@.contains_key(k));
+                    if key.to_shard_id is None {
                         lemma_transfers_view_filter(old(self).collections@[k].transfers@, *key);
+                    } else if old(self).collections@.contains_key(k) { // [QD12-5]
+                        let st0 = old(self).collections@[k];
+                        lemma_moves_view_filter(st0.transfers@, *key);
+                        assert(coll_view(*state) == qt::Coll {
+                            moves: coll_view(st0).moves.remove(mkey_view(*key)),
+                            ..coll_view(st0)
+                        });
                     }
                     lemma_collections_view_insert(old(self).collections@, k, *state);
                     lemma_collections_view(old(self).collections@, k);

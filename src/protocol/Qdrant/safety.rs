@@ -32,9 +32,15 @@ pub open spec fn coll_resharding_ok(coll: Coll) -> bool {
     }
 }
 
+/// [QD12-5] Every registered move names two existing shards.
+pub open spec fn coll_moves_ok(coll: Coll) -> bool {
+    forall|mv: Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv)
+        ==> coll.shards.contains_key(mv.shard) && coll.shards.contains_key(mv.to_shard)
+}
+
 pub open spec fn resharding_ok(s: CState) -> bool {
     forall|c: CId| #![trigger s.collections[c]] s.collections.contains_key(c)
-        ==> coll_keys_ok(s.collections[c]) && coll_resharding_ok(s.collections[c])
+        ==> coll_keys_ok(s.collections[c]) && coll_resharding_ok(s.collections[c]) && coll_moves_ok(s.collections[c])
 }
 
 /// The transfers of a collection: each names an existing shard and two different peers; one transfer per name;

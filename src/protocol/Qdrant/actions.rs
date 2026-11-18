@@ -27,6 +27,9 @@ pub enum Act {
     SetResharding { c: CId, r: Option<Reshard> },
     /// [QD12] `SetReshardingStage` (nothing to do with no resharding in progress).
     SetStage { c: CId, stage: Stage },
+    /// [QD12-5] A resharding transfer registered, unregistered.
+    RegisterMove { c: CId, mv: Move },
+    UnregisterMove { c: CId, mv: Move },
     /// Changes no cluster state: transfer drivers, proxies, local shards (`state/apply.rs:128, 225, 270-275`).
     Local,
 }
@@ -83,6 +86,18 @@ pub open spec fn apply(s: CState, a: Act) -> CState {
             if s.collections.contains_key(c) && s.collections[c].resharding is Some {
                 let coll = s.collections[c];
                 on_coll(s, c, Coll { resharding: Some(Reshard { stage, ..coll.resharding.unwrap() }), ..coll })
+            } else { s }
+        },
+        Act::RegisterMove { c, mv } => {
+            if s.collections.contains_key(c) {
+                let coll = s.collections[c];
+                on_coll(s, c, Coll { moves: coll.moves.insert(mv), ..coll })
+            } else { s }
+        },
+        Act::UnregisterMove { c, mv } => {
+            if s.collections.contains_key(c) {
+                let coll = s.collections[c];
+                on_coll(s, c, Coll { moves: coll.moves.remove(mv), ..coll })
             } else { s }
         },
         Act::Local => s,

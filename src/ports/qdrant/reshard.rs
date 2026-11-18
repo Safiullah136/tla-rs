@@ -188,6 +188,8 @@ pub open spec fn coll_apply(coll: m::Coll, a: qa::Act) -> m::Coll {
             if coll.resharding is Some {
                 m::Coll { resharding: Some(m::Reshard { stage, ..coll.resharding.unwrap() }), ..coll }
             } else { coll },
+        qa::Act::RegisterMove { c: _, mv } => m::Coll { moves: coll.moves.insert(mv), ..coll },
+        qa::Act::UnregisterMove { c: _, mv } => m::Coll { moves: coll.moves.remove(mv), ..coll },
         _ => coll,
     }
 }
@@ -198,7 +200,8 @@ pub open spec fn act_on(a: qa::Act, c: m::CId) -> bool {
         qa::Act::CreateCollection { .. } | qa::Act::DropCollection { .. } => false,
         qa::Act::SetReplicaState { c: x, .. } | qa::Act::RemoveReplica { c: x, .. } | qa::Act::RegisterTransfer { c: x, .. }
         | qa::Act::UnregisterTransfer { c: x, .. } | qa::Act::PutShard { c: x, .. } | qa::Act::Unlist { c: x, .. }
-        | qa::Act::DropShard { c: x, .. } | qa::Act::SetResharding { c: x, .. } | qa::Act::SetStage { c: x, .. } => x == c,
+        | qa::Act::DropShard { c: x, .. } | qa::Act::SetResharding { c: x, .. } | qa::Act::SetStage { c: x, .. }
+        | qa::Act::RegisterMove { c: x, .. } | qa::Act::UnregisterMove { c: x, .. } => x == c,
         qa::Act::Local => true,
     }
 }

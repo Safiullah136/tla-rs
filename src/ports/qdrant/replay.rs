@@ -260,7 +260,8 @@ pub proof fn lemma_validate_view(st: State, peers: Map<PeerId, Uri>, t: ShardTra
     }
     if m::has_key(coll, tv.key()) {
         let x = choose|x: m::Transfer| #[trigger] coll.transfers.contains(x) && x.key() == tv.key();
-        let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && transfer_view(e) == x;
+        lemma_view_pre(st.transfers@, x);
+        let e = view_pre(st.transfers@, x);
         assert(ordinary(e));
         assert(spec_key(e) == spec_key(t));
     }
@@ -272,7 +273,8 @@ pub proof fn lemma_validate_view(st: State, peers: Map<PeerId, Uri>, t: ShardTra
     if conflict_free {
         assert forall|u: m::Transfer| #[trigger] coll.transfers.contains(u) && u.key() != tv.key() && u.shard == tv.shard
             implies !(u.from == tv.from || u.to == tv.from || u.from == tv.to || u.to == tv.to) by {
-            let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && transfer_view(e) == u;
+            lemma_view_pre(st.transfers@, u);
+            let e = view_pre(st.transfers@, u);
             assert(!crate::ports::qdrant::support_specs::conflicts(e, t));
         }
     }

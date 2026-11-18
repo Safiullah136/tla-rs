@@ -1579,6 +1579,10 @@ impl ClusterState {
             if ok {
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                 cur = coll_apply(cur, act_view(actions@.last()).unwrap());
+                // [QD12-5] with ordinary transfers only, the resharding has no move to unregister
+                lemma_no_moves(st);
+                assert(qm::unrelated(coll, kv).moves =~= coll.moves);
+                assert(qm::unrelated(coll, kv) == coll);
                 assert(qm::abort_resharding(coll, scope.skip_replica) == Some(cur));
             }
         }

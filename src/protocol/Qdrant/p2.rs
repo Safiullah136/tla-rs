@@ -18,6 +18,7 @@ pub open spec fn coll_sources_ok(coll: Coll) -> bool {
 /// P2 of one collection.
 pub open spec fn coll_inv(coll: Coll) -> bool {
     coll_sources_ok(coll) && coll_transfers_ok(coll) && coll_keys_ok(coll) && coll_resharding_ok(coll)
+        && coll_moves_ok(coll)
 }
 
 /// P2 of the cluster is P2 of each collection.
@@ -27,7 +28,8 @@ pub proof fn lemma_inv_colls(s: CState)
     if inv(s) {
         assert forall|c: CId| #[trigger] s.collections.contains_key(c) implies coll_inv(s.collections[c]) by {
             assert(coll_transfers_ok(s.collections[c]));
-            assert(coll_keys_ok(s.collections[c]) && coll_resharding_ok(s.collections[c]));
+            assert(coll_keys_ok(s.collections[c]) && coll_resharding_ok(s.collections[c])
+                && coll_moves_ok(s.collections[c]));
             assert forall|sh: ShardId| #[trigger] s.collections[c].shards.contains_key(sh)
                 implies has_source(s.collections[c].shards[sh]) || filling(s.collections[c], sh) by {
                 assert(has_source(s.collections[c].shards[sh]) || filling(s.collections[c], sh));
@@ -42,7 +44,7 @@ pub proof fn lemma_inv_colls(s: CState)
         }
         assert forall|c: CId| #![trigger s.collections[c]] s.collections.contains_key(c)
             implies coll_transfers_ok(s.collections[c]) && coll_keys_ok(s.collections[c])
-                && coll_resharding_ok(s.collections[c]) by {
+                && coll_resharding_ok(s.collections[c]) && coll_moves_ok(s.collections[c]) by {
             assert(coll_inv(s.collections[c]));
         }
     }
@@ -67,7 +69,7 @@ pub proof fn lemma_inv_on_coll(s: CState, c: CId, coll: Coll)
 /// resharding stay.
 pub open spec fn frame(coll: Coll, after: Coll) -> bool {
     after.shards.dom() == coll.shards.dom() && after.keys == coll.keys && after.resharding == coll.resharding
-        && after.auto == coll.auto
+        && after.auto == coll.auto && after.moves == coll.moves
 }
 
 /// Fewer transfers over the same shards stay well formed.
@@ -142,9 +144,14 @@ pub proof fn lemma_guarded(coll: Coll, after: Coll)
 
 /// [QD12] The shard keys and the resharding stay well formed when nothing they speak of changes.
 pub proof fn lemma_frame_keys(coll: Coll, after: Coll)
-    requires coll_keys_ok(coll), coll_resharding_ok(coll), frame(coll, after),
-    ensures coll_keys_ok(after), coll_resharding_ok(after),
+    requires coll_keys_ok(coll), coll_resharding_ok(coll), coll_moves_ok(coll), frame(coll, after),
+    ensures coll_keys_ok(after), coll_resharding_ok(after), coll_moves_ok(after),
 {
+    assert forall|mv: Move| #![trigger after.moves.contains(mv)] after.moves.contains(mv)
+        implies after.shards.contains_key(mv.shard) && after.shards.contains_key(mv.to_shard) by {
+        assert(coll.moves.contains(mv));
+        assert(coll.shards.contains_key(mv.shard) && coll.shards.contains_key(mv.to_shard));
+    }
     assert forall|k: SKey, sh: ShardId| #![trigger after.keys[k].contains(sh)]
         after.keys.contains_key(k) && after.keys[k].contains(sh) implies after.shards.contains_key(sh) by {
         assert(coll.keys[k].contains(sh));
@@ -374,8 +381,27 @@ pub proof fn lemma_restore(coll: Coll, k: RKey, skip: Option<(ShardId, PeerId)>)
     }
 }
 
+/// [QD12-5] Fewer moves keep P2.
+pub proof fn lemma_fewer_moves(coll: Coll, c0: Coll)
+    requires coll_inv(coll), c0 == (Coll { moves: c0.moves, ..coll }), c0.moves.subset_of(coll.moves),
+    ensures coll_inv(c0),
+{
+    assert forall|mv: Move| #![trigger c0.moves.contains(mv)] c0.moves.contains(mv)
+        implies c0.shards.contains_key(mv.shard) && c0.shards.contains_key(mv.to_shard) by {
+        assert(coll.moves.contains(mv));
+    }
+    assert forall|sh: ShardId| #[trigger] c0.shards.contains_key(sh) implies has_source(c0.shards[sh]) || filling(c0, sh) by {
+        assert(coll.shards.contains_key(sh));
+    }
+    if c0.resharding is Some {
+        let k = c0.resharding.unwrap().k;
+        assert(belongs(coll, k.shard, k.key));
+        assert(belongs(c0, k.shard, k.key));
+    }
+}
+
 /// The resharding in progress aborted: P2 holds, no resharding is in progress, the shards that stay have the sources
-/// they had, and the transfers are the same.
+/// they had, the transfers are the same and no move is added.
 pub proof fn lemma_abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>)
     requires coll_inv(coll), coll.resharding is Some, abort_resharding(coll, skip) is Some,
     ensures ({
@@ -383,18 +409,80 @@ pub proof fn lemma_abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>)
         &&& coll_inv(c1)
         &&& c1.resharding is None
         &&& c1.transfers == coll.transfers
+        &&& c1.moves.subset_of(coll.moves)
         &&& forall|sh: ShardId| #[trigger] c1.shards.contains_key(sh) ==> coll.shards.contains_key(sh)
         &&& forall|sh: ShardId| #[trigger] c1.shards.contains_key(sh) ==> has_source(c1.shards[sh])
     }),
 {
     let r = coll.resharding.unwrap();
+    let c0 = unrelated(coll, r.k);
     let c1 = abort_resharding(coll, skip).unwrap();
+    lemma_fewer_moves(coll, c0);
     match r.k.dir {
-        Dir::Up => { lemma_drop_shard(coll, r.k.shard, r.k.key); },
-        Dir::Down => { lemma_restore(coll, r.k, skip); },
+        Dir::Up => { lemma_drop_shard(c0, r.k.shard, r.k.key); },
+        Dir::Down => { lemma_restore(c0, r.k, skip); },
     }
     assert forall|sh: ShardId| #[trigger] c1.shards.contains_key(sh) implies has_source(c1.shards[sh]) by {
         assert(has_source(c1.shards[sh]) || filling(c1, sh));
+    }
+}
+
+/// [QD12-5] Every operation on a move keeps the collection's P2.
+pub proof fn lemma_move_step(coll: Coll, op: Op)
+    requires coll_inv(coll), move_step(coll, op) is Some,
+    ensures coll_inv(move_step(coll, op).unwrap()),
+{
+    let after = move_step(coll, op).unwrap();
+    match op {
+        Op::StartMove { c: _, mv } => {
+            let c1 = set_replica(coll, mv.to_shard, mv.to, move_state(coll));
+            lemma_set_replica_frame(coll, mv.to_shard, mv.to, move_state(coll));
+            assert(after.shards == c1.shards);
+            assert(keeps_sources(coll, c1));
+            lemma_guarded(coll, c1);
+            lemma_more_moves(c1, after, mv);
+        },
+        Op::FinishMove { c: _, mv } => {
+            let dest = coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to);
+            let c1 = if dest { set_replica(coll, mv.to_shard, mv.to, move_state(coll)) } else { coll };
+            if dest {
+                lemma_set_replica_frame(coll, mv.to_shard, mv.to, move_state(coll));
+                assert(after.shards == c1.shards);
+                assert(keeps_sources(coll, c1));
+                lemma_guarded(coll, c1);
+            }
+            lemma_fewer_moves(c1, after);
+        },
+        Op::AbortMove { c: _, mv } => {
+            if coll.resharding is Some {
+                lemma_abort_resharding(coll, None);
+                lemma_fewer_moves(abort_resharding(coll, None).unwrap(), after);
+            } else {
+                lemma_fewer_moves(coll, after);
+            }
+        },
+        _ => {},
+    }
+}
+
+/// [QD12-5] One more move between two existing shards keeps P2.
+pub proof fn lemma_more_moves(coll: Coll, after: Coll, mv: Move)
+    requires
+        coll_inv(coll), after == (Coll { moves: coll.moves.insert(mv), ..coll }),
+        coll.shards.contains_key(mv.shard), coll.shards.contains_key(mv.to_shard),
+    ensures coll_inv(after),
+{
+    assert forall|x: Move| #![trigger after.moves.contains(x)] after.moves.contains(x)
+        implies after.shards.contains_key(x.shard) && after.shards.contains_key(x.to_shard) by {
+        if x != mv { assert(coll.moves.contains(x)); }
+    }
+    assert forall|sh: ShardId| #[trigger] after.shards.contains_key(sh) implies has_source(after.shards[sh]) || filling(after, sh) by {
+        assert(coll.shards.contains_key(sh));
+    }
+    if after.resharding is Some {
+        let k = after.resharding.unwrap().k;
+        assert(belongs(coll, k.shard, k.key));
+        assert(belongs(after, k.shard, k.key));
     }
 }
 
@@ -452,7 +540,7 @@ pub proof fn lemma_frame_stage(coll: Coll, after: Coll)
     requires
         coll_inv(coll),
         after.shards == coll.shards, after.transfers == coll.transfers, after.keys == coll.keys,
-        after.auto == coll.auto,
+        after.auto == coll.auto, after.moves == coll.moves,
         after.resharding is Some,
         coll.auto == (after.resharding.unwrap().k.key is None),
         coll.shards.contains_key(after.resharding.unwrap().k.shard),
@@ -472,6 +560,10 @@ pub proof fn lemma_frame_stage(coll: Coll, after: Coll)
     }
     let k = after.resharding.unwrap().k;
     assert(belongs(after, k.shard, k.key));
+    assert forall|mv: Move| #![trigger after.moves.contains(mv)] after.moves.contains(mv)
+        implies after.shards.contains_key(mv.shard) && after.shards.contains_key(mv.to_shard) by {
+        assert(coll.moves.contains(mv));
+    }
 }
 
 /// Every operation on a collection keeps the collection's P2.
@@ -520,6 +612,7 @@ pub proof fn lemma_coll_step(s: CState, coll: Coll, op: Op)
         },
         Op::StartResharding { .. } | Op::CommitRead { .. } | Op::CommitWrite { .. } | Op::FinishResharding { .. }
         | Op::AbortResharding { .. } => lemma_resharding_step(coll, op),
+        Op::StartMove { .. } | Op::FinishMove { .. } | Op::AbortMove { .. } => lemma_move_step(coll, op),
         _ => {},
     }
 }

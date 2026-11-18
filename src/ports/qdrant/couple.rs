@@ -73,8 +73,44 @@ pub open spec fn shards_view(sh: Map<ShardId, ShardInfo>) -> Map<ShardId, m::Rep
     sh.map_values(|si: ShardInfo| replicas_view(si.replicas@))
 }
 
+/// The ordinary transfers among the registered ones ([QD12-5] the others are moves).
 pub open spec fn transfers_view(ts: Set<ShardTransfer>) -> Set<m::Transfer> {
-    ts.map(|t: ShardTransfer| transfer_view(t))
+    ts.filter(|t: ShardTransfer| ordinary(t)).map(|t: ShardTransfer| transfer_view(t))
+}
+
+/// A registered ordinary transfer whose view is `x`.
+pub open spec fn view_pre(ts: Set<ShardTransfer>, x: m::Transfer) -> ShardTransfer {
+    choose|e: ShardTransfer| #[trigger] ts.contains(e) && ordinary(e) && transfer_view(e) == x
+}
+
+/// A transfer in the view is the view of a registered ordinary transfer.
+pub proof fn lemma_view_pre(ts: Set<ShardTransfer>, x: m::Transfer)
+    requires transfers_view(ts).contains(x),
+    ensures ts.contains(view_pre(ts, x)), ordinary(view_pre(ts, x)), transfer_view(view_pre(ts, x)) == x,
+{
+    let f = ts.filter(|t: ShardTransfer| ordinary(t));
+    let e = choose|e: ShardTransfer| #[trigger] f.contains(e) && transfer_view(e) == x;
+    assert(ts.contains(e) && ordinary(e) && transfer_view(e) == x);
+}
+
+/// [QD12-5] A resharding transfer, a move: a target shard, no filter, the resharding method.
+pub open spec fn rmove(t: ShardTransfer) -> bool {
+    &&& t.to_shard_id is Some
+    &&& t.filter is None
+    &&& t.method == Some(ShardTransferMethod::ReshardingStreamRecords)
+}
+
+pub open spec fn move_view(t: ShardTransfer) -> m::Move {
+    m::Move { shard: t.shard_id, to_shard: t.to_shard_id.unwrap(), from: t.from, to: t.to }
+}
+
+/// [QD12-5] A move's name is the move.
+pub open spec fn mkey_view(k: ShardTransferKey) -> m::Move {
+    m::Move { shard: k.shard_id, to_shard: k.to_shard_id.unwrap(), from: k.from, to: k.to }
+}
+
+pub open spec fn moves_view(ts: Set<ShardTransfer>) -> Set<m::Move> {
+    ts.filter(|t: ShardTransfer| rmove(t)).map(|t: ShardTransfer| move_view(t))
 }
 
 // [QD12-2] shard keys and the resharding in progress
@@ -128,6 +164,7 @@ pub open spec fn coll_view(st: State) -> m::Coll {
         keys: keys_view(st.shards_key_mapping.shard_key_to_shard_ids@),
         resharding: opt_reshard_view(st.resharding),
         auto: auto(st),
+        moves: moves_view(st.transfers@),
     }
 }
 
@@ -208,6 +245,148 @@ pub open spec fn coll_gate(st: State) -> bool {
 
 pub open spec fn gate(s: ClusterState) -> bool {
     forall|k: String| #[trigger] s.collections@.contains_key(k) ==> coll_gate(s.collections@[k])
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD12-5] The scope with resharding transfers (moves). The names above keep their meaning (every registered
+// transfer is ordinary), so the first slice's proofs stand; the `_w` names admit moves.
+// ---------------------------------------------------------------------------------------------
+
+/// A storage action as the model's, with moves: registering a move, unregistering one, and the rest as `act_view`.
+pub open spec fn act_view_w(a: Action) -> Option<qa::Act> {
+    match a {
+        Action::RegisterTransfer { collection, transfer } =>
+            if rmove(transfer) { Some(qa::Act::RegisterMove { c: collection@, mv: move_view(transfer) }) } else { act_view(a) },
+        Action::UnregisterTransfer { collection, key, outcome: _ } =>
+            if key.to_shard_id is Some { Some(qa::Act::UnregisterMove { c: collection@, mv: mkey_view(key) }) } else { act_view(a) },
+        _ => act_view(a),
+    }
+}
+
+pub open spec fn in_slice_w(acts: Seq<Action>) -> bool {
+    forall|i: int| 0 <= i < acts.len() ==> #[trigger] act_view_w(acts[i]) is Some
+}
+
+pub open spec fn acts_view_w(acts: Seq<Action>) -> Seq<qa::Act> {
+    acts.map_values(|a: Action| act_view_w(a).unwrap())
+}
+
+/// A collection in the scope: every registered transfer is ordinary or a move.
+pub open spec fn coll_gate_w(st: State) -> bool {
+    forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t) ==> ordinary(t) || rmove(t)
+}
+
+pub open spec fn gate_w(s: ClusterState) -> bool {
+    forall|k: String| #[trigger] s.collections@.contains_key(k) ==> coll_gate_w(s.collections@[k])
+}
+
+/// No move is registered in any collection.
+pub open spec fn calm(v: m::CState) -> bool {
+    forall|c: m::CId| #![trigger v.collections[c]] v.collections.contains_key(c) ==> v.collections[c].moves == Set::<m::Move>::empty()
+}
+
+/// The plan refines the model's step, with moves in scope.
+pub open spec fn refines_w(s: ClusterState, op: qm::Op, acts: Seq<Action>) -> bool {
+    &&& in_slice_w(acts)
+    &&& qm::step(view(s), op) is Some
+    &&& qa::apply_all(view(s), acts_view_w(acts)) == qm::step(view(s), op).unwrap()
+}
+
+/// Actions in the narrow scope are in the wide one, with the same view.
+pub proof fn lemma_slice_w(acts: Seq<Action>)
+    requires in_slice(acts),
+    ensures in_slice_w(acts), acts_view_w(acts) == acts_view(acts),
+{
+    assert forall|i: int| 0 <= i < acts.len() implies #[trigger] act_view_w(acts[i]) == act_view(acts[i]) by {
+        assert(act_view(acts[i]) is Some);
+    }
+    assert(acts_view_w(acts) =~= acts_view(acts));
+}
+
+/// With no move registered, the wide scope is the narrow one.
+pub proof fn lemma_gate_calm(s: ClusterState)
+    requires gate_w(s), calm(view(s)),
+    ensures gate(s),
+{
+    assert forall|k: String| #[trigger] s.collections@.contains_key(k) implies coll_gate(s.collections@[k]) by {
+        let st = s.collections@[k];
+        lemma_collections_view(s.collections@, k);
+        assert(view(s).collections[k@].moves == Set::<m::Move>::empty());
+        assert forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t) implies ordinary(t) by {
+            if rmove(t) {
+                assert(st.transfers@.filter(|x: ShardTransfer| rmove(x)).contains(t));
+                assert(moves_view(st.transfers@).contains(move_view(t)));
+            }
+        }
+    }
+}
+
+/// With ordinary transfers only, the view has no move.
+pub proof fn lemma_no_moves(st: State)
+    requires coll_gate(st),
+    ensures coll_view(st).moves == Set::<m::Move>::empty(),
+{
+    let f = st.transfers@.filter(|x: ShardTransfer| rmove(x));
+    assert forall|x: m::Move| !moves_view(st.transfers@).contains(x) by {
+        if moves_view(st.transfers@).contains(x) {
+            let y = choose|y: ShardTransfer| #[trigger] f.contains(y) && move_view(y) == x;
+            assert(st.transfers@.contains(y));
+        }
+    }
+    assert(moves_view(st.transfers@) =~= Set::<m::Move>::empty());
+}
+
+/// The view commutes with registering a move.
+pub proof fn lemma_moves_view_insert(ts: Set<ShardTransfer>, t: ShardTransfer)
+    requires rmove(t),
+    ensures
+        moves_view(ts.insert(t)) == moves_view(ts).insert(move_view(t)),
+        transfers_view(ts.insert(t)) == transfers_view(ts),
+{
+    let f0 = ts.filter(|x: ShardTransfer| rmove(x));
+    let f1 = ts.insert(t).filter(|x: ShardTransfer| rmove(x));
+    assert(f1 =~= f0.insert(t));
+    assert(moves_view(ts.insert(t)) =~= moves_view(ts).insert(move_view(t))) by {
+        assert forall|x: m::Move| #[trigger] moves_view(ts.insert(t)).contains(x) implies moves_view(ts).insert(move_view(t)).contains(x) by {
+            let y = choose|y: ShardTransfer| #[trigger] f1.contains(y) && move_view(y) == x;
+            if y != t { assert(f0.contains(y)); }
+        }
+        assert forall|x: m::Move| #[trigger] moves_view(ts).insert(move_view(t)).contains(x) implies moves_view(ts.insert(t)).contains(x) by {
+            if x != move_view(t) {
+                let y = choose|y: ShardTransfer| #[trigger] f0.contains(y) && move_view(y) == x;
+                assert(f1.contains(y));
+            } else {
+                assert(f1.contains(t));
+            }
+        }
+    }
+    assert(ts.insert(t).filter(|x: ShardTransfer| ordinary(x)) =~= ts.filter(|x: ShardTransfer| ordinary(x)));
+}
+
+/// The view commutes with unregistering the transfers named by a move's name.
+pub proof fn lemma_moves_view_filter(ts: Set<ShardTransfer>, key: ShardTransferKey)
+    requires key.to_shard_id is Some,
+    ensures
+        moves_view(ts.filter(|t: ShardTransfer| spec_key(t) != key)) == moves_view(ts).remove(mkey_view(key)),
+        transfers_view(ts.filter(|t: ShardTransfer| spec_key(t) != key)) == transfers_view(ts),
+{
+    let g = ts.filter(|t: ShardTransfer| spec_key(t) != key);
+    let f0 = ts.filter(|x: ShardTransfer| rmove(x));
+    let f1 = g.filter(|x: ShardTransfer| rmove(x));
+    let l = moves_view(g);
+    let r = moves_view(ts).remove(mkey_view(key));
+    assert forall|x: m::Move| #[trigger] l.contains(x) implies r.contains(x) by {
+        let y = choose|y: ShardTransfer| #[trigger] f1.contains(y) && move_view(y) == x;
+        assert(f0.contains(y));
+        assert(spec_key(y) != key);
+    }
+    assert forall|x: m::Move| #[trigger] r.contains(x) implies l.contains(x) by {
+        let y = choose|y: ShardTransfer| #[trigger] f0.contains(y) && move_view(y) == x;
+        assert(spec_key(y) != key);
+        assert(f1.contains(y));
+    }
+    assert(l =~= r);
+    assert(g.filter(|x: ShardTransfer| ordinary(x)) =~= ts.filter(|x: ShardTransfer| ordinary(x)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -641,21 +820,29 @@ pub proof fn lemma_collections_view_remove(c: Map<String, State>, name: String)
 
 /// The view commutes with registering one transfer.
 pub proof fn lemma_transfers_view_insert(ts: Set<ShardTransfer>, t: ShardTransfer)
-    ensures transfers_view(ts.insert(t)) == transfers_view(ts).insert(transfer_view(t)),
+    requires ordinary(t),
+    ensures
+        transfers_view(ts.insert(t)) == transfers_view(ts).insert(transfer_view(t)),
+        moves_view(ts.insert(t)) == moves_view(ts), // [QD12-5]
 {
+    assert(moves_view(ts.insert(t)) =~= moves_view(ts)) by {
+        assert(ts.insert(t).filter(|x: ShardTransfer| rmove(x)) =~= ts.filter(|x: ShardTransfer| rmove(x)));
+    }
     assert(transfers_view(ts.insert(t)) =~= transfers_view(ts).insert(transfer_view(t))) by {
         assert forall|x: m::Transfer| #[trigger] transfers_view(ts.insert(t)).contains(x)
             implies transfers_view(ts).insert(transfer_view(t)).contains(x) by {
-            let y = choose|y: ShardTransfer| #[trigger] ts.insert(t).contains(y) && transfer_view(y) == x;
-            if y != t { assert(ts.contains(y)); }
+            lemma_view_pre(ts.insert(t), x);
+            let y = view_pre(ts.insert(t), x);
+            if y != t { assert(ts.filter(|z: ShardTransfer| ordinary(z)).contains(y)); }
         }
         assert forall|x: m::Transfer| #[trigger] transfers_view(ts).insert(transfer_view(t)).contains(x)
             implies transfers_view(ts.insert(t)).contains(x) by {
             if x != transfer_view(t) {
-                let y = choose|y: ShardTransfer| #[trigger] ts.contains(y) && transfer_view(y) == x;
-                assert(ts.insert(t).contains(y));
+                lemma_view_pre(ts, x);
+                let y = view_pre(ts, x);
+                assert(ts.insert(t).filter(|z: ShardTransfer| ordinary(z)).contains(y));
             } else {
-                assert(ts.insert(t).contains(t));
+                assert(ts.insert(t).filter(|z: ShardTransfer| ordinary(z)).contains(t));
             }
         }
     }
@@ -663,22 +850,28 @@ pub proof fn lemma_transfers_view_insert(ts: Set<ShardTransfer>, t: ShardTransfe
 
 /// The view commutes with unregistering the transfers named `key` (in the slice: no target shard).
 pub proof fn lemma_transfers_view_filter(ts: Set<ShardTransfer>, key: ShardTransferKey)
-    requires
-        key.to_shard_id is None,
-        forall|t: ShardTransfer| #[trigger] ts.contains(t) ==> ordinary(t),
+    requires key.to_shard_id is None,
     ensures
         transfers_view(ts.filter(|t: ShardTransfer| spec_key(t) != key))
             == transfers_view(ts).filter(|x: m::Transfer| x.key() != key_view(key)),
+        moves_view(ts.filter(|t: ShardTransfer| spec_key(t) != key)) == moves_view(ts), // [QD12-5]
 {
+    assert(moves_view(ts.filter(|t: ShardTransfer| spec_key(t) != key)) =~= moves_view(ts)) by {
+        assert(ts.filter(|t: ShardTransfer| spec_key(t) != key).filter(|x: ShardTransfer| rmove(x))
+            =~= ts.filter(|x: ShardTransfer| rmove(x)));
+    }
     let l = transfers_view(ts.filter(|t: ShardTransfer| spec_key(t) != key));
     let r = transfers_view(ts).filter(|x: m::Transfer| x.key() != key_view(key));
     assert forall|x: m::Transfer| #[trigger] l.contains(x) implies r.contains(x) by {
-        let y = choose|y: ShardTransfer| ts.filter(|t: ShardTransfer| spec_key(t) != key).contains(y) && transfer_view(y) == x;
-        assert(ts.contains(y));
+        let f = ts.filter(|t: ShardTransfer| spec_key(t) != key);
+        lemma_view_pre(f, x);
+        let y = view_pre(f, x);
+        assert(ts.filter(|z: ShardTransfer| ordinary(z)).contains(y));
     }
     assert forall|x: m::Transfer| #[trigger] r.contains(x) implies l.contains(x) by {
-        let y = choose|y: ShardTransfer| #[trigger] ts.contains(y) && transfer_view(y) == x;
-        assert(ts.filter(|t: ShardTransfer| spec_key(t) != key).contains(y));
+        lemma_view_pre(ts, x);
+        let y = view_pre(ts, x);
+        assert(ts.filter(|t: ShardTransfer| spec_key(t) != key).filter(|z: ShardTransfer| ordinary(z)).contains(y));
     }
     assert(l =~= r);
 }
@@ -802,7 +995,8 @@ pub proof fn lemma_not_involved(st: State, t: ShardTransfer, p: PeerId)
 {
     if qm::involved(coll_view(st), t.shard_id, p) {
         let x = choose|x: m::Transfer| #[trigger] coll_view(st).transfers.contains(x) && x.involves(t.shard_id, p);
-        let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && transfer_view(e) == x;
+        lemma_view_pre(st.transfers@, x);
+        let e = view_pre(st.transfers@, x);
         assert(!conflicts(e, t));
         assert(spec_key(e) == spec_key(t));
         assert(x.key() == transfer_view(t).key());
@@ -867,12 +1061,13 @@ pub proof fn lemma_abort_with(coll: m::Coll, t: m::Transfer, skip: Option<(m::Sh
 
 /// A registered transfer of the code is registered in the view, under the view of its key.
 pub proof fn lemma_transfer_in_view(st: State, t: ShardTransfer)
-    requires st.transfers@.contains(t),
+    requires st.transfers@.contains(t), ordinary(t),
     ensures
         coll_view(st).transfers.contains(transfer_view(t)),
         transfer_view(t).key() == key_view(spec_key(t)),
         m::has_key(coll_view(st), key_view(spec_key(t))),
 {
+    assert(st.transfers@.filter(|z: ShardTransfer| ordinary(z)).contains(t));
     assert(transfers_view(st.transfers@).contains(transfer_view(t)));
 }
 
@@ -890,8 +1085,8 @@ pub proof fn lemma_registered_key(st: State, k: ShardTransferKey)
     }
     if m::has_key(coll_view(st), key_view(k)) {
         let x = choose|x: m::Transfer| #[trigger] coll_view(st).transfers.contains(x) && x.key() == key_view(k);
-        let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && transfer_view(e) == x;
-        assert(ordinary(e));
+        lemma_view_pre(st.transfers@, x);
+        let e = view_pre(st.transfers@, x);
         assert(spec_key(e) == k);
     }
 }
@@ -996,6 +1191,7 @@ pub proof fn lemma_first_abort(st: State, shard: ShardId, peer: PeerId, key: Sha
 /// After the first abort, no later key of the list names a registered transfer.
 pub proof fn lemma_no_second(now: State, st: State, shard: ShardId, peer: PeerId, key: ShardTransferKey)
     requires
+        coll_gate(now),
         involving_key(st, key, shard, peer),
         !qm::involved(coll_view(now), shard, peer),
         exists|u: ShardTransfer| #[trigger] now.transfers@.contains(u) && spec_key(u) == key,
@@ -1018,7 +1214,8 @@ pub proof fn lemma_none_involved(st: State, shard: ShardId, peer: PeerId, keys: 
 {
     if qm::involved(coll_view(st), shard, peer) {
         let x = choose|x: m::Transfer| #[trigger] coll_view(st).transfers.contains(x) && x.involves(shard, peer);
-        let t = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && transfer_view(t) == x;
+        lemma_view_pre(st.transfers@, x);
+        let t = view_pre(st.transfers@, x);
         assert(keys.contains(spec_key(t)));
     }
 }
@@ -1050,6 +1247,7 @@ pub proof fn lemma_new_coll(st: State, d: Seq<(ShardId, Vec<PeerId>)>)
     }
     assert(l =~= r);
     assert(transfers_view(st.transfers@) =~= Set::<m::Transfer>::empty());
+    assert(moves_view(st.transfers@) =~= Set::<m::Move>::empty()); // [QD12-5]
 }
 
 /// Creating a collection: a one-action plan whose state is the model's new collection refines the model's step.

@@ -138,6 +138,24 @@ pub struct Reshard {
     pub stage: Stage,
 }
 
+/// [QD12-5] A resharding transfer, a "move": points go from shard `shard` on peer `from` to shard `to_shard` on peer
+/// `to` (Qdrant's transfers with the method `ReshardingStreamRecords`). It is its own name.
+pub struct Move {
+    pub shard: ShardId,
+    pub to_shard: ShardId,
+    pub from: PeerId,
+    pub to: PeerId,
+}
+
+/// [QD12-5] The move belongs to resharding `k`: a scale-up's moves fill its new shard, a scale-down's drain its
+/// shard (Qdrant's `is_related_to_resharding`).
+pub open spec fn related(mv: Move, k: RKey) -> bool {
+    match k.dir {
+        Dir::Up => mv.to_shard == k.shard,
+        Dir::Down => mv.shard == k.shard,
+    }
+}
+
 /// One collection (the slice of Qdrant's `collection_state::State` this model keeps).
 pub struct Coll {
     pub shards: Map<ShardId, Replicas>,
@@ -149,6 +167,8 @@ pub struct Coll {
     /// [QD12] the collection shards automatically: one ring, no shard keys (Qdrant's sharding method `Auto`; the
     /// other is `Custom`). Set at creation, never changed.
     pub auto: bool,
+    /// [QD12-5] the registered resharding transfers
+    pub moves: Set<Move>,
 }
 
 /// The cluster (the slice of Qdrant's `ClusterState` this model keeps).

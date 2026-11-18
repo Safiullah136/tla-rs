@@ -28,6 +28,10 @@ pub enum Op {
     CommitWrite { c: CId, k: RKey },
     FinishResharding { c: CId, k: RKey },
     AbortResharding { c: CId, k: RKey },
+    /// [QD12-5] Resharding transfers: start, finish, abort.
+    StartMove { c: CId, mv: Move },
+    FinishMove { c: CId, mv: Move },
+    AbortMove { c: CId, mv: Move },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -159,7 +163,59 @@ pub open spec fn drop_shard(coll: Coll, sh: ShardId, key: Option<SKey>) -> Coll 
 
 /// Some registered transfer names shard `sh`.
 pub open spec fn names_shard(coll: Coll, sh: ShardId) -> bool {
-    exists|t: Transfer| #![trigger coll.transfers.contains(t)] coll.transfers.contains(t) && t.shard == sh
+    ||| exists|t: Transfer| #![trigger coll.transfers.contains(t)] coll.transfers.contains(t) && t.shard == sh
+    ||| exists|mv: Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && (mv.shard == sh || mv.to_shard == sh)
+}
+
+/// [QD12-5] The moves of resharding `k` unregistered.
+pub open spec fn unrelated(coll: Coll, k: RKey) -> Coll {
+    Coll { moves: coll.moves.filter(|mv: Move| !related(mv, k)), ..coll }
+}
+
+/// [QD12-5] The state a move gives its destination replica: the resharding's own state, or `Dead` when no resharding
+/// is in progress any more (a finish).
+pub open spec fn move_state(coll: Coll) -> RState {
+    match coll.resharding {
+        Some(r) => match r.k.dir {
+            Dir::Up => RState::Resharding,
+            Dir::Down => RState::ReshardingScaleDown,
+        },
+        None => RState::Dead,
+    }
+}
+
+/// [QD12-5] The collection after an accepted operation on a move (`None`: rejected).
+pub open spec fn move_step(coll: Coll, op: Op) -> Option<Coll> {
+    match op {
+        // both shards exist and a resharding is in progress: the destination replica takes the resharding's state
+        Op::StartMove { c: _, mv } => {
+            let ok = coll.shards.contains_key(mv.shard) && coll.shards.contains_key(mv.to_shard) && coll.resharding is Some;
+            let c1 = set_replica(coll, mv.to_shard, mv.to, move_state(coll));
+            let after = Coll { moves: c1.moves.insert(mv), ..c1 };
+            if ok && keeps_sources(coll, after) { Some(after) } else { None }
+        },
+        // the destination replica, if it exists, takes the resharding's state; the source stays
+        Op::FinishMove { c: _, mv } => {
+            let dest = coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to);
+            let c1 = if dest { set_replica(coll, mv.to_shard, mv.to, move_state(coll)) } else { coll };
+            let after = Coll { moves: c1.moves.remove(mv), ..c1 };
+            if coll.moves.contains(mv) && keeps_sources(coll, after) { Some(after) } else { None }
+        },
+        // the resharding in progress, if any, is aborted with it
+        Op::AbortMove { c: _, mv } => {
+            if !coll.moves.contains(mv) {
+                None
+            } else if coll.resharding is Some {
+                match abort_resharding(coll, None) {
+                    Some(c1) => Some(Coll { moves: c1.moves.remove(mv), ..c1 }),
+                    None => None,
+                }
+            } else {
+                Some(Coll { moves: coll.moves.remove(mv), ..coll })
+            }
+        },
+        _ => None,
+    }
 }
 
 /// The replicas of shard `sh` a resharding was filling or draining, active again; replica `skip` (the one the
@@ -179,23 +235,24 @@ pub open spec fn restore(coll: Coll, k: RKey, skip: Option<(ShardId, PeerId)>) -
     }
 }
 
-/// The resharding in progress aborted (`None`: it cannot be aborted). A scale-up's new shard goes, off its key's
-/// list; a scale-down gives the other shards of the ring their replicas back.
+/// The resharding in progress aborted (`None`: it cannot be aborted). Its moves are unregistered. A scale-up's new
+/// shard goes, off its key's list; a scale-down gives the other shards of the ring their replicas back.
 pub open spec fn abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>) -> Option<Coll> {
     let r = coll.resharding.unwrap();
+    let c0 = unrelated(coll, r.k);
     if r.stage.rank() >= Stage::ReadCommitted.rank() {
         // readers use the new ring already: the resharding must be completed
         None
     } else {
         match r.k.dir {
             Dir::Up => {
-                if !names_shard(coll, r.k.shard) {
-                    Some(Coll { resharding: None, ..drop_shard(coll, r.k.shard, r.k.key) })
+                if !names_shard(c0, r.k.shard) {
+                    Some(Coll { resharding: None, ..drop_shard(c0, r.k.shard, r.k.key) })
                 } else {
                     None
                 }
             },
-            Dir::Down => Some(Coll { resharding: None, ..restore(coll, r.k, skip) }),
+            Dir::Down => Some(Coll { resharding: None, ..restore(c0, r.k, skip) }),
         }
     }
 }
@@ -307,6 +364,7 @@ pub open spec fn new_coll(shards: Map<ShardId, Set<PeerId>>, auto: bool) -> Coll
         keys: Map::empty(),
         resharding: None,
         auto,
+        moves: Set::empty(),
     }
 }
 
@@ -358,6 +416,7 @@ pub open spec fn coll_step(s: CState, coll: Coll, op: Op) -> Option<Coll> {
         },
         Op::StartResharding { .. } | Op::CommitRead { .. } | Op::CommitWrite { .. } | Op::FinishResharding { .. }
         | Op::AbortResharding { .. } => resharding_step(coll, op),
+        Op::StartMove { .. } | Op::FinishMove { .. } | Op::AbortMove { .. } => move_step(coll, op),
         _ => None,
     }
 }
@@ -368,7 +427,8 @@ pub open spec fn op_coll(op: Op) -> CId {
         Op::CreateCollection { c, .. } | Op::DeleteCollection { c } | Op::StartTransfer { c, .. }
         | Op::FinishTransfer { c, .. } | Op::AbortTransfer { c, .. } | Op::SetReplicaState { c, .. }
         | Op::RemoveReplica { c, .. } | Op::StartResharding { c, .. } | Op::CommitRead { c, .. }
-        | Op::CommitWrite { c, .. } | Op::FinishResharding { c, .. } | Op::AbortResharding { c, .. } => c,
+        | Op::CommitWrite { c, .. } | Op::FinishResharding { c, .. } | Op::AbortResharding { c, .. }
+        | Op::StartMove { c, .. } | Op::FinishMove { c, .. } | Op::AbortMove { c, .. } => c,
     }
 }
 
