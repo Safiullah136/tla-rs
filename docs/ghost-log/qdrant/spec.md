@@ -134,7 +134,8 @@ The two guards in bold are on the state after, as S1. Qdrant checks neither: a m
 than the resharding's own, and a move finished after its resharding ended marks its destination `Dead`
 (findings K4, K5).
 
-**Not yet.** The first slice's operations with moves registered (a start's conflict check and a deactivation's or
-a removal's aborts look at every registered transfer, moves included; the model does not say so, and the port
-proves those operations where no move is registered); P1 for the five operations and the moves, and for a deactivation that aborts a resharding (P1's scope for `SetShardReplicaState` is
+**Not yet.** A deactivation or a removal of a replica that takes part in a move (Qdrant aborts the move, and with
+it the resharding in progress; the model's `SetReplicaState` and `RemoveReplica` abort ordinary transfers only, and
+the port takes "the replica takes part in no move" as a premise, `touch_free`); P1 for the five operations and
+the moves, and for a deactivation that aborts a resharding (P1's scope for `SetShardReplicaState` is
 "no resharding in progress when a replica is deactivated", `quiet_for`).

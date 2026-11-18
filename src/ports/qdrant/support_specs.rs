@@ -401,9 +401,12 @@ pub fn transfers_of_replica(
         forall|i: int| #![trigger r@[i]] 0 <= i < r.len() ==> replica_key(transfers@, r@[i], peer_id, shard_id, fixed_cancellation),
         forall|t: ShardTransfer| #[trigger] transfers@.contains(t) && replica_filter(t, peer_id, shard_id, fixed_cancellation)
             ==> r@.contains(spec_key(t)),
-        // [QD4-2] each matching transfer once: when no two registered transfers share a name, no key repeats
+        // [QD4-2] each matching transfer once: when no two matching registered transfers share a name, no key repeats
+        // ([QD12-5d] stated of the matching ones: moves may share a name)
         (forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger transfers@.contains(t1), transfers@.contains(t2)]
-            transfers@.contains(t1) && transfers@.contains(t2) && spec_key(t1) == spec_key(t2) ==> t1 == t2)
+            transfers@.contains(t1) && transfers@.contains(t2)
+                && replica_filter(t1, peer_id, shard_id, fixed_cancellation) && replica_filter(t2, peer_id, shard_id, fixed_cancellation)
+                && spec_key(t1) == spec_key(t2) ==> t1 == t2)
             ==> r@.no_duplicates(),
 {
     transfers

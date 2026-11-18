@@ -355,9 +355,9 @@ impl ConsensusStateMachine {
             if r is Ok && gate_w(st) && qs::inv(view(st)) && meta_op_view_w(st, *operation) is Some
                 && premises_w(st, meta_op_view_w(st, *operation).unwrap()) {
                 let opv = meta_op_view_w(st, *operation).unwrap();
-                if !wide_op(opv) {
+                if !wide_op(opv) { // [QD12-5d] the first slice's plans are proved with moves registered
                     assert(meta_op_view(st, *operation) == Some(opv));
-                    lemma_slice_w(r.unwrap()@);
+                    if in_slice(r.unwrap()@) { lemma_slice_w(r.unwrap()@); }
                 }
             }
             // and the narrow scope's actions are the wide scope's

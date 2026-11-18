@@ -280,6 +280,71 @@ pub open spec fn gate_w(s: ClusterState) -> bool {
     forall|k: String| #[trigger] s.collections@.contains_key(k) ==> coll_gate_w(s.collections@[k])
 }
 
+/// [QD12-5d] No registered move touches replica `(shard, peer)`: neither as its source, nor as its destination,
+/// nor as a peer of a move out of the shard (the three ways Qdrant's filters pick the transfers of a replica).
+pub open spec fn mv_untouched(coll: m::Coll, shard: ShardId, peer: PeerId) -> bool {
+    forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) ==>
+        !((mv.from == peer && mv.shard == shard) || (mv.to == peer && mv.to_shard == shard)
+            || (mv.shard == shard && mv.to == peer))
+}
+
+/// [QD12-5d] A collection in the scope where the transfers of replica `(shard, peer)` are ordinary.
+pub open spec fn coll_gate_at(st: State, shard: ShardId, peer: PeerId) -> bool {
+    coll_gate_w(st) && mv_untouched(coll_view(st), shard, peer)
+}
+
+/// [QD12-5d] The cluster in the wide scope, and collection `c` in the scope of replica `(shard, peer)`.
+pub open spec fn gate_at(s: ClusterState, c: String, shard: ShardId, peer: PeerId) -> bool {
+    gate_w(s) && (s.collections@.contains_key(c) ==> mv_untouched(coll_view(s.collections@[c]), shard, peer))
+}
+
+/// [QD12-5d] In that scope, the registered transfers Qdrant's filters pick for the replica are ordinary.
+pub proof fn lemma_at(st: State, shard: ShardId, peer: PeerId)
+    requires coll_gate_at(st, shard, peer),
+    ensures
+        forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t)
+            && (replica_filter(t, peer, shard, true) || replica_filter(t, peer, shard, false)
+                || removed_replica_filter(t, peer, shard, true) || (t.shard_id == shard && (t.from == peer || t.to == peer)))
+            ==> ordinary(t),
+{
+    assert forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t)
+        && (replica_filter(t, peer, shard, true) || replica_filter(t, peer, shard, false)
+            || removed_replica_filter(t, peer, shard, true) || (t.shard_id == shard && (t.from == peer || t.to == peer)))
+        implies ordinary(t) by {
+        if rmove(t) {
+            assert(st.transfers@.filter(|x: ShardTransfer| rmove(x)).contains(t));
+            assert(moves_view(st.transfers@).contains(move_view(t)));
+            assert(coll_view(st).moves.contains(move_view(t)));
+        }
+    }
+}
+
+/// [QD12-5d] As `gate_at`, asking for the replica's scope only when it is deactivated (`dead`).
+pub open spec fn gate_dead(s: ClusterState, c: String, shard: ShardId, peer: PeerId, dead: bool) -> bool {
+    gate_w(s) && (dead && s.collections@.contains_key(c) ==> mv_untouched(coll_view(s.collections@[c]), shard, peer))
+}
+
+/// [QD12-5d] The narrow scope is inside the wide one.
+pub proof fn lemma_gate_narrow(s: ClusterState)
+    requires gate(s),
+    ensures gate_w(s),
+{
+    assert forall|k: String| #[trigger] s.collections@.contains_key(k) implies coll_gate_w(s.collections@[k]) by {
+        assert(coll_gate(s.collections@[k]));
+    }
+}
+
+/// [QD12-5d] The narrow scope is every replica's scope.
+pub proof fn lemma_gate_at(s: ClusterState, c: String, shard: ShardId, peer: PeerId)
+    requires gate(s),
+    ensures gate_at(s, c, shard, peer), forall|dead: bool| gate_dead(s, c, shard, peer, dead),
+{
+    lemma_gate_narrow(s);
+    if s.collections@.contains_key(c) {
+        lemma_no_moves(s.collections@[c]);
+    }
+}
+
 /// No move is registered in any collection.
 pub open spec fn calm(v: m::CState) -> bool {
     forall|c: m::CId| #![trigger v.collections[c]] v.collections.contains_key(c) ==> v.collections[c].moves == Set::<m::Move>::empty()
@@ -537,9 +602,22 @@ pub open spec fn quiet_for(s: m::CState, c: m::CId, st: m::RState) -> bool {
     st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None
 }
 
+/// Premise (scope, category 3a; [QD12-5d]): a deactivated or removed replica takes part in no move. Qdrant then
+/// aborts those moves too (and with them the resharding in progress); the model's operations do not say so.
+/// Opaque: only the plans' proofs look inside.
+#[verifier::opaque]
+pub open spec fn touch_free(s: m::CState, op: qm::Op) -> bool {
+    let coll = s.collections[qm::op_coll(op)];
+    match op {
+        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => state is Dead ==> mv_untouched(coll, shard, peer),
+        qm::Op::RemoveReplica { c: _, shard, peer } => mv_untouched(coll, shard, peer),
+        _ => true,
+    }
+}
+
 /// The premises on an operation, together.
 pub open spec fn op_premises(s: m::CState, op: qm::Op) -> bool {
-    op_wf(op) && k1_free(s, op) && l8_free(s, op) && rs_free(s, op)
+    op_wf(op) && k1_free(s, op) && l8_free(s, op) && rs_free(s, op) && touch_free(s, op)
 }
 
 /// `Option<ReplicaState>` as the model's.
@@ -720,11 +798,10 @@ pub open spec fn wide_op(op: qm::Op) -> bool {
         || op is StartMove || op is FinishMove || op is AbortMove
 }
 
-/// The premises with moves in scope. The first slice's operations are proved where no move is registered (scope,
-/// category 3a): a start's conflict check and a deactivation's or a removal's aborts look at every registered
-/// transfer, moves included, and the model does not say so yet.
+/// The premises with moves in scope: the same ([QD12-5d] the first slice's operations no longer need a calm
+/// state; `touch_free` is what is left of that).
 pub open spec fn premises_w(s: ClusterState, op: qm::Op) -> bool {
-    premises(s, op) && (!wide_op(op) ==> calm(view(s)))
+    premises(s, op)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1136,7 +1213,7 @@ pub proof fn lemma_transfer_in_view(st: State, t: ShardTransfer)
 
 /// A name is registered in the code exactly when it is in the view (the slice's transfers have no target shard).
 pub proof fn lemma_registered_key(st: State, k: ShardTransferKey)
-    requires coll_gate(st), k.to_shard_id is None,
+    requires coll_gate_w(st), k.to_shard_id is None,
     ensures
         (exists|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == k)
             <==> m::has_key(coll_view(st), key_view(k)),
@@ -1176,10 +1253,25 @@ pub proof fn lemma_coll_refines(s: ClusterState, c: String, op: qm::Op, acts: Se
     lemma_view_coll(s, c);
 }
 
+/// [QD12-5d] The same in the wide scope.
+pub proof fn lemma_coll_refines_w(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>)
+    requires
+        s.collections@.contains_key(c),
+        qm::op_coll(op) == c@,
+        !(op is CreateCollection), !(op is DeleteCollection),
+        in_slice_w(acts),
+        qm::coll_step(view(s), coll_view(s.collections@[c]), op) is Some,
+        qa::apply_all(view(s), acts_view_w(acts))
+            == qa::on_coll(view(s), c@, qm::coll_step(view(s), coll_view(s.collections@[c]), op).unwrap()),
+    ensures refines_w(s, op, acts),
+{
+    lemma_view_coll(s, c);
+}
+
 /// The model's abort, seen as the operation: accepted when the name is registered and no shard loses its source.
 pub proof fn lemma_abort_refines(s: ClusterState, c: String, key: ShardTransferKey)
     requires
-        s.collections@.contains_key(c), gate(s), qs::inv(view(s)),
+        s.collections@.contains_key(c), gate_w(s), qs::inv(view(s)), key.to_shard_id is None,
         k1_free(view(s), qm::Op::AbortTransfer { c: c@, k: key_view(key) }),
     ensures
         qs::coll_transfers_ok(coll_view(s.collections@[c])),
@@ -1228,7 +1320,7 @@ pub proof fn lemma_involving_unique(coll: m::Coll, x: m::Transfer, y: m::Transfe
 /// The first abort of a replica's transfers: it is the model's `abort_involving`, and leaves no transfer the replica
 /// takes part in.
 pub proof fn lemma_first_abort(st: State, shard: ShardId, peer: PeerId, key: ShardTransferKey, skip: Option<(ShardId, PeerId)>)
-    requires coll_gate(st), qs::coll_transfers_ok(coll_view(st)), involving_key(st, key, shard, peer),
+    requires coll_gate_at(st, shard, peer), qs::coll_transfers_ok(coll_view(st)), involving_key(st, key, shard, peer),
     ensures
         qm::involved(coll_view(st), shard, peer),
         qm::abort(coll_view(st), key_view(key), skip) == qm::abort_involving(coll_view(st), shard, peer, skip),
@@ -1238,6 +1330,7 @@ pub proof fn lemma_first_abort(st: State, shard: ShardId, peer: PeerId, key: Sha
     let coll = coll_view(st);
     let t = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == key && transfer_view(t).involves(shard, peer);
     let tv = transfer_view(t);
+    lemma_at(st, shard, peer);
     lemma_transfer_in_view(st, t);
     assert(coll.transfers.contains(tv) && tv.involves(shard, peer));
     let x = qm::involving(coll, shard, peer);
@@ -1254,14 +1347,16 @@ pub proof fn lemma_first_abort(st: State, shard: ShardId, peer: PeerId, key: Sha
 /// After the first abort, no later key of the list names a registered transfer.
 pub proof fn lemma_no_second(now: State, st: State, shard: ShardId, peer: PeerId, key: ShardTransferKey)
     requires
-        coll_gate(now),
+        coll_gate_w(now), coll_gate_at(st, shard, peer),
         involving_key(st, key, shard, peer),
         !qm::involved(coll_view(now), shard, peer),
         exists|u: ShardTransfer| #[trigger] now.transfers@.contains(u) && spec_key(u) == key,
     ensures false,
 {
     let t = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == key && transfer_view(t).involves(shard, peer);
+    lemma_at(st, shard, peer);
     let u = choose|u: ShardTransfer| #[trigger] now.transfers@.contains(u) && spec_key(u) == key;
+    assert(ordinary(u)); // the name has no target shard
     lemma_transfer_in_view(now, u);
     assert(transfer_view(u).involves(shard, peer));
     assert(coll_view(now).transfers.contains(transfer_view(u)) && transfer_view(u).involves(shard, peer));
@@ -1343,15 +1438,17 @@ pub proof fn theorem_plan_keeps_p2(s: ClusterState, op: qm::Op, acts: Seq<Action
     crate::protocol::Qdrant::p2::theorem_p2_step(view(s), op);
 }
 
-/// [QD4-2] No two registered transfers of a collection in the slice share a name.
+/// [QD4-2] No two registered ordinary transfers of a collection share a name.
 pub proof fn lemma_code_keys_unique(st: State)
-    requires coll_gate(st), qs::coll_transfers_ok(coll_view(st)),
+    requires qs::coll_transfers_ok(coll_view(st)),
     ensures
         forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger st.transfers@.contains(t1), st.transfers@.contains(t2)]
-            st.transfers@.contains(t1) && st.transfers@.contains(t2) && spec_key(t1) == spec_key(t2) ==> t1 == t2,
+            st.transfers@.contains(t1) && st.transfers@.contains(t2) && ordinary(t1) && ordinary(t2)
+                && spec_key(t1) == spec_key(t2) ==> t1 == t2,
 {
     assert forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger st.transfers@.contains(t1), st.transfers@.contains(t2)]
-        st.transfers@.contains(t1) && st.transfers@.contains(t2) && spec_key(t1) == spec_key(t2) implies t1 == t2 by {
+        st.transfers@.contains(t1) && st.transfers@.contains(t2) && ordinary(t1) && ordinary(t2)
+            && spec_key(t1) == spec_key(t2) implies t1 == t2 by {
         lemma_transfer_in_view(st, t1);
         lemma_transfer_in_view(st, t2);
         lemma_key_unique(coll_view(st), transfer_view(t1), transfer_view(t2));
@@ -1362,11 +1459,12 @@ pub proof fn lemma_code_keys_unique(st: State)
 /// [QD4-2] The keys of the transfers a replica takes part in, without repeats, are at most one.
 pub proof fn lemma_list_short(st: State, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>, fixed: bool)
     requires
-        coll_gate(st), qs::coll_transfers_ok(coll_view(st)), keys.no_duplicates(),
+        coll_gate_at(st, shard, peer), qs::coll_transfers_ok(coll_view(st)), keys.no_duplicates(),
         forall|i: int| #![trigger keys[i]] 0 <= i < keys.len()
             ==> crate::ports::qdrant::support_specs::replica_key(st.transfers@, keys[i], peer, shard, fixed),
     ensures keys.len() <= 1,
 {
+    lemma_at(st, shard, peer);
     if keys.len() >= 2 {
         assert(crate::ports::qdrant::support_specs::replica_key(st.transfers@, keys[0], peer, shard, fixed));
         assert(crate::ports::qdrant::support_specs::replica_key(st.transfers@, keys[1], peer, shard, fixed));

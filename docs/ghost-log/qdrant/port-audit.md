@@ -457,6 +457,9 @@ Contracts QD12 adds (gate-condition taxonomy):
 | `ReplicaState::is_resharding` states its result (verified) | — | `deps.rs` |
 | C1 (the executor's contract, `host/action_applier.rs`) is restated in the wide scope: an action in `act_view_w` applies as `hstep` says, moves included (QD12-5) | 1b | `host/action_applier.rs` |
 | `related_transfers` (trusted) lists exactly the registered transfers related to the resharding, but the skipped one (`related_listing`) | 1b | `plan.rs` |
-| the first slice's operations are proved where no move is registered | 3a | `couple.rs` (`premises_w`, `calm`), `replay.rs` (`meta_p1_scope`) |
+| a deactivated or removed replica takes part in no move (QD12-5d; before it: no move registered at all) | 3a | `couple.rs` (`touch_free`) |
+| P1's scope: no move is registered | 3a | `replay.rs` (`meta_p1_scope`, `calm`) |
+| `transfers_of_replica` (trusted): its no-repeat clause is stated of the matching transfers (two moves may share a name) | 1b | `support_specs.rs` |
+| `plan_set_shard_replica_state` verifies with `rlimit(40)` | — | `plan.rs` |
 | `apply_entries_impl` verifies with `rlimit(60)` | — | `host/entry.rs` |
 | `set_keeps`, `rs_free` (premises) and `rs_next` (agreement) are opaque: only the plans' proofs reveal them, so the host's proofs do not unfold the resharding steps | — | `couple.rs`, `agree.rs` |

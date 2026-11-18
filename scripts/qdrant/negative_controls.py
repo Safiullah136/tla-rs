@@ -8,7 +8,7 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd10-stutter, qd10-env, qd10-vacuity,
                  qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity,
                  qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10,
-                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity)
+                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch)
 """
 import os, re, subprocess, sys
 
@@ -100,6 +100,10 @@ CONTROLS = {
         "                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));\n                assert(qm::move_step(collw, mop) == Some(cur));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: a move's finish premises do not prove false"),
+    "qd12-touch": (COUPLE, "        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => state is Dead ==> mv_untouched(coll, shard, peer),\n",
+        "        qm::Op::SetReplicaState { c: _, shard, peer, state, from: _ } => true,\n",
+        "ports::qdrant::csm::state::plan",
+        "the premise is needed: a deactivated replica that takes part in a move aborts the move, which the model does not say"),
 }
 
 def run(name, verus):
