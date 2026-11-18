@@ -15,3 +15,15 @@ W9: create north ok=true (shards [1]) create south ok=true (shards [2]) | scale-
 thread 'content_manager::consensus_state_machine::tests::ops::resharding::w9_scale_up_onto_existing_shard' (546731) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/resharding.rs:513:5:
 a scale-up started onto another key's shard, and its abort dropped that shard and left it listed
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 225 filtered out; finished in 0.00s
+
+# W10, W11 (2026-11-18), the same way
+== qdrant pin 0dc965af w10_move_onto_other_shard (appended to tests/ops/resharding.rs)
+W10: scale-up to shard 2 start ok=true | move 0 -> 1 start ok=true | shard 1 replicas before={42: Active} after={42: Resharding}, sources of truth=0
+thread 'content_manager::consensus_state_machine::tests::ops::resharding::w10_move_onto_other_shard' (750640) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/resharding.rs:503:5:
+P2: a resharding transfer into a shard the scale-up is not filling left that shard with no source of truth
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 225 filtered out; finished in 0.00s
+== qdrant pin 0dc965af w11_move_finished_after_resharding (appended to tests/ops/resharding.rs)
+W11: scale-down start ok=true move start ok=true read ok=true write ok=true finish ok=true (transfers still registered: 1) | move finish ok=true | after: shard 0 replicas=Some({42: Dead}), sources of truth=0
+thread 'content_manager::consensus_state_machine::tests::ops::resharding::w11_move_finished_after_resharding' (751043) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/resharding.rs:515:5:
+P2: a resharding transfer finished after its resharding ended left its destination shard with no source of truth
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 225 filtered out; finished in 0.00s

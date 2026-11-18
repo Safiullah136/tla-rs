@@ -16,8 +16,8 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | K3 | P2 (transfers name existing shards) | the pin | not searched yet | from QD12; witnessed at the CSM level (W8, the finished scale-down); a premise of the refinement (R2), whose removal fails the proof |
 | L10 | P2 (shard keys), data | the pin | not searched yet; Qdrant's own TODO | from QD12; witnessed at the CSM level (W9); a premise of the refinement (R3), whose removal fails the proof |
 | L11 | availability | the pin | Qdrant's own TODOs | read, low priority; the panics are logged in the port (QT21) |
-| K4 | P2 (every shard has a source of truth) | the pin | not searched yet | lead from QD12-5 (moves), read, not run; a premise of the refinement |
-| K5 | P2 (every shard has a source of truth) | the pin | not searched yet | lead from QD12-5, read, not run; a premise of the refinement |
+| K4 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5 (moves); witnessed at the CSM level (W10); a premise of the refinement |
+| K5 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5; witnessed at the CSM level (W11); a premise of the refinement |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
 
@@ -337,10 +337,18 @@ least 1; a scale-down needs two shards, so its id is at least 1 when ids are con
 Qdrant's TODOs name the last two. The port keeps the three expressions in trusted helpers (QT21) and logs the
 panics instead of proving them absent.
 
-## Leads from resharding transfers (QD12-5, 2026-11-18; read, not run)
+## Findings from resharding transfers (QD12-5, 2026-11-18)
 
 Found the same way as K2, K3 and L10: the model's guard on a move's start and finish ("no shard loses its source
-of truth") has no counterpart in the code, so the refinement takes it as a premise (`rs_free`). No witness yet.
+of truth") has no counterpart in the code, so the refinement takes it as a premise (`rs_free`); I wrote the
+premise from reading the code, before any proof failed. Witnesses (`scripts/bench/qdrant/witness/w10`, `w11`;
+`evidence/qd12-witnesses.txt`), committed operations only, on Qdrant at the pin:
+- W10 (K4): with a scale-up to shard 2 in progress, a resharding transfer from shard 0 to shard 1 is accepted, and
+  shard 1's only replica goes from `Active` to `Resharding`.
+- W11 (K5): a scale-down of shard 1 with a resharding transfer from shard 1 to shard 0 is finished while the
+  transfer is still registered; finishing the transfer afterwards is accepted and marks shard 0's only replica
+  `Dead`.
+The premise-dropping controls are `qd12-mv-start` and `qd12-mv-finish` (`scripts/qdrant/negative_controls.py`).
 
 ### K4: a move can start onto any shard's replica
 
