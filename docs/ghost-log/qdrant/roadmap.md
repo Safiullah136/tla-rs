@@ -462,3 +462,7 @@ with moves registered.
 notes; step contracts no new gap (logs `~/gate-logs/qdrant-moves-47359cf9`). The eight controls of QD9 and QD10 were
 rerun on main `96489c2f`, after the host moved to the wide scope: all fail as expected
 (`~/gate-logs/qdrant-resharding-96489c2f/negative-controls-qd9-qd10.out`). Branch `qdrant-moves`, not merged.
+
+**Merged into main on 2026-11-19 (the user asked):** QD12-5d, on the gate of `47359cf9` (only this record changed
+after it). Next, on a new branch: QD12-5e, a deactivation or a removal of a replica that takes part in a move
+(`touch_free`).
