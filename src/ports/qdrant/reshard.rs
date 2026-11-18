@@ -343,21 +343,22 @@ pub proof fn lemma_resharding_state(r: ReplicaState)
 }
 
 /// The whole list, applied: the model's restore.
-pub proof fn lemma_restore_all(g0: m::CState, c: m::CId, st: State, key: ReshardKey, list: Seq<Action>)
-    requires restore_listing(st, c, key, None, list),
+pub proof fn lemma_restore_all(g0: m::CState, c: m::CId, st: State, key: ReshardKey, skip: Option<(ShardId, PeerId)>,
+    list: Seq<Action>)
+    requires restore_listing(st, c, key, skip, list),
     ensures
         in_slice(list),
         qa::apply_all(qa::on_coll(g0, c, coll_view(st)), acts_view(list))
-            == qa::on_coll(g0, c, qm::restore(coll_view(st), rkey_view(key))),
+            == qa::on_coll(g0, c, qm::restore(coll_view(st), rkey_view(key), skip)),
 {
     let coll = coll_view(st);
     let n = list.len() as int;
-    lemma_restore_prefix(g0, c, st, key, None, list, n);
+    lemma_restore_prefix(g0, c, st, key, skip, list, n);
     assert(list.take(n) =~= list);
     assert(pairs(list).take(n) =~= pairs(list));
     let set = listed(list, n);
     let l = activated(coll, set);
-    let r = qm::restore(coll, rkey_view(key));
+    let r = qm::restore(coll, rkey_view(key), skip);
     assert forall|sh: ShardId| #[trigger] l.shards.contains_key(sh) implies l.shards[sh] == r.shards[sh] by {
         lemma_belongs(st, sh, key.shard_key);
         assert forall|p: PeerId| #[trigger] l.shards[sh].contains_key(p) implies l.shards[sh][p] == r.shards[sh][p] by {
@@ -366,11 +367,11 @@ pub proof fn lemma_restore_all(g0: m::CState, c: m::CId, st: State, key: Reshard
             if set.contains((sh, p)) {
                 let ps = pairs(list);
                 let i = choose|i: int| 0 <= i < ps.len() && #[trigger] ps[i] == (sh, p);
-                assert(gives_back(st, c, key, None, list[i]));
+                assert(gives_back(st, c, key, skip, list[i]));
                 let (sh2, p2) = choose|sh2: ShardId, p2: PeerId| #[trigger] activates(list[i], c, sh2, p2)
-                    && restorable(st, key, None, sh2, p2);
+                    && restorable(st, key, skip, sh2, p2);
                 assert(sh2 == sh && p2 == p);
-            } else if restorable(st, key, None, sh, p) {
+            } else if restorable(st, key, skip, sh, p) {
                 let i = choose|i: int| 0 <= i < list.len() && #[trigger] activates(list[i], c, sh, p);
                 assert(pairs(list)[i] == (sh, p));
                 assert(pairs(list).contains((sh, p)));

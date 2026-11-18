@@ -147,20 +147,48 @@ pub open spec fn names_shard(coll: Coll, sh: ShardId) -> bool {
     exists|t: Transfer| #![trigger coll.transfers.contains(t)] coll.transfers.contains(t) && t.shard == sh
 }
 
-/// A replica a resharding was filling or draining, active again.
-pub open spec fn restored(r: Replicas) -> Replicas {
-    Map::new(r.dom(), |p: PeerId| if r[p].resharding() { RState::Active } else { r[p] })
+/// The replicas of shard `sh` a resharding was filling or draining, active again; replica `skip` (the one the
+/// caller deactivates anyway) is left alone.
+pub open spec fn restored(r: Replicas, sh: ShardId, skip: Option<(ShardId, PeerId)>) -> Replicas {
+    Map::new(r.dom(), |p: PeerId| if r[p].resharding() && skip != Some((sh, p)) { RState::Active } else { r[p] })
 }
 
 /// An aborted scale-down gives the other shards of the ring their replicas back.
-pub open spec fn restore(coll: Coll, k: RKey) -> Coll {
+pub open spec fn restore(coll: Coll, k: RKey, skip: Option<(ShardId, PeerId)>) -> Coll {
     Coll {
         shards: Map::new(
             coll.shards.dom(),
-            |sh: ShardId| if sh != k.shard && belongs(coll, sh, k.key) { restored(coll.shards[sh]) } else { coll.shards[sh] },
+            |sh: ShardId| if sh != k.shard && belongs(coll, sh, k.key) { restored(coll.shards[sh], sh, skip) } else { coll.shards[sh] },
         ),
         ..coll
     }
+}
+
+/// The resharding in progress aborted (`None`: it cannot be aborted). A scale-up's new shard goes, off its key's
+/// list; a scale-down gives the other shards of the ring their replicas back.
+pub open spec fn abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>) -> Option<Coll> {
+    let r = coll.resharding.unwrap();
+    if r.stage.rank() >= Stage::ReadCommitted.rank() {
+        // readers use the new ring already: the resharding must be completed
+        None
+    } else {
+        match r.k.dir {
+            Dir::Up => {
+                if !names_shard(coll, r.k.shard) {
+                    Some(Coll { resharding: None, ..drop_shard(coll, r.k.shard, r.k.key) })
+                } else {
+                    None
+                }
+            },
+            Dir::Down => Some(Coll { resharding: None, ..restore(coll, r.k, skip) }),
+        }
+    }
+}
+
+/// [QD12-4b] Deactivating a replica that a resharding is filling or draining aborts the resharding first.
+pub open spec fn deactivates_resharding(coll: Coll, shard: ShardId, peer: PeerId, state: RState) -> bool {
+    state is Dead && coll.resharding is Some && coll.shards.contains_key(shard) && coll.shards[shard].contains_key(peer)
+        && coll.shards[shard][peer].resharding()
 }
 
 /// A hash-ring commit: the resharding named `k` moves from the stage before `to` to `to`; committing again changes
@@ -242,20 +270,8 @@ pub open spec fn resharding_step(coll: Coll, op: Op) -> Option<Coll> {
                     if r.k != k {
                         // not the resharding in progress: nothing to abort
                         Some(coll)
-                    } else if r.stage.rank() >= Stage::ReadCommitted.rank() {
-                        // readers use the new ring already: the resharding must be completed
-                        None
                     } else {
-                        match k.dir {
-                            Dir::Up => {
-                                if !names_shard(coll, k.shard) {
-                                    Some(Coll { resharding: None, ..drop_shard(coll, k.shard, k.key) })
-                                } else {
-                                    None
-                                }
-                            },
-                            Dir::Down => Some(Coll { resharding: None, ..restore(coll, k) }),
-                        }
+                        abort_resharding(coll, None)
                     }
                 },
             }
@@ -315,8 +331,22 @@ pub open spec fn coll_step(s: CState, coll: Coll, op: Op) -> Option<Coll> {
             let ok = coll.shards.contains_key(shard)
                 && (s.peers.contains(peer) || coll.shards[shard].contains_key(peer))
                 && (from is Some ==> coll.shards[shard].contains_key(peer) && coll.shards[shard][peer] == from.unwrap());
-            let after = set_after(coll, shard, peer, state);
-            if ok && keeps_sources(coll, after) { Some(after) } else { None }
+            if !ok {
+                None
+            } else if deactivates_resharding(coll, shard, peer, state) {
+                // [QD12-4b] the resharding is aborted first (the deactivated replica is not given back); if that
+                // drops the replica's shard, there is nothing left to deactivate
+                match abort_resharding(coll, Some((shard, peer))) {
+                    None => None,
+                    Some(c1) => {
+                        let after = if c1.shards.contains_key(shard) { set_after(c1, shard, peer, state) } else { c1 };
+                        if keeps_sources(coll, after) { Some(after) } else { None }
+                    },
+                }
+            } else {
+                let after = set_after(coll, shard, peer, state);
+                if keeps_sources(coll, after) { Some(after) } else { None }
+            }
         },
         Op::RemoveReplica { c: _, shard, peer } => {
             let ok = coll.shards.contains_key(shard) && coll.shards[shard].contains_key(peer);

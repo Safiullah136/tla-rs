@@ -338,11 +338,14 @@ pub proof fn lemma_drop_shard(coll: Coll, sh: ShardId, key: Option<SKey>)
 }
 
 /// An aborted scale-down: the restored replicas are active, nothing else changes.
-pub proof fn lemma_restore(coll: Coll, k: RKey)
+pub proof fn lemma_restore(coll: Coll, k: RKey, skip: Option<(ShardId, PeerId)>)
     requires coll_inv(coll), coll.resharding is Some, coll.resharding.unwrap().k == k, k.dir is Down,
-    ensures coll_inv(Coll { resharding: None, ..restore(coll, k) }),
+    ensures
+        coll_inv(Coll { resharding: None, ..restore(coll, k, skip) }),
+        restore(coll, k, skip).shards.dom() == coll.shards.dom(),
+        restore(coll, k, skip).transfers == coll.transfers,
 {
-    let after = Coll { resharding: None, ..restore(coll, k) };
+    let after = Coll { resharding: None, ..restore(coll, k, skip) };
     assert(after.shards.dom() =~= coll.shards.dom());
     assert forall|sh: ShardId| #[trigger] after.shards.contains_key(sh)
         implies has_source(after.shards[sh]) || filling(after, sh) by {
@@ -350,7 +353,7 @@ pub proof fn lemma_restore(coll: Coll, k: RKey)
         assert(has_source(coll.shards[sh]));
         let r = coll.shards[sh];
         if after.shards[sh] != r {
-            let r2 = restored(r);
+            let r2 = restored(r, sh, skip);
             if exists|p: PeerId| #![trigger r[p]] r.contains_key(p) && r[p].active() {
                 let p = choose|p: PeerId| #![trigger r[p]] r.contains_key(p) && r[p].active();
                 assert(r2.contains_key(p) && r2[p].active());
@@ -368,6 +371,30 @@ pub proof fn lemma_restore(coll: Coll, k: RKey)
         after.keys.contains_key(j) && after.keys[j].contains(x) implies after.shards.contains_key(x) by {
         assert(coll.keys[j].contains(x));
         assert(coll.shards.contains_key(x));
+    }
+}
+
+/// The resharding in progress aborted: P2 holds, no resharding is in progress, the shards that stay have the sources
+/// they had, and the transfers are the same.
+pub proof fn lemma_abort_resharding(coll: Coll, skip: Option<(ShardId, PeerId)>)
+    requires coll_inv(coll), coll.resharding is Some, abort_resharding(coll, skip) is Some,
+    ensures ({
+        let c1 = abort_resharding(coll, skip).unwrap();
+        &&& coll_inv(c1)
+        &&& c1.resharding is None
+        &&& c1.transfers == coll.transfers
+        &&& forall|sh: ShardId| #[trigger] c1.shards.contains_key(sh) ==> coll.shards.contains_key(sh)
+        &&& forall|sh: ShardId| #[trigger] c1.shards.contains_key(sh) ==> has_source(c1.shards[sh])
+    }),
+{
+    let r = coll.resharding.unwrap();
+    let c1 = abort_resharding(coll, skip).unwrap();
+    match r.k.dir {
+        Dir::Up => { lemma_drop_shard(coll, r.k.shard, r.k.key); },
+        Dir::Down => { lemma_restore(coll, r.k, skip); },
+    }
+    assert forall|sh: ShardId| #[trigger] c1.shards.contains_key(sh) implies has_source(c1.shards[sh]) by {
+        assert(has_source(c1.shards[sh]) || filling(c1, sh));
     }
 }
 
@@ -412,10 +439,7 @@ pub proof fn lemma_resharding_step(coll: Coll, op: Op)
         },
         Op::AbortResharding { c: _, k } => {
             if coll.resharding is Some && coll.resharding.unwrap().k == k {
-                match k.dir {
-                    Dir::Up => { lemma_drop_shard(coll, k.shard, k.key); },
-                    Dir::Down => { lemma_restore(coll, k); },
-                }
+                lemma_abort_resharding(coll, None);
             }
         },
         _ => {},
@@ -463,10 +487,30 @@ pub proof fn lemma_coll_step(s: CState, coll: Coll, op: Op)
             lemma_guarded(coll, abort_after(coll, k));
         },
         Op::SetReplicaState { c: _, shard, peer, state, from: _ } => {
-            let c1 = if state is Dead { abort_involving(coll, shard, peer, None) } else { coll };
-            if state is Dead { lemma_abort_involving_frame(coll, shard, peer, None); }
-            lemma_set_replica_frame(c1, shard, peer, state);
-            lemma_guarded(coll, set_after(coll, shard, peer, state));
+            if deactivates_resharding(coll, shard, peer, state) {
+                // [QD12-4b] the abort leaves a collection that satisfies P2; the deactivation is then guarded
+                let a = abort_resharding(coll, Some((shard, peer))).unwrap();
+                lemma_abort_resharding(coll, Some((shard, peer)));
+                if a.shards.contains_key(shard) {
+                    let after = set_after(a, shard, peer, state);
+                    let c1 = abort_involving(a, shard, peer, None);
+                    lemma_abort_involving_frame(a, shard, peer, None);
+                    lemma_set_replica_frame(c1, shard, peer, state);
+                    assert forall|sh: ShardId| a.shards.contains_key(sh) && #[trigger] after.shards.contains_key(sh)
+                        && has_source(a.shards[sh]) implies has_source(after.shards[sh]) by {
+                        // the shard had a source before the abort too: only a scale-up's new shard had none, and
+                        // the abort dropped it
+                        assert(coll.shards.contains_key(sh));
+                        assert(has_source(coll.shards[sh]) || filling(coll, sh));
+                    }
+                    lemma_guarded(a, after);
+                }
+            } else {
+                let c1 = if state is Dead { abort_involving(coll, shard, peer, None) } else { coll };
+                if state is Dead { lemma_abort_involving_frame(coll, shard, peer, None); }
+                lemma_set_replica_frame(c1, shard, peer, state);
+                lemma_guarded(coll, set_after(coll, shard, peer, state));
+            }
         },
         Op::RemoveReplica { c: _, shard, peer } => {
             let c1 = abort_involving(coll, shard, peer, Some((shard, peer)));

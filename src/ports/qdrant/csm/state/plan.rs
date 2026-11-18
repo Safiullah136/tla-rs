@@ -1444,9 +1444,9 @@ impl ClusterState {
             extend_vec(&mut actions, restore); // [port, QT16] `actions.extend(..)`
             proof {
                 if ok {
-                    lemma_restore_all(g0, cs@, st, *key, more);
+                    lemma_restore_all(g0, cs@, st, *key, None, more);
                     lemma_extended2(g0, before, more);
-                    cur = qm::restore(coll, kv);
+                    cur = qm::restore(coll, kv, None);
                 }
             }
 

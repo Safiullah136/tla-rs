@@ -107,6 +107,14 @@ operations (`p2.rs`).
 
 **Storage actions** (`actions.rs`): `PutShard`, `Unlist`, `DropShard`, `SetResharding`, `SetStage`.
 
-**Not yet.** Resharding transfers (the model's transfers have no target shard and no resharding method); a
-deactivated replica aborting the resharding in progress (the model's `SetReplicaState` does not say so; a premise
-excludes it); P1 for the five operations.
+**`SetReplicaState` with a resharding in progress** (QD12-4b, the model). Setting `Dead` a replica that is in a
+resharding state, while a resharding is in progress, aborts the resharding first (`abort_resharding`, the same
+step as `AbortResharding`, except that the deactivated replica is not given back). If the resharding cannot be
+aborted any more, the operation is rejected. If the abort drops the replica's shard (a scale-up's new shard),
+nothing is left to deactivate. Otherwise the deactivation goes on from the collection the abort left. The guard
+"no shard loses its source of truth" compares the collection before the operation with the one after. P2 is
+proved for it (`p2.rs`, `lemma_abort_resharding`). The port still takes the premise that excludes this case
+(`quiet_free`): the code path is verified, its refinement of this step is not yet.
+
+**Not yet.** Resharding transfers (the model's transfers have no target shard and no resharding method); the
+refinement proof of the case above; P1 for the five operations.
