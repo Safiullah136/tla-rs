@@ -415,3 +415,6 @@ are trusted (`external_body`, `[QD2-c]`); QD12 verifies them.
   configuration updates keep the sharding method, and a new collection's is the operation's (`port-audit.md`).
 - **R5, opaque identifiers.** `ShardKey` and the resharding's `Uuid` are opaque types in the port. Their view into
   the model's integers is an uninterpreted injection (one axiom, with the key-model axiom in `support_specs.rs`).
+
+**Gate (2026-11-18), QD12-1 to QD12-4a.** Green on `01201521`: 6/6 in one run; rolling 10,333 verified, 0 errors, no
+trigger notes; step contracts no new gap (logs `~/gate-logs/qdrant-resharding-01201521`). Not merged.
