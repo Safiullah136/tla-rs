@@ -372,5 +372,5 @@ out; and the vacuity controls.
 step contracts no new gap (logs `~/gate-logs/qdrant-onelog-a795825e`). The eight negative controls all fail as
 expected. In the controls that mutate `entry.rs`, the apply loop also exceeds its resource limit; the unmutated
 module verifies alone at the default limit and at half of it, so that is the mutation's effect, not a thin
-margin. On branch `qdrant-onelog`; not merged into main.
+margin. Merged into main on 2026-11-18 (the user asked).
 
