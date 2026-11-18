@@ -422,3 +422,8 @@ trigger notes; step contracts no new gap (logs `~/gate-logs/qdrant-resharding-01
 **Gate (2026-11-18), QD12-4b.** Green on `b1ec949b`: 6/6 in one run; rolling 10,334 verified, 0 errors, no trigger
 notes; step contracts no new gap (logs `~/gate-logs/qdrant-resharding-b1ec949b`). The five QD12 negative controls
 all fail as expected on `01201521` (`~/gate-logs/qdrant-resharding-01201521/negative-controls.out`). Not merged.
+
+**Gate (2026-11-18), QD12-6a.** Green on `e71bb9c2`: 6/6 in one run; rolling 10,335 verified, 0 errors, no trigger
+notes; step contracts no new gap (logs `~/gate-logs/qdrant-resharding-e71bb9c2`). All thirteen negative controls
+(eight of QD9/QD10, five of QD12) fail as expected on the same commit (`negative-controls.out` there). Not merged.
+Open: QD12-5 (resharding transfers), QD12-6b (P1 for the five operations), witnesses for K2, K3, L10.
