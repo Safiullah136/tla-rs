@@ -376,3 +376,16 @@ the driver, the flag `live` or `reply_recorded`, read `roadmap.md` §12 for what
 their names and meaning: `node_inv`, `events_inv`, `agree_inv`, with `io_inv` (the answers handed to the notifier
 are the answers the log's closes name) stated once for all of them.
 
+
+## 7. Resharding and its transfers in the host (QD12, 2026-11-18)
+
+The host's statements are in the scope that admits resharding transfers ("moves", `couple.rs`: `gate_w`,
+`act_view_w`, `op_view_w`, `premises_w`, `refines_w`). What that changes:
+
+- **The invariant** (`host_inv`, `coupled`) and C1 hold with a resharding in progress and with moves registered.
+- **`applied_one`** covers the five resharding operations and a move's start, finish and abort, under their
+  premises (`rs_free`), and the first slice's operations where no move is registered (`premises_w`).
+- **`retried_one`** (P1) covers the first slice's operations where no move is registered; its scope stays calm at
+  every crash point. It does not cover resharding or moves.
+- **Agreement** (`p3_one`, the run theorems) covers the first slice's operations where no move is registered, the
+  local operations, and the five resharding operations. It does not cover a move's three operations.

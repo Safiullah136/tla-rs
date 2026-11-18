@@ -1533,7 +1533,8 @@ pub fn replay_update(state: &ClusterState, context: &NodeContext, op: &UpdateCol
 /// The collection-metadata operations P1 covers (the seven of QD4-2), and what each needs of the state it is planned
 /// on, at any state of the slice.
 pub open spec fn meta_p1_scope(s: ClusterState, ctx: NodeContext, o: CollectionMetaOperations) -> bool {
-    match o {
+    // [QD12-5] no move is registered (the first slice's proofs assume ordinary transfers only)
+    calm(view(s)) && match o {
         CollectionMetaOperations::TransferShard(name, op) =>
             ctx.is_distributed && transfer_in_scope(op) && transfers_ok_for(view(s), resolve(s, name@)@, op),
         CollectionMetaOperations::SetShardReplicaState(op) => coll_ok(view(s), resolve(s, op.collection_name@)@)
@@ -1602,6 +1603,51 @@ pub open spec fn p1_scope(s: ClusterState, ctx: NodeContext, o: ConsensusOperati
     match o { ConsensusOperations::CollectionMeta(mo) => meta_p1_scope(s, ctx, *mo), _ => false }
 }
 
+/// [QD12-5] The action registers no move and creates no collection with moves.
+pub open spec fn calm_act(a: qa::Act) -> bool {
+    match a {
+        qa::Act::RegisterMove { .. } => false,
+        qa::Act::CreateCollection { c: _, coll } => coll.moves == Set::<m::Move>::empty(),
+        _ => true,
+    }
+}
+
+/// [QD12-5] Such actions keep the state calm.
+pub proof fn lemma_calm_apply(s: m::CState, acts: Seq<qa::Act>)
+    requires calm(s), forall|i: int| 0 <= i < acts.len() ==> calm_act(#[trigger] acts[i]),
+    ensures calm(qa::apply_all(s, acts)),
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        lemma_calm_apply(s, acts.drop_last());
+        let u = qa::apply_all(s, acts.drop_last());
+        let a = acts[acts.len() - 1];
+        assert(calm_act(a));
+        let t = qa::apply(u, a);
+        assert forall|c: m::CId| #![trigger t.collections[c]] t.collections.contains_key(c)
+            implies t.collections[c].moves == Set::<m::Move>::empty() by {
+            if u.collections.contains_key(c) { assert(u.collections[c].moves == Set::<m::Move>::empty()); }
+            if t.collections[c].moves != u.collections[c].moves {
+                assert(t.collections[c].moves =~= Set::<m::Move>::empty());
+            }
+        }
+    }
+}
+
+/// [QD12-5] P1's state-changing actions are calm.
+pub proof fn lemma_p1_acts_calm(s: ClusterState, o: ConsensusOperations)
+    ensures forall|i: int| 0 <= i < p1_acts(s, o).len() ==> calm_act(#[trigger] p1_acts(s, o)[i]),
+{
+    let acts = p1_acts(s, o);
+    assert forall|i: int| 0 <= i < acts.len() implies calm_act(#[trigger] acts[i]) by {
+        let a = acts[i];
+        assert(!(a is RegisterMove));
+        if a is CreateCollection {
+            assert(a->CreateCollection_coll.moves == Set::<m::Move>::empty());
+        }
+    }
+}
+
 pub open spec fn p1_accepts(s: ClusterState, ctx: NodeContext, o: ConsensusOperations) -> bool {
     match o { ConsensusOperations::CollectionMeta(mo) => meta_p1_accepts(s, ctx, *mo), _ => false }
 }
@@ -1665,6 +1711,9 @@ pub proof fn lemma_p1_retry(s0: ClusterState, x: ClusterState, ctx: NodeContext,
 {
     if !(o is CollectionMeta) { return; }
     let mo = o->CollectionMeta_0;
+    // [QD12-5] the crash point is calm
+    lemma_p1_acts_calm(s0, o);
+    lemma_calm_apply(view(s0), p1_acts(s0, o).take(j));
     match *mo {
         CollectionMetaOperations::TransferShard(name, op) => {
             assert(resolve(x, name@) == resolve(s0, name@));
@@ -1734,19 +1783,19 @@ pub proof fn lemma_hsteps_keeps(h: HView, acts: Seq<Action>)
 /// [QD5a-2] A storage state the first `k` actions of a plan lead to, seen through P1: on the trajectory of the plan's
 /// state-changing actions, with the aliases and peers kept.
 pub proof fn lemma_crash_point(s0: ClusterState, s1: ClusterState, acts: Seq<Action>, k: int, o: ConsensusOperations)
-    requires in_slice(acts), 0 <= k <= acts.len(), hview(s1) == hsteps(hview(s0), acts.take(k)), p1_keeps(o, acts),
+    requires in_slice_w(acts), 0 <= k <= acts.len(), hview(s1) == hsteps(hview(s0), acts.take(k)), p1_keeps(o, acts),
     ensures
-        traj_point(view(s0), strip(acts_view(acts)), view(s1)),
+        traj_point(view(s0), strip(acts_view_w(acts)), view(s1)),
         p1_kept(s0, s1, o),
-        k == acts.len() ==> view(s1) == qa::apply_all(view(s0), strip(acts_view(acts))),
+        k == acts.len() ==> view(s1) == qa::apply_all(view(s0), strip(acts_view_w(acts))),
 {
     let t = acts.take(k);
-    assert forall|i: int| 0 <= i < t.len() implies #[trigger] act_view(t[i]) is Some by {
+    assert forall|i: int| 0 <= i < t.len() implies #[trigger] act_view_w(t[i]) is Some by {
         assert(t[i] == acts[i]);
     }
     lemma_hsteps_view(hview(s0), t);
-    lemma_acts_view_take(acts, k);
-    let a = acts_view(acts);
+    assert(acts_view_w(acts.take(k)) =~= acts_view_w(acts).take(k)); // [QD12-5] in the wide scope
+    let a = acts_view_w(acts);
     lemma_strip_apply(view(s0), a.take(k));
     lemma_strip_prefix(a, k);
     let n = strip(a.take(k)).len() as int;

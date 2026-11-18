@@ -157,7 +157,7 @@ pub open spec fn no_close(e: Seq<Event>) -> bool {
 /// The log reads as the model: every write is an action of the first slice, every closed operation has a reading.
 pub open spec fn ev_ok(ev: Seq<Event>) -> bool {
     forall|i: int| 0 <= i < ev.len() ==> match #[trigger] ev[i] {
-        Event::Act(a) => act_view(a) is Some,
+        Event::Act(a) => act_view_w(a) is Some,
         Event::Close(s) => !(s.label is Unknown),
         Event::Env(_) => true,
     }
@@ -189,7 +189,7 @@ pub proof fn lemma_ev_ok_prefix(a: Seq<Event>, b: Seq<Event>)
     ensures ev_ok(a),
 {
     assert forall|i: int| 0 <= i < a.len() implies match #[trigger] a[i] {
-        Event::Act(x) => act_view(x) is Some,
+        Event::Act(x) => act_view_w(x) is Some,
         Event::Close(s) => !(s.label is Unknown),
         Event::Env(_) => true,
     } by { assert(a[i] == b[i]); }

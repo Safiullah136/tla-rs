@@ -162,23 +162,23 @@ pub uninterp spec fn applied_rest<C>(toc: C, persistent: PersistentRest) -> Clus
 
 /// The cache agrees with storage on the compared part (`couple.rs`, `hview`), and both are inside the first slice.
 pub open spec fn coupled(cache: ClusterState, storage: ClusterState) -> bool {
-    gate(cache) && gate(storage) && hview(cache) == hview(storage)
+    gate_w(cache) && gate_w(storage) && hview(cache) == hview(storage)
 }
 
 /// Storage `t` is where the first `k` of actions `acts` lead from storage `s` (C1 applies an action whole or not at
 /// all).
 pub open spec fn on_trajectory(s: ClusterState, acts: Seq<Action>, k: int, t: ClusterState) -> bool {
-    0 <= k <= acts.len() && gate(t) && hview(t) == hsteps(hview(s), acts.take(k))
+    0 <= k <= acts.len() && gate_w(t) && hview(t) == hsteps(hview(s), acts.take(k))
 }
 
 /// The execution of a plan that refines the model's operation `op` on storage `s` stopped at `t`.
 pub open spec fn crashed(s: ClusterState, op: qm::Op, t: ClusterState) -> bool {
-    exists|acts: Seq<Action>, k: int| refines(s, op, acts) && #[trigger] on_trajectory(s, acts, k, t)
+    exists|acts: Seq<Action>, k: int| refines_w(s, op, acts) && #[trigger] on_trajectory(s, acts, k, t)
 }
 
 /// The plans' actions are all in the first slice.
 pub open spec fn plans_in_slice(plans: Seq<Plan>) -> bool {
-    forall|i: int| 0 <= i < plans.len() ==> in_slice(#[trigger] plans[i].actions@)
+    forall|i: int| 0 <= i < plans.len() ==> in_slice_w(#[trigger] plans[i].actions@)
 }
 
 /// The plans' actions, plan after plan, on the compared part.
@@ -200,7 +200,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     /// The driver's invariant: storage is inside the first slice, and a cache not marked for reloading is coupled with
     /// it and carries this node's context.
     pub open spec fn host_inv(self) -> bool {
-        &&& gate(self.storage())
+        &&& gate_w(self.storage())
         &&& !self.state_machine.needs_reload ==> coupled(self.cache(), self.storage())
             && self.state_machine.machine.spec_context() == self.toc.spec_node_context()
     }
@@ -220,8 +220,8 @@ pub open spec fn applied_one<C: CollectionContainer>(
 ) -> bool {
     let s0 = m0.storage();
     let s1 = m1.storage();
-    let op = op_view(s0, o);
-    m0.host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap()) ==> {
+    let op = op_view_w(s0, o);
+    m0.host_inv() && qs::inv(view(s0)) && op is Some && premises_w(s0, op.unwrap()) ==> {
         &&& m1.host_inv()
         &&& r is Ok ==> qm::step(view(s0), op.unwrap()) is Some && view(s1) == qm::step(view(s0), op.unwrap()).unwrap()
         &&& r is Err ==> s1 == s0 || m1.state_machine.needs_reload && crashed(s0, op.unwrap(), s1)
@@ -395,8 +395,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 /// The reading of one application of `o` from manager `m0` that returned `r`, as `apply_normal_entry` records it.
 pub open spec fn reading<C: CollectionContainer>(m0: ConsensusManager<C>, o: ConsensusOperations, r: StorageResult<bool>) -> Label {
     let s0 = m0.storage();
-    let op = op_view(s0, o);
-    if m0.host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap()) && r is Ok {
+    let op = op_view_w(s0, o);
+    if m0.host_inv() && qs::inv(view(s0)) && op is Some && premises_w(s0, op.unwrap()) && r is Ok {
         Label::Step(op.unwrap())
     } else if m0.host_inv() && local_op(o) && r is Ok {
         Label::Stutter

@@ -37,9 +37,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).events@@.h0 == old(self).events@@.h0 && final(self).events@@.me == old(self).events@@.me,
             old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
             events::no_close(final(self).events@@.ev.skip(old(self).events@@.ev.len() as int)),
-            events::ev_ok(final(self).events@@.ev) && gate(old(self).storage())
+            events::ev_ok(final(self).events@@.ev) && gate_w(old(self).storage())
                 && hview(old(self).storage()) == events::ereplay(old(self).events@@.h0, old(self).events@@.ev)
-                ==> gate(final(self).storage())
+                ==> gate_w(final(self).storage())
                     && hview(final(self).storage()) == events::ereplay(old(self).events@@.h0, final(self).events@@.ev),
             r is Err && !(r->Err_0 is ServiceError) ==> final(self).events == old(self).events,
             // [QD5b] an error that is not a service error is the plan's rejection: nothing was executed
@@ -52,8 +52,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     {
         let ghost s0 = self.storage();
         let ghost ctx = self.toc.spec_node_context();
-        let ghost op = op_view(s0, *operation);
-        let ghost pre = self.host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap());
+        let ghost op = op_view_w(s0, *operation);
+        let ghost pre = self.host_inv() && qs::inv(view(s0)) && op is Some && premises_w(s0, op.unwrap());
         let ghost pre2 = self.host_inv() && rp::p1_scope(s0, ctx, *operation);
         let ghost pre3 = self.host_inv() && local_op(*operation);
 
@@ -67,6 +67,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             }
             if pre3 {
                 lemma_all_local(view(s0), plan.actions@, 0);
+                lemma_slice_w(plan.actions@); // [QD12-5] local actions are in both scopes
             }
         }
         // [port, QT16] `for action in &plan.actions`: by index
@@ -76,8 +77,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 0 <= i <= plan.actions.len(),
                 s0 == old(self).storage(),
                 ctx == old(self).toc.spec_node_context(),
-                op == op_view(s0, *operation),
-                pre == (old(self).host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap())),
+                op == op_view_w(s0, *operation),
+                pre == (old(self).host_inv() && qs::inv(view(s0)) && op is Some && premises_w(s0, op.unwrap())),
                 pre2 == (old(self).host_inv() && rp::p1_scope(s0, ctx, *operation)),
                 pre3 == (old(self).host_inv() && local_op(*operation)),
                 pre3 ==> all_local(plan.actions@),
@@ -88,17 +89,17 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 self.events@@.h0 == old(self).events@@.h0 && self.events@@.me == old(self).events@@.me,
                 old(self).events@@.ev.is_prefix_of(self.events@@.ev),
                 events::no_close(self.events@@.ev.skip(old(self).events@@.ev.len() as int)),
-                events::ev_ok(self.events@@.ev) && gate(s0) && hview(s0) == events::ereplay(old(self).events@@.h0, old(self).events@@.ev)
-                    ==> gate(self.storage()) && hview(self.storage()) == events::ereplay(old(self).events@@.h0, self.events@@.ev),
+                events::ev_ok(self.events@@.ev) && gate_w(s0) && hview(s0) == events::ereplay(old(self).events@@.h0, old(self).events@@.ev)
+                    ==> gate_w(self.storage()) && hview(self.storage()) == events::ereplay(old(self).events@@.h0, self.events@@.ev),
                 self.wal == old(self).wal,
                 self.persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
                 !sm.needs_reload,
                 self.toc.spec_node_context() == ctx,
-                pre ==> refines(s0, op.unwrap(), plan.actions@),
-                pre2 ==> rp::p1_accepts(s0, ctx, *operation) && in_slice(plan.actions@)
-                    && rp::strip(acts_view(plan.actions@)) == rp::p1_acts(s0, *operation)
+                pre ==> refines_w(s0, op.unwrap(), plan.actions@),
+                pre2 ==> rp::p1_accepts(s0, ctx, *operation) && in_slice_w(plan.actions@)
+                    && rp::strip(acts_view_w(plan.actions@)) == rp::p1_acts(s0, *operation)
                     && rp::p1_keeps(*operation, plan.actions@),
-                pre || pre2 || pre3 ==> in_slice(plan.actions@) && coupled(cache, s0) && sm.machine.spec_state() == cache
+                pre || pre2 || pre3 ==> in_slice_w(plan.actions@) && coupled(cache, s0) && sm.machine.spec_state() == cache
                     && sm.machine.spec_context() == ctx
                     && on_trajectory(s0, plan.actions@, i as int, self.storage()),
             decreases plan.actions.len() - i,
@@ -108,7 +109,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             let ghost m_before = *self;
             proof {
                 if pre || pre2 || pre3 {
-                    assert(act_view(plan.actions@[i as int]) is Some);
+                    assert(act_view_w(plan.actions@[i as int]) is Some);
                     lemma_hsteps_take(hview(s0), plan.actions@, i as int);
                 }
             }
@@ -130,6 +131,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                         }
                         if pre3 { // [QD5a-3] local actions: the view stays
                             lemma_all_local(view(s0), plan.actions@, k);
+                            lemma_slice_w(plan.actions@.take(k)); // [QD12-5]
                             lemma_hsteps_view(hview(s0), plan.actions@.take(k));
                         }
                     }
@@ -172,6 +174,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 }
                 if pre3 {
                     lemma_all_local(view(s0), acts, acts.len() as int);
+                    assert(acts.take(acts.len() as int) =~= acts);
+                    lemma_slice_w(acts); // [QD12-5]
                 }
                 assert(hview(self.storage()) == hsteps(hview(s0), acts)); // [QD5c-3]
             }
@@ -191,21 +195,21 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             !final(self).state_machine.needs_reload,
             old(self).host_inv() ==> final(self).host_inv(),
             // [QD5a] the machine's refinement (QD3-3), on the cache it planned on
-            r is Ok && gate(final(self).cache()) && qs::inv(view(final(self).cache()))
-                && op_view(final(self).cache(), *operation) is Some
-                && premises(final(self).cache(), op_view(final(self).cache(), *operation).unwrap())
-                ==> refines(final(self).cache(), op_view(final(self).cache(), *operation).unwrap(), r.unwrap().actions@),
+            r is Ok && gate_w(final(self).cache()) && qs::inv(view(final(self).cache()))
+                && op_view_w(final(self).cache(), *operation) is Some
+                && premises_w(final(self).cache(), op_view_w(final(self).cache(), *operation).unwrap())
+                ==> refines_w(final(self).cache(), op_view_w(final(self).cache(), *operation).unwrap(), r.unwrap().actions@),
             // [QD5a-2] P1 (`ConsensusStateMachine::plan`), carried from the cache to storage
             old(self).host_inv() && rp::p1_scope(old(self).storage(), old(self).toc.spec_node_context(), *operation) ==> {
                 &&& r is Ok <==> rp::p1_accepts(old(self).storage(), old(self).toc.spec_node_context(), *operation)
-                &&& r is Ok ==> in_slice(r.unwrap().actions@)
-                    && rp::strip(acts_view(r.unwrap().actions@)) == rp::p1_acts(old(self).storage(), *operation)
+                &&& r is Ok ==> in_slice_w(r.unwrap().actions@)
+                    && rp::strip(acts_view_w(r.unwrap().actions@)) == rp::p1_acts(old(self).storage(), *operation)
                     && rp::p1_keeps(*operation, r.unwrap().actions@)
             },
             local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@), // [QD5a-3]
             // [QD5c-3] P3's determinism (`ConsensusStateMachine::plan`), carried from the cache to storage
             old(self).host_inv() && agree::p3_scope(old(self).storage(), old(self).toc.spec_node_context(), *operation) ==> {
-                &&& r is Ok ==> in_slice(r.unwrap().actions@) && hsteps(hview(old(self).storage()), r.unwrap().actions@)
+                &&& r is Ok ==> in_slice_w(r.unwrap().actions@) && hsteps(hview(old(self).storage()), r.unwrap().actions@)
                     == agree::p3_next(old(self).storage(), old(self).toc.spec_node_context(), *operation)
                 &&& r is Err ==> agree::p3_next(old(self).storage(), old(self).toc.spec_node_context(), *operation)
                     == hview(old(self).storage())
@@ -271,7 +275,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // resynchronized: if storage is where the actions lead, the cache is coupled with it
             !old(self).state_machine.needs_reload && !final(self).state_machine.needs_reload ==>
                 final(self).state_machine.machine.spec_context() == old(self).state_machine.machine.spec_context()
-                && (gate(old(self).cache()) && plans_in_slice(plans@) && gate(old(self).storage())
+                && (gate_w(old(self).cache()) && plans_in_slice(plans@) && gate_w(old(self).storage())
                     && hsteps_plans(hview(old(self).cache()), plans@) == hview(old(self).storage())
                     ==> coupled(final(self).cache(), final(self).storage())),
     {
@@ -290,7 +294,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     self.persistent == old(self).persistent,
                     !self.state_machine.needs_reload,
                     self.state_machine.machine.spec_context() == old(self).state_machine.machine.spec_context(),
-                    gate(old(self).cache()) && plans_in_slice(plans@) ==> gate(self.cache())
+                    gate_w(old(self).cache()) && plans_in_slice(plans@) ==> gate_w(self.cache())
                         && hview(self.cache()) == hsteps_plans(hview(old(self).cache()), plans@.take(i as int)),
                 decreases plans.len() - i,
             {
@@ -305,7 +309,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 
             // Partial snapshot recovery may have changed collection state during execution.
             proof { // [QD5d]
-                if gate(old(self).cache()) && plans_in_slice(plans@) && gate(old(self).storage())
+                if gate_w(old(self).cache()) && plans_in_slice(plans@) && gate_w(old(self).storage())
                     && hsteps_plans(hview(old(self).cache()), plans@) == hview(old(self).storage()) {
                     lemma_synced_of_coupled(self.cache(), self.storage(), self.toc);
                 }
@@ -505,8 +509,8 @@ fn resync_collections(
 /// [QD5d] A cache whose collections agree with the ToC's on the view, both inside the slice.
 pub open spec fn synced_with(st: ClusterState, cols: Map<CollectionId, State>) -> bool {
     &&& collections_view(st.collections@) == collections_view(cols)
-    &&& gate(st)
-    &&& forall|k: CollectionId| #[trigger] cols.contains_key(k) ==> coll_gate(cols[k])
+    &&& gate_w(st)
+    &&& forall|k: CollectionId| #[trigger] cols.contains_key(k) ==> coll_gate_w(cols[k])
 }
 
 /// [QD5d] One collection resynchronized from the ToC keeps the cache synchronized.
@@ -533,7 +537,7 @@ pub proof fn lemma_resync_one(before: ClusterState, after: ClusterState, c: Coll
                 assert(collections_view(before.collections@).remove(c@) =~= collections_view(cols));
             },
         }
-        assert forall|k: String| #[trigger] after.collections@.contains_key(k) implies coll_gate(after.collections@[k]) by {
+        assert forall|k: String| #[trigger] after.collections@.contains_key(k) implies coll_gate_w(after.collections@[k]) by {
             if k != c { assert(before.collections@.contains_key(k)); }
         }
     }
@@ -551,7 +555,7 @@ pub proof fn lemma_coupled_of_synced<C: CollectionContainer>(cache: ClusterState
     requires storage == applied_rest_with(toc, storage),
     ensures
         synced_with(cache, toc.spec_collections()@) && hview(cache).1 == hview(storage).1
-            && hview(cache).2 == hview(storage).2 && hview(cache).3 == hview(storage).3 && gate(storage)
+            && hview(cache).2 == hview(storage).2 && hview(cache).3 == hview(storage).3 && gate_w(storage)
             ==> coupled(cache, storage),
 {
 }
@@ -567,7 +571,7 @@ pub open spec fn record_window<C: CollectionContainer>(m0: ConsensusManager<C>, 
     -> Seq<Event>
 {
     let envs = env_ops(m0, m1).map_values(|o: EnvOp| Event::Env(o));
-    if act_view(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a) {
+    if act_view_w(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a) {
         m0.events@@.ev + envs + seq![Event::Act(a)]
     } else {
         m0.events@@.ev + envs
@@ -580,24 +584,24 @@ pub proof fn lemma_record_window<C: CollectionContainer>(m0: ConsensusManager<C>
     requires
         base.is_prefix_of(m0.events@@.ev),
         events::no_close(m0.events@@.ev.skip(base.len() as int)),
-        events::ev_ok(m0.events@@.ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
-            ==> gate(m0.storage()) && hview(m0.storage()) == events::ereplay(m0.events@@.h0, m0.events@@.ev),
-        gate(m0.storage()) && act_view(a) is Some ==> gate(m1.storage()),
-        gate(m0.storage()) && act_view(a) is Some ==>
+        events::ev_ok(m0.events@@.ev) && gate_w(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
+            ==> gate_w(m0.storage()) && hview(m0.storage()) == events::ereplay(m0.events@@.h0, m0.events@@.ev),
+        gate_w(m0.storage()) && act_view_w(a) is Some ==> gate_w(m1.storage()),
+        gate_w(m0.storage()) && act_view_w(a) is Some ==>
             hview(m1.storage()) == hview(m0.storage()) || hview(m1.storage()) == hstep(hview(m0.storage()), a),
     ensures ({
         let ev = record_window(m0, m1, a);
         &&& base.is_prefix_of(ev)
         &&& events::no_close(ev.skip(base.len() as int))
-        &&& events::ev_ok(ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
-            ==> gate(m1.storage()) && hview(m1.storage()) == events::ereplay(m0.events@@.h0, ev)
+        &&& events::ev_ok(ev) && gate_w(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
+            ==> gate_w(m1.storage()) && hview(m1.storage()) == events::ereplay(m0.events@@.h0, ev)
     }),
 {
     let h0 = m0.events@@.h0;
     let cur = m0.events@@.ev;
     let envs = env_ops(m0, m1).map_values(|o: EnvOp| Event::Env(o));
     let ev = record_window(m0, m1, a);
-    let took = act_view(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a);
+    let took = act_view_w(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a);
     let tail = if took { envs + seq![Event::Act(a)] } else { envs };
     assert(ev =~= cur + tail);
     // the environment's writes replay to nothing
@@ -637,15 +641,15 @@ pub proof fn lemma_record_window<C: CollectionContainer>(m0: ConsensusManager<C>
         }
     }
     // StateMatch
-    if events::ev_ok(ev) && gate(s0) && hview(s0) == events::ereplay(h0, base) {
+    if events::ev_ok(ev) && gate_w(s0) && hview(s0) == events::ereplay(h0, base) {
         assert(events::ev_ok(cur)) by {
             assert forall|i: int| 0 <= i < cur.len() implies match #[trigger] cur[i] {
-                Event::Act(x) => act_view(x) is Some,
+                Event::Act(x) => act_view_w(x) is Some,
                 Event::Close(s) => !(s.label is Unknown),
                 Event::Env(_) => true,
             } by { assert(ev[i] == cur[i]); }
         }
-        if took && act_view(a) is None {
+        if took && act_view_w(a) is None {
             let k = ev.len() - 1;
             assert(ev[k] == Event::Act(a));
         }

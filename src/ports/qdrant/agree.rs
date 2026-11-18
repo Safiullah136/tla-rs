@@ -26,7 +26,7 @@ verus! {
 pub open spec fn rs_scope(s: ClusterState, o: ConsensusOperations) -> bool {
     &&& o is CollectionMeta && *(o->CollectionMeta_0) is Resharding
     &&& qs::inv(view(s))
-    &&& premises(s, op_view(s, o).unwrap())
+    &&& premises_w(s, op_view_w(s, o).unwrap())
 }
 
 /// [QD12-6] The view after a completed application of a resharding operation: the model's step if the plan
@@ -65,7 +65,7 @@ pub open spec fn p3_next(s: ClusterState, ctx: NodeContext, o: ConsensusOperatio
         }
     } else if rs_scope(s, o) {
         // [QD12-6] the model's step on the view, if accepted; the aliases, the peers and the metadata stay
-        (rs_next(h.0, ctx.is_distributed, op_view(s, o).unwrap()), h.1, h.2, h.3)
+        (rs_next(h.0, ctx.is_distributed, op_view_w(s, o).unwrap()), h.1, h.2, h.3)
     } else {
         match o {
             ConsensusOperations::UpdatePeerMetadata { peer_id, metadata } => (h.0, h.1, h.2, h.3.insert(peer_id, metadata)),
@@ -89,7 +89,7 @@ pub proof fn lemma_p3_same_hview(c: ClusterState, s: ClusterState, ctx: NodeCont
     rp::lemma_p1_same_hview(c, s, ctx, o);
     rp::lemma_view_names(c, s);
     if o is CollectionMeta && *(o->CollectionMeta_0) is Resharding { // [QD12-6]
-        lemma_same_hview(c, s, o, op_view(s, o).unwrap(), Seq::empty());
+        lemma_same_hview(c, s, o, op_view_w(s, o).unwrap(), Seq::empty());
     }
 }
 
@@ -116,6 +116,7 @@ pub proof fn lemma_inert(h: HView, acts: Seq<Action>)
 {
     lemma_all_local(h.0, acts, acts.len() as int);
     assert(acts.take(acts.len() as int) =~= acts);
+    lemma_slice_w(acts); // [QD12-5]
     lemma_hsteps_view(h, acts);
     lemma_hsteps_parts(h, acts);
     assert forall|i: int| 0 <= i < acts.len() implies !(#[trigger] acts[i] is UpdateAliases || acts[i] is SetPeerMetadata) by {
@@ -127,12 +128,12 @@ pub proof fn lemma_inert(h: HView, acts: Seq<Action>)
 /// A plan of P1's: its effect on the compared part, from its state-changing actions and its alias and metadata effects.
 pub proof fn lemma_p1_effect(h: HView, acts: Seq<Action>, a: Seq<qa::Act>, al: Map<String, CollectionId>,
     md: Map<PeerId, PeerMetadata>)
-    requires in_slice(acts), rp::strip(acts_view(acts)) == a, aliases_after(h.1, acts) == al,
+    requires in_slice_w(acts), rp::strip(acts_view_w(acts)) == a, aliases_after(h.1, acts) == al,
         metadata_after(h.3, acts) == md,
     ensures hsteps(h, acts) == (qa::apply_all(h.0, a), al, h.2, md),
 {
     lemma_hsteps_view(h, acts);
-    rp::lemma_strip_apply(h.0, acts_view(acts));
+    rp::lemma_strip_apply(h.0, acts_view_w(acts));
     lemma_hsteps_parts(h, acts);
 }
 

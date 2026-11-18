@@ -28,10 +28,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             r is Err ==> r->Err_0 is ServiceError, // [QD5b] the applier reports every failure as a service error
-            gate(old(self).storage()) && act_view(action) is Some ==> gate(final(self).storage()),
-            r is Ok && gate(old(self).storage()) && act_view(action) is Some ==>
+            gate_w(old(self).storage()) && act_view_w(action) is Some ==> gate_w(final(self).storage()),
+            r is Ok && gate_w(old(self).storage()) && act_view_w(action) is Some ==>
                 hview(final(self).storage()) == hstep(hview(old(self).storage()), action),
-            r is Err && gate(old(self).storage()) && act_view(action) is Some ==>
+            r is Err && gate_w(old(self).storage()) && act_view_w(action) is Some ==>
                 hview(final(self).storage()) == hview(old(self).storage())
                 || hview(final(self).storage()) == hstep(hview(old(self).storage()), action),
     {

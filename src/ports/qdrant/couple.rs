@@ -303,6 +303,18 @@ pub proof fn lemma_slice_w(acts: Seq<Action>)
     assert(acts_view_w(acts) =~= acts_view(acts));
 }
 
+/// The first `i + 1` actions: the first `i`, then the `i`-th (as `lemma_acts_take`, in the wide scope).
+pub proof fn lemma_acts_take_w(s: m::CState, acts: Seq<Action>, i: int)
+    requires 0 <= i < acts.len(), act_view_w(acts[i]) is Some,
+    ensures
+        qa::apply_all(s, acts_view_w(acts.take(i + 1)))
+            == qa::apply(qa::apply_all(s, acts_view_w(acts.take(i))), act_view_w(acts[i]).unwrap()),
+{
+    assert(acts.take(i + 1) =~= acts.take(i).push(acts[i]));
+    assert(acts_view_w(acts.take(i).push(acts[i])) =~= acts_view_w(acts.take(i)).push(act_view_w(acts[i]).unwrap()));
+    lemma_apply_all_push(s, acts_view_w(acts.take(i)), act_view_w(acts[i]).unwrap());
+}
+
 /// With no move registered, the wide scope is the narrow one.
 pub proof fn lemma_gate_calm(s: ClusterState)
     requires gate_w(s), calm(view(s)),
@@ -1404,7 +1416,7 @@ pub open spec fn metadata_step(md: Map<PeerId, PeerMetadata>, a: Action) -> Map<
 
 /// One action of the first slice on the compared part (the peers' addresses change only outside the slice).
 pub open spec fn hstep(h: HView, a: Action) -> HView {
-    (qa::apply(h.0, act_view(a).unwrap()), alias_step(h.1, a), h.2, metadata_step(h.3, a))
+    (qa::apply(h.0, act_view_w(a).unwrap()), alias_step(h.1, a), h.2, metadata_step(h.3, a))
 }
 
 /// Actions of the first slice, in order, on the compared part.
@@ -1424,18 +1436,18 @@ pub proof fn lemma_hsteps_take(h: HView, acts: Seq<Action>, i: int)
 
 /// The model's part of `hsteps` is `apply_all`.
 pub proof fn lemma_hsteps_view(h: HView, acts: Seq<Action>)
-    requires in_slice(acts),
-    ensures hsteps(h, acts).0 == qa::apply_all(h.0, acts_view(acts)),
+    requires in_slice_w(acts),
+    ensures hsteps(h, acts).0 == qa::apply_all(h.0, acts_view_w(acts)),
     decreases acts.len(),
 {
     if acts.len() > 0 {
         let d = acts.drop_last();
-        assert forall|i: int| 0 <= i < d.len() implies #[trigger] act_view(d[i]) is Some by {
+        assert forall|i: int| 0 <= i < d.len() implies #[trigger] act_view_w(d[i]) is Some by {
             assert(d[i] == acts[i]);
         }
         lemma_hsteps_view(h, d);
-        assert(acts_view(acts).drop_last() =~= acts_view(d));
-        assert(act_view(acts[acts.len() - 1]) is Some);
+        assert(acts_view_w(acts).drop_last() =~= acts_view_w(d));
+        assert(act_view_w(acts[acts.len() - 1]) is Some);
     }
 }
 
@@ -1447,6 +1459,10 @@ pub proof fn lemma_same_hview(c: ClusterState, s: ClusterState, o: ConsensusOper
         op_view(c, o) == op_view(s, o),
         premises(c, op) == premises(s, op),
         refines(c, op, acts) == refines(s, op, acts),
+        // [QD12-5] and in the wide scope
+        op_view_w(c, o) == op_view_w(s, o),
+        premises_w(c, op) == premises_w(s, op),
+        refines_w(c, op, acts) == refines_w(s, op, acts),
 {
     assert(forall|name: Seq<char>| resolve(c, name) == resolve(s, name));
 }

@@ -455,4 +455,8 @@ Contracts QD12 adds (gate-condition taxonomy):
 | the sharding method (R4): `CollectionConfigDiff::apply`, `add_vector_to_config` and `remove_vector_from_config` keep it; `NodeContext::collection_config` gives a new collection the operation's (QS6, more) | 1b | `csm/action.rs`, `support_specs.rs`, `csm/mod.rs` |
 | P1's scope for a replica-state change: no resharding is in progress when a replica is deactivated (the refinement has no such premise since QD12-4b) | 3a | `couple.rs` (`quiet_for`), `replay.rs` (`meta_p1_scope`) |
 | `ReplicaState::is_resharding` states its result (verified) | — | `deps.rs` |
+| C1 (the executor's contract, `host/action_applier.rs`) is restated in the wide scope: an action in `act_view_w` applies as `hstep` says, moves included (QD12-5) | 1b | `host/action_applier.rs` |
+| `related_transfers` (trusted) lists exactly the registered transfers related to the resharding, but the skipped one (`related_listing`) | 1b | `plan.rs` |
+| the first slice's operations are proved where no move is registered | 3a | `couple.rs` (`premises_w`, `calm`), `replay.rs` (`meta_p1_scope`) |
+| `apply_entries_impl` verifies with `rlimit(60)` | — | `host/entry.rs` |
 | `set_keeps`, `rs_free` (premises) and `rs_next` (agreement) are opaque: only the plans' proofs reveal them, so the host's proofs do not unfold the resharding steps | — | `couple.rs`, `agree.rs` |

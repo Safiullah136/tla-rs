@@ -83,10 +83,10 @@ impl ConsensusStateMachine {
     pub fn apply_actions(&mut self, actions: &[Action])
         ensures
             // [QD3-3] the cached state follows the model's actions, and stays in the first slice
-            gate(old(self).spec_state()) && in_slice(actions@) ==> gate(final(self).spec_state())
-                && view(final(self).spec_state()) == qa::apply_all(view(old(self).spec_state()), acts_view(actions@)),
+            gate_w(old(self).spec_state()) && in_slice_w(actions@) ==> gate_w(final(self).spec_state())
+                && view(final(self).spec_state()) == qa::apply_all(view(old(self).spec_state()), acts_view_w(actions@)),
             // [QD5a] the part the host compares with storage
-            gate(old(self).spec_state()) && in_slice(actions@) ==>
+            gate_w(old(self).spec_state()) && in_slice_w(actions@) ==>
                 hview(final(self).spec_state()) == hsteps(hview(old(self).spec_state()), actions@),
             final(self).spec_context() == old(self).spec_context(),
     {
@@ -96,23 +96,23 @@ impl ConsensusStateMachine {
             invariant
                 0 <= i <= actions.len(),
                 self.context == old(self).context,
-                gate(old(self).state) && in_slice(actions@) ==> gate(self.state)
-                    && view(self.state) == qa::apply_all(view(old(self).state), acts_view(actions@.take(i as int))),
-                gate(old(self).state) && in_slice(actions@) ==> // [QD5a]
+                gate_w(old(self).state) && in_slice_w(actions@) ==> gate_w(self.state)
+                    && view(self.state) == qa::apply_all(view(old(self).state), acts_view_w(actions@.take(i as int))),
+                gate_w(old(self).state) && in_slice_w(actions@) ==> // [QD5a]
                     hview(self.state) == hsteps(hview(old(self).state), actions@.take(i as int)),
             decreases actions.len() - i,
         {
             proof {
-                if gate(old(self).state) && in_slice(actions@) {
-                    assert(act_view(actions@[i as int]) is Some);
-                    lemma_acts_take(view(old(self).state), actions@, i as int);
+                if gate_w(old(self).state) && in_slice_w(actions@) {
+                    assert(act_view_w(actions@[i as int]) is Some);
+                    lemma_acts_take_w(view(old(self).state), actions@, i as int);
                     lemma_hsteps_take(hview(old(self).state), actions@, i as int); // [QD5a]
                 }
             }
             let ghost before = self.state; // [QD5a]
             self.state.apply_action(&actions[i]);
             proof { // [QD5a] the compared part moves by the action
-                if gate(old(self).state) && in_slice(actions@) {
+                if gate_w(old(self).state) && in_slice_w(actions@) {
                     assert(hview(self.state) == hstep(hview(before), actions@[i as int]));
                 }
             }
@@ -126,10 +126,10 @@ impl ConsensusStateMachine {
         ensures
             // [QD3-3] the refinement: an accepted operation of the first slice, under the premises, plans actions that
             // lead where the model's step does
-            r is Ok && gate(self.spec_state()) && qs::inv(view(self.spec_state()))
-                && op_view(self.spec_state(), *operation) is Some
-                && premises(self.spec_state(), op_view(self.spec_state(), *operation).unwrap())
-                ==> refines(self.spec_state(), op_view(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
+            r is Ok && gate_w(self.spec_state()) && qs::inv(view(self.spec_state()))
+                && op_view_w(self.spec_state(), *operation) is Some
+                && premises_w(self.spec_state(), op_view_w(self.spec_state(), *operation).unwrap())
+                ==> refines_w(self.spec_state(), op_view_w(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
             // [QD12-5] the same with moves registered: resharding and the moves anywhere, the first slice where no
             // move is registered (`premises_w`)
             r is Ok && gate_w(self.spec_state()) && qs::inv(view(self.spec_state()))
@@ -138,17 +138,17 @@ impl ConsensusStateMachine {
                 ==> refines_w(self.spec_state(), op_view_w(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
             // [QD5a-2] P1 (QD4-2), at any state of the slice: when the plan accepts an operation P1 covers, and what
             // it does
-            gate(self.spec_state()) && rp::p1_scope(self.spec_state(), self.spec_context(), *operation) ==> {
+            gate_w(self.spec_state()) && rp::p1_scope(self.spec_state(), self.spec_context(), *operation) ==> {
                 &&& r is Ok <==> rp::p1_accepts(self.spec_state(), self.spec_context(), *operation)
-                &&& r is Ok ==> in_slice(r.unwrap().actions@)
-                    && rp::strip(acts_view(r.unwrap().actions@)) == rp::p1_acts(self.spec_state(), *operation)
+                &&& r is Ok ==> in_slice_w(r.unwrap().actions@)
+                    && rp::strip(acts_view_w(r.unwrap().actions@)) == rp::p1_acts(self.spec_state(), *operation)
                     && rp::p1_keeps(*operation, r.unwrap().actions@)
             },
             // [QD5a-3] the operations the model does not see plan only local actions
             local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@),
             // [QD5c-3] P3's determinism: a completed plan's effect on the compared part
-            gate(self.spec_state()) && agree::p3_scope(self.spec_state(), self.spec_context(), *operation) ==> {
-                &&& r is Ok ==> in_slice(r.unwrap().actions@) && hsteps(hview(self.spec_state()), r.unwrap().actions@)
+            gate_w(self.spec_state()) && agree::p3_scope(self.spec_state(), self.spec_context(), *operation) ==> {
+                &&& r is Ok ==> in_slice_w(r.unwrap().actions@) && hsteps(hview(self.spec_state()), r.unwrap().actions@)
                     == agree::p3_next(self.spec_state(), self.spec_context(), *operation)
                 &&& r is Err ==> agree::p3_next(self.spec_state(), self.spec_context(), *operation) == hview(self.spec_state())
             },
@@ -198,12 +198,12 @@ impl ConsensusStateMachine {
             let ctx = self.context;
             let h = hview(st);
             let acts = actions@;
-            if gate(st) && agree::p3_scope(st, ctx, *operation) {
+            if gate_w(st) && agree::p3_scope(st, ctx, *operation) {
                 if agree::rs_scope(st, *operation) && !rp::p1_scope(st, ctx, *operation) {
                     // [QD12-6] a resharding operation: the refinement gives the model's step; the aliases and the
                     // metadata stay
-                    let opv = op_view(st, *operation).unwrap();
-                    assert(refines(st, opv, acts));
+                    let opv = op_view_w(st, *operation).unwrap();
+                    assert(refines_w(st, opv, acts));
                     lemma_hsteps_view(h, acts);
                     lemma_hsteps_parts(h, acts);
                     assert forall|i: int| 0 <= i < acts.len() implies
@@ -229,6 +229,8 @@ impl ConsensusStateMachine {
                     if *operation is UpdatePeerMetadata {
                         let peer_id = operation->UpdatePeerMetadata_peer_id;
                         let metadata = operation->UpdatePeerMetadata_metadata;
+                        lemma_all_local(h.0, acts, acts.len() as int); // [QD12-5] local actions are in both scopes
+                        lemma_slice_w(acts);
                         if acts.len() == 0 {
                             assert(h.3.insert(peer_id, metadata) =~= h.3);
                         } else {
@@ -242,6 +244,7 @@ impl ConsensusStateMachine {
                     } else if *operation is CollectionMeta && *(operation->CollectionMeta_0) is ChangeAliases {
                         lemma_all_local(h.0, acts, acts.len() as int);
                         assert(acts.take(acts.len() as int) =~= acts);
+                        lemma_slice_w(acts); // [QD12-5]
                         lemma_hsteps_view(h, acts);
                         lemma_hsteps_parts(h, acts);
                         agree::lemma_metadata_keeps(h.3, acts);
@@ -260,17 +263,17 @@ impl ConsensusStateMachine {
     ) -> (r: Result<Vec<Action>, StorageError>)
         ensures
             // [QD3-3]
-            r is Ok && gate(self.state) && qs::inv(view(self.state)) && meta_op_view(self.state, *operation) is Some
-                && premises(self.state, meta_op_view(self.state, *operation).unwrap())
-                ==> refines(self.state, meta_op_view(self.state, *operation).unwrap(), r.unwrap()@),
+            r is Ok && gate_w(self.state) && qs::inv(view(self.state)) && meta_op_view_w(self.state, *operation) is Some
+                && premises_w(self.state, meta_op_view_w(self.state, *operation).unwrap())
+                ==> refines_w(self.state, meta_op_view_w(self.state, *operation).unwrap(), r.unwrap()@),
             // [QD12-5]
             r is Ok && gate_w(self.state) && qs::inv(view(self.state)) && meta_op_view_w(self.state, *operation) is Some
                 && premises_w(self.state, meta_op_view_w(self.state, *operation).unwrap())
                 ==> refines_w(self.state, meta_op_view_w(self.state, *operation).unwrap(), r.unwrap()@),
             // [QD5a-2]
-            gate(self.state) && rp::meta_p1_scope(self.state, self.context, *operation) ==> {
+            gate_w(self.state) && rp::meta_p1_scope(self.state, self.context, *operation) ==> {
                 &&& r is Ok <==> rp::meta_p1_accepts(self.state, self.context, *operation)
-                &&& r is Ok ==> in_slice(r.unwrap()@) && rp::strip(acts_view(r.unwrap()@)) == rp::meta_p1_acts(self.state, *operation)
+                &&& r is Ok ==> in_slice_w(r.unwrap()@) && rp::strip(acts_view_w(r.unwrap()@)) == rp::meta_p1_acts(self.state, *operation)
                     && (*operation is DeleteCollection || rp::keeps_aliases_and_peers(r.unwrap()@))
             },
             meta_local_op(*operation) && r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
@@ -287,10 +290,13 @@ impl ConsensusStateMachine {
             // [QD12-6] a resharding operation: when it is accepted; it touches neither the aliases nor the peers
             *operation is Resharding ==> {
                 &&& r is Ok <==> crate::ports::qdrant::reshard::rs_accepts(view(self.state), self.context.is_distributed,
-                        meta_op_view(self.state, *operation).unwrap())
+                        meta_op_view_w(self.state, *operation).unwrap())
                 &&& r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@)
             },
     {
+        proof { // [QD12-5] with no move registered, the wide scope is the narrow one the first slice's plans are proved in
+            if gate_w(self.state) && calm(view(self.state)) { lemma_gate_calm(self.state); }
+        }
         // [port, QT16] the result bound to a name
         let r = match operation {
             CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),
@@ -350,11 +356,12 @@ impl ConsensusStateMachine {
                 && premises_w(st, meta_op_view_w(st, *operation).unwrap()) {
                 let opv = meta_op_view_w(st, *operation).unwrap();
                 if !wide_op(opv) {
-                    lemma_gate_calm(st);
                     assert(meta_op_view(st, *operation) == Some(opv));
                     lemma_slice_w(r.unwrap()@);
                 }
             }
+            // and the narrow scope's actions are the wide scope's
+            if r is Ok && in_slice(r.unwrap()@) { lemma_slice_w(r.unwrap()@); }
         }
         r
     }
