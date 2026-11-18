@@ -5,7 +5,8 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
 
   scripts/qdrant/negative_controls.py [--verus PATH] [CONTROL ...]
       (controls: qd9-norecord, qd9-noscope, qd9-incomplete, qd9-otherresult, qd9-vacuity,
-                 qd10-stutter, qd10-env, qd10-vacuity)
+                 qd10-stutter, qd10-env, qd10-vacuity,
+                 qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity)
 """
 import os, re, subprocess, sys
 
@@ -16,6 +17,9 @@ BRIDGE = "src/ports/qdrant/host/dist_bridge.rs"
 EVENTS = "src/ports/qdrant/host/events.rs"
 AGREE = "src/ports/qdrant/host/agreement.rs"
 DISTLOG = "src/protocol/Qdrant/dist_log.rs"
+PLAN = "src/ports/qdrant/csm/state/plan.rs"
+COUPLE = "src/ports/qdrant/couple.rs"
+MODEL = "src/protocol/Qdrant/model.rs"
 
 # name -> (file, text, replacement, module to verify, what the control shows)
 CONTROLS = {
@@ -47,6 +51,25 @@ CONTROLS = {
         "    theorem_tick_refines::<MP>(h0, mevs(ev), ());\n    lemma_mevs_replay(h0, ev);\n    assert(false);\n}",
         "ports::qdrant::host::events",
         "vacuity: LogLegal's premises do not prove false"),
+    # QD12 (roadmap.md §13): resharding
+    "qd12-nostage": (PLAN, "        check_resharding_state(resharding, key, ReshardingStage::WriteHashRingCommitted)?;\n", "",
+        "ports::qdrant::csm::state::plan",
+        "the plan refines the model's step: a finish that does not check the resharding's key and stage"),
+    "qd12-nodrop": (PLAN, "            if state.shards.contains_key(&key.shard_id) {\n                let ghost before = actions@;\n                actions.push(Action::DropShard {\n                    collection: collection.clone(),",
+        "            if false {\n                let ghost before = actions@;\n                actions.push(Action::DropShard {\n                    collection: collection.clone(),",
+        "ports::qdrant::csm::state::plan",
+        "the plan refines the model's step: a finished scale-down that leaves its shard in place"),
+    "qd12-noguard": (MODEL, "                                if coll.shards.contains_key(k.shard) ==> has_source(coll.shards[k.shard]) {",
+        "                                if true {",
+        "protocol::Qdrant::p2",
+        "P2 needs guard R2: a finished scale-up whose new shard has no source of truth (K2)"),
+    "qd12-quiet": (COUPLE, "    st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None\n}", "    true\n}",
+        "ports::qdrant::csm::state::plan",
+        "the premise is needed: a replica deactivated while a resharding is in progress aborts the resharding"),
+    "qd12-vacuity": (PLAN, "                let op = qm::Op::AbortResharding { c: cs@, k: kv };\n                assert(qm::resharding_step(coll, op) == Some(cur));",
+        "                let op = qm::Op::AbortResharding { c: cs@, k: kv };\n                assert(qm::resharding_step(coll, op) == Some(cur));\n                assert(false);",
+        "ports::qdrant::csm::state::plan",
+        "vacuity: the abort's premises do not prove false"),
 }
 
 def run(name, verus):
