@@ -6,7 +6,8 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
   scripts/qdrant/negative_controls.py [--verus PATH] [CONTROL ...]
       (controls: qd9-norecord, qd9-noscope, qd9-incomplete, qd9-otherresult, qd9-vacuity,
                  qd10-stutter, qd10-env, qd10-vacuity,
-                 qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity)
+                 qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity,
+                 qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10)
 """
 import os, re, subprocess, sys
 
@@ -70,6 +71,19 @@ CONTROLS = {
         "                assert(qm::abort_resharding(coll, scope.skip_replica) == Some(cur));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the abort's premises do not prove false"),
+    # the leads of QD12 (findings.md): each premise dropped, the plan's refinement must fail where the code lacks the check
+    "qd12-k2": (COUPLE, "        m::Dir::Up => coll.shards.contains_key(k.shard) ==> m::has_source(coll.shards[k.shard]),\n", "        m::Dir::Up => true,\n",
+        "ports::qdrant::csm::state::plan",
+        "K2: without the premise, a finished scale-up whose new shard has no source of truth does not refine the model"),
+    "qd12-k3-finish": (COUPLE, "        m::Dir::Down => !qm::names_shard(coll, k.shard),\n", "        m::Dir::Down => true,\n",
+        "ports::qdrant::csm::state::plan",
+        "K3: without the premise, a finished scale-down that drops a shard a transfer names does not refine the model"),
+    "qd12-k3-abort": (COUPLE, "    coll.resharding is Some && k.dir is Up ==> !qm::names_shard(coll, k.shard)\n", "    true\n",
+        "ports::qdrant::csm::state::plan",
+        "K3: without the premise, an aborted scale-up that drops a shard a transfer names does not refine the model"),
+    "qd12-l10": (COUPLE, "        m::Dir::Up => !coll.shards.contains_key(k.shard),\n        m::Dir::Down => m::belongs(coll, k.shard, k.key),\n", "        m::Dir::Up => true,\n        m::Dir::Down => true,\n",
+        "ports::qdrant::csm::state::plan",
+        "L10: without the premise, a scale-up started onto an existing shard does not refine the model"),
 }
 
 def run(name, verus):
