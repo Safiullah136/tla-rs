@@ -2923,6 +2923,8 @@ pub struct Host<E: Engine, L: LockManager> {
     pub inflight: InFlights,
     pub snaps: Vec<E::Snap>,
     pub outs: Tracked<crate::protocol::ghost_log_handle::GHist<crate::ports::tikv::surface::store::Reply>>, // [A21-7] a history // [CS-3] the replies sent that the spec observes
+    /// [TG-1] the store's history behind the library's log handle: the host adds to it through `glog_record` alone
+    pub glog: Tracked<crate::protocol::ghost_log_handle::GLog<crate::protocol::TiKV::ghost_log::TikvP>>,
 }
 
 impl<E: Engine, L: LockManager> Host<E, L> {
@@ -2970,6 +2972,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap())
         // [CS-3] IOMatch's output half: every reply sent has its record in the history
         &&& crate::ports::tikv::surface::store::io_out(self.e.log(), self.outs@@)
+        // [TG-1] the handle holds the store's history
+        &&& super::sched_store::glog_is(self.glog@, super::sched_store::st_of(&self.e))
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
@@ -2982,7 +2986,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let toks = e1.fresh_tokens();
         let latches = Latches::new(latch_size, toks);
         let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
-        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())) };
+        let tracked glog = super::sched_store::glog_start(super::sched_store::st_of(&e1)); // [TG-1]
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), glog: Tracked(glog) };
         proof {
             h.sched.lemma_new_inv();
             assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
@@ -3250,7 +3255,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// the executing contexts kept, the engine untouched: the invariant holds again.
     proof fn lemma_gone_live(h0: Self, h1: Self, cid: u64)
         requires
-            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps, h1.outs == h0.outs, // [CS-3]
+            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps, h1.outs == h0.outs, h1.glog == h0.glog, // [CS-3], [TG-1]
             h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
             h1.sched.inner.id_alloc == h0.sched.inner.id_alloc,
             !h1.sched.inner.slotted(cid), !h0.executing(cid),
@@ -3404,6 +3409,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 proof {
                     TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
                     TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.sched.inner, cid);
+                    // [TG-1] the command's segments (and the status reply's), recorded through the handle
+                    super::sched_store::glog_record(self.glog.borrow_mut(), super::sched_store::st_of(&h0.e), super::sched_store::st_of(&self.e));
                     Self::lemma_effect_done(h0, *self, cid, idx as int);
                 }
             }
@@ -3426,6 +3433,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.id(), h1.e.log(), h1.e.env(), h1.e.others(), h0.live(c2).unwrap())
                 && cmd_ticketed(h1.e.env(), h0.live(c2).unwrap()), // [T3b-4 step 2b]
             crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@@), // [CS-3]
+            super::sched_store::glog_is(h1.glog@, super::sched_store::st_of(&h1.e)), // [TG-1]
         ensures h1.host_inv(),
     {
         lemma_slots_num();
@@ -3775,7 +3783,9 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let sched_worker_pool = RwLock::new(PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks), fin, ftoks: Tracked(ftoks) }, Ghost(ppred));
     // the invariant
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, outs: out_auth };
+    // [TG-1] the store's history so far, taken behind the library's handle (it is a legal closed log: `st_run_ok`)
+    let tracked glog = super::sched_store::glog_start(st0);
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, outs: out_auth, glog };
     proof {
         lemma_slots_num();
         assert(g.wf(k));

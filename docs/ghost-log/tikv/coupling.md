@@ -1475,3 +1475,40 @@ than an unreachable branch). A refused proposal (`Engine::proposal_refused`, hos
 `Taken` → `Done` step with the store's value unchanged (`refused_c`): the command leaves the live set with no segment,
 so the coupling of the store's history to its view is untouched and every other live command keeps its readiness (the
 log frame of an empty step).
+
+### 4.41 [TG-1] The store's history behind the library's log handle (2026-11-19, the user)
+
+**Why.** The store's history `H` was a value of the engine's specification state (`Engine::log`), and the hosts'
+copies of it were plain ghost values (`StoreSt::log` in the fine invariant, read off the engine in the sequential
+host). Every append was proved legal (`store_inv` of the new history, a precondition of the engine's write), but not
+through the common library's interface: no other case's reader would find TiKV's record operation where the others
+have theirs. The user asked (2026-11-19) for the concurrent host to be the framework's shape: the shared ghost state
+in an atomic invariant, the lock invariants tying the locked data to it, and every update of the log made through
+the record interface while the invariant is open.
+
+**What it is now.** `TikvP` was already an instance of the library (`LogProtocol`, `LocalInv`), and `log_inv` is the
+library's `group_ok_from`, so the handle fits as it is: `GLog<TikvP>`.
+- **The concurrent host.** The handle is part of the atomic invariant's content (`SchedGhost::glog`), with
+  `glog_is(glog, store)` in the invariant's predicate: the handle's records are the store's history, from the initial
+  projection, with the store's constants, no segment open. The two critical sections that grow the history, the
+  executing thread's effect (`ghost_ctx_effect`) and the async decision and the read (`ghost_store_decide`), open the
+  invariant, record the new segments through the handle (`sched_store::glog_record`), move the store's authority
+  with the cell's half, and close it with the step lemma as before. No row latch holds the log: a thread holds its
+  command's token and the halves of what its locks protect; the log is the invariant's.
+- **The sequential host.** `Host::glog`, a `Tracked<GLog<TikvP>>`, with `glog_is` in `host_inv`; `effect` records the
+  command's segments (and the status reply's) before the invariant is restated.
+- **The record operation** is the library's `extend_closed`: whole closed segments shown legal together. A TiKV
+  command computes its segments as a value from its outcome (one per key), so the record is of the chain, not event by
+  event (`open`, `set`, `close`); smoltcp records the same way. There is no `Send` in a store's log (the stores do not
+  message each other in the model; replies are the I/O record), so the permission check of `send` has nothing to
+  check here.
+- **The handle starts** from the history the store already has (`glog_start`, `GLog::from_log`), listed with the
+  other fresh and restarted handles in `scripts/glog_negative_controls.sh`.
+
+**What did not change.** The engine is still a host trait with its own `log`: the write-effect event's atomicity, and
+that the history handed to it becomes the store's, are its contract. The handle is the verified side's copy, and
+`glog_is` says the two agree at every point the invariant holds. The appends the engine makes itself (a read's
+segment at its snapshot, the status reply's `ObserveStatus`, the async decision) are recorded by the host right after
+the call, from the lemma that shows them legal. The T1 drivers (`surface/drivers.rs`), runs of the commands on the
+bare engine contract with no host state, are as they were. No executable code changed.
+

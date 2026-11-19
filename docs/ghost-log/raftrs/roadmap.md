@@ -2340,8 +2340,13 @@ the same day. The I/O records (A21-7) and the merge of `run-model` (A20-8, A20-9
 (2026-11-16: 9,513 verified / 0 errors, no trigger notes; negative controls all rejected at `14ce76d5`, the same
 sources but for the TiKV harness crate's module list; logs `~/gate-logs/io-record-9c556a3d`); branch `io-record`.
 
+**A21-8, TiKV (2026-11-19, branch `tikv-glog`; `tikv/coupling.md` §4.41).** The store's history is a `GLog<TikvP>`
+in both hosts: in the concurrent host it is part of the atomic invariant's content, recorded to (`extend_closed`)
+in the two critical sections that grow it; in the sequential host it is a field. The engine keeps its own `log`
+(a host trait); the handle is the verified side's copy, equal to it wherever the invariant holds.
+
 **Not done.** The ghost fields that are neither logs nor I/O records: OpenRaft's mirrors (shadow log, vote record, durable prefix), smoltcp's
-sequence-number origins; TiKV, delta-rs, quinn and Mako were not part of this line.
+sequence-number origins; Mako was not part of this line (delta-rs and quinn took their handles with their own lines).
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

@@ -11,7 +11,8 @@ use vstd::prelude::*;
 use vstd::imap::IMap;
 use vstd::iset::ISet;
 use vstd::resource::Loc;
-use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
+use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay, TikvP};
+use crate::protocol::ghost_log_handle::GLog; // [TG-1]
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::store::{Engine, store_inv};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf};
@@ -46,6 +47,43 @@ pub ghost struct StoreSt {
 /// The engine's state as a `StoreSt`.
 pub open spec fn st_of<E: Engine>(e: &E) -> StoreSt {
     StoreSt { cfg: e.cfg(), id: e.id(), log: e.log(), view: e.view(), env: e.env(), others: e.others(), sched: e.sched(), toks_id: e.toks_id() }
+}
+
+/// [TG-1] The library's log handle holds the store's history: the same records, from the initial projection, with the
+/// store's constants, no segment open.
+pub open spec fn glog_is(glog: GLog<TikvP>, st: StoreSt) -> bool {
+    &&& glog@ == st.log
+    &&& glog.start() == crate::protocol::TiKV::ghost_log::proj_init()
+    &&& glog.consts() == (st.cfg, st.id)
+    &&& glog.perm() is None
+}
+
+/// [TG-1] The record operation of a host step that grew the store's history from `st0` to `st1` (the same store, both
+/// histories legal and closed): the new segments are recorded through the handle (`GLog::extend_closed`: whole closed
+/// segments shown legal together). The hosts add to the history through this alone.
+pub proof fn glog_record(tracked glog: &mut GLog<TikvP>, st0: StoreSt, st1: StoreSt)
+    requires
+        glog_is(*old(glog), st0),
+        crate::ports::tikv::surface::store::log_refines(st0.cfg, st0.id, st0.log),
+        crate::ports::tikv::surface::store::log_refines(st1.cfg, st1.id, st1.log),
+        crate::ports::tikv::surface::segments::extends(st0.log, st1.log),
+        st1.cfg == st0.cfg, st1.id == st0.id,
+    ensures glog_is(*glog, st1),
+{
+    broadcast use GLog::<TikvP>::lemma_spec_of_from;
+    let es = st1.log.subrange(st0.log.len() as int, st1.log.len() as int);
+    assert(st0.log + es =~= st1.log);
+    glog.extend_closed(es);
+}
+
+/// [TG-1] A store's history so far, taken behind the handle (a host's start).
+pub proof fn glog_start(st: StoreSt) -> (tracked glog: GLog<TikvP>)
+    requires crate::ports::tikv::surface::store::log_refines(st.cfg, st.id, st.log),
+    ensures glog_is(glog, st),
+{
+    broadcast use GLog::<TikvP>::lemma_spec_of;
+    crate::protocol::ghost_log_local::lemma_fully_closed_props::<TikvP>(st.log);
+    GLog::<TikvP>::from_log(st.log, (st.cfg, st.id))
 }
 
 /// `run_ok` of the value (drivers.rs): the single store of the configuration, its invariant, its run composed.

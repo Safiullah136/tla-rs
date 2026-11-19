@@ -22,7 +22,9 @@ use super::sched_view::{CtxView, SchedView, CmdState, live_state};
 use super::sched_store::{StoreSt, StoreView, store_ok, live_cmd, ctx_state, env_grows, lemma_store_ok_step, lemma_store_ok_insert, lemma_store_ok_arrive, lemma_store_ok_effect, lemma_store_ok_env, lemma_store_ok_decide, lemma_store_ok_other, lemma_slot_update_frame, lemma_live_cmd_frame};
 use crate::ports::tikv::storage::txn::commands::Command;
 use crate::ports::tikv::surface::ready::{cmd_stable, log_frame};
-use crate::protocol::TiKV::ghost_log::replay;
+use crate::protocol::TiKV::ghost_log::{replay, TikvP};
+use super::sched_store::{glog_is, glog_record}; // [TG-1]
+use crate::protocol::ghost_log_handle::GLog; // [TG-1] the store's history behind the library's handle
 use crate::ports::tikv::surface::store::{Reply, io_out, reply_matched, lemma_io_out_extends, lemma_io_out_push}; // [CS-3]
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num, cmd_covers};
 use super::task::Task;
@@ -68,6 +70,10 @@ pub tracked struct SchedGhost {
     /// [CS-3] the replies the host sent that the spec observes (its half in the engine's cell): the paper's IOMatch, the
     /// output half — every one has its record in the store's history
     pub outs: GhostVarAuth<Seq<Reply>>,
+    /// [TG-1] the store's history, behind the common library's log handle (`GLog`): the only way to add to it is the
+    /// handle's record operation (`extend_closed`: whole closed segments shown legal together), in the critical
+    /// section that opens this invariant. The store's value (`store`) names the same history.
+    pub glog: GLog<TikvP>,
 }
 
 impl SchedGhost {
@@ -86,6 +92,7 @@ impl SchedGhost {
         &&& self.store.id() == k.st_id && self.arr.id() == k.arr_id
         &&& forall|a: nat| #[trigger] self.arr@.dom().contains(a) ==> a < self.arr_next
         &&& self.outs.id() == k.out_id && io_out(self.store@.log, self.outs@) // [CS-3]
+        &&& glog_is(self.glog, self.store@) // [TG-1]
     }
 
     /// [T2-4c] The store's side of the invariant's value.
@@ -1300,6 +1307,7 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
         tok.update(&mut g.cmd, CmdState::Done(t, false));
         let ghost log0 = g.store@.log;
+        glog_record(&mut g.glog, g.store@, st1); // [TG-1] the command's segments, recorded through the handle
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3] the replies keep their records
         assert(g.view(k).slots =~= v1.slots);
@@ -1473,6 +1481,7 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         let ghost sv0 = g.sview();
         g.store.agree(st_half);
         let ghost log0 = g.store@.log;
+        glog_record(&mut g.glog, g.store@, st1); // [TG-1] the decision's segment, recorded through the handle
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3]
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));

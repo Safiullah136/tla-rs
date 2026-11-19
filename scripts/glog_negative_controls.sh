@@ -58,6 +58,7 @@ allowed='src/ports/smoltcp/socket/tcp.rs:GLog::new
 src/ports/smoltcp/socket/mod.rs:GHist::new
 src/ports/raftrs/raw_node.rs:GHist::new
 src/ports/tikv/storage/txn/scheduler.rs:GHist::new
+src/ports/tikv/storage/txn/sched_store.rs:GLog::<TikvP>::from_log
 src/ports/kad/behaviour.rs:GLog::new_from
 src/ports/raftrs/raft.rs:GLog::new
 src/protocol/Qdrant/dist_log.rs:GLog::new_from
