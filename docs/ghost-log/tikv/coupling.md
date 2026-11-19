@@ -1517,3 +1517,5 @@ this record changed after it). The first run, on `aad58933`, failed in lint alon
 had no kind in `scripts/ghost_fields_lint.py` (now H). **Control:** `ghost_ctx_effect` without its `glog_record`
 fails (`sched_ghost.rs:1316`, the invariant's `wf`): the step depends on the record.
 
+**Merged into main on 2026-11-19 (the user asked):** TG-1, on the gate of `2536ad2a`.
+
