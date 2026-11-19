@@ -103,6 +103,12 @@ pub open spec fn raw_recorded(tl: TLog, m: LRaftMessage) -> bool { raw_sends::<R
 
 pub open spec fn open_at(tl: TLog, i: int) -> Open { tl.open[tl.opens[i]] }
 
+/// The tickets open in `r` have in `r`'s table the entries they had in `tl`'s. What a close keeps: the closed
+/// ticket's entry leaves the table (its group is in the history, named by its `Close`), the others stay.
+pub open spec fn open_kept(tl: TLog, r: TLog) -> bool {
+    forall|i: int| 0 <= i < r.opens.len() ==> r.open.dom().contains(#[trigger] r.opens[i]) && r.open[r.opens[i]] == tl.open[r.opens[i]]
+}
+
 /// The group's content: what the view and the close read of an open ticket.
 pub open spec fn grp(o: Open) -> (Entry, Seq<(LogField, LogValue)>, Seq<(int, LRaftMessage)>, ActionLabel) { (o.opener, o.sets, o.sends, o.label) }
 
@@ -599,7 +605,7 @@ proof fn lemma_opens_ok_push(tl: TLog, r: TLog, t: Ticket)
 /// `opens_ok` after the first ticket is retired.
 proof fn lemma_opens_ok_shift(tl: TLog, r: TLog)
     requires
-        opens_ok(tl), tl.opens.len() > 0, r.opens == tl.opens.skip(1), r.open == tl.open,
+        opens_ok(tl), tl.opens.len() > 0, r.opens == tl.opens.skip(1), open_kept(tl, r),
         !r.book.open(tl.opens[0]),
         forall|u: Ticket| u != tl.opens[0] ==> (#[trigger] r.book.open(u) == tl.book.open(u)),
     ensures opens_ok(r),
@@ -653,7 +659,7 @@ proof fn lemma_groups_ok_push(tl: TLog, r: TLog, c: LConstants, t: Ticket, o: Op
 /// `groups_ok` after the first ticket is retired: the certified log took its group.
 proof fn lemma_groups_ok_shift(tl: TLog, r: TLog, c: LConstants)
     requires
-        groups_ok(tl, c), tl.opens.len() > 0, r.opens == tl.opens.skip(1), r.open == tl.open,
+        groups_ok(tl, c), tl.opens.len() > 0, r.opens == tl.opens.skip(1), open_kept(tl, r),
         forall|i: int, j: int| 0 <= i < j < tl.opens.len() ==> #[trigger] tl.opens[i] < #[trigger] tl.opens[j],
         ({ let o = open_at(tl, 0); cert(r) == segment(cert(tl), o.opener, o.sets, o.sends, o.label) }),
         forall|i: int| 1 <= i < tl.opens.len() ==> r.book.ids(#[trigger] tl.opens[i]) == tl.book.ids(tl.opens[i])
@@ -665,6 +671,10 @@ proof fn lemma_groups_ok_shift(tl: TLog, r: TLog, c: LConstants)
         lemma_fold_opens_shift(cert(tl), tl.open, tl.opens.take(i + 1));
         assert(tl.opens.take(i + 1)[0] == t);
         assert(tl.opens.take(i + 1).skip(1) =~= r.opens.take(i));
+        assert forall|k: int| 0 <= k < r.opens.take(i).len() implies grp(tl.open[#[trigger] r.opens.take(i)[k]]) == grp(r.open[r.opens.take(i)[k]]) by {
+            assert(r.opens.take(i)[k] == r.opens[k]);
+        }
+        lemma_fold_opens_same(cert(r), tl.open, r.open, r.opens.take(i));
     }
     assert forall|i: int| 0 <= i < r.opens.len() implies #[trigger] group_ok_at(r, c, i) by {
         assert(r.opens[i] == tl.opens[i + 1]);
@@ -729,7 +739,7 @@ proof fn lemma_positions_ok_push(tl: TLog, r: TLog, t: Ticket, o: Open)
 }
 
 proof fn lemma_positions_ok_shift(tl: TLog, r: TLog)
-    requires positions_ok(tl), tl.opens.len() > 0, r.opens == tl.opens.skip(1), r.open == tl.open,
+    requires positions_ok(tl), tl.opens.len() > 0, r.opens == tl.opens.skip(1), open_kept(tl, r),
     ensures positions_ok(r),
 {
     assert forall|i: int, j: int| #![trigger open_at(r, i), open_at(r, j)] 0 <= i < j < r.opens.len() implies open_at(r, i).pos + nwr(open_at(r, i)) <= open_at(r, j).pos by {
@@ -742,7 +752,7 @@ proof fn lemma_positions_ok_shift(tl: TLog, r: TLog)
 }
 
 proof fn lemma_deps_mono_shift(tl: TLog, r: TLog)
-    requires deps_mono(tl), tl.opens.len() > 0, r.opens == tl.opens.skip(1), r.open == tl.open,
+    requires deps_mono(tl), tl.opens.len() > 0, r.opens == tl.opens.skip(1), open_kept(tl, r),
     ensures deps_mono(r),
 {
     assert forall|i: int, j: int| #![trigger open_at(r, i), open_at(r, j)] 0 <= i < j < r.opens.len() implies dep_le(open_at(r, i).dep, open_at(r, j).dep) by {
@@ -1014,7 +1024,7 @@ pub proof fn tl_close_first(tl: TLog, c: LConstants) -> (r: TLog)
     ensures ({
         let o = open_at(tl, 0);
         &&& tl_ok(r, c)
-        &&& r.opens == tl.opens.skip(1) && r.open == tl.open && r.book.next == tl.book.next
+        &&& r.opens == tl.opens.skip(1) && r.open == tl.open.remove(tl.opens[0]) && open_kept(tl, r) && r.book.next == tl.book.next
         &&& forall|i: int| 0 <= i < r.opens.len() ==> open_at(r, i) == #[trigger] open_at(tl, i + 1)
         &&& view(r) == view(tl)
         &&& cert(r) == segment(cert(tl), o.opener, o.sets, o.sends, o.label)
@@ -1096,10 +1106,18 @@ pub proof fn tl_close_first(tl: TLog, c: LConstants) -> (r: TLog)
         assert(cert_groups::<RaftOrP>(tl.hist)[k].t < tl.opens[0]);
     }
     let (h3, b3) = ticket_close_group::<RaftOrP>(init_state(), h2, b2, t, o.opener, o.sets, o.sends, o.label, c);
-    let r = TLog { hist: h3, book: b3, opens: tl.opens.skip(1), open: tl.open };
+    let r = TLog { hist: h3, book: b3, opens: tl.opens.skip(1), open: tl.open.remove(t) }; // a closed ticket leaves the table: its group is in the history (the Close names it)
     assert(cert(r) == segment(cert(tl), o.opener, o.sets, o.sends, o.label));
     // the clauses
     assert forall|u: Ticket| u != t implies (#[trigger] r.book.open(u) == tl.book.open(u)) by {}
+    // the remaining tickets keep their entries: none of them is the retired one
+    assert(open_kept(tl, r)) by {
+        assert forall|i: int| 0 <= i < r.opens.len() implies r.open.dom().contains(#[trigger] r.opens[i]) && r.open[r.opens[i]] == tl.open[r.opens[i]] by {
+            assert(r.opens[i] == tl.opens[i + 1]);
+            assert(tl.opens[0] < tl.opens[i + 1]);
+            assert(tl.open.dom().contains(tl.opens[i + 1]));
+        }
+    }
     lemma_opens_ok_shift(tl, r);
     assert forall|i: int| 1 <= i < tl.opens.len() implies r.book.ids(#[trigger] tl.opens[i]) == tl.book.ids(tl.opens[i])
         && select::<RaftOrP>(r.hist, tl.book.ids(tl.opens[i])) == select::<RaftOrP>(tl.hist, tl.book.ids(tl.opens[i])) by {
@@ -1122,6 +1140,7 @@ pub proof fn tl_close_first(tl: TLog, c: LConstants) -> (r: TLog)
     assert forall|i: int| 0 <= i < r.opens.len() implies open_at(r, i) == #[trigger] open_at(tl, i + 1) by {}
     // the view is unchanged
     lemma_fold_opens_shift(cert(tl), tl.open, tl.opens);
+    lemma_fold_opens_same(cert(r), tl.open, r.open, r.opens);
     assert(view(r) == view(tl));
     lemma_cert_canonical_append(tl, c, o.opener, o.sets, o.sends, o.label);
     assert(tl_ok(r, c));
@@ -1180,7 +1199,7 @@ pub proof fn lemma_sent_recorded(tl: TLog, c: LConstants, i: int, k: int)
 pub proof fn tl_close_upto(tl: TLog, c: LConstants, n: int) -> (r: TLog)
     requires tl_ok(tl, c), 0 <= n <= tl.opens.len(),
     ensures
-        tl_ok(r, c), r.opens == tl.opens.skip(n), r.open == tl.open, r.book.next == tl.book.next,
+        tl_ok(r, c), r.opens == tl.opens.skip(n), open_kept(tl, r), r.book.next == tl.book.next,
         forall|i: int| 0 <= i < r.opens.len() ==> open_at(r, i) == #[trigger] open_at(tl, i + n),
         view(r) == view(tl),
         cert(r) == view_upto(tl, n),
@@ -1201,6 +1220,11 @@ pub proof fn tl_close_upto(tl: TLog, c: LConstants, n: int) -> (r: TLog)
         if crate::ports::openraft::coupling::ahead::tl_ok2(tl) { crate::ports::openraft::coupling::ahead::lemma_ok2_close_first(tl, r1, c); }
         let r = tl_close_upto(r1, c, n - 1);
         assert(r.opens =~= tl.opens.skip(n));
+        assert(open_kept(tl, r)) by {
+            assert forall|i: int| 0 <= i < r.opens.len() implies r.open.dom().contains(#[trigger] r.opens[i]) && r.open[r.opens[i]] == tl.open[r.opens[i]] by {
+                assert(r.opens[i] == r1.opens[i + n - 1]);
+            }
+        }
         assert forall|i: int| 0 <= i < r.opens.len() implies open_at(r, i) == #[trigger] open_at(tl, i + n) by {
             assert(open_at(r, i) == open_at(r1, i + n - 1));
         }
@@ -1208,6 +1232,10 @@ pub proof fn tl_close_upto(tl: TLog, c: LConstants, n: int) -> (r: TLog)
         lemma_fold_opens_shift(cert(tl), tl.open, tl.opens.take(n));
         assert(tl.opens.take(n)[0] == tl.opens[0]);
         assert(tl.opens.take(n).skip(1) =~= r1.opens.take(n - 1));
+        assert forall|k: int| 0 <= k < r1.opens.take(n - 1).len() implies grp(tl.open[#[trigger] r1.opens.take(n - 1)[k]]) == grp(r1.open[r1.opens.take(n - 1)[k]]) by {
+            assert(r1.opens.take(n - 1)[k] == r1.opens[k]);
+        }
+        lemma_fold_opens_same(cert(r1), tl.open, r1.open, r1.opens.take(n - 1));
         assert(cert(r) == view_upto(tl, n));
         assert forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]] 0 <= i < n && 0 <= k < open_at(tl, i).sends.len() implies raw_recorded(r, open_at(tl, i).sends[k].1) by {
             if i == 0 {} else { assert(open_at(r1, i - 1) == open_at(tl, i)); }
