@@ -578,3 +578,41 @@ only this record changed after it). **Controls** on `e3d2f826`: `qd12-touch`, `q
 `qd12-mixed-listing` all fail as expected.
 
 **Merged into main on 2026-11-19 (the user asked):** QD12-5g and QD12-5h, on the gate of `e3d2f826`.
+
+## 14. QD13: agreement and replay for resharding and moves (2026-11-19, the user: P3 first, then probe P1)
+
+### QD13-1: P3 for the operations on a move
+
+**Before.** P3 (`agree.rs`, `p3_scope`) covered the first slice's operations in P1's scope, the local operations and
+the five resharding operations. A move's start, finish and abort were outside it. So were, and still are, the first
+slice's operations at a state where a move is registered, and a deactivation while a resharding is in progress: P3
+takes them from P1's contract, whose scope asks for neither (`calm`, `quiet_for`).
+
+**What P3 needs of a plan.** The compared part after a completed application must be a function of the compared
+part, the context and the operation. The refinement (QD12-5) already says where an accepted plan leads: the model's
+step. What was missing is *when* a plan is accepted, as a function of the view.
+
+**When Qdrant accepts an operation on a move** (`reshard.rs`, `mv_accepts`): a distributed deployment, the
+collection exists, and
+- a start: `validate_transfer`'s checks, read on the view (`mv_start_accepts`: both shards exist and differ, both
+  peers are known, the source replica serves, a registered name's destination is not in a transfer state, no
+  transfer or move of the source shard shares a peer, the destination is not `Dead`, the two shards are listed under
+  the same key), and a resharding in progress (it gives the destination's state);
+- a finish: the name is registered;
+- an abort: the name is registered, and the resharding in progress, if any, can still be aborted.
+`plan_transfer` states `r is Ok <==> mv_accepts(..)` from a state that satisfies P2 (the keys clause needs "a shard
+is listed under one key at most", P2's `coll_keys_ok`). `validate_transfer` states it on the code's state
+(`validate_mv_ok`); `lemma_validate_mv_view` carries it to the view.
+
+**P3.** `mv_scope`: an operation on a move, from a state that satisfies P2, under the refinement's premises.
+`p3_next` there is `mv_next`: the model's step if accepted, the same view if not. The host's theorems
+(`p3_one`, the run theorems) take the wider scope with no change of their own.
+
+**Trusted, new** (`support_specs.rs`): the contract of `shard_key_of` (std `find`: a key whose list holds the
+shard, or none when no list does); `opt_key_ne` for `source_key != target_key` (QT22: `ShardKey`'s derived
+`PartialEq` is structural equality).
+
+**Scope left for P3:** the first slice's operations at a state where a move is registered, and a deactivation while
+a resharding is in progress. Their acceptance there is not stated on the view (a deactivation's depends on the
+order of the listed names, lead L12).
+

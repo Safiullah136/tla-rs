@@ -718,6 +718,192 @@ pub open spec fn rs_accepts(v: m::CState, distributed: bool, op: qm::Op) -> bool
 }
 
 // ---------------------------------------------------------------------------------------------
+// [QD13-1] P3 for the operations on a move: when Qdrant accepts one, on the view
+// ---------------------------------------------------------------------------------------------
+
+/// A shard is listed under one key at most (P2's `coll_keys_ok`, on the code's mapping).
+pub open spec fn keys_unique(st: State) -> bool {
+    let km = st.shards_key_mapping.shard_key_to_shard_ids@;
+    forall|k: ShardKey, j: ShardKey, sh: ShardId| #![trigger km[k]@.contains(sh), km[j]@.contains(sh)]
+        km.contains_key(k) && km.contains_key(j) && km[k]@.contains(sh) && km[j]@.contains(sh) ==> k == j
+}
+
+pub proof fn lemma_keys_unique(st: State)
+    requires qs::coll_keys_ok(coll_view(st)),
+    ensures keys_unique(st),
+{
+    broadcast use crate::ports::qdrant::support_specs::axiom_skey;
+    let km = st.shards_key_mapping.shard_key_to_shard_ids@;
+    let coll = coll_view(st);
+    assert forall|k: ShardKey, j: ShardKey, sh: ShardId| #![trigger km[k]@.contains(sh), km[j]@.contains(sh)]
+        km.contains_key(k) && km.contains_key(j) && km[k]@.contains(sh) && km[j]@.contains(sh) implies k == j by {
+        lemma_keys_view(km, k);
+        lemma_keys_view(km, j);
+        assert(coll.keys[skey_id(k)].contains(sh) && coll.keys[skey_id(j)].contains(sh));
+        assert(skey_id(k) == skey_id(j));
+        assert(skey_of(skey_id(k)) == k && skey_of(skey_id(j)) == j);
+    }
+}
+
+/// Two shards are listed under the same key, or both under none (`validate_transfer`'s `source_key == target_key`).
+pub open spec fn same_key(st: State, a: ShardId, b: ShardId) -> bool {
+    let km = st.shards_key_mapping.shard_key_to_shard_ids@;
+    forall|k: ShardKey| #![trigger km[k]] km.contains_key(k) ==> (km[k]@.contains(a) <==> km[k]@.contains(b))
+}
+
+/// When `validate_transfer` accepts a move, on the collection's state.
+pub open spec fn validate_mv_ok(t: ShardTransfer, peers: Map<PeerId, Uri>, st: State) -> bool {
+    let to_shard = t.to_shard_id.unwrap();
+    &&& st.shards@.contains_key(t.shard_id)
+    &&& peers.contains_key(t.from) && peers.contains_key(t.to)
+    &&& st.shards@[t.shard_id].replicas@.contains_key(t.from)
+    &&& (st.shards@[t.shard_id].replicas@[t.from] is Active || st.shards@[t.shard_id].replicas@[t.from] is ReshardingScaleDown)
+    &&& st.shards@.contains_key(to_shard)
+    &&& ((exists|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == spec_key(t))
+            && st.shards@[to_shard].replicas@.contains_key(t.to)
+        ==> !crate::ports::qdrant::replay::partial_or_recovery(st.shards@[to_shard].replicas@[t.to]))
+    &&& forall|e: ShardTransfer| #[trigger] st.transfers@.contains(e) ==> !crate::ports::qdrant::support_specs::conflicts(e, t)
+    &&& t.shard_id != to_shard
+    &&& !(st.shards@[to_shard].replicas@.contains_key(t.to) && st.shards@[to_shard].replicas@[t.to] is Dead)
+    &&& same_key(st, t.shard_id, to_shard)
+}
+
+/// When Qdrant accepts the start of a move on a collection (`validate_transfer`, then the resharding in progress
+/// gives the destination's state), on the view.
+pub open spec fn mv_start_accepts(coll: m::Coll, peers: Set<PeerId>, mv: m::Move) -> bool {
+    &&& coll.shards.contains_key(mv.shard)
+    &&& peers.contains(mv.from) && peers.contains(mv.to)
+    &&& coll.shards[mv.shard].contains_key(mv.from) && coll.shards[mv.shard][mv.from].active()
+    &&& coll.shards.contains_key(mv.to_shard)
+    &&& coll.moves.contains(mv) && coll.shards[mv.to_shard].contains_key(mv.to)
+        ==> !crate::ports::qdrant::replay::partial_like(coll.shards[mv.to_shard][mv.to])
+    &&& forall|u: m::Transfer| #[trigger] coll.transfers.contains(u) && u.shard == mv.shard
+        ==> !(u.from == mv.from || u.to == mv.from || u.from == mv.to || u.to == mv.to)
+    &&& forall|w: m::Move| #[trigger] coll.moves.contains(w) && w != mv && w.shard == mv.shard
+        ==> !(w.from == mv.from || w.to == mv.from || w.from == mv.to || w.to == mv.to)
+    &&& mv.shard != mv.to_shard
+    &&& !(coll.shards[mv.to_shard].contains_key(mv.to) && coll.shards[mv.to_shard][mv.to] is Dead)
+    &&& forall|i: m::SKey| #![trigger coll.keys[i]] coll.keys.contains_key(i)
+        ==> (coll.keys[i].contains(mv.shard) <==> coll.keys[i].contains(mv.to_shard))
+    &&& coll.resharding is Some
+}
+
+/// When Qdrant accepts an operation on a move of a collection.
+pub open spec fn mv_coll_accepts(coll: m::Coll, peers: Set<PeerId>, op: qm::Op) -> bool {
+    match op {
+        qm::Op::StartMove { c: _, mv } => mv_start_accepts(coll, peers, mv),
+        // the name is registered
+        qm::Op::FinishMove { c: _, mv } => coll.moves.contains(mv),
+        // the name is registered, and the resharding in progress can still be aborted
+        qm::Op::AbortMove { c: _, mv } =>
+            coll.moves.contains(mv) && (coll.resharding is Some ==> coll.resharding.unwrap().stage.rank() < 1),
+        _ => false,
+    }
+}
+
+/// When the machine accepts an operation on a move: a distributed deployment, the collection exists, and the plan's
+/// checks pass.
+pub open spec fn mv_accepts(v: m::CState, distributed: bool, op: qm::Op) -> bool {
+    distributed && v.collections.contains_key(qm::op_coll(op)) && mv_coll_accepts(v.collections[qm::op_coll(op)], v.peers, op)
+}
+
+/// A move's name is registered exactly when the move is in the view.
+pub proof fn lemma_move_registered(st: State, k: ShardTransferKey)
+    requires coll_gate_w(st), k.to_shard_id is Some,
+    ensures (exists|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == k)
+        <==> coll_view(st).moves.contains(mkey_view(k)),
+{
+    if exists|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == k {
+        let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == k;
+        assert(rmove(e));
+        lemma_move_in_view(st, e);
+    }
+    if coll_view(st).moves.contains(mkey_view(k)) {
+        lemma_move_pre(st.transfers@, mkey_view(k));
+        let e = move_pre(st.transfers@, mkey_view(k));
+        lemma_move_in_view(st, e);
+        assert(spec_key(e) == k);
+    }
+}
+
+/// `validate_transfer`'s acceptance of a move, with the resharding in progress, is `mv_start_accepts` on the view.
+pub proof fn lemma_validate_mv_view(st: State, peers: Map<PeerId, Uri>, t: ShardTransfer)
+    requires coll_gate_w(st), rmove(t),
+    ensures (validate_mv_ok(t, peers, st) && st.resharding is Some)
+        <==> mv_start_accepts(coll_view(st), peers.dom(), move_view(t)),
+{
+    broadcast use crate::ports::qdrant::support_specs::axiom_skey;
+    let coll = coll_view(st);
+    let mv = move_view(t);
+    let km = st.shards_key_mapping.shard_key_to_shard_ids@;
+    lemma_move_registered(st, spec_key(t));
+    assert(mkey_view(spec_key(t)) == mv);
+    // the conflicts
+    let conflict_free = forall|e: ShardTransfer| #[trigger] st.transfers@.contains(e)
+        ==> !crate::ports::qdrant::support_specs::conflicts(e, t);
+    let view_free = (forall|u: m::Transfer| #[trigger] coll.transfers.contains(u) && u.shard == mv.shard
+            ==> !(u.from == mv.from || u.to == mv.from || u.from == mv.to || u.to == mv.to))
+        && (forall|w: m::Move| #[trigger] coll.moves.contains(w) && w != mv && w.shard == mv.shard
+            ==> !(w.from == mv.from || w.to == mv.from || w.from == mv.to || w.to == mv.to));
+    if conflict_free {
+        assert forall|u: m::Transfer| #[trigger] coll.transfers.contains(u) && u.shard == mv.shard
+            implies !(u.from == mv.from || u.to == mv.from || u.from == mv.to || u.to == mv.to) by {
+            lemma_view_pre(st.transfers@, u);
+            let e = view_pre(st.transfers@, u);
+            assert(!crate::ports::qdrant::support_specs::conflicts(e, t));
+            assert(spec_key(e) != spec_key(t));
+        }
+        assert forall|w: m::Move| #[trigger] coll.moves.contains(w) && w != mv && w.shard == mv.shard
+            implies !(w.from == mv.from || w.to == mv.from || w.from == mv.to || w.to == mv.to) by {
+            lemma_move_pre(st.transfers@, w);
+            let e = move_pre(st.transfers@, w);
+            assert(!crate::ports::qdrant::support_specs::conflicts(e, t));
+            assert(spec_key(e) != spec_key(t));
+        }
+    }
+    if view_free {
+        assert forall|e: ShardTransfer| #[trigger] st.transfers@.contains(e)
+            implies !crate::ports::qdrant::support_specs::conflicts(e, t) by {
+            if ordinary(e) {
+                lemma_transfer_in_view(st, e);
+            } else {
+                assert(rmove(e));
+                lemma_move_in_view(st, e);
+                if spec_key(e) != spec_key(t) { assert(move_view(e) != mv); }
+            }
+        }
+    }
+    assert(conflict_free == view_free);
+    // the keys
+    let code_same = same_key(st, t.shard_id, t.to_shard_id.unwrap());
+    let view_same = forall|i: m::SKey| #![trigger coll.keys[i]] coll.keys.contains_key(i)
+        ==> (coll.keys[i].contains(mv.shard) <==> coll.keys[i].contains(mv.to_shard));
+    if code_same {
+        assert forall|i: m::SKey| #![trigger coll.keys[i]] coll.keys.contains_key(i)
+            implies (coll.keys[i].contains(mv.shard) <==> coll.keys[i].contains(mv.to_shard)) by {
+            let x = choose|x: ShardKey| km.dom().contains(x) && #[trigger] skey_id(x) == i;
+            lemma_keys_view(km, x);
+            assert(km.contains_key(x) && km[x] == km[x]);
+        }
+    }
+    if view_same {
+        assert forall|k: ShardKey| #![trigger km[k]] km.contains_key(k)
+            implies (km[k]@.contains(t.shard_id) <==> km[k]@.contains(t.to_shard_id.unwrap())) by {
+            lemma_keys_view(km, k);
+            assert(coll.keys.contains_key(skey_id(k)) && coll.keys[skey_id(k)] == km[k]@);
+        }
+    }
+    assert(code_same == view_same);
+    // the replicas
+    if st.shards@.contains_key(t.shard_id) {
+        assert(coll.shards[mv.shard].dom() =~= st.shards@[t.shard_id].replicas@.dom());
+    }
+    if st.shards@.contains_key(t.to_shard_id.unwrap()) {
+        assert(coll.shards[mv.to_shard].dom() =~= st.shards@[t.to_shard_id.unwrap()].replicas@.dom());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Identifiers
 // ---------------------------------------------------------------------------------------------
 

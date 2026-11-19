@@ -549,11 +549,27 @@ pub fn conflicting_transfer<'a>(transfers: &'a HashSet<ShardTransfer>, transfer:
 
 /// plan.rs, `validate_transfer`: the shard key a shard belongs to, verbatim.
 #[verifier::external_body]
-pub fn shard_key_of(mapping: &ShardKeyMapping, shard_id: ShardId) -> Option<&ShardKey> {
+pub fn shard_key_of(mapping: &ShardKeyMapping, shard_id: ShardId) -> (r: Option<&ShardKey>)
+    ensures // [QD13-1] std `find`: a key whose list holds the shard, or none when no list does
+        r is Some ==> mapping.shard_key_to_shard_ids@.contains_key(*r.unwrap())
+            && mapping.shard_key_to_shard_ids@[*r.unwrap()]@.contains(shard_id),
+        r is None ==> forall|k: ShardKey| #![trigger mapping.shard_key_to_shard_ids@[k]]
+            mapping.shard_key_to_shard_ids@.contains_key(k) ==> !mapping.shard_key_to_shard_ids@[k]@.contains(shard_id),
+{
     mapping
         .iter()
         .find(|(_, shard_ids)| shard_ids.contains(&shard_id))
         .map(|(key, _)| key)
+}
+
+/// plan.rs, `validate_transfer`: `source_key != target_key` on `Option<&ShardKey>` (the derived `PartialEq` of
+/// `ShardKey` is structural equality), verbatim.
+#[verifier::external_body]
+pub fn opt_key_ne(a: Option<&ShardKey>, b: Option<&ShardKey>) -> (r: bool)
+    ensures // [QD13-1]
+        r == !((a is None && b is None) || (a is Some && b is Some && *a.unwrap() == *b.unwrap())),
+{
+    a != b
 }
 
 /// `transfers.sort_by_key(|&key| transfer_sort_key(key))`.

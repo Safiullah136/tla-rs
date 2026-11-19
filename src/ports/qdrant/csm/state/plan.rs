@@ -2031,6 +2031,10 @@ impl ClusterState {
                 &&& r is Ok ==> in_slice(r.unwrap()@) && strip(acts_view(r.unwrap()@)) == transfer_acts(view(*self), c, *op)
                     && keeps_aliases_and_peers(r.unwrap()@)
             },
+            // [QD13-1] for P3: when an operation on a move is accepted, from a state that satisfies P2
+            gate_w(*self) && qs::inv(view(*self)) && move_op_view(*self, collection_name@, *op) is Some ==>
+                (r is Ok <==> mv_accepts(view(*self), context.is_distributed, move_op_view(*self, collection_name@, *op).unwrap())),
+            r is Ok && move_op_view(*self, collection_name@, *op) is Some ==> keeps_aliases_and_peers(r.unwrap()@),
     {
         // TODO: Validate transfer keys and operations.
         //
@@ -2096,6 +2100,22 @@ impl ClusterState {
                 self.plan_abort_transfer(context, collection, transfer)
             }
         };
+        proof { // [QD13-1] a move's acceptance, on the view
+            if gate_w(*self) && qs::inv(view(*self)) && move_op_view(*self, collection_name@, *op) is Some {
+                let st = self.collections@[cs];
+                crate::protocol::Qdrant::p2::lemma_inv_colls(view(*self));
+                lemma_keys_unique(st);
+                if *op is Start {
+                    lemma_validate_mv_view(st, self.peer_address_by_id@, op->Start_0);
+                } else if *op is Finish {
+                    let t = op->Finish_0;
+                    lemma_move_registered(st, spec_key(t));
+                    assert(mkey_view(spec_key(t)) == move_view(t));
+                } else if *op is Abort {
+                    lemma_move_registered(st, op->Abort_transfer);
+                }
+            }
+        }
         proof { // [QD12-5] a move's step on its collection is the model's step
             if r is Ok && gate_w(*self) && qs::inv(view(*self)) && move_op_view(*self, collection_name@, *op) is Some
                 && op_premises(view(*self), move_op_view(*self, collection_name@, *op).unwrap()) {
@@ -2127,6 +2147,12 @@ impl ClusterState {
             r is Ok && gate(*self) && ordinary(*transfer) ==> in_slice(r.unwrap()@)
                 && strip(acts_view(r.unwrap()@)) == start_acts(collection@, transfer_view(*transfer))
                 && keeps_aliases_and_peers(r.unwrap()@),
+            // [QD13-1] for P3: a move's start is accepted exactly when its validation passes and a resharding is in
+            // progress
+            rmove(*transfer) && keys_unique(self.collections@[collection]) ==>
+                (r is Ok <==> validate_mv_ok(*transfer, self.peer_address_by_id@, self.collections@[collection])
+                    && self.collections@[collection].resharding is Some),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -2430,6 +2456,9 @@ impl ClusterState {
                 && strip(acts_view(r.unwrap()@)) == finish_acts(coll_view(self.collections@[collection]), collection@,
                     transfer_view(*transfer))
                 && keeps_aliases_and_peers(r.unwrap()@),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
+            // [QD13-1] for P3: accepted exactly when the name is registered
+            r is Ok <==> (exists|e: ShardTransfer| #[trigger] self.collections@[collection].transfers@.contains(e) && spec_key(e) == spec_key(*transfer)),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -2686,6 +2715,12 @@ impl ClusterState {
                 && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
                 && rs_free(view(*self), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) })
                 ==> mv_refines(*self, collection, qm::Op::AbortMove { c: collection@, mv: mkey_view(key) }, r.unwrap()@),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
+            // [QD13-1] for P3: a move's abort is accepted exactly when its name is registered and the resharding in
+            // progress, if any, can still be aborted
+            gate_w(*self) && key.to_shard_id is Some ==> (r is Ok <==> (exists|e: ShardTransfer| #[trigger] self.collections@[collection].transfers@.contains(e) && spec_key(e) == key)
+                && (self.collections@[collection].resharding is Some ==> rs_coll_accepts(coll_view(self.collections@[collection]),
+                    qm::Op::AbortResharding { c: collection@, k: rkey_view(spec_rkey(self.collections@[collection].resharding.unwrap())) }))),
     {
         // [port, QT16] `AbortTransferScope::default()`: its one field written out
         self.plan_abort_transfer_scoped(context, collection, key, AbortTransferScope { skip_replica: None })
@@ -2721,6 +2756,12 @@ impl ClusterState {
                 && qs::coll_resharding_ok(coll_view(self.collections@[collection]))
                 && rs_free(view(*self), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) })
                 ==> mv_refines(*self, collection, qm::Op::AbortMove { c: collection@, mv: mkey_view(key) }, r.unwrap()@),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
+            // [QD13-1] for P3: a move's abort is accepted exactly when its name is registered and the resharding in
+            // progress, if any, can still be aborted
+            gate_w(*self) && key.to_shard_id is Some ==> (r is Ok <==> (exists|e: ShardTransfer| #[trigger] self.collections@[collection].transfers@.contains(e) && spec_key(e) == key)
+                && (self.collections@[collection].resharding is Some ==> rs_coll_accepts(coll_view(self.collections@[collection]),
+                    qm::Op::AbortResharding { c: collection@, k: rkey_view(spec_rkey(self.collections@[collection].resharding.unwrap())) }))),
     {
         let ghost cs = collection;
         let ghost g0 = view(*self);
@@ -2824,6 +2865,7 @@ impl ClusterState {
                 && keeps_aliases_and_peers(r@),
             // [QD12-5] a move's record: node-local actions, then its unregistration
             rmove(*transfer) ==> unreg_shape(r@, collection@, move_view(*transfer)),
+            keeps_aliases_and_peers(r@), // [QD13-1]
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -3884,6 +3926,8 @@ fn validate_transfer(
         ordinary(*transfer) ==> (r is Ok <==> validate_ok(*transfer, peer_addresses@, *state)),
         // [QD12-5] a move's destination shard exists
         r is Ok && rmove(*transfer) ==> state.shards@.contains_key(transfer.to_shard_id.unwrap()),
+        // [QD13-1] for a move, exactly when (a shard is listed under one key at most)
+        rmove(*transfer) && keys_unique(*state) ==> (r is Ok <==> validate_mv_ok(*transfer, peer_addresses@, *state)),
 {
     // [port, QT16] `.get(..).map(|shard| &shard.replicas)`: matched
     let source_replicas = match state.shards.get(&transfer.shard_id) {
@@ -3974,7 +4018,39 @@ fn validate_transfer(
 
     let target_key = shard_key_of(&state.shards_key_mapping, to_shard_id); // [port, QT8]
 
-    if source_key != target_key {
+    let differ = opt_key_ne(source_key, target_key); // [port, QT22] `source_key != target_key`, bound to a name
+    proof { // [QD13-1] the two keys are the same exactly when the shards are listed alike
+        if keys_unique(*state) {
+            let km = state.shards_key_mapping.shard_key_to_shard_ids@;
+            if !differ {
+                assert forall|k: ShardKey| #![trigger km[k]] km.contains_key(k)
+                    implies (km[k]@.contains(transfer.shard_id) <==> km[k]@.contains(to_shard_id)) by {
+                    if source_key is Some {
+                        let x = *source_key.unwrap();
+                        if km[k]@.contains(transfer.shard_id) { assert(km[x]@.contains(transfer.shard_id)); assert(k == x); }
+                        if km[k]@.contains(to_shard_id) { assert(km[x]@.contains(to_shard_id)); assert(k == x); }
+                    }
+                }
+                assert(same_key(*state, transfer.shard_id, to_shard_id));
+            } else {
+                if source_key is Some {
+                    let x = *source_key.unwrap();
+                    assert(km.contains_key(x) && km[x]@.contains(transfer.shard_id));
+                    if km[x]@.contains(to_shard_id) {
+                        let y = *target_key.unwrap();
+                        assert(km[y]@.contains(to_shard_id));
+                        assert(x == y);
+                    }
+                    assert(!km[x]@.contains(to_shard_id));
+                } else {
+                    let y = *target_key.unwrap();
+                    assert(km.contains_key(y) && km[y]@.contains(to_shard_id) && !km[y]@.contains(transfer.shard_id));
+                }
+                assert(!same_key(*state, transfer.shard_id, to_shard_id));
+            }
+        }
+    }
+    if differ {
         return Err(err_shard_key_mismatch(source_key, target_key)); // [port, QT17]
     }
 

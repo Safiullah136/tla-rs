@@ -11,7 +11,8 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch, qd12-touch-vacuity,
                  qd12-rm-touch, qd12-rm-vacuity,
                  qd12-multi-listing, qd12-related, qd12-multi-vacuity,
-                 qd12-mixed-wf, qd12-mixed-listing)
+                 qd12-mixed-wf, qd12-mixed-listing,
+                 qd13-mv-start, qd13-mv-keys, qd13-mv-abort, qd13-mv-vacuity)
 """
 import os, re, subprocess, sys
 
@@ -115,6 +116,22 @@ CONTROLS = {
         "",
         "ports::qdrant::reshard",
         "the list names the replica's ordinary transfer: a list that may leave it out is not the model's abort"),
+    "qd13-mv-start": ("src/ports/qdrant/reshard.rs", "        ==> (coll.keys[i].contains(mv.shard) <==> coll.keys[i].contains(mv.to_shard))\n    &&& coll.resharding is Some\n",
+        "        ==> (coll.keys[i].contains(mv.shard) <==> coll.keys[i].contains(mv.to_shard))\n",
+        "ports::qdrant::csm::state::plan",
+        "P3: a start of a move is rejected with no resharding in progress; an acceptance that leaves this out is not the plan's"),
+    "qd13-mv-keys": ("src/ports/qdrant/reshard.rs", "    &&& same_key(st, t.shard_id, to_shard)\n",
+        "",
+        "ports::qdrant::csm::state::plan",
+        "P3: `validate_transfer` rejects two shards under different keys; an acceptance that leaves this out is not its own"),
+    "qd13-mv-abort": ("src/ports/qdrant/reshard.rs", "            coll.moves.contains(mv) && (coll.resharding is Some ==> coll.resharding.unwrap().stage.rank() < 1),\n",
+        "            coll.moves.contains(mv),\n",
+        "ports::qdrant::csm::state::plan",
+        "P3: a move's abort is rejected once readers use the new ring; an acceptance that leaves this out is not the plan's"),
+    "qd13-mv-vacuity": ("src/ports/qdrant/csm/mod.rs", "                    assert(refines_w(st, opv, acts));",
+        "                    assert(refines_w(st, opv, acts));\n                    assert(false);",
+        "ports::qdrant::csm",
+        "vacuity: P3's scope for resharding and moves does not prove false"),
     "qd12-touch-vacuity": (PLAN, "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));",
         "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));\n                assert(false);",
         "ports::qdrant::csm::state::plan",

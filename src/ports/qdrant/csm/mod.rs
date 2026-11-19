@@ -153,7 +153,7 @@ impl ConsensusStateMachine {
                 &&& r is Err ==> agree::p3_next(self.spec_state(), self.spec_context(), *operation) == hview(self.spec_state())
             },
     {
-        proof { reveal(agree::rs_next); } // [QD12-6] a rejected resharding operation leaves the view
+        proof { reveal(agree::rs_next); reveal(agree::mv_next); } // [QD12-6], [QD13-1] a rejected operation leaves the view
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
             ConsensusOperations::CollectionMeta(operation) => match operation.as_ref() {
@@ -199,7 +199,7 @@ impl ConsensusStateMachine {
             let h = hview(st);
             let acts = actions@;
             if gate_w(st) && agree::p3_scope(st, ctx, *operation) {
-                if agree::rs_scope(st, *operation) && !rp::p1_scope(st, ctx, *operation) {
+                if (agree::rs_scope(st, *operation) || agree::mv_scope(st, *operation)) && !rp::p1_scope(st, ctx, *operation) {
                     // [QD12-6] a resharding operation: the refinement gives the model's step; the aliases and the
                     // metadata stay
                     let opv = op_view_w(st, *operation).unwrap();
@@ -291,6 +291,13 @@ impl ConsensusStateMachine {
             *operation is Resharding ==> {
                 &&& r is Ok <==> crate::ports::qdrant::reshard::rs_accepts(view(self.state), self.context.is_distributed,
                         meta_op_view_w(self.state, *operation).unwrap())
+                &&& r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@)
+            },
+            // [QD13-1] an operation on a move, from a state that satisfies P2: when it is accepted; it touches neither
+            // the aliases nor the peers
+            *operation is TransferShard && move_op_view(self.state, operation->TransferShard_0@, operation->TransferShard_1) is Some ==> {
+                &&& gate_w(self.state) && qs::inv(view(self.state)) ==> (r is Ok <==> crate::ports::qdrant::reshard::mv_accepts(
+                        view(self.state), self.context.is_distributed, meta_op_view_w(self.state, *operation).unwrap()))
                 &&& r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@)
             },
     {
