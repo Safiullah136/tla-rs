@@ -648,3 +648,6 @@ automatic sharding, no ordinary transfer next to the move. Within that, the resh
 was not analysed). **Decision:** P1 for resharding and moves stays out of scope, recorded here with this evidence; it is
 taken up again only if a lead appears.
 
+**Merged into main on 2026-11-19 (the user asked):** QD13-1 and QD13-2, on the gate of `e70dde57`. Next, on a new
+branch: QD13-3, P3 for the first slice's operations at a state where a move is registered.
+
