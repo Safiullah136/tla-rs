@@ -153,7 +153,7 @@ impl ConsensusStateMachine {
                 &&& r is Err ==> agree::p3_next(self.spec_state(), self.spec_context(), *operation) == hview(self.spec_state())
             },
     {
-        proof { reveal(agree::rs_next); reveal(agree::mv_next); } // [QD12-6], [QD13-1] a rejected operation leaves the view
+        proof { reveal(agree::rs_next); reveal(agree::mv_next); reveal(agree::w_next); } // [QD12-6], [QD13-1], [QD13-3] a rejected operation leaves the view
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
             ConsensusOperations::CollectionMeta(operation) => match operation.as_ref() {
@@ -212,6 +212,21 @@ impl ConsensusStateMachine {
                             || acts[i] is SetPeerMetadata));
                     }
                     lemma_after_keeps(h.1, h.3, acts);
+                } else if agree::w_scope(st, *operation) && !rp::p1_scope(st, ctx, *operation) {
+                    // [QD13-3] one of the first slice's operations, with moves registered: the refinement gives the
+                    // model's step; a deletion takes its aliases, the others touch neither the aliases nor the peers
+                    let opv = op_view_w(st, *operation).unwrap();
+                    assert(refines_w(st, opv, acts));
+                    lemma_hsteps_view(h, acts);
+                    lemma_hsteps_parts(h, acts);
+                    if !rp::p1_deletes(*operation) {
+                        assert forall|i: int| 0 <= i < acts.len() implies
+                            !(#[trigger] acts[i] is UpdateAliases || acts[i] is SetPeerMetadata) by {
+                            assert(!(acts[i] is UpdateAliases || acts[i] is AddPeer || acts[i] is RemovePeer
+                                || acts[i] is SetPeerMetadata));
+                        }
+                        lemma_after_keeps(h.1, h.3, acts);
+                    }
                 } else if rp::p1_scope(st, ctx, *operation) {
                     if rp::p1_deletes(*operation) {
                         agree::lemma_p1_effect(h, acts, rp::p1_acts(st, *operation),
@@ -292,6 +307,12 @@ impl ConsensusStateMachine {
                 &&& r is Ok <==> crate::ports::qdrant::reshard::rs_accepts(view(self.state), self.context.is_distributed,
                         meta_op_view_w(self.state, *operation).unwrap())
                 &&& r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@)
+            },
+            // [QD13-3] the first slice's operations of `meta_w_scope`, with moves registered: when one is accepted; but
+            // a deletion, it touches neither the aliases nor the peers
+            gate_w(self.state) && rp::meta_w_scope(*operation) ==> {
+                &&& r is Ok <==> rp::meta_w_accepts(self.state, self.context, *operation)
+                &&& r is Ok && !(*operation is DeleteCollection) ==> rp::keeps_aliases_and_peers(r.unwrap()@)
             },
             // [QD13-1] an operation on a move, from a state that satisfies P2: when it is accepted; it touches neither
             // the aliases nor the peers

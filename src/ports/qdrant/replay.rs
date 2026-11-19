@@ -116,6 +116,18 @@ pub proof fn lemma_keeps_push(before: Seq<Action>, after: Seq<Action>, a: Action
     }
 }
 
+/// [QD13-3] Appended actions that touch neither the aliases nor the peers.
+pub proof fn lemma_keeps_extend(before: Seq<Action>, more: Seq<Action>)
+    requires keeps_aliases_and_peers(before), keeps_aliases_and_peers(more),
+    ensures keeps_aliases_and_peers(before + more),
+{
+    let after = before + more;
+    assert forall|i: int| 0 <= i < after.len() implies !(#[trigger] after[i] is UpdateAliases || after[i] is AddPeer
+        || after[i] is RemovePeer || after[i] is SetPeerMetadata) by {
+        if i < before.len() { assert(after[i] == before[i]); } else { assert(after[i] == more[i - before.len()]); }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // A transfer start, on the view
 // ---------------------------------------------------------------------------------------------
@@ -289,6 +301,75 @@ pub proof fn lemma_validate_view(st: State, peers: Map<PeerId, Uri>, t: ShardTra
         }
     }
     assert(conflict_free == view_free);
+}
+
+/// [QD13-3] When Qdrant accepts the start of an ordinary transfer with moves registered: as `start_accepts`, and no
+/// move out of the transfer's shard shares a peer with it (`validate_transfer`'s conflict check looks at every
+/// registered transfer of the shard).
+pub open spec fn start_accepts_w(s: m::CState, c: m::CId, t: m::Transfer) -> bool {
+    &&& start_accepts(s, c, t)
+    &&& forall|w: m::Move| #[trigger] s.collections[c].moves.contains(w) && w.shard == t.shard
+        ==> !(w.from == t.from || w.to == t.from || w.from == t.to || w.to == t.to)
+}
+
+/// [QD13-3] `validate_transfer`'s acceptance of an ordinary transfer is `start_accepts_w` on the view, with moves
+/// registered.
+pub proof fn lemma_validate_view_w(st: State, peers: Map<PeerId, Uri>, t: ShardTransfer, s: m::CState, c: m::CId)
+    requires
+        coll_gate_w(st), ordinary(t),
+        s.collections.contains_key(c), s.collections[c] == coll_view(st), s.peers == peers.dom(),
+    ensures validate_ok(t, peers, st) <==> start_accepts_w(s, c, transfer_view(t)),
+{
+    let coll = coll_view(st);
+    let tv = transfer_view(t);
+    let registered = exists|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == spec_key(t);
+    lemma_registered_key(st, spec_key(t));
+    assert(key_view(spec_key(t)) == tv.key());
+    assert(registered == m::has_key(coll, tv.key()));
+    let conflict_free = forall|e: ShardTransfer| #[trigger] st.transfers@.contains(e)
+        ==> !crate::ports::qdrant::support_specs::conflicts(e, t);
+    let view_free = (forall|u: m::Transfer| #[trigger] coll.transfers.contains(u) && u.key() != tv.key() && u.shard == tv.shard
+            ==> !(u.from == tv.from || u.to == tv.from || u.from == tv.to || u.to == tv.to))
+        && (forall|w: m::Move| #[trigger] coll.moves.contains(w) && w.shard == tv.shard
+            ==> !(w.from == tv.from || w.to == tv.from || w.from == tv.to || w.to == tv.to));
+    if conflict_free {
+        assert forall|u: m::Transfer| #[trigger] coll.transfers.contains(u) && u.key() != tv.key() && u.shard == tv.shard
+            implies !(u.from == tv.from || u.to == tv.from || u.from == tv.to || u.to == tv.to) by {
+            lemma_view_pre(st.transfers@, u);
+            let e = view_pre(st.transfers@, u);
+            assert(!crate::ports::qdrant::support_specs::conflicts(e, t));
+        }
+        assert forall|w: m::Move| #[trigger] coll.moves.contains(w) && w.shard == tv.shard
+            implies !(w.from == tv.from || w.to == tv.from || w.from == tv.to || w.to == tv.to) by {
+            crate::ports::qdrant::reshard::lemma_move_pre(st.transfers@, w);
+            let e = crate::ports::qdrant::reshard::move_pre(st.transfers@, w);
+            assert(!crate::ports::qdrant::support_specs::conflicts(e, t));
+            assert(spec_key(e) != spec_key(t));
+        }
+    }
+    if view_free {
+        assert forall|e: ShardTransfer| #[trigger] st.transfers@.contains(e)
+            implies !crate::ports::qdrant::support_specs::conflicts(e, t) by {
+            if ordinary(e) {
+                lemma_transfer_in_view(st, e);
+                if spec_key(e) != spec_key(t) && e.shard_id == t.shard_id {
+                    assert(transfer_view(e).key() != tv.key());
+                }
+            } else {
+                assert(rmove(e));
+                crate::ports::qdrant::reshard::lemma_move_in_view(st, e);
+            }
+        }
+    }
+    assert(conflict_free == view_free);
+}
+
+/// [QD13-3] When Qdrant accepts a transfer operation, on the view, with moves registered.
+pub open spec fn transfer_accepts_w(s: m::CState, c: m::CId, op: ShardTransferOperations) -> bool {
+    match op {
+        ShardTransferOperations::Start(t) => start_accepts_w(s, c, transfer_view(t)),
+        _ => transfer_accepts(s, c, op),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1599,6 +1680,38 @@ pub open spec fn meta_p1_premises(s: ClusterState, o: CollectionMetaOperations) 
 }
 
 /// The same for a committed operation (only collection-metadata operations are covered).
+/// [QD13-3] The first slice's operations P3 covers with moves registered or a resharding in progress (P1's scope asks
+/// for neither): an ordinary transfer's start, finish and abort, a replica-state change that deactivates nothing, a
+/// proposer-placed creation, a deletion.
+pub open spec fn meta_w_scope(o: CollectionMetaOperations) -> bool {
+    match o {
+        CollectionMetaOperations::TransferShard(_, op) => transfer_in_scope(op),
+        CollectionMetaOperations::SetShardReplicaState(op) => !(rstate_view(op.state) is Dead),
+        CollectionMetaOperations::CreateCollection(op) => op.distribution is Some,
+        CollectionMetaOperations::DeleteCollection(_) => true,
+        _ => false,
+    }
+}
+
+/// [QD13-3] When the plan accepts such an operation, with moves registered.
+pub open spec fn meta_w_accepts(s: ClusterState, ctx: NodeContext, o: CollectionMetaOperations) -> bool {
+    match o {
+        CollectionMetaOperations::TransferShard(name, op) =>
+            ctx.is_distributed && transfer_accepts_w(view(s), resolve(s, name@)@, op),
+        _ => meta_p1_accepts(s, ctx, o),
+    }
+}
+
+/// [QD13-3] Two states that agree on the compared part agree on that acceptance.
+pub proof fn lemma_w_same_hview(c: ClusterState, s: ClusterState, ctx: NodeContext, o: CollectionMetaOperations)
+    requires hview(c) == hview(s),
+    ensures meta_w_accepts(c, ctx, o) == meta_w_accepts(s, ctx, o),
+{
+    assert(forall|name: Seq<char>| resolve(c, name) == resolve(s, name));
+    lemma_p1_same_hview(c, s, ctx, ConsensusOperations::CollectionMeta(Box::new(o)));
+    lemma_view_names(c, s);
+}
+
 pub open spec fn p1_scope(s: ClusterState, ctx: NodeContext, o: ConsensusOperations) -> bool {
     match o { ConsensusOperations::CollectionMeta(mo) => meta_p1_scope(s, ctx, *mo), _ => false }
 }

@@ -60,10 +60,30 @@ pub open spec fn mv_next(v: m::CState, distributed: bool, op: qm::Op) -> m::CSta
     }
 }
 
+/// [QD13-3] One of the first slice's operations of `meta_w_scope`, at any state that satisfies P2 (moves may be
+/// registered, a resharding in progress), under the refinement's premises: its effect is the model's step.
+pub open spec fn w_scope(s: ClusterState, o: ConsensusOperations) -> bool {
+    &&& o is CollectionMeta && rp::meta_w_scope(*(o->CollectionMeta_0))
+    &&& op_view_w(s, o) is Some
+    &&& qs::inv(view(s))
+    &&& premises_w(s, op_view_w(s, o).unwrap())
+}
+
+/// [QD13-3] The view after a completed application of such an operation: the model's step if the plan accepts it,
+/// the same view if it rejects it. Opaque, as `rs_next`.
+#[verifier::opaque]
+pub open spec fn w_next(v: m::CState, accepted: bool, op: qm::Op) -> m::CState {
+    if accepted {
+        match qm::step(v, op) { Some(x) => x, None => v }
+    } else {
+        v
+    }
+}
+
 /// The operations P3 covers: the seven P1 covers (in its scope at the state), those the model does not see,
-/// [QD12-6] the five of resharding, and [QD13-1] the three on a move.
+/// [QD12-6] the five of resharding, [QD13-1] the three on a move, and [QD13-3] the first slice's with moves registered.
 pub open spec fn p3_scope(s: ClusterState, ctx: NodeContext, o: ConsensusOperations) -> bool {
-    rp::p1_scope(s, ctx, o) || local_op(o) || rs_scope(s, o) || mv_scope(s, o)
+    rp::p1_scope(s, ctx, o) || local_op(o) || rs_scope(s, o) || mv_scope(s, o) || w_scope(s, o)
 }
 
 /// The collection a deletion names.
@@ -89,6 +109,12 @@ pub open spec fn p3_next(s: ClusterState, ctx: NodeContext, o: ConsensusOperatio
     } else if mv_scope(s, o) {
         // [QD13-1] the same for an operation on a move
         (mv_next(h.0, ctx.is_distributed, op_view_w(s, o).unwrap()), h.1, h.2, h.3)
+    } else if w_scope(s, o) {
+        // [QD13-3] the same for the first slice's operations; a deletion (always accepted) takes its aliases
+        (w_next(h.0, rp::meta_w_accepts(s, ctx, *(o->CollectionMeta_0)), op_view_w(s, o).unwrap()),
+         if rp::p1_deletes(o) { h.1.remove_keys(spec_aliases_of(h.1, deleted(o))) } else { h.1 },
+         h.2,
+         h.3)
     } else {
         match o {
             ConsensusOperations::UpdatePeerMetadata { peer_id, metadata } => (h.0, h.1, h.2, h.3.insert(peer_id, metadata)),
@@ -111,9 +137,9 @@ pub proof fn lemma_p3_same_hview(c: ClusterState, s: ClusterState, ctx: NodeCont
 {
     rp::lemma_p1_same_hview(c, s, ctx, o);
     rp::lemma_view_names(c, s);
-    if o is CollectionMeta && (*(o->CollectionMeta_0) is Resharding || *(o->CollectionMeta_0) is TransferShard) {
-        // [QD12-6], [QD13-1]
+    if o is CollectionMeta { // [QD12-6], [QD13-1], [QD13-3]
         lemma_same_hview(c, s, o, op_view_w(s, o).unwrap(), Seq::empty());
+        rp::lemma_w_same_hview(c, s, ctx, *(o->CollectionMeta_0));
     }
 }
 
