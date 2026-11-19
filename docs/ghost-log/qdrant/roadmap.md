@@ -576,3 +576,5 @@ as before (not proved).
 only this record changed after it). **Controls** on `e3d2f826`: `qd12-touch`, `qd12-touch-vacuity`,
 `qd12-rm-touch`, `qd12-rm-vacuity`, `qd12-multi-listing`, `qd12-related`, `qd12-multi-vacuity`, `qd12-mixed-wf`,
 `qd12-mixed-listing` all fail as expected.
+
+**Merged into main on 2026-11-19 (the user asked):** QD12-5g and QD12-5h, on the gate of `e3d2f826`.
