@@ -688,3 +688,8 @@ passes over a name that is gone.
 (above); an `UpdateCollection` with configuration changes or several removals; the operations P1's scope already
 left out (a restart of a transfer, a recovery step, the shard-key operations).
 
+**Gate (2026-11-19):** green on `49649025` (10,382 verified, 0 errors; logs `~/gate-logs/qdrant-p3b-49649025`; only
+this record changed after it). **Controls** on `49649025`: `qd13-w-start`, `qd13-w-remove`, `qd13-w-dead`,
+`qd13-w-deadscope`, `qd13-w-vacuity`, and `qd13-mv-vacuity`, `qd13-mv-start`, `qd13-mv-keys` again, all fail as
+expected (each mutates the verified function's own contract, or is verified in the module that uses the clause).
+
