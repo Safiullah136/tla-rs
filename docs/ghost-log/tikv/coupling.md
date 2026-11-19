@@ -1512,3 +1512,8 @@ segment at its snapshot, the status reply's `ObserveStatus`, the async decision)
 the call, from the lemma that shows them legal. The T1 drivers (`surface/drivers.rs`), runs of the commands on the
 bare engine contract with no host state, are as they were. No executable code changed.
 
+**Gate (2026-11-19):** green on `2536ad2a` (10,384 verified, 0 errors; logs `~/gate-logs/tikv-glog-2536ad2a`; only
+this record changed after it). The first run, on `aad58933`, failed in lint alone: the new ghost field `Host.glog`
+had no kind in `scripts/ghost_fields_lint.py` (now H). **Control:** `ghost_ctx_effect` without its `glog_record`
+fails (`sched_ghost.rs:1316`, the invariant's `wf`): the step depends on the record.
+
