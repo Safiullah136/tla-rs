@@ -179,7 +179,7 @@ pub proof fn lemma_early_kept(tl: TLog, r: TLog)
 pub open spec fn closed_front(tl: TLog, r: TLog, n: int) -> bool {
     &&& 0 <= n <= tl.opens.len()
     &&& r.opens == tl.opens.skip(n)
-    &&& r.open == tl.open
+    &&& crate::ports::openraft::coupling::tickets::open_kept(tl, r)
     &&& cert(r) == view_upto(tl, n)
 }
 
@@ -189,6 +189,10 @@ pub proof fn lemma_closed_front_views(tl: TLog, r: TLog, n: int, j: int)
 {
     lemma_fold_opens_concat(cert(tl), tl.open, tl.opens.take(n), tl.opens.skip(n).take(j));
     assert(tl.opens.take(n) + tl.opens.skip(n).take(j) =~= tl.opens.take(j + n));
+    assert forall|k: int| 0 <= k < r.opens.take(j).len() implies grp(tl.open[#[trigger] r.opens.take(j)[k]]) == grp(r.open[r.opens.take(j)[k]]) by {
+        assert(r.opens.take(j)[k] == r.opens[k]);
+    }
+    crate::ports::openraft::coupling::tickets::lemma_fold_opens_same(cert(r), tl.open, r.open, r.opens.take(j));
 }
 
 pub proof fn lemma_early_closed(tl: TLog, r: TLog, n: int)
@@ -302,7 +306,7 @@ pub proof fn lemma_ok2_release(tl: TLog, r: TLog, i: int)
 pub proof fn lemma_ok2_close_first(tl: TLog, r: TLog, c: LConstants)
     requires
         tl_ok(tl, c), tl_ok2(tl), tl.opens.len() > 0,
-        r.opens == tl.opens.skip(1), r.open == tl.open,
+        r.opens == tl.opens.skip(1), crate::ports::openraft::coupling::tickets::open_kept(tl, r),
         cert(r) == segment(cert(tl), open_at(tl, 0).opener, open_at(tl, 0).sets, open_at(tl, 0).sends, open_at(tl, 0).label),
         raw_sends::<RaftOrP>(r.hist) == (if open_at(tl, 0).sent is None { raw_sends::<RaftOrP>(tl.hist) + send_msgs(open_at(tl, 0).sends) } else { raw_sends::<RaftOrP>(tl.hist) }),
     ensures tl_ok2(r),
