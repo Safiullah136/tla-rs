@@ -63,7 +63,7 @@ pub open spec fn mv_next(v: m::CState, distributed: bool, op: qm::Op) -> m::CSta
 /// [QD13-3] One of the first slice's operations of `meta_w_scope`, at any state that satisfies P2 (moves may be
 /// registered, a resharding in progress), under the refinement's premises: its effect is the model's step.
 pub open spec fn w_scope(s: ClusterState, o: ConsensusOperations) -> bool {
-    &&& o is CollectionMeta && rp::meta_w_scope(*(o->CollectionMeta_0))
+    &&& o is CollectionMeta && rp::meta_w_scope(s, *(o->CollectionMeta_0))
     &&& op_view_w(s, o) is Some
     &&& qs::inv(view(s))
     &&& premises_w(s, op_view_w(s, o).unwrap())

@@ -651,3 +651,40 @@ taken up again only if a lead appears.
 **Merged into main on 2026-11-19 (the user asked):** QD13-1 and QD13-2, on the gate of `e70dde57`. Next, on a new
 branch: QD13-3, P3 for the first slice's operations at a state where a move is registered.
 
+### QD13-3: P3 for the first slice's operations with moves registered or a resharding in progress (2026-11-19)
+
+**The gap.** P3 took the first slice's seven operations from P1's contract, whose scope asks that no move be
+registered anywhere (`calm`) and, for a deactivation, that no resharding be in progress (`quiet_for`). So during a
+resharding P3 covered the resharding operations and the moves, and nothing else: not a creation of another
+collection, not the state change that activates a filled replica.
+
+**The way.** As for resharding and moves (QD12-6, QD13-1): the effect of an accepted plan is the model's step (the
+refinement, proved with moves registered since QD12-5d), so P3 needs only *when* the plan is accepted, on the view.
+`agree.rs`: `w_scope` (one of the operations below, from a state that satisfies P2, under the refinement's
+premises), `w_next` (the model's step if accepted, the same view if not; a deletion takes its aliases).
+`replay.rs`: `meta_w_scope`, `meta_w_accepts`.
+
+| operation | accepted exactly when (with moves registered) | where |
+|---|---|---|
+| creation (proposer-placed), deletion | as before (`create_accepts`; always) | no change: their plans read no move |
+| ordinary transfer: start | `start_accepts_w`: as before, and no move out of the shard shares a peer with it | `lemma_validate_view_w` |
+| ordinary transfer: finish, abort | the name is registered | `lemma_registered_key` |
+| replica-state change, not `Dead` | `set_accepts` | `plan_set_shard_replica_state` |
+| deactivation | `set_accepts_w`: `set_accepts`, and if it aborts the resharding in progress, that abort is accepted (`stage_ok`) | scope `dead_plain`, below |
+| replica removal (one, no configuration change) | `remove_accepts_w`: `remove_accepts`, and if the replica takes part in a move, `stage_ok` | `plan_replica_changes` |
+
+**A deactivation's scope** (`dead_plain`): the replica takes part in no move, or only in moves of the resharding its
+deactivation aborts first (the replica a resharding fills or drains into). Outside it, a deactivated replica that
+takes part in other moves, Qdrant aborts the listed names one by one and fails on a name that is gone or registered
+twice. Whether it accepts then depends on the order of the names (lead L12) and on how many records one name has;
+a move's view keeps neither (two registered moves that differ only in `sync` are one move in the model). So that
+acceptance is not a function of the compared part, and P3 does not cover it. The removal has no such limit: it
+passes over a name that is gone.
+
+**Also proved on the way:** every plan of these operations touches neither the aliases nor the peers
+(`keeps_aliases_and_peers`), now without the narrow scope.
+
+**Scope left for P3:** a deactivation of a replica that takes part in a move not of the resharding it aborts
+(above); an `UpdateCollection` with configuration changes or several removals; the operations P1's scope already
+left out (a restart of a transfer, a recovery step, the shard-key operations).
+

@@ -310,7 +310,9 @@ impl ConsensusStateMachine {
             },
             // [QD13-3] the first slice's operations of `meta_w_scope`, with moves registered: when one is accepted; but
             // a deletion, it touches neither the aliases nor the peers
-            gate_w(self.state) && rp::meta_w_scope(*operation) ==> {
+            gate_w(self.state) && rp::meta_w_scope(self.state, *operation) && qs::inv(view(self.state))
+                && meta_op_view_w(self.state, *operation) is Some
+                && premises_w(self.state, meta_op_view_w(self.state, *operation).unwrap()) ==> {
                 &&& r is Ok <==> rp::meta_w_accepts(self.state, self.context, *operation)
                 &&& r is Ok && !(*operation is DeleteCollection) ==> rp::keeps_aliases_and_peers(r.unwrap()@)
             },

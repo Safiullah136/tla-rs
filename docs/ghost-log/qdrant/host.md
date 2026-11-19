@@ -214,8 +214,9 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
    **QD5c-3 (2026-11-10): done.** `agree.rs`, `host/p3.rs`.
    - *Determinism of a plan.* `p3_next(s, ctx, o)` is the compared part after a completed application of an
      operation in P3's scope (`p3_scope`: P1's seven in P1's scope, the local operations, and, since QD12-6a, the
-     five resharding operations and, since QD13-1, a move's start, finish and abort, from a state that satisfies P2
-     under the refinement's premises, whose step is the model's). For P1's operations it
+     five resharding operations, since QD13-1 a move's start, finish and abort, and since QD13-3 the first slice's
+     operations with moves registered (`w_scope`), from a state that satisfies P2 under the refinement's premises,
+     whose step is the model's). For P1's operations it
      comes from P1's contract, plus a deletion's alias effect. For the local ones it is metadata set, aliases changed
      by `plan_change_aliases`'s result, or nothing. `ConsensusStateMachine::plan` states that a completed plan has
      this effect (`hsteps`). `lemma_p3_same_hview` shows that `p3_next` depends on the compared part only.
@@ -390,5 +391,6 @@ The host's statements are in the scope that admits resharding transfers ("moves"
 - **`retried_one`** (P1) covers the first slice's operations where no move is registered; its scope stays calm at
   every crash point. It does not cover resharding or moves.
 - **Agreement** (`p3_one`, the run theorems) covers the first slice's operations where no move is registered, the
-  local operations, the five resharding operations and, since QD13-1, a move's start, finish and abort. It does
-  not cover the first slice's operations at a state where a move is registered.
+  local operations, the five resharding operations, since QD13-1 a move's start, finish and abort, and since QD13-3
+  the first slice's operations at a state where a move is registered or a resharding is in progress, but a
+  deactivation of a replica that takes part in a move not of the resharding it aborts (`dead_plain`).

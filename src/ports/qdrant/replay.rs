@@ -974,6 +974,21 @@ pub open spec fn set_accepts(s: m::CState, c: m::CId, shard: m::ShardId, peer: m
     &&& !(last_source(r, peer) && !st.active())
 }
 
+/// [QD13-3b] When Qdrant accepts a replica-state change with a resharding in progress: as `set_accepts`, and if the
+/// change deactivates a replica in a resharding state, the abort of the resharding must be accepted.
+pub open spec fn set_accepts_w(s: m::CState, c: m::CId, shard: m::ShardId, peer: m::PeerId, st: m::RState, from: Option<m::RState>) -> bool {
+    &&& set_accepts(s, c, shard, peer, st, from)
+    &&& crate::protocol::Qdrant::model::deactivates_resharding(s.collections[c], shard, peer, st) ==> stage_ok(s.collections[c])
+}
+
+/// [QD13-3b] The scope of P3 for a deactivation with moves registered: the replica takes part in no move, or only in
+/// moves of the resharding its deactivation aborts first. (Where it takes part in other moves, whether Qdrant accepts
+/// the deactivation depends on the order of the names and on how many records one name has, which the view does not
+/// keep: lead L12.)
+pub open spec fn dead_plain(s: m::CState, c: m::CId, shard: m::ShardId, peer: m::PeerId) -> bool {
+    s.collections.contains_key(c) ==> mv_untouched(s.collections[c], shard, peer) || touch_related(s.collections[c], shard, peer)
+}
+
 /// A deactivation first aborts the transfer the replica takes part in.
 pub open spec fn set_aborts(coll: m::Coll, shard: m::ShardId, peer: m::PeerId, st: m::RState) -> bool {
     st is Dead && crate::protocol::Qdrant::model::involved(coll, shard, peer)
@@ -1208,6 +1223,18 @@ pub open spec fn remove_accepts(s: m::CState, c: m::CId, shard: m::ShardId, peer
     &&& coll.shards.contains_key(shard)
     &&& r.contains_key(peer)
     &&& !(r.len() == 1 || last_source(r, peer))
+}
+
+/// [QD13-3b] The resharding in progress, if any, can still be aborted (readers do not use the new ring yet).
+pub open spec fn stage_ok(coll: m::Coll) -> bool {
+    coll.resharding is Some ==> coll.resharding.unwrap().stage.rank() < 1
+}
+
+/// [QD13-3b] When Qdrant accepts one replica removal, with moves registered: as `remove_accepts`, and if the replica
+/// takes part in a move, the abort of that move must be accepted (it aborts the resharding in progress).
+pub open spec fn remove_accepts_w(s: m::CState, c: m::CId, shard: m::ShardId, peer: m::PeerId) -> bool {
+    &&& remove_accepts(s, c, shard, peer)
+    &&& crate::protocol::Qdrant::model::touched(s.collections[c], shard, peer) ==> stage_ok(s.collections[c])
 }
 
 /// A removal's state-changing actions: the abort of the transfer the replica takes part in (leaving the replica to
@@ -1681,14 +1708,20 @@ pub open spec fn meta_p1_premises(s: ClusterState, o: CollectionMetaOperations) 
 
 /// The same for a committed operation (only collection-metadata operations are covered).
 /// [QD13-3] The first slice's operations P3 covers with moves registered or a resharding in progress (P1's scope asks
-/// for neither): an ordinary transfer's start, finish and abort, a replica-state change that deactivates nothing, a
-/// proposer-placed creation, a deletion.
-pub open spec fn meta_w_scope(o: CollectionMetaOperations) -> bool {
+/// for neither): an ordinary transfer's start, finish and abort, a replica-state change, a proposer-placed creation,
+/// a deletion, a replica removal.
+pub open spec fn meta_w_scope(s: ClusterState, o: CollectionMetaOperations) -> bool {
     match o {
         CollectionMetaOperations::TransferShard(_, op) => transfer_in_scope(op),
-        CollectionMetaOperations::SetShardReplicaState(op) => !(rstate_view(op.state) is Dead),
+        // [QD13-3b] a deactivation: of a replica in no move, or only in moves of the resharding it aborts first
+        CollectionMetaOperations::SetShardReplicaState(op) => rstate_view(op.state) is Dead
+            ==> dead_plain(view(s), resolve(s, op.collection_name@)@, op.shard_id, op.peer_id),
         CollectionMetaOperations::CreateCollection(op) => op.distribution is Some,
         CollectionMetaOperations::DeleteCollection(_) => true,
+        // [QD13-3b] one replica removal with no configuration change
+        CollectionMetaOperations::UpdateCollection(op) =>
+            crate::ports::qdrant::csm::action::update_is_empty(op.update_collection)
+                && op.shard_replica_changes is Some && op.shard_replica_changes.unwrap()@.len() == 1,
         _ => false,
     }
 }
@@ -1698,6 +1731,12 @@ pub open spec fn meta_w_accepts(s: ClusterState, ctx: NodeContext, o: Collection
     match o {
         CollectionMetaOperations::TransferShard(name, op) =>
             ctx.is_distributed && transfer_accepts_w(view(s), resolve(s, name@)@, op),
+        CollectionMetaOperations::UpdateCollection(op) =>
+            remove_accepts_w(view(s), resolve(s, op.collection_name@)@, change_shard(op.shard_replica_changes.unwrap()@[0]),
+                change_peer(op.shard_replica_changes.unwrap()@[0])),
+        CollectionMetaOperations::SetShardReplicaState(op) =>
+            set_accepts_w(view(s), resolve(s, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state),
+                opt_rstate_view(op.from_state)),
         _ => meta_p1_accepts(s, ctx, o),
     }
 }
@@ -1705,7 +1744,7 @@ pub open spec fn meta_w_accepts(s: ClusterState, ctx: NodeContext, o: Collection
 /// [QD13-3] Two states that agree on the compared part agree on that acceptance.
 pub proof fn lemma_w_same_hview(c: ClusterState, s: ClusterState, ctx: NodeContext, o: CollectionMetaOperations)
     requires hview(c) == hview(s),
-    ensures meta_w_accepts(c, ctx, o) == meta_w_accepts(s, ctx, o),
+    ensures meta_w_accepts(c, ctx, o) == meta_w_accepts(s, ctx, o), meta_w_scope(c, o) == meta_w_scope(s, o),
 {
     assert(forall|name: Seq<char>| resolve(c, name) == resolve(s, name));
     lemma_p1_same_hview(c, s, ctx, ConsensusOperations::CollectionMeta(Box::new(o)));
