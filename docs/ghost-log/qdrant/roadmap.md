@@ -571,3 +571,8 @@ gone with the clause; `qd12-mixed-wf` and `qd12-mixed-listing` are new.
 **Scope left** (`touch_free`): a deactivated replica in a resharding state with a resharding in progress that also
 takes part in a move of another (earlier) resharding. P1 for resharding and moves, and P3 for move operations, are
 as before (not proved).
+
+**Gate (2026-11-19):** green on `e3d2f826` (10,376 verified, 0 errors; logs `~/gate-logs/qdrant-multi-e3d2f826`;
+only this record changed after it). **Controls** on `e3d2f826`: `qd12-touch`, `qd12-touch-vacuity`,
+`qd12-rm-touch`, `qd12-rm-vacuity`, `qd12-multi-listing`, `qd12-related`, `qd12-multi-vacuity`, `qd12-mixed-wf`,
+`qd12-mixed-listing` all fail as expected.
