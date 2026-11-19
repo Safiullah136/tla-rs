@@ -693,3 +693,7 @@ this record changed after it). **Controls** on `49649025`: `qd13-w-start`, `qd13
 `qd13-w-deadscope`, `qd13-w-vacuity`, and `qd13-mv-vacuity`, `qd13-mv-start`, `qd13-mv-keys` again, all fail as
 expected (each mutates the verified function's own contract, or is verified in the module that uses the clause).
 
+**Merged into main on 2026-11-19 (the user asked):** QD13-3. Main had moved (`98f5b9a7`, an OpenRaft change that
+touches no Qdrant file), so main was merged into the branch and the gate run again on the merged tree: green on
+`a74172db` (10,382 verified, 0 errors; logs `~/gate-logs/qdrant-p3b-a74172db`).
+
