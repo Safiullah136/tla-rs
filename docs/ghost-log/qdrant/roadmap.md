@@ -616,6 +616,16 @@ shard, or none when no list does); `opt_key_ne` for `source_key != target_key` (
 a resharding is in progress. Their acceptance there is not stated on the view (a deactivation's depends on the
 order of the listed names, lead L12).
 
+**Gate (2026-11-19):** green on `e70dde57` (10,379 verified, 0 errors; logs `~/gate-logs/qdrant-p3-e70dde57`; only
+records, the probe of QD13-2 and the controls script changed after it).
+
+**Controls** on `e70dde57`: `qd13-mv-keys`, `qd13-mv-abort`, `qd13-mv-vacuity`, and `qd12-mv-start`,
+`qd12-mv-finish` again, fail as expected. `qd13-mv-start` verified at first: it dropped "a resharding is in
+progress" from `mv_start_accepts` but checked only the plan module, while the clause is used by
+`lemma_validate_mv_view` in `reshard.rs` (the mistake of `qd12-touch-two`, a second time). It now drops the clause
+from `plan_start_transfer`'s own contract, and fails there (`plan.rs:2152`, `plan.rs:2035`). Rule for the controls
+from here on: mutate the contract of the verified function, or verify the module that uses the mutated clause.
+
 ### QD13-2: a probe of P1 for resharding and moves (2026-11-19)
 
 P1 (a replay after a crash converges) is not proved for resharding or moves. Before paying for the proof, a probe on
