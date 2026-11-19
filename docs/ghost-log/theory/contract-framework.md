@@ -1043,6 +1043,10 @@ Notes on the rows:
 - TiKV's store keeps its history, view and run behind the `Engine` trait's spec accessors (`surface/store.rs`), not
   in fields. Its one H field is `ECell::st_half`, the ghost-variable half that holds the store's state, history
   included. Its 16 CONC fields, and 73 of its 76 uncounted parts, are the concurrent scheduler's resources (§9).
+  Since TG-1 (2026-11-19, `tikv/coupling.md` §4.41) the history is also behind the library's log handle: a second H
+  field in the sequential host (`Host::glog`), and in the concurrent host a part of the atomic invariant's content
+  (`SchedGhost::glog`, among the uncounted parts). The table above is the census as taken; the lint's `--report`
+  prints the current one.
 - Qdrant's row is updated at its merge (2026-11-10; it had no ghost field at the census). Its three fields came with
   the host (QD5b to QD5d): the history of applied operations and the event log of the paper's §4 (H, two logs:
   `node_inv` reads the first, `events_inv` the second), and the results handed to the notifier (IO). Nothing beside H
