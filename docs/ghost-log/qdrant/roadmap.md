@@ -616,3 +616,25 @@ shard, or none when no list does); `opt_key_ne` for `source_key != target_key` (
 a resharding is in progress. Their acceptance there is not stated on the view (a deactivation's depends on the
 order of the listed names, lead L12).
 
+### QD13-2: a probe of P1 for resharding and moves (2026-11-19)
+
+P1 (a replay after a crash converges) is not proved for resharding or moves. Before paying for the proof, a probe on
+Qdrant itself (`scripts/bench/qdrant/witness/w12_p1_probe.rs`, output in `evidence/qd13-p1-probe.txt`): for each
+scenario the operation is applied from a state reached by committed operations (the goal); then, for every prefix
+of its actions, the prefix is applied (the crash), the operation applied again (the replay), and the state compared
+with the goal.
+
+**Scenarios** (each with one replica per shard, and with two): the five resharding operations, up and down, with
+and without a move registered; a move's start, finish and abort, up and down; a deactivation of the filled replica,
+of a move's source and of a move's destination; a removal of a move's source and of its destination. 43 accepted
+scenarios (6 more are rejected from their start state by the last-source guard and skipped), about 250 crash points.
+
+**Result: no bad crash point.** No replay is rejected before the goal, none ends elsewhere. The positive control
+(W5's known case, a deactivation that aborts an ordinary transfer) shows 3 bad crash points, so the probe does see
+that kind of failure.
+
+**What this says, and does not.** It is a test, not a proof: one move at a time, source and destination on one peer,
+automatic sharding, no ordinary transfer next to the move. Within that, the resharding plans replay cleanly (why
+was not analysed). **Decision:** P1 for resharding and moves stays out of scope, recorded here with this evidence; it is
+taken up again only if a lead appears.
+
