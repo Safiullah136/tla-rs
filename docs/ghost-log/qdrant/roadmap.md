@@ -545,5 +545,29 @@ state) it needs a move left over from an earlier resharding.
   the abort unregisters. This is the common case: the replica a scale-up fills, or a scale-down drains into, is the
   destination of the resharding's moves. Before, the case asked for a replica in no move at all.
 
-**Scope left** (`touch_free`): a replica in a move and an ordinary transfer at once; a replica in a resharding
-state with a resharding in progress that also takes part in a move of another (earlier) resharding.
+**Scope left** (`touch_free`): a replica in a move and an ordinary transfer at once (QD12-5h); a replica in a
+resharding state with a resharding in progress that also takes part in a move of another (earlier) resharding.
+
+**Gate (2026-11-19):** green on `bad90ed8` (10,370 verified, 0 errors; logs `~/gate-logs/qdrant-multi-bad90ed8`).
+**Controls** on `bad90ed8`: `qd12-touch`, `qd12-touch-two`, `qd12-touch-vacuity`, `qd12-rm-touch`,
+`qd12-rm-vacuity`, `qd12-multi-listing`, `qd12-related`, `qd12-multi-vacuity` all fail as expected.
+
+### QD12-5h: a replica in moves and in an ordinary transfer at once (2026-11-19)
+
+**The order.** Qdrant aborts the names in sorted order, so the ordinary transfer's abort may come before, between or
+after the moves'. The model aborts the moves first (`set_outcome`, `remove_outcome`). The two orders agree
+(`p2::lemma_abort_commutes`, 32 verified stand-alone): the abort of an ordinary transfer and the abort of a
+resharding commute. An aborted scale-up drops a shard no transfer names (R2), so not the transfer's; an aborted
+scale-down gives back replicas in a resharding state, and the transfer's destination ends `Dead` or gone either way.
+
+**What the port proves.** In both plans the case `tm` drops "in no ordinary transfer" from `touch_ok`. The loop's
+state after `n` names is `mixed_n` (`reshard.rs`): the moves among them aborted (`aborted_n`), then the ordinary
+transfer if its name is among them. A move's abort is the model's `AbortMove` from there (`lemma_touch_step`, with
+the commutation for the first move after the transfer); the transfer's abort is the model's `abort`
+(`lemma_ord_step`); it is aborted once (`lemma_ord_gone`). The whole list is the model's `abort_touching` followed
+by its `abort_involving` (`lemma_touch_all`). Control `qd12-touch-two` (it dropped "in no ordinary transfer") is
+gone with the clause; `qd12-mixed-wf` and `qd12-mixed-listing` are new.
+
+**Scope left** (`touch_free`): a deactivated replica in a resharding state with a resharding in progress that also
+takes part in a move of another (earlier) resharding. P1 for resharding and moves, and P3 for move operations, are
+as before (not proved).

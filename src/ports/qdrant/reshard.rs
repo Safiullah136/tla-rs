@@ -213,11 +213,22 @@ pub proof fn lemma_move_in_view(st: State, t: ShardTransfer)
 
 // ---------------------------------------------------------------------------------------------
 // [QD12-5g] The moves of a deactivated or removed replica, aborted one by one
+// [QD12-5h] and its ordinary transfer, wherever its name falls in the list
 // ---------------------------------------------------------------------------------------------
 
 /// One of the first `n` listed names is move `mv`'s.
 pub open spec fn named(keys: Seq<ShardTransferKey>, n: int, mv: m::Move) -> bool {
-    exists|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == mv
+    exists|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some && mkey_view(keys[j]) == mv
+}
+
+/// One of the first `n` listed names is a move's.
+pub open spec fn any_move(keys: Seq<ShardTransferKey>, n: int) -> bool {
+    exists|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some
+}
+
+/// One of the first `n` listed names is an ordinary transfer's.
+pub open spec fn ord_done(keys: Seq<ShardTransferKey>, n: int) -> bool {
+    exists|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is None
 }
 
 /// What the abort of the first listed move leaves but the moves: the resharding in progress is aborted with it.
@@ -232,9 +243,9 @@ pub open spec fn touch_base(coll: m::Coll) -> m::Coll {
     }
 }
 
-/// The collection after the aborts of the first `n` listed moves.
+/// The collection after the aborts of the moves among the first `n` listed names.
 pub open spec fn aborted_n(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int) -> m::Coll {
-    if n <= 0 {
+    if !any_move(keys, n) {
         coll
     } else {
         let b = touch_base(coll);
@@ -242,100 +253,297 @@ pub open spec fn aborted_n(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int) -
     }
 }
 
-/// The list names moves the replica takes part in, and all of them.
-pub open spec fn touch_listing(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>) -> bool {
-    &&& forall|j: int| 0 <= j < keys.len() ==> (#[trigger] keys[j]).to_shard_id is Some
-        && qm::touches(mkey_view(keys[j]), shard, peer)
-    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && qm::touches(mv, shard, peer)
-        ==> named(keys, keys.len() as int, mv)
+/// The collection after the aborts of the first `n` listed names: the moves', and the ordinary transfer's (named
+/// `tk`) if its name is among them.
+pub open spec fn mixed_n(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int, tk: m::TKey, skip: Option<(ShardId, PeerId)>) -> m::Coll {
+    let y = aborted_n(coll, keys, n);
+    if ord_done(keys, n) { qm::abort(y, tk, skip) } else { y }
 }
 
-/// The abort of the next listed move, from what the aborts before it left (the name is still registered there: Qdrant
-/// rejects the operation otherwise).
-pub proof fn lemma_touch_step(coll: m::Coll, c: m::CId, keys: Seq<ShardTransferKey>, n: int)
+/// The name of the ordinary transfer the replica takes part in.
+pub open spec fn ord_key(coll: m::Coll, shard: ShardId, peer: PeerId) -> m::TKey {
+    qm::involving(coll, shard, peer).key()
+}
+
+/// The list names the moves the replica takes part in, all of them, and the ordinary transfer it takes part in,
+/// if any.
+pub open spec fn touch_listing(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>) -> bool {
+    &&& forall|j: int| 0 <= j < keys.len() && (#[trigger] keys[j]).to_shard_id is Some
+        ==> coll.moves.contains(mkey_view(keys[j])) && qm::touches(mkey_view(keys[j]), shard, peer)
+    &&& forall|j: int| 0 <= j < keys.len() && (#[trigger] keys[j]).to_shard_id is None
+        ==> qm::involved(coll, shard, peer) && key_view(keys[j]) == ord_key(coll, shard, peer)
+    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && qm::touches(mv, shard, peer)
+        ==> named(keys, keys.len() as int, mv)
+    &&& qm::involved(coll, shard, peer) ==> ord_done(keys, keys.len() as int)
+}
+
+/// A listed name is a move the replica takes part in, or the ordinary transfer it takes part in.
+pub open spec fn listed_ok(coll: m::Coll, shard: ShardId, peer: PeerId, k: ShardTransferKey) -> bool {
+    &&& k.to_shard_id is Some ==> coll.moves.contains(mkey_view(k)) && qm::touches(mkey_view(k), shard, peer)
+    &&& k.to_shard_id is None ==> qm::involved(coll, shard, peer) && key_view(k) == ord_key(coll, shard, peer)
+}
+
+/// The listing, from its parts.
+pub proof fn lemma_listing(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>)
+    requires
+        forall|j: int| 0 <= j < keys.len() ==> listed_ok(coll, shard, peer, #[trigger] keys[j]),
+        forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && qm::touches(mv, shard, peer)
+            ==> named(keys, keys.len() as int, mv),
+        qm::involved(coll, shard, peer) ==> exists|j: int| 0 <= j < keys.len() && (#[trigger] keys[j]).to_shard_id is None,
+    ensures touch_listing(coll, shard, peer, keys),
+{
+}
+
+/// One more name: what is known of the first `n + 1` from the first `n`.
+pub proof fn lemma_one_more(keys: Seq<ShardTransferKey>, n: int)
+    requires 0 <= n < keys.len(),
+    ensures
+        keys[n].to_shard_id is Some ==> any_move(keys, n + 1) && (ord_done(keys, n + 1) <==> ord_done(keys, n))
+            && forall|x: m::Move| named(keys, n + 1, x) <==> (named(keys, n, x) || x == mkey_view(keys[n])),
+        keys[n].to_shard_id is None ==> ord_done(keys, n + 1) && (any_move(keys, n + 1) <==> any_move(keys, n))
+            && forall|x: m::Move| named(keys, n + 1, x) <==> named(keys, n, x),
+        !any_move(keys, n) ==> forall|x: m::Move| !named(keys, n, x),
+{
+    if any_move(keys, n) {
+        let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some;
+        assert(0 <= j < n + 1);
+    }
+    if ord_done(keys, n) {
+        let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is None;
+        assert(0 <= j < n + 1);
+    }
+    if any_move(keys, n + 1) && keys[n].to_shard_id is None {
+        let j = choose|j: int| 0 <= j < n + 1 && (#[trigger] keys[j]).to_shard_id is Some;
+        assert(0 <= j < n);
+    }
+    if ord_done(keys, n + 1) && keys[n].to_shard_id is Some {
+        let j = choose|j: int| 0 <= j < n + 1 && (#[trigger] keys[j]).to_shard_id is None;
+        assert(0 <= j < n);
+    }
+    assert(keys[n] == keys[n]);
+    assert forall|x: m::Move| (named(keys, n + 1, x) <==> (named(keys, n, x) || (keys[n].to_shard_id is Some && x == mkey_view(keys[n])))) by {
+        if named(keys, n, x) {
+            let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some && mkey_view(keys[j]) == x;
+            assert(0 <= j < n + 1);
+        }
+        if named(keys, n + 1, x) {
+            let j = choose|j: int| 0 <= j < n + 1 && (#[trigger] keys[j]).to_shard_id is Some && mkey_view(keys[j]) == x;
+            if j < n { assert(named(keys, n, x)); }
+        }
+    }
+    if !any_move(keys, n) {
+        assert forall|x: m::Move| !named(keys, n, x) by {
+            if named(keys, n, x) {
+                let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some && mkey_view(keys[j]) == x;
+            }
+        }
+    }
+}
+
+/// What the aborts so far left satisfies what the next abort's contract asks: P2's clauses on transfers and on the
+/// resharding, and the abort's premise (R2) if a resharding is still in progress.
+pub proof fn lemma_mixed_wf(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>, n: int, skip: Option<(ShardId, PeerId)>)
+    requires
+        crate::protocol::Qdrant::p2::coll_inv(coll),
+        crate::protocol::Qdrant::p2::coll_inv(aborted_n(coll, keys, n)),
+        any_move(keys, n) ==> aborted_n(coll, keys, n).resharding is None,
+        coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k),
+        coll.resharding is Some && any_move(keys, n) ==> qm::abort_resharding(coll, None) is Some,
+    ensures ({
+        let cur = mixed_n(coll, keys, n, ord_key(coll, shard, peer), skip);
+        &&& qs::coll_resharding_ok(cur)
+        &&& qs::coll_transfers_ok(cur)
+        &&& cur.resharding == aborted_n(coll, keys, n).resharding
+        &&& cur.moves == aborted_n(coll, keys, n).moves
+        &&& !ord_done(keys, n) ==> cur.transfers == coll.transfers
+        &&& cur.resharding is Some ==> abort_wf(cur, cur.resharding.unwrap().k)
+    }),
+{
+    let y = aborted_n(coll, keys, n);
+    let cur = mixed_n(coll, keys, n, ord_key(coll, shard, peer), skip);
+    assert(cur.shards.dom() =~= y.shards.dom());
+    if coll.resharding is Some && any_move(keys, n) {
+        crate::protocol::Qdrant::p2::lemma_abort_resharding(coll, None);
+    }
+    if cur.resharding is Some {
+        let k = cur.resharding.unwrap().k;
+        assert(y == coll);
+        if k.dir is Up {
+            assert forall|x: m::Transfer| #[trigger] qm::unrelated(cur, k, None).transfers.contains(x) implies x.shard != k.shard by {
+                assert(qm::unrelated(coll, k, None).transfers.contains(x));
+            }
+            assert forall|mv: m::Move| #[trigger] qm::unrelated(cur, k, None).moves.contains(mv)
+                implies !(mv.shard == k.shard || mv.to_shard == k.shard) by {
+                assert(qm::unrelated(coll, k, None).moves.contains(mv));
+            }
+        }
+    }
+}
+
+/// The abort of the next listed move, from what the aborts before it left (the name is still registered there, and
+/// the abort was accepted).
+pub proof fn lemma_touch_step(coll: m::Coll, c: m::CId, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>, n: int, skip: Option<(ShardId, PeerId)>)
     requires
         crate::protocol::Qdrant::p2::coll_inv(coll),
         0 <= n < keys.len(),
-        aborted_n(coll, keys, n).moves.contains(mkey_view(keys[n])),
-        coll.resharding is Some ==> qm::abort_resharding(coll, None) is Some,
+        keys[n].to_shard_id is Some,
+        ord_done(keys, n) ==> qm::involved(coll, shard, peer),
+        mixed_n(coll, keys, n, ord_key(coll, shard, peer), skip).moves.contains(mkey_view(keys[n])),
+        qm::move_step(mixed_n(coll, keys, n, ord_key(coll, shard, peer), skip), qm::Op::AbortMove { c, mv: mkey_view(keys[n]) }) is Some,
+        coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k),
+        coll.resharding is Some && any_move(keys, n) ==> qm::abort_resharding(coll, None) is Some,
     ensures
-        qm::move_step(aborted_n(coll, keys, n), qm::Op::AbortMove { c, mv: mkey_view(keys[n]) })
-            == Some(aborted_n(coll, keys, n + 1)),
+        qm::move_step(mixed_n(coll, keys, n, ord_key(coll, shard, peer), skip), qm::Op::AbortMove { c, mv: mkey_view(keys[n]) })
+            == Some(mixed_n(coll, keys, n + 1, ord_key(coll, shard, peer), skip)),
+        any_move(keys, n + 1),
         aborted_n(coll, keys, n + 1).resharding is None,
         crate::protocol::Qdrant::p2::coll_inv(aborted_n(coll, keys, n + 1)),
+        coll.resharding is Some ==> qm::abort_resharding(coll, None) is Some,
 {
+    let tk = ord_key(coll, shard, peer);
     let mv = mkey_view(keys[n]);
-    let cur = aborted_n(coll, keys, n);
-    let nxt = aborted_n(coll, keys, n + 1);
+    let y = aborted_n(coll, keys, n);
+    let cur = mixed_n(coll, keys, n, tk, skip);
+    let y1 = aborted_n(coll, keys, n + 1);
+    let nxt = mixed_n(coll, keys, n + 1, tk, skip);
     let b = touch_base(coll);
+    lemma_one_more(keys, n);
+    if ord_done(keys, n) {
+        let t = qm::involving(coll, shard, peer);
+        assert(coll.transfers.contains(t) && t.key() == tk);
+        assert(coll.transfers.contains(qm::transfer_of(coll, tk)) && qm::transfer_of(coll, tk).key() == tk);
+    }
+    if coll.resharding is Some && !any_move(keys, n) {
+        // the first move: the resharding's abort is accepted from `coll` as it is from `cur`
+        assert(y == coll);
+        let r = coll.resharding.unwrap();
+        assert(cur.resharding == coll.resharding);
+        assert(qm::abort_resharding(cur, None) is Some);
+        assert(r.stage.rank() < m::Stage::ReadCommitted.rank());
+        assert(qm::abort_resharding(coll, None) is Some);
+        if ord_done(keys, n) {
+            crate::protocol::Qdrant::p2::lemma_abort_commutes(coll, tk, skip);
+        }
+    }
     if coll.resharding is Some {
         crate::protocol::Qdrant::p2::lemma_abort_resharding(coll, None);
     }
     assert(b.resharding is None);
     assert(crate::protocol::Qdrant::p2::coll_inv(b));
-    assert(nxt.moves.subset_of(b.moves));
-    crate::protocol::Qdrant::p2::lemma_fewer_moves(b, nxt);
-    if n == 0 {
-        assert forall|x: m::Move| named(keys, 1, x) <==> x == mv by {
-            if x == mv { assert(mkey_view(keys[0]) == x); }
-        }
-        assert(b.moves.remove(mv) =~= nxt.moves);
+    assert(y1.moves.subset_of(b.moves));
+    crate::protocol::Qdrant::p2::lemma_fewer_moves(b, y1);
+    if !any_move(keys, n) {
+        assert(b.moves.remove(mv) =~= y1.moves);
     } else {
-        assert forall|x: m::Move| named(keys, n + 1, x) <==> (named(keys, n, x) || x == mv) by {
-            if named(keys, n, x) {
-                let j = choose|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == x;
-                assert(0 <= j < n + 1);
-            }
-            if x == mv { assert(mkey_view(keys[n]) == x); }
-        }
-        assert(cur.moves.remove(mv) =~= nxt.moves);
+        assert(y.moves.remove(mv) =~= y1.moves);
+    }
+    if ord_done(keys, n) {
+        // the transfer's abort reads neither the moves nor the resharding
+        assert(qm::transfer_of(b, tk) == qm::transfer_of(coll, tk));
+        assert(qm::transfer_of(y1, tk) == qm::transfer_of(coll, tk));
+        assert(qm::transfer_of(y, tk) == qm::transfer_of(coll, tk));
+        assert(nxt.moves =~= y1.moves);
     }
 }
 
-/// A listed name that is registered no more (an abort before it unregistered its move) is passed over: nothing
-/// changes. (The removal passes it over; the deactivation rejects the operation.)
-pub proof fn lemma_touch_skip(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int)
+/// A listed move's name that is registered no more (an abort before it unregistered the move) is passed over:
+/// nothing changes. (The removal passes it over; the deactivation rejects the operation.)
+pub proof fn lemma_touch_skip(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int, tk: m::TKey, skip: Option<(ShardId, PeerId)>)
     requires
-        0 < n < keys.len(),
+        0 <= n < keys.len(),
+        keys[n].to_shard_id is Some,
+        any_move(keys, n),
         !aborted_n(coll, keys, n).moves.contains(mkey_view(keys[n])),
-    ensures aborted_n(coll, keys, n + 1) == aborted_n(coll, keys, n),
+    ensures mixed_n(coll, keys, n + 1, tk, skip) == mixed_n(coll, keys, n, tk, skip),
 {
-    let mv = mkey_view(keys[n]);
-    assert forall|x: m::Move| named(keys, n + 1, x) <==> (named(keys, n, x) || x == mv) by {
-        if named(keys, n, x) {
-            let j = choose|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == x;
-            assert(0 <= j < n + 1);
-        }
-        if x == mv { assert(mkey_view(keys[n]) == x); }
-    }
+    lemma_one_more(keys, n);
     assert(aborted_n(coll, keys, n + 1).moves =~= aborted_n(coll, keys, n).moves);
 }
 
-/// All the listed moves aborted: the model's `abort_touching`.
-pub proof fn lemma_touch_all(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>)
+/// The abort of the listed ordinary transfer, from what the aborts before it left.
+pub proof fn lemma_ord_step(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int, tk: m::TKey, skip: Option<(ShardId, PeerId)>)
+    requires
+        0 <= n < keys.len(),
+        keys[n].to_shard_id is None,
+    ensures
+        aborted_n(coll, keys, n + 1) == aborted_n(coll, keys, n),
+        any_move(keys, n + 1) <==> any_move(keys, n),
+        ord_done(keys, n + 1),
+        !ord_done(keys, n) ==> mixed_n(coll, keys, n + 1, tk, skip) == qm::abort(mixed_n(coll, keys, n, tk, skip), tk, skip),
+        ord_done(keys, n) ==> mixed_n(coll, keys, n + 1, tk, skip) == mixed_n(coll, keys, n, tk, skip),
+{
+    lemma_one_more(keys, n);
+    assert(aborted_n(coll, keys, n + 1).moves =~= aborted_n(coll, keys, n).moves);
+}
+
+/// Once the ordinary transfer is aborted, its name is registered no more.
+pub proof fn lemma_ord_gone(coll: m::Coll, keys: Seq<ShardTransferKey>, n: int, tk: m::TKey, skip: Option<(ShardId, PeerId)>)
+    requires ord_done(keys, n),
+    ensures forall|x: m::Transfer| #[trigger] mixed_n(coll, keys, n, tk, skip).transfers.contains(x) ==> x.key() != tk,
+{
+}
+
+/// All the listed names aborted: the model's `abort_touching`, then its abort of the ordinary transfer.
+pub proof fn lemma_touch_all(coll: m::Coll, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>, skip: Option<(ShardId, PeerId)>)
     requires
         crate::protocol::Qdrant::p2::coll_inv(coll),
-        qm::touched(coll, shard, peer),
         touch_listing(coll, shard, peer, keys),
-        keys.len() >= 1,
-        coll.resharding is Some ==> qm::abort_resharding(coll, None) is Some,
-    ensures
-        qm::abort_touching(coll, shard, peer) == Some(aborted_n(coll, keys, keys.len() as int)),
-        aborted_n(coll, keys, keys.len() as int).transfers == coll.transfers,
+        coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k),
+        coll.resharding is Some && any_move(keys, keys.len() as int) ==> qm::abort_resharding(coll, None) is Some,
+    ensures ({
+        let c2 = aborted_n(coll, keys, keys.len() as int);
+        &&& qm::abort_touching(coll, shard, peer) == Some(c2)
+        &&& c2.transfers == coll.transfers
+        &&& mixed_n(coll, keys, keys.len() as int, ord_key(coll, shard, peer), skip) == qm::abort_involving(c2, shard, peer, skip)
+        &&& qm::involved(coll, shard, peer) ==> c2.shards.contains_key(shard)
+    }),
 {
     let b = touch_base(coll);
     let n = keys.len() as int;
-    if coll.resharding is Some {
-        crate::protocol::Qdrant::p2::lemma_abort_resharding(coll, None);
-    }
-    assert forall|mv: m::Move| b.moves.contains(mv) implies (named(keys, n, mv) <==> qm::touches(mv, shard, peer)) by {
-        assert(coll.moves.contains(mv));
-        if named(keys, n, mv) {
-            let j = choose|j: int| 0 <= j < n && #[trigger] mkey_view(keys[j]) == mv;
-            assert(qm::touches(mkey_view(keys[j]), shard, peer));
+    let c2 = aborted_n(coll, keys, n);
+    if any_move(keys, n) {
+        let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some;
+        assert(coll.moves.contains(mkey_view(keys[j])) && qm::touches(mkey_view(keys[j]), shard, peer));
+        assert(qm::touched(coll, shard, peer));
+        if coll.resharding is Some {
+            crate::protocol::Qdrant::p2::lemma_abort_resharding(coll, None);
+        }
+        assert forall|mv: m::Move| b.moves.contains(mv) implies (named(keys, n, mv) <==> qm::touches(mv, shard, peer)) by {
+            assert(coll.moves.contains(mv));
+            if named(keys, n, mv) {
+                let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some && mkey_view(keys[j]) == mv;
+            }
+        }
+        assert(c2.moves =~= qm::untouched(b, shard, peer).moves);
+    } else {
+        if qm::touched(coll, shard, peer) {
+            let mv = qm::touching(coll, shard, peer);
+            assert(coll.moves.contains(mv));
+            assert(named(keys, n, mv));
+            let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some && mkey_view(keys[j]) == mv;
+            assert(false);
         }
     }
-    assert(aborted_n(coll, keys, n).moves =~= qm::untouched(b, shard, peer).moves);
+    if qm::involved(coll, shard, peer) {
+        let t = qm::involving(coll, shard, peer);
+        assert(coll.transfers.contains(t) && t.involves(shard, peer));
+        assert(c2.transfers.contains(t));
+        // one transfer takes the replica part: the model's choice in `c2` is `t`
+        let u = qm::involving(c2, shard, peer);
+        assert(c2.transfers.contains(u) && u.involves(shard, peer));
+        lemma_involving_unique(coll, t, u, shard, peer);
+        // the abort of a scale-up drops a shard no transfer names
+        if coll.resharding is Some && any_move(keys, n) {
+            let k = coll.resharding.unwrap().k;
+            assert(qm::unrelated(coll, k, None).transfers.contains(t));
+        }
+    } else {
+        assert(!qm::involved(c2, shard, peer));
+        if ord_done(keys, n) {
+            let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is None;
+            assert(false);
+        }
+    }
 }
 
 /// A move's abort is under its premise where no resharding is in progress, or where the resharding's abort is

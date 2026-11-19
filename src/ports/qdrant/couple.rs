@@ -605,12 +605,11 @@ pub open spec fn quiet_for(s: m::CState, c: m::CId, st: m::RState) -> bool {
     st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None
 }
 
-/// [QD12-5e] The replica takes part in moves and in nothing else, and their abort is allowed: it is in no ordinary
-/// transfer, it is not in a resharding state with a resharding in progress (that abort comes first and is proved
-/// apart), and an aborted scale-up's shard is named by no transfer (R2). [QD12-5g] Any number of moves (one before).
+/// [QD12-5e] The replica takes part in moves, and their abort is allowed: it is not in a resharding state with a
+/// resharding in progress (that abort comes first and is proved apart), and an aborted scale-up's shard is named by
+/// no transfer (R2). [QD12-5g] Any number of moves (one before). [QD12-5h] It may be in an ordinary transfer too.
 pub open spec fn touch_ok(coll: m::Coll, shard: ShardId, peer: PeerId) -> bool {
     &&& qm::touched(coll, shard, peer)
-    &&& !qm::involved(coll, shard, peer)
     &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)
     &&& coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k)
 }
@@ -625,14 +624,18 @@ pub open spec fn touch_related(coll: m::Coll, shard: ShardId, peer: PeerId) -> b
         ==> m::related(mv, coll.resharding.unwrap().k)
 }
 
-/// [QD12-5e] In that case, a registered transfer Qdrant's filter picks for the replica is one of its moves.
+/// [QD12-5e] A registered transfer Qdrant's filter picks for the replica is one of its moves, or [QD12-5h] the
+/// ordinary transfer it takes part in.
 pub proof fn lemma_touch_key(st: State, shard: ShardId, peer: PeerId, t: ShardTransfer)
     requires
-        coll_gate_w(st), touch_ok(coll_view(st), shard, peer),
+        coll_gate_w(st), qs::coll_transfers_ok(coll_view(st)),
         st.transfers@.contains(t), replica_filter(t, peer, shard, true),
     ensures
-        rmove(t), coll_view(st).moves.contains(move_view(t)), qm::touches(move_view(t), shard, peer),
-        spec_key(t).to_shard_id is Some, mkey_view(spec_key(t)) == move_view(t),
+        rmove(t) || ordinary(t),
+        rmove(t) ==> coll_view(st).moves.contains(move_view(t)) && qm::touches(move_view(t), shard, peer)
+            && spec_key(t).to_shard_id is Some && mkey_view(spec_key(t)) == move_view(t),
+        ordinary(t) ==> qm::involved(coll_view(st), shard, peer) && spec_key(t).to_shard_id is None
+            && key_view(spec_key(t)) == qm::involving(coll_view(st), shard, peer).key(),
 {
     let coll = coll_view(st);
     if ordinary(t) {
@@ -640,11 +643,14 @@ pub proof fn lemma_touch_key(st: State, shard: ShardId, peer: PeerId, t: ShardTr
         lemma_transfer_in_view(st, t);
         assert(coll.transfers.contains(transfer_view(t)) && transfer_view(t).involves(shard, peer));
         assert(qm::involved(coll, shard, peer));
+        let u = qm::involving(coll, shard, peer);
+        lemma_involving_unique(coll, transfer_view(t), u, shard, peer);
+    } else {
+        assert(st.transfers@.filter(|x: ShardTransfer| rmove(x)).contains(t));
+        assert(moves_view(st.transfers@).contains(move_view(t)));
+        assert(coll.moves.contains(move_view(t)));
+        assert(qm::touches(move_view(t), shard, peer));
     }
-    assert(st.transfers@.filter(|x: ShardTransfer| rmove(x)).contains(t));
-    assert(moves_view(st.transfers@).contains(move_view(t)));
-    assert(coll.moves.contains(move_view(t)));
-    assert(qm::touches(move_view(t), shard, peer));
 }
 
 /// Premise (scope, category 3a; [QD12-5d], [QD12-5e]): a removed replica takes part in no move; a deactivated one in

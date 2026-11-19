@@ -726,4 +726,52 @@ pub proof fn theorem_p2()
     }
 }
 
+/// [QD12-5h] The abort of an ordinary transfer and the abort of a resharding commute: Qdrant aborts a replica's
+/// transfers and moves in the order of their names, the model the moves first. (The abort of a scale-up drops a shard
+/// no transfer names, so not the transfer's; an aborted scale-down gives back replicas in a resharding state, and
+/// the transfer's destination ends `Dead` or gone either way.)
+pub proof fn lemma_abort_commutes(coll: Coll, tk: TKey, skip: Option<(ShardId, PeerId)>)
+    requires
+        coll.resharding is Some,
+        coll.transfers.contains(transfer_of(coll, tk)), transfer_of(coll, tk).key() == tk,
+        abort_resharding(coll, None) is Some,
+    ensures
+        abort_resharding(abort(coll, tk, skip), None) == Some(abort(abort_resharding(coll, None).unwrap(), tk, skip)),
+{
+    let r = coll.resharding.unwrap();
+    let t = transfer_of(coll, tk);
+    let ca = abort(coll, tk, skip);
+    let c1 = abort_resharding(coll, None).unwrap();
+    assert(c1.transfers == coll.transfers);
+    assert(transfer_of(c1, tk) == t);
+    assert(unrelated(coll, r.k, None).transfers.contains(t));
+    match r.k.dir {
+        Dir::Up => {
+            assert(t.shard != r.k.shard);
+            assert(!names_shard(unrelated(ca, r.k, None), r.k.shard)) by {
+                assert forall|x: Transfer| #[trigger] unrelated(ca, r.k, None).transfers.contains(x) implies x.shard != r.k.shard by {
+                    assert(unrelated(coll, r.k, None).transfers.contains(x));
+                }
+                assert forall|mv: Move| #[trigger] unrelated(ca, r.k, None).moves.contains(mv) implies !(mv.shard == r.k.shard || mv.to_shard == r.k.shard) by {
+                    assert(unrelated(coll, r.k, None).moves.contains(mv));
+                }
+            }
+            let lhs = abort_resharding(ca, None).unwrap();
+            let rhs = abort(c1, tk, skip);
+            assert(lhs.shards =~= rhs.shards);
+            assert(lhs.transfers =~= rhs.transfers);
+            assert(lhs.moves =~= rhs.moves);
+            assert(lhs.keys =~= rhs.keys);
+        },
+        Dir::Down => {
+            let lhs = abort_resharding(ca, None).unwrap();
+            let rhs = abort(c1, tk, skip);
+            assert forall|sh: ShardId| lhs.shards.contains_key(sh) implies #[trigger] lhs.shards[sh] =~= rhs.shards[sh] by {}
+            assert(lhs.shards =~= rhs.shards);
+            assert(lhs.transfers =~= rhs.transfers);
+            assert(lhs.moves =~= rhs.moves);
+        },
+    }
+}
+
 } // verus!

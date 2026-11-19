@@ -8,9 +8,10 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd10-stutter, qd10-env, qd10-vacuity,
                  qd12-nostage, qd12-nodrop, qd12-noguard, qd12-quiet, qd12-vacuity,
                  qd12-k2, qd12-k3-finish, qd12-k3-abort, qd12-l10,
-                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch, qd12-touch-two, qd12-touch-vacuity,
+                 qd12-mv-start, qd12-mv-finish, qd12-mv-norelated, qd12-mv-vacuity, qd12-touch, qd12-touch-vacuity,
                  qd12-rm-touch, qd12-rm-vacuity,
-                 qd12-multi-listing, qd12-related, qd12-multi-vacuity)
+                 qd12-multi-listing, qd12-related, qd12-multi-vacuity,
+                 qd12-mixed-wf, qd12-mixed-listing)
 """
 import os, re, subprocess, sys
 
@@ -106,10 +107,14 @@ CONTROLS = {
         "            true,\n",
         "ports::qdrant::csm::state::plan",
         "the premise is needed: a deactivated replica in several moves, or in a move and a transfer, is outside the model's step"),
-    "qd12-touch-two": (COUPLE, "    &&& !qm::involved(coll, shard, peer)\n    &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)\n",
-        "    &&& !qm::deactivates_resharding(coll, shard, peer, m::RState::Dead)\n",
-        "ports::qdrant::couple",  # the clause is used by lemma_touch_key, in couple.rs
-        "one move and nothing else: with an ordinary transfer of the replica as well, a listed name need not be the move's"),
+    "qd12-mixed-wf": (COUPLE, "    &&& coll.resharding is Some ==> abort_wf(coll, coll.resharding.unwrap().k)\n}\n\n/// [QD12-5g] The deactivated replica",
+        "}\n\n/// [QD12-5g] The deactivated replica",
+        "ports::qdrant::csm::state::plan",
+        "premise R2 is needed: without it the abort of a scale-up may drop the shard the replica's transfer names"),
+    "qd12-mixed-listing": ("src/ports/qdrant/reshard.rs", "    &&& qm::involved(coll, shard, peer) ==> ord_done(keys, keys.len() as int)\n",
+        "",
+        "ports::qdrant::reshard",
+        "the list names the replica's ordinary transfer: a list that may leave it out is not the model's abort"),
     "qd12-touch-vacuity": (PLAN, "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));",
         "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));\n                assert(false);",
         "ports::qdrant::csm::state::plan",
@@ -130,8 +135,8 @@ CONTROLS = {
         "        ==> true\n",
         "ports::qdrant::csm::state::plan",
         "the abort-first case needs the replica's moves to be the aborted resharding's: another move stays registered"),
-    "qd12-multi-vacuity": (PLAN, "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@);",
-        "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@);\n                    assert(false);",
+    "qd12-multi-vacuity": (PLAN, "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@, None);",
+        "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@, None);\n                    assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the several-moves case's premises do not prove false"),
 }

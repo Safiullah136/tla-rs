@@ -140,10 +140,10 @@ than the resharding's own, and a move finished after its resharding ended marks 
 aborted any more). If that drops the replica's shard, the operation ends there. The model aborts all of them in no
 order (QD12-5g; one move before). Qdrant aborts every transfer and move of the replica in the order of their names;
 a name that is gone by its turn is passed over by the removal and makes the deactivation fail (findings L12). The
-port proves that an accepted plan is the model's step, for a replica in any number of moves and in no ordinary
-transfer (`touch_ok`), and for a deactivated replica in a resharding state whose moves all belong to the resharding
+port proves that an accepted plan is the model's step, for a replica in any number of moves, with or without an
+ordinary transfer (`touch_ok`; the transfer's abort commutes with the moves', QD12-5h), and for a deactivated replica in a resharding state whose moves all belong to the resharding
 in progress (`touch_related`).
 
-**Not yet.** A replica in a move and an ordinary transfer at once; P1 for the five operations and
+**Not yet.** A deactivated replica in a resharding state that also takes part in a move of an earlier resharding; P1 for the five operations and
 the moves, and for a deactivation that aborts a resharding (P1's scope for `SetShardReplicaState` is
 "no resharding in progress when a replica is deactivated", `quiet_for`).
