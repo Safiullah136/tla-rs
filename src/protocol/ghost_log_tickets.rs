@@ -22,9 +22,13 @@
 //!   inserts its group at its ticket's place. `certified_from(s0, h)` folds them.
 //! - `path_ok(s, gs, c)`: every group of `gs`, from the state the groups before it
 //!   leave, has a segment's shape and is its labelled action.
-//! - `log_refines_from(s0, h, c)`: the certified groups are a legal path, and the
-//!   raw replay of every effect is the certified state followed by the pending
-//!   effects (the accounting, kept as an invariant).
+//!   Its two halves are named apart: `shapes_ok` (the shape) and `legal_path` (the action).
+//! - `log_legal(s0, h, c)`: the paper's LogLegal, `legal_path` over the certified groups.
+//! - `group_valid_hist(s0, h)`: the paper's GroupValid as far as the history decides it: ticket
+//!   order, the groups' shapes, and the accounting (the raw replay of every effect is the
+//!   certified state followed by the pending effects, kept as an invariant). With the ledger it
+//!   is `ghost_log_tickets_bridge::group_valid`.
+//! - `log_refines_from(s0, h, c)`: `group_valid_hist && log_legal`.
 //! - `close_ok`: what a `Close` owes: a valid selection, a fresh ticket, the whole
 //!   path legal after the insertion (`lemma_path_ok_insert` reduces this to the new
 //!   group at its place and the groups after it re-validated from their shifted
@@ -231,12 +235,55 @@ pub open spec fn accounted<P: LogProtocol>(s0: P::State, h: Seq<Rec<P>>) -> bool
     &&& valid_from::<P>(certified_from::<P>(s0, h), rest)
 }
 
-/// The log-side invariant: the certified groups are sorted and a legal path, and
-/// the accounting holds.
-pub open spec fn log_refines_from<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, c: P::Consts) -> bool {
+// ---------------------------------------------------------------
+// The paper's two predicates over the log: GroupValid and LogLegal
+// ---------------------------------------------------------------
+//
+// `path_ok` says two things of every certified group: it has a segment's shape (`group_shape_ok`) and it is
+// its labelled action of the specification (`action_holds`). The first is about how the records were grouped,
+// the second about the specification. They are named apart here, and `lemma_path_ok_split` says `path_ok` is
+// exactly the two together, so the lemmas over `path_ok` keep their form.
+
+/// The group is its labelled action from `s`: the action half of `group_holds`.
+pub open spec fn group_legal<P: LocalInv>(s: P::State, g: CG<P>, c: P::Consts) -> bool {
+    P::action_holds(g.label, s, replay_from::<P>(s, g.group), c, sends_of::<P>(g.group))
+}
+
+/// Every group is its labelled action from the state the groups before it leave: the action half of `path_ok`.
+pub open spec fn legal_path<P: LocalInv>(s: P::State, gs: Seq<CG<P>>, c: P::Consts) -> bool
+    decreases gs.len(),
+{
+    gs.len() == 0 || (legal_path::<P>(s, gs.drop_last(), c) && group_legal::<P>(fold_groups::<P>(s, gs.drop_last()), gs.last(), c))
+}
+
+/// Every group has a segment's shape: the shape half of `path_ok`.
+pub open spec fn shapes_ok<P: LocalInv>(gs: Seq<CG<P>>) -> bool {
+    forall|k: int| 0 <= k < gs.len() ==> group_shape_ok::<P>((#[trigger] gs[k]).label, gs[k].group)
+}
+
+/// LogLegal: in ticket order, every certified group of the history is an action of the specification.
+/// It says nothing of how the groups were formed; that is `group_valid_hist` (and, with the ledger,
+/// `ghost_log_tickets_bridge::group_valid`). The state each action is judged from is the fold of the groups
+/// before it, so LogLegal means what the paper says only of a history that is also GroupValid.
+pub open spec fn log_legal<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, c: P::Consts) -> bool {
+    legal_path::<P>(s0, cert_groups::<P>(h), c)
+}
+
+/// GroupValid, the part the history alone decides: the certified groups are in ticket order, each has a
+/// segment's shape (one opener, at the front; pendable records; a label compatible with its trigger; every
+/// send routed, `dst_ok`), and the regrouping accounts for every record (`accounted`: the raw replay is the
+/// certified state followed by the pending records, which are enabled from it).
+pub open spec fn group_valid_hist<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>) -> bool {
     &&& sorted::<P>(cert_groups::<P>(h))
-    &&& path_ok::<P>(s0, cert_groups::<P>(h), c)
+    &&& shapes_ok::<P>(cert_groups::<P>(h))
     &&& accounted::<P>(s0, h)
+}
+
+/// The log-side invariant, without the ledger: GroupValid's history part and LogLegal. (Before 2026-11-20 it
+/// was stated as `sorted && path_ok && accounted`; `lemma_path_ok_split` makes the two the same.)
+pub open spec fn log_refines_from<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, c: P::Consts) -> bool {
+    &&& group_valid_hist::<P>(s0, h)
+    &&& log_legal::<P>(s0, h, c)
 }
 
 pub open spec fn log_refines<P: LocalInv>(h: Seq<Rec<P>>, c: P::Consts) -> bool {
@@ -697,6 +744,7 @@ pub proof fn lemma_log_refines_push_close<P: LocalInv>(s0: P::State, h: Seq<Rec<
         cert_groups::<P>(h.push(Rec::Close(label, ids, t))) == insert_sorted::<P>(cert_groups::<P>(h), CG { t, label, group: select::<P>(h, ids) }),
         pending::<P>(h.push(Rec::Close(label, ids, t))) == remove(pending::<P>(h), ids),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     let r = Rec::Close(label, ids, t);
     let h1 = h.push(r);
     assert(h1.drop_last() =~= h);
@@ -760,6 +808,7 @@ pub proof fn theorem_tickets_refines_from<P: LocalInv>(s0: P::State, h: Seq<Rec<
     requires log_refines_from::<P>(s0, h, c), P::init_ok(s0, c),
     ensures is_behavior::<P>(cert_trace::<P>(s0, cert_groups::<P>(h)), c),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     theorem_path_behavior::<P>(s0, cert_groups::<P>(h), c);
 }
 
@@ -1344,6 +1393,7 @@ pub proof fn ticket_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, es
         &&& forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k]
     }),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     let t = b.next;
     let n = es.len() as int;
     let ids = range_ids(h.len() as int, n);

@@ -28,7 +28,7 @@ use crate::protocol::ghost_log_bind::sends_of;
 use crate::protocol::ghost_log_group as gg;
 use crate::protocol::ghost_log_tickets::{Book, ticket_group, ticket_open, ticket_close, range_ids, effs_of, raw_sends, lemma_record_all, lemma_range_ids_members};
 use crate::protocol::ghost_log_tickets::{Rec, CG, Ticket, pendable, effs, raw_replay_from, at, select, pending, cert_groups, fold_groups,
-    certified_from, insert_sorted, sorted, has_ticket, path_ok, group_holds, group_shape_ok, trigger_of, log_refines_from, close_ok,
+    certified_from, insert_sorted, sorted, has_ticket, path_ok, group_holds, group_shape_ok, trigger_of, log_refines_from, close_ok, group_valid_hist, log_legal, shapes_ok, legal_path,
     valid_selection, remove, lemma_replay_from_push, lemma_valid_from_push, lemma_replay_from_concat, lemma_select_push,
     lemma_select_extension, lemma_remove_members, lemma_pending_range, lemma_effs_push, lemma_cert_groups_push,
     lemma_log_refines_push_eff, lemma_log_refines_push_close, lemma_path_ok_append, lemma_fold_groups_push, lemma_log_refines_empty};
@@ -498,6 +498,7 @@ pub proof fn lemma_lifted_push_close<P: LocalInv>(s0: P::State, log: Seq<Entry<P
         last_boundary::<P>(log) < log.len(),
     ensures lifted_ok::<P>(s0, log.push(Entry::<P>::Close(label)), c),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     let e: Entry<P> = Entry::Close(label);
     let log2 = log.push(e);
     let n = log.len() as int;
@@ -962,12 +963,21 @@ pub proof fn lemma_send_entries_props<P: LogProtocol>(s: P::State, l1: Seq<Entry
     }
 }
 
-/// What a ticketed node keeps: the history refines, the ledger is well formed, every
-/// certified group opens with an opener.
-pub open spec fn ticket_ok<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, c: P::Consts) -> bool {
-    &&& log_refines_from::<P>(s0, h, c)
+/// GroupValid: the history's part (`group_valid_hist`: ticket order, each group's shape, the accounting), the
+/// ledger is well formed over the history (every pendable record has one owner; the open tickets own exactly
+/// the pending records; the retired tickets are exactly the certified groups), and every certified group opens
+/// with an opener. Nothing here mentions the specification's actions.
+pub open spec fn group_valid<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book) -> bool {
+    &&& group_valid_hist::<P>(s0, h)
     &&& b.wf::<P>(h)
     &&& groups_opened::<P>(cert_groups::<P>(h))
+}
+
+/// What a ticketed node keeps: GroupValid and LogLegal, side by side. (Before 2026-11-20:
+/// `log_refines_from && b.wf(h) && groups_opened`, the same clauses grouped otherwise.)
+pub open spec fn ticket_ok<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Book, c: P::Consts) -> bool {
+    &&& group_valid::<P>(s0, h, b)
+    &&& log_legal::<P>(s0, h, c)
 }
 
 /// The certified log of a ticketed node.
@@ -983,6 +993,7 @@ pub proof fn lemma_cert_log_ok<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Boo
         replay_from::<P>(s0, cert_log::<P>(h)) == certified_from::<P>(s0, h),
         pending::<P>(h).len() == 0 ==> replay_from::<P>(s0, cert_log::<P>(h)) == raw_replay_from::<P>(s0, h),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     theorem_flatten::<P>(s0, cert_groups::<P>(h), c);
     if pending::<P>(h).len() == 0 {
         assert(select::<P>(h, pending::<P>(h)) =~= Seq::<Entry<P>>::empty());
@@ -1120,6 +1131,7 @@ pub proof fn lemma_cert_groups_pendable<P: LocalInv>(s0: P::State, h: Seq<Rec<P>
     requires ticket_ok::<P>(s0, h, b, c),
     ensures forall|k: int| 0 <= k < cert_groups::<P>(h).len() ==> forall|j: int| 0 <= j < (#[trigger] cert_groups::<P>(h)[k]).group.len() ==> pendable::<P>(#[trigger] cert_groups::<P>(h)[k].group[j]),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     let gs = cert_groups::<P>(h);
     lemma_path_ok_shape::<P>(s0, gs, c);
 }
@@ -1314,6 +1326,7 @@ pub proof fn lemma_cert_log_disc<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: B
     requires ticket_ok::<P>(s0, h, b, c),
     ensures seq_disc::<P>(cert_log::<P>(h)),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     reveal(seq_disc);
     lemma_flatten_disc::<P>(s0, cert_groups::<P>(h), c);
 }
@@ -1861,6 +1874,7 @@ pub proof fn ticket_close_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Bo
         &&& forall|k: int| 0 <= k < h.len() ==> #[trigger] out.0[k] == h[k]
     }),
 {
+    broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
     let ids = b.ids(t);
     let es = seg_entries::<P>(opener, sets, sends);
     let cert = certified_from::<P>(s0, h);

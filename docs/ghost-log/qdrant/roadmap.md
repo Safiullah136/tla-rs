@@ -288,7 +288,8 @@ library's tickets, so that obligation 4 of the framework is met by the library h
   `lemma_group_valid`, `lemma_grp_append`, `lemma_segment_bounds`, `lemma_log_legal_append`, `lemma_close` and
   their helpers. What they showed is the library's: grouping only reorders (the ledger: every effect has one
   owner, nothing pending when no operation is open); the replay is unchanged (the accounting clause of
-  `log_refines_from`); LogLegal (`path_ok` over the certified groups).
+  `log_refines_from`, now named in `group_valid_hist`); LogLegal (the library's `log_legal`, the action half of
+  `path_ok` over the certified groups; the names date from 2026-11-20, `verification-guide.md` §7).
 
 **The one change of meaning: the specification's order.** QD5d moved a recovery ahead of the operation it fell
 into (the order in which the segments closed). The ticket library orders actions by when they began: a recovery

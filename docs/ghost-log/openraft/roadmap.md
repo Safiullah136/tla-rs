@@ -661,6 +661,36 @@ segment correspond; recorded events within the permission; certification status;
 `tl_ok` and was already kept by every step; every change of the history now has to show it (`tl_rule_step`), so no step
 can leave it, also not between its two ends.
 
+### 0.9 The ticket library: GroupValid and LogLegal named apart (2026-11-20, branch `ticket-predicates`)
+
+A reorganisation of the library, no change of strength, asked for so that a reader can point at one definition
+per predicate of the paper.
+
+- **Before.** `group_holds = group_shape_ok && action_holds`; `path_ok` its recursion over the groups;
+  `log_refines_from = sorted && path_ok && accounted`; `ticket_ok = log_refines_from && b.wf(h) && groups_opened`.
+- **After.** `log_legal(s0, h, c)` (the action half: `legal_path`, `group_legal`); `group_valid_hist(s0, h)`
+  (`sorted`, `shapes_ok`, `accounted`); `group_valid(s0, h, b)` (`group_valid_hist`, `b.wf(h)`, `groups_opened`);
+  `log_refines_from = group_valid_hist && log_legal`; `ticket_ok = group_valid && log_legal`.
+- **Which clause is whose.** LogLegal: `action_holds` only. GroupValid: ticket order, the groups' shapes
+  (including `label_compatible` and the routing `dst_ok`), the accounting, the ledger, the openers. Routing is
+  counted with GroupValid: it is a condition on the recorded sends given the label and the trigger, not on the
+  specification's action.
+- **Why two layers of GroupValid.** `theorem_tickets_refines_from` takes only a history, so the part the history
+  decides (`group_valid_hist`) is separate from the part that needs the ledger.
+- **The path taken: the fallback.** `path_ok` is kept, with its lemmas (`lemma_path_ok_insert`, `_concat`,
+  `_append`), and `lemma_path_ok_split` proves `path_ok == (shapes_ok && legal_path)`. Redefining `path_ok` would
+  have meant restating those lemmas twice over. The proofs that use the split: eight functions by a function-level
+  `broadcast use` of `ghost_log_tickets_split::lemma_path_ok_is` (three in `ghost_log_tickets`, five in the
+  bridge), the environment module by a module-level one. The lemma is in a module of its own because a module
+  cannot broadcast, at module level, a lemma about its own recursive definitions (Verus reports a cycle); in the
+  bridge a module-level use pushed `lemma_first_segment` over its limit, hence function level there.
+- **Untouched.** `close_ok` (what a close owes) still says `path_ok` of the groups after the insertion; `th_ok`
+  (`ghost_log_tickets_env`) still says `log_refines_from && book.wf`: it has no `groups_opened`, so it is not
+  `group_valid`. The users (OpenRaft's `tl_ok`, Qdrant's `events.rs`, the relay) needed no change. The sequential
+  log's definitions were not renamed; the correspondence is in `../verification-guide.md` §7.
+- **Controls.** `scripts/ticket_predicates_negative_controls.sh`: LogLegal without `action_holds` fails at
+  `lemma_path_ok_split`; GroupValid without `accounted` fails at `lemma_complete_accounting` and four other places.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**

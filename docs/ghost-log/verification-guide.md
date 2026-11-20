@@ -492,6 +492,39 @@ Exchange changes the proof's interpretation order. The original execution, actua
 certified prefix remain subject to their contracts. An open tail neither authorizes arbitrary output
 nor guarantees that the work can eventually be closed.
 
+### GroupValid and LogLegal over a ticket history
+
+The paper's invariant has two predicates over the log. In the ticket library each is one definition
+(since 2026-11-20; before, the clauses were spread over `path_ok`, `log_refines_from` and `ticket_ok`):
+
+| Paper | Definition | Clauses |
+|---|---|---|
+| **LogLegal** | `log_legal(s0, h, c)` ([ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs)) | in ticket order, every certified group is its labelled action of the specification (`action_holds`) from the state the groups before it leave (`legal_path`, `group_legal`) |
+| **GroupValid**, the history's part | `group_valid_hist(s0, h)` (same file) | the certified groups are in ticket order (`sorted`); each has a segment's shape (`shapes_ok`: one opener, at the front; pendable records; a label compatible with its trigger; every send routed, `dst_ok`); the regrouping accounts for every record (`accounted`: the raw replay is the certified state followed by the pending records) |
+| **GroupValid** | `group_valid(s0, h, b)` ([ghost_log_tickets_bridge](../../src/protocol/ghost_log_tickets_bridge.rs)) | `group_valid_hist`, the ledger is well formed over the history (`b.wf(h)`: every pendable record has one owner, the open tickets own exactly the pending records, the retired tickets are exactly the certified groups), and every certified group opens with an opener (`groups_opened`) |
+
+`ticket_ok(s0, h, b, c)` is `group_valid(s0, h, b) && log_legal(s0, h, c)`: the two side by side, neither a
+premise of the other. `log_refines_from(s0, h, c)` is `group_valid_hist(s0, h) && log_legal(s0, h, c)`, the
+form that needs no ledger (`theorem_tickets_refines_from` takes only the history). Read `log_legal` with
+`group_valid`: the state an action is judged from is the fold of the groups before it, which is the state of the
+run only when the grouping is valid.
+
+Three notes on the split:
+
+- `path_ok` stays (the insertion and concatenation lemmas are stated over it); `lemma_path_ok_split`
+  ([ghost_log_tickets_split](../../src/protocol/ghost_log_tickets_split.rs)) says it is exactly
+  `shapes_ok && legal_path`. No clause was added or dropped: the new `ticket_ok` and `log_refines_from` are the
+  old ones regrouped.
+- Routing (`dst_ok` inside `group_shape_ok`) is counted with GroupValid: it constrains where a recorded send
+  goes, given the group's label and trigger, and says nothing about the specification's action.
+- In the sequential log the correspondence is: `log_inv_from` (every closed segment is its action) is LogLegal;
+  `wf` and `routed` are GroupValid, which is nearly trivial there (segments are contiguous, so there is no
+  regrouping to account for; what is left is the shape of a segment and the routing of its sends). `routed`
+  stands beside `wf` there for historical reasons; the definitions were not renamed.
+
+`scripts/ticket_predicates_negative_controls.sh` weakens each predicate in turn (LogLegal without
+`action_holds`, GroupValid without `accounted`) and checks that verification fails.
+
 ## 8. Connect the proof to I/O, persistence, and system properties
 
 `LogInv` gives the closed log a valid spec interpretation. The final claim also needs a connection to the

@@ -22,6 +22,8 @@ use crate::protocol::ghost_log_tickets::*;
 
 verus! {
 
+broadcast use crate::protocol::ghost_log_tickets_split::lemma_path_ok_is; // path_ok = shapes_ok && legal_path
+
 /// A protocol with an environment action: a stutter, opened by a tick. Its local conditions are total.
 pub trait EnvStutter: LocalInv {
     /// The label of the environment's action.

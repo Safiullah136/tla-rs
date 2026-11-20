@@ -11,7 +11,8 @@
 //! order is the order in which the actions began. The case's own grouping (`grp`, `group`, `log_legal` and their
 //! lemmas, until QD10) is gone: that grouping only reorders is the ledger's invariant (every effect has one
 //! owner; nothing is pending when no operation is open), that the replay is unchanged is the library's accounting,
-//! and LogLegal is the library's `log_refines_from` (`theorem_events_refine`). Port-owned.
+//! and LogLegal is the library's `log_legal`, kept with the history's part of GroupValid in `log_refines_from`
+//! (`theorem_events_refine`). Port-owned.
 #![allow(unused_imports)]
 use vstd::prelude::*;
 
