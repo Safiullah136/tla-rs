@@ -931,7 +931,7 @@ impl<'a> Socket<'a> {
 
 // [N3] The coupling to the endpoint spec (coupling.md §2, §12): the ghost log replays to the endpoint
 // `ep()`, every closed segment of it is a step of the spec (`log_inv`), the view is the replay (StateMatch,
-// `coupled`), and the socket's fields agree with `ep()` (`rel`).
+// `coupled`), and the fields the view reads off the replay are tied to the code (`replay_fields_inv`).
 impl<'a> Socket<'a> {
     pub closed spec fn ep(&self) -> Endpoint {
         replay(self.gh.log@@)
@@ -948,83 +948,177 @@ impl<'a> Socket<'a> {
         self.view() == self.ep()
     }
 
-    pub closed spec fn rel(&self) -> bool {
-        let e = self.ep();
-        &&& (self.state == State::Closed) == (e.open == Open::Closed)
-        &&& (self.state == State::Listen) == (e.open == Open::Listen)
-        // LISTEN is a fresh endpoint, with nothing queued
-        &&& self.state == State::Listen ==> e == fresh(e.incarnation, Open::Listen) && self.tx_buffer.spec_len() == 0
-            && !self.close_pending // [fix TCP-10]
-        &&& self.state != State::Closed ==> e.peer_fin.is_some() == self.rx_fin_received
-        // the close timer runs only in TIME-WAIT (or after an abort from it)
-        &&& self.timer is Close ==> self.state == State::TimeWait || self.state == State::Closed
-        &&& self.rel_recv(e)
-        &&& e.open == Open::Active ==> self.rel_active(e)
+    // ---- [StateMatch, coupling.md §12] The ties: for each field `view` reads off the replay, how the code
+    // constrains it. Each clause's condition is written in it; "open" is `open_of(self.state) == Open::Active`
+    // (neither CLOSED nor LISTEN). In LISTEN the endpoint is fresh: each tie has its field's `fresh` value there.
+
+    /// The fields that read the replay, tied to the code (coupling.md §12.2). The node invariant reaches the ties
+    /// only through this conjunction.
+    pub closed spec fn replay_fields_inv(&self, e: Endpoint) -> bool {
+        &&& self.tie_incarnation(e)
+        &&& self.tie_peer_syn(e)
+        &&& self.tie_out(e)
+        &&& self.tie_fin_queued(e)
+        &&& self.tie_una(e)
+        &&& self.tie_max_sent(e)
+        &&& self.tie_snd_edge(e)
+        &&& self.tie_rcvd(e)
+        &&& self.tie_rcv_nxt(e)
+        &&& self.tie_consumed(e)
+        &&& self.tie_peer_fin(e)
+        &&& self.tie_app_in(e)
+        &&& self.tie_passive(e)
+        &&& self.tie_both_done_at(e)
+        &&& self.tie_reset(e)
     }
 
-    /// The receive side, in every state (the application may read what is left after a reset):
-    /// RCV.NXT and what the application has not read; the reassembler's text is what was received.
-    /// Before the peer's SYN nothing is buffered. In CLOSED the buffer may hold less than what is
-    /// unread: `reset()` (TIME-WAIT's end, a lost source address) discards it, and the application
-    /// then reads less than the spec allows, never something else.
-    pub closed spec fn rel_recv(&self, e: Endpoint) -> bool {
-        if e.peer_syn && self.state == State::Closed {
-            &&& self.rx_buffer.spec_content() =~= range(e.rcvd, e.consumed, self.rx_buffer.spec_len())
-            &&& e.consumed + self.rx_buffer.spec_len() <= e.rcv_nxt
-        } else if e.peer_syn {
-            &&& self.remote_seq_no.0 == wrapm(self.gh.irs@ + 1 + e.consumed + (if e.peer_fin.is_some() { 1int } else { 0int }))
-            &&& e.rcv_nxt == e.consumed + self.rx_buffer.spec_len()
-            &&& self.rx_buffer.spec_content() =~= range(e.rcvd, e.consumed, self.rx_buffer.spec_len())
-            &&& forall|k: nat| #[trigger] self.assembler.spec_has(k as int) ==> e.rcvd.contains_key(e.rcv_nxt + k)
-                    && self.rx_buffer.spec_free(k) == e.rcvd[e.rcv_nxt + k]
-            &&& e.peer_fin matches Some(f) ==> f == e.rcv_nxt
-        } else {
-            self.rx_buffer.spec_len() == 0 && self.assembler.spec_extent() == 0
-        }
+    /// `incarnation`: unconstrained (kind: none). The code keeps no count of the `Listen` and `Connect` steps; the
+    /// spec uses the count only to tell incarnations apart.
+    pub closed spec fn tie_incarnation(&self, e: Endpoint) -> bool {
+        true
     }
 
-    /// An open connection: the states and the send side.
-    pub closed spec fn rel_active(&self, e: Endpoint) -> bool {
-        self.rel_send(e) && self.rel_conn(e)
+    /// `peer_syn` (kind: equal while open; an implication to the code otherwise): false in LISTEN; before the
+    /// peer's SYN nothing is received or reassembled; while open, the SYN is in exactly past SYN-SENT.
+    pub closed spec fn tie_peer_syn(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> !e.peer_syn
+        &&& !e.peer_syn ==> self.rx_buffer.spec_len() == 0 && self.assembler.spec_extent() == 0
+        &&& open_of(self.state) == Open::Active ==> e.peer_syn == (self.state != State::SynSent)
     }
 
-    /// The send side: SND.UNA, SND.NXT (never past what was ever sent), the unacknowledged text, the
-    /// peer's window.
-    pub closed spec fn rel_send(&self, e: Endpoint) -> bool {
+    /// `out` (kind: equal on a window): empty in LISTEN; while open, the transmit buffer is the text from SND.UNA
+    /// on (`unacked`; the acknowledged prefix is history), and nothing is written until the SYN is acknowledged
+    /// (the application writes only in ESTABLISHED and CLOSE-WAIT).
+    pub closed spec fn tie_out(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> e.out == Seq::<u8>::empty()
+        &&& open_of(self.state) == Open::Active ==> {
+                &&& self.tx_buffer.spec_content() =~= unacked(e)
+                &&& e.una == 0 ==> e.out.len() == 0
+            }
+    }
+
+    /// `fin_queued` (kind: equal): false in LISTEN; while open, the states past the application's close, and
+    /// SYN-RECEIVED with a close pending [fix TCP-10].
+    pub closed spec fn tie_fin_queued(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> !e.fin_queued
+        &&& open_of(self.state) == Open::Active ==>
+                e.fin_queued == (fin_state(self.state) || (self.state == State::SynReceived && self.close_pending))
+    }
+
+    /// `una` (kind: equal modulo 2^32 through the ghost constant `iss`; relative to the state and to `out`): 0 in
+    /// LISTEN; while open, SND.UNA is `una` past the ISS; it is 0 exactly in the SYN states [fix TCP-10]
+    /// (FIN-WAIT-1 no longer); the FIN is acknowledged exactly in FIN-WAIT-2 and TIME-WAIT.
+    pub closed spec fn tie_una(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> e.una == 0
+        &&& open_of(self.state) == Open::Active ==> {
+                &&& self.local_seq_no.0 == wrapm(self.gh.iss@ + e.una)
+                &&& (self.state == State::SynSent || self.state == State::SynReceived) ==> e.una == 0
+                &&& e.una == 0 ==> (self.state == State::SynSent || self.state == State::SynReceived)
+                &&& (e.una > fin_slot(e)) == (self.state == State::FinWait2 || self.state == State::TimeWait)
+            }
+    }
+
+    /// `max_sent` (kind: equal modulo 2^32 through `iss`; an inequality relative to `una`): 0 in LISTEN; while
+    /// open, SND.NXT is never past it (before the SYN is acknowledged SND.NXT may count a SYN not yet emitted:
+    /// `process` sets it in SYN-SENT when the peer's SYN arrives first), and [fix TCP-13] SND.MAX is `max_sent`
+    /// past the ISS.
+    pub closed spec fn tie_max_sent(&self, e: Endpoint) -> bool {
         let d = wrap32(self.remote_last_seq.0 - self.local_seq_no.0);
-        &&& self.local_seq_no.0 == wrapm(self.gh.iss@ + e.una)
-        // before the SYN is acknowledged SND.NXT may count a SYN not yet emitted (`process` sets it in
-        // SYN-SENT when the peer's SYN arrives first)
-        &&& e.una + d <= e.max_sent || (e.una == 0 && d <= 1)
-        // [fix TCP-13] SND.MAX is one past the highest offset ever emitted
-        &&& max_ok(self.remote_max_seq, self.gh.iss@, e.max_sent)
-        &&& self.tx_buffer.spec_content() =~= unacked(e)
-        &&& e.una >= 1 && self.remote_win_len > 0 ==> e.una + self.remote_win_len <= e.snd_edge
-        // what was sent of the text (SND.NXT, while it is not past the text) lies in the largest
-        // window the peer advertised
-        &&& d <= self.tx_buffer.spec_len() ==> e.una + d <= (if e.snd_edge >= e.una { e.snd_edge } else { e.una })
-        // until the SYN is acknowledged nothing is written (the application writes only in
-        // ESTABLISHED and CLOSE-WAIT)
-        &&& e.una == 0 ==> e.out.len() == 0
+        &&& self.state == State::Listen ==> e.max_sent == 0
+        &&& open_of(self.state) == Open::Active ==> {
+                &&& e.una + d <= e.max_sent || (e.una == 0 && d <= 1)
+                &&& max_ok(self.remote_max_seq, self.gh.iss@, e.max_sent)
+            }
     }
 
-    /// The connection: the states against the endpoint.
-    pub closed spec fn rel_conn(&self, e: Endpoint) -> bool {
-        &&& e.peer_syn == (self.state != State::SynSent)
-        &&& e.fin_queued == (fin_state(self.state) || (self.state == State::SynReceived && self.close_pending)) // [fix TCP-10]
-        &&& self.close_pending ==> self.state == State::SynReceived // [fix TCP-10]
-        &&& e.passive == (self.state == State::CloseWait || self.state == State::LastAck)
-        // TIME-WAIT follows both FINs; the peer's FIN is in from CLOSE-WAIT, CLOSING on
-        &&& self.state == State::TimeWait ==> e.both_done_at.is_some()
+    /// `snd_edge` (kind: inequality, lower bounds only): 0 in LISTEN; while open, the peer's current window lies
+    /// within the largest edge it advertised, and so does what was sent of the text (SND.NXT, while it is not past
+    /// the text).
+    pub closed spec fn tie_snd_edge(&self, e: Endpoint) -> bool {
+        let d = wrap32(self.remote_last_seq.0 - self.local_seq_no.0);
+        &&& self.state == State::Listen ==> e.snd_edge == 0
+        &&& open_of(self.state) == Open::Active ==> {
+                &&& e.una >= 1 && self.remote_win_len > 0 ==> e.una + self.remote_win_len <= e.snd_edge
+                &&& d <= self.tx_buffer.spec_len() ==> e.una + d <= (if e.snd_edge >= e.una { e.snd_edge } else { e.una })
+            }
+    }
+
+    /// `rcvd` (kind: equal on a window; the rest is history): empty in LISTEN; once the peer's SYN is in, the
+    /// receive buffer is the text from what the application read on (in every state: the application may read
+    /// what is left after a reset), and, while not CLOSED, the reassembler's text is what was received past
+    /// RCV.NXT.
+    pub closed spec fn tie_rcvd(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> e.rcvd == Map::<nat, u8>::empty()
+        &&& e.peer_syn ==> self.rx_buffer.spec_content() =~= range(e.rcvd, e.consumed, self.rx_buffer.spec_len())
+        &&& e.peer_syn && self.state != State::Closed ==>
+                forall|k: nat| #[trigger] self.assembler.spec_has(k as int) ==> e.rcvd.contains_key(e.rcv_nxt + k)
+                    && self.rx_buffer.spec_free(k) == e.rcvd[e.rcv_nxt + k]
+    }
+
+    /// `rcv_nxt` (kind: relative to `consumed`): 0 in LISTEN; once the peer's SYN is in, RCV.NXT is what the
+    /// application read plus the buffer (in CLOSED at least that: `reset()`, at TIME-WAIT's end or a lost source
+    /// address, discards the buffer, and the application then reads less than the spec allows, never something
+    /// else); nothing is received before the handshake completes.
+    pub closed spec fn tie_rcv_nxt(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> e.rcv_nxt == 0
+        &&& e.peer_syn && self.state == State::Closed ==> e.consumed + self.rx_buffer.spec_len() <= e.rcv_nxt
+        &&& e.peer_syn && self.state != State::Closed ==> e.rcv_nxt == e.consumed + self.rx_buffer.spec_len()
+        &&& (self.state == State::SynSent || self.state == State::SynReceived) ==> e.rcv_nxt == 0
+    }
+
+    /// `consumed` (kind: equal modulo 2^32 through the ghost constant `irs`): 0 in LISTEN; once the peer's SYN is
+    /// in and while not CLOSED, the code's RCV.NXT less the buffer is `consumed` past the IRS (and the SYN, and
+    /// the FIN once in).
+    pub closed spec fn tie_consumed(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> e.consumed == 0
+        &&& e.peer_syn && self.state != State::Closed ==>
+                self.remote_seq_no.0 == wrapm(self.gh.irs@ + 1 + e.consumed + (if e.peer_fin.is_some() { 1int } else { 0int }))
+    }
+
+    /// `peer_fin` (kind: existence equal to the code's flag; the value relative to `rcv_nxt`): none in LISTEN;
+    /// while not CLOSED it is in exactly when the code took it; after the peer's SYN and while not CLOSED it sits
+    /// at RCV.NXT; it is in from CLOSE-WAIT, CLOSING on.
+    pub closed spec fn tie_peer_fin(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> e.peer_fin is None
+        &&& self.state != State::Closed ==> e.peer_fin.is_some() == self.rx_fin_received
+        &&& e.peer_syn && self.state != State::Closed ==> (e.peer_fin matches Some(f) ==> f == e.rcv_nxt)
         &&& (self.state == State::CloseWait || self.state == State::LastAck || self.state == State::Closing
                 || self.state == State::TimeWait) ==> e.peer_fin is Some
-        // SND.UNA is past the SYN once the SYN is acknowledged (ESTABLISHED and every later state but
-        // FIN-WAIT-1 after a close in SYN-RECEIVED); nothing is received before the handshake completes
-        &&& (self.state == State::SynSent || self.state == State::SynReceived) ==> e.una == 0 && e.rcv_nxt == 0
-                && self.assembler.spec_extent() == 0
-        &&& e.una == 0 ==> (self.state == State::SynSent || self.state == State::SynReceived) // [fix TCP-10] (FIN-WAIT-1 no longer)
-        // the FIN is acknowledged exactly in FIN-WAIT-2 and TIME-WAIT
-        &&& (e.una > fin_slot(e)) == (self.state == State::FinWait2 || self.state == State::TimeWait)
+    }
+
+    /// `app_in` (kind: equal, in LISTEN only): empty in LISTEN. Elsewhere the code keeps nothing of what the
+    /// application read.
+    pub closed spec fn tie_app_in(&self, e: Endpoint) -> bool {
+        self.state == State::Listen ==> e.app_in == Seq::<u8>::empty()
+    }
+
+    /// `passive` (kind: equal): false in LISTEN; while open, the peer's FIN came first exactly in CLOSE-WAIT and
+    /// LAST-ACK.
+    pub closed spec fn tie_passive(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> !e.passive
+        &&& open_of(self.state) == Open::Active ==> e.passive == (self.state == State::CloseWait || self.state == State::LastAck)
+    }
+
+    /// `both_done_at` (kind: existence, in TIME-WAIT): none in LISTEN; TIME-WAIT follows both FINs.
+    pub closed spec fn tie_both_done_at(&self, e: Endpoint) -> bool {
+        &&& self.state == State::Listen ==> e.both_done_at is None
+        &&& self.state == State::TimeWait ==> e.both_done_at.is_some()
+    }
+
+    /// `reset` (kind: equal, in LISTEN only): false in LISTEN. Elsewhere the code keeps no flag of a reset.
+    pub closed spec fn tie_reset(&self, e: Endpoint) -> bool {
+        self.state == State::Listen ==> !e.reset
+    }
+
+    /// [coupling.md §12.4] The clauses on the code alone (no spec field): they are not StateMatch, and sit in
+    /// the node invariant beside it. LISTEN has nothing queued and no pending close [fix TCP-10]; the close
+    /// timer runs only in TIME-WAIT (or after an abort from it); a close is pending only in SYN-RECEIVED; the SYN
+    /// states have nothing reassembled.
+    pub closed spec fn code_inv(&self) -> bool {
+        &&& self.state == State::Listen ==> self.tx_buffer.spec_len() == 0 && !self.close_pending
+        &&& self.timer is Close ==> self.state == State::TimeWait || self.state == State::Closed
+        &&& open_of(self.state) == Open::Active ==> (self.close_pending ==> self.state == State::SynReceived)
+        &&& (self.state == State::SynSent || self.state == State::SynReceived) ==> self.assembler.spec_extent() == 0
     }
 
     /// [N4] The ghost log, the ISNs and the window shifts, for statements outside the socket.
@@ -1035,13 +1129,15 @@ impl<'a> Socket<'a> {
     pub closed spec fn peer_scale(&self) -> u8 { match self.remote_win_scale { Some(sc) => sc, None => 0u8 } }
 
     /// [N3] The node invariant (coupling.md §12): the log is well formed (`hlog_inv`), the replayed endpoint
-    /// is one the spec reaches (`ep_ok`), StateMatch (`coupled`), and the code's fields agree with the replayed
-    /// ones (`rel`). Until 2026-11-20 this conjunction was named `coupled`.
+    /// is one the spec reaches (`ep_ok`), StateMatch (`coupled`), the fields the view reads off the replay are
+    /// tied to the code (`replay_fields_inv`), and the clauses on the code alone (`code_inv`). Until 2026-11-20
+    /// this was `coupled`, with the ties and the code's clauses in one relation `rel`.
     pub closed spec fn node_inv(&self) -> bool {
         &&& hlog_inv(self.gh.log@)
         &&& ep_ok(self.ep())
         &&& self.coupled()
-        &&& self.rel()
+        &&& self.replay_fields_inv(self.ep())
+        &&& self.code_inv()
     }
 
     /// [A20-8] What the coupling certifies of the log, for the run model (`ports/smoltcp/exec_bridge.rs`).
@@ -1188,7 +1284,7 @@ impl<'a> Socket<'a> {
         proof {
             s0.lemma_main(s_cw, s_us, s_ur, *self, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t);
             assert(s0.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t));
-            s0.lemma_ap_coupled(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t);
+            s0.lemma_ap_log_ok(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t);
         }
         let ghost s_pl = *self; // [N10-3]
         proof { // [N10-3] the main path's segment is a SYN (LISTEN, SYN-SENT) or carries an ACK (elsewhere)
@@ -1734,7 +1830,7 @@ impl<'a> Socket<'a> {
         self.tx_buffer.lemma_len_bound();
         let e = self.ep();
         assert(e.open == Open::Active);
-        assert(self.rel_send(e));
+        assert(self.tie_max_sent(e) && self.tie_out(e));
         assert(e.max_sent <= e.out.len() + 2);
         if e.una >= 1 {
             assert(self.tx_buffer.spec_content() =~= unacked(e));
@@ -1948,7 +2044,7 @@ impl<'a> Socket<'a> {
             let rs = self.ack_recs(repr, Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)), t);
             let e3 = Self::after(self.ep(), rs);
             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
-            &&& s_ur.rel_send(e3)
+            &&& s_ur.tie_una(e3) && s_ur.tie_max_sent(e3) && s_ur.tie_out(e3) && s_ur.tie_snd_edge(e3)
             &&& e3 == (Endpoint { peer_syn: e3.peer_syn, open: e3.open, una: e3.una, snd_edge: e3.snd_edge,
                     both_done_at: e3.both_done_at, ..self.ep() })
             &&& e3.open == Open::Active && e3.peer_syn
@@ -1959,8 +2055,8 @@ impl<'a> Socket<'a> {
                     ==> e3.both_done_at is Some
 }
 
-    /// [N3] The ACK phase starts from a coupled socket.
-    proof fn lemma_ap_coupled(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
+    /// [N3] The ACK phase starts from a well-formed log and a reachable endpoint.
+    proof fn lemma_ap_log_ok(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
         sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat)
         requires self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
         ensures hlog_inv(self.gh.log@), ep_ok(self.ep()),
@@ -2058,7 +2154,7 @@ impl<'a> Socket<'a> {
             lemma_wrap32_to(lsn, a.0);
             assert(s_ur.local_seq_no.0 == wrapm(s_ur.gh.iss@ + big_a));
             // [fix TCP-13] the ACK is not past SND.MAX (`process_check_ack`), which is `max_sent`
-            // (`rel_send`); was the premise `ng_ack` (#13)
+            // (`tie_max_sent`); was the premise `ng_ack` (#13)
             self.lemma_max_sent_bound();
             lemma_ack_le_max_sent(e0.una as int, e0.max_sent as int, self.gh.iss@, k as int, a.0, self.remote_max_seq);
             assert(big_a <= e0.max_sent);
@@ -2105,10 +2201,11 @@ impl<'a> Socket<'a> {
             assert(s_ur.local_seq_no.0 == wrapm(s_ur.gh.iss@ + e3.una));
             assert(e3.una + wrap32(s_ur.remote_last_seq.0 - s_ur.local_seq_no.0) <= e3.max_sent);
             assert(e3.una >= 1 && s_ur.remote_win_len > 0 ==> e3.una + s_ur.remote_win_len <= e3.snd_edge);
-            assert(s_ur.rel_send(e3));
             assert(e3.open == Open::Active && e3.peer_syn);
             assert(s_us.state != State::Closed ==> (e3.una > fin_slot(e3)) == (s_us.state == State::FinWait2 || s_us.state == State::TimeWait));
             assert((e3.una == 0) == (s_us.state == State::SynReceived));
+            assert(s_us.state != State::Listen && s_us.state != State::SynSent); // `next_state`
+            assert(s_ur.tie_una(e3) && s_ur.tie_max_sent(e3) && s_ur.tie_out(e3) && s_ur.tie_snd_edge(e3));
             assert((s_us.state == State::Closed || (s_us.state == State::TimeWait && self.state == State::Closing))
                     ==> e3.both_done_at is Some);
     }
@@ -2324,7 +2421,7 @@ impl<'a> Socket<'a> {
         &&& (s_ur.rx_fin_received == s_us.rx_fin_received)
         &&& (s_pl.pl_post(s_ur, payload, off, reply))
         &&& (s_pl.wf())
-        &&& (s_ur.rel_send(e3))
+        &&& (s_ur.tie_una(e3) && s_ur.tie_max_sent(e3) && s_ur.tie_out(e3) && s_ur.tie_snd_edge(e3))
         &&& (e3 == (Endpoint { peer_syn: e3.peer_syn, open: e3.open, una: e3.una, snd_edge: e3.snd_edge,
                 both_done_at: e3.both_done_at, ..self.ep() }))
         &&& (e3.open == Open::Active && e3.peer_syn)
@@ -2363,7 +2460,7 @@ impl<'a> Socket<'a> {
         ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>) -> bool {
         let rs = self.data_recs(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)) == TcpControl::Fin, payload, off, reply, t);
         &&& chain_ok(tcp_cfg(), e3, t, rs)
-        &&& (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl }).rel()
+        &&& ({ let post = Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl }; post.coupled() && post.replay_fields_inv(post.ep()) && post.code_inv() })
         &&& s_pl.gh.log == self.gh.log
     }
 
@@ -2413,9 +2510,9 @@ impl<'a> Socket<'a> {
             assert forall|k: nat| #[trigger] post.assembler.spec_has(k as int) implies false by {
                 post.assembler.lemma_has_below_extent(k as int);
             }
-            assert(post.rel_recv(ef));
-            assert(post.rel_send(ef));
-            assert(post.rel_conn(ef));
+            assert(post.tie_rcvd(ef) && post.tie_rcv_nxt(ef) && post.tie_consumed(ef) && post.tie_peer_fin(ef));
+            assert(post.tie_una(ef) && post.tie_max_sent(ef) && post.tie_out(ef) && post.tie_snd_edge(ef));
+            assert(post.tie_peer_syn(ef) && post.tie_fin_queued(ef) && post.tie_passive(ef) && post.tie_both_done_at(ef));
     }
 
     /// [N3] The data phase in a synchronized state.
@@ -2465,17 +2562,17 @@ impl<'a> Socket<'a> {
         }
         lemma_data_chain(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t);
         assert(replay(log) == self.data_ef(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t));
-        self.lemma_data_rel(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log);
+        self.lemma_data_match(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log);
     }
 
     /// [N3] After the data phase in a synchronized state the coupling holds.
     #[verifier::rlimit(30)] // [fix TCP-10] the pending close adds a case to every state transition
-    proof fn lemma_data_rel(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
+    proof fn lemma_data_match(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
         ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)
         requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state != State::Listen, self.state != State::SynSent,
             replay(log) == self.data_ef(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)) == TcpControl::Fin, payload, off, reply, t),
-        ensures (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl }).rel(),
+        ensures ({ let post = Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl }; post.coupled() && post.replay_fields_inv(post.ep()) && post.code_inv() }),
     {
         let fin_in = Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)) == TcpControl::Fin;
         let e0 = self.ep();
@@ -2510,13 +2607,13 @@ impl<'a> Socket<'a> {
             if fin_in { lemma_wrapm_add(x, 1); }
             assert(post.remote_seq_no.0 == wrapm(self.gh.irs@ + 1 + ef.consumed + fin_f));
         }
-        assert(post.rel_recv(ef));
+        assert(post.tie_rcvd(ef) && post.tie_rcv_nxt(ef) && post.tie_consumed(ef) && post.tie_peer_fin(ef));
         if !closing {
-            assert(post.rel_send(ef));
+            assert(post.tie_una(ef) && post.tie_max_sent(ef) && post.tie_out(ef) && post.tie_snd_edge(ef));
             // [fix TCP-10] past SYN-RECEIVED no close is pending (a pending one took effect)
             assert(!post.close_pending);
             assert(ef.fin_queued == fin_state(post.state));
-            assert(post.rel_conn(ef));
+            assert(post.tie_peer_syn(ef) && post.tie_fin_queued(ef) && post.tie_passive(ef) && post.tie_both_done_at(ef));
         }
     }
 
@@ -2615,7 +2712,7 @@ impl<'a> Socket<'a> {
         ensures ({
             let rs = self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t);
             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
-            &&& (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(self.gh.log@@ + entries_of(rs), tcp_cfg())), ..s_pl.gh }, ..s_pl }).rel()
+            &&& ({ let post = Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(self.gh.log@@ + entries_of(rs), tcp_cfg())), ..s_pl.gh }, ..s_pl }; post.coupled() && post.replay_fields_inv(post.ep()) && post.code_inv() })
             &&& s_pl.gh.log == self.gh.log
         }),
     {
@@ -2700,16 +2797,15 @@ impl<'a> Socket<'a> {
 
     /// [N3] The coupling from its parts (for callers that hide it).
     proof fn lemma_node_inv_intro(&self)
-        requires hlog_inv(self.gh.log@), ep_ok(self.ep()), self.rel(),
+        requires hlog_inv(self.gh.log@), ep_ok(self.ep()), self.coupled(), self.replay_fields_inv(self.ep()), self.code_inv(),
         ensures self.node_inv(),
     {
-        assert(open_of(self.state) == self.ep().open); // [StateMatch] `rel`'s first two clauses
     }
 
     /// [N3] The coupling's parts.
     proof fn lemma_node_inv_elim(&self)
         requires self.node_inv(),
-        ensures hlog_inv(self.gh.log@), ep_ok(self.ep()), self.rel(),
+        ensures hlog_inv(self.gh.log@), ep_ok(self.ep()), self.coupled(), self.replay_fields_inv(self.ep()), self.code_inv(),
     {
     }
 
@@ -2720,7 +2816,7 @@ impl<'a> Socket<'a> {
             s1.drop_frame(sb, reply) || s1.reset_frame(sb, repr, reply),
         ensures ({ let rs = self.early_recs(s1, repr, reply, t);
             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
-            &&& (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(s1.gh.log@@ + entries_of(rs), tcp_cfg())), ..s1.gh }, ..s1 }).rel()
+            &&& ({ let post = Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(s1.gh.log@@ + entries_of(rs), tcp_cfg())), ..s1.gh }, ..s1 }; post.coupled() && post.replay_fields_inv(post.ep()) && post.code_inv() })
             &&& rs.len() > 0 && s1.gh == self.gh }),
     {
         let rs = self.early_recs(s1, repr, reply, t);
@@ -3020,14 +3116,14 @@ pub proof fn lemma_view_agree<'x, 'y>(a: Socket<'x>, b: Socket<'y>, repr: TcpRep
     let sa = a.out_seg(repr);
     let sb = b.in_seg(repr);
     let v = repr.seq_number.0 as int;
-    assert(a.rel_send(ea));
+    assert(a.tie_una(ea));
     assert(sa.seq == unwrap(a.gh.iss@, ea.una as int, v));
     if eb.peer_syn {
         crate::protocol::Tcp::view::lemma_unwrap_agree(a.gh.iss@, ea.una as int, rcv_point(eb) as int, v);
         assert(sb.seq == unwrap(b.gh.irs@, rcv_point(eb) as int, v));
     }
     if let Some(n) = repr.ack_number {
-        assert(b.rel_send(eb));
+        assert(b.tie_una(eb));
         let w = n.0 as int;
         assert(sa.ack == Some(unwrap(a.gh.irs@, rcv_point(ea) as int, w)));
         crate::protocol::Tcp::view::lemma_unwrap_agree(a.gh.irs@, rcv_point(ea) as int, eb.una as int, w);
@@ -4715,10 +4811,11 @@ impl<'a> Socket<'a> {
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), rs)
                 && consumes_seg(rs, old(self).in_seg(*repr)) && rec_sends(rs) == self.reply_sends(r),
     {
-        hide(Socket::node_inv); hide(Socket::rel); // [N3] the coupling goes through the lemmas
+        hide(Socket::node_inv); hide(Socket::replay_fields_inv); hide(Socket::code_inv); // [N3] the coupling goes through the lemmas
         hide(Socket::early_recs); hide(Socket::drop_frame); hide(Socket::reset_frame); // [N3]
         hide(Socket::us_post); hide(Socket::ur_post); hide(Socket::pl_post); hide(Socket::ack_recs); // [N3]
-        hide(Socket::data_recs); hide(Socket::in_seg); hide(Socket::rel_send); // [N3]
+        hide(Socket::data_recs); hide(Socket::in_seg); // [N3]
+        hide(Socket::tie_una); hide(Socket::tie_max_sent); hide(Socket::tie_out); hide(Socket::tie_snd_edge); // [N3]
         hide(Socket::main_recs); // [N3]
         let ghost s0 = *self; // [N3]
         let ghost t = cx.now.micros as nat; // [N3]
