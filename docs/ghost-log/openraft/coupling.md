@@ -853,7 +853,12 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
 - *1b, the mirrors, one field or a small group at a time.* `view_with_role` and `gview` read `replay(glog).f`
   (marked `[replay]`); the field, its writes and its frame clauses go. The six places above then pass an explicit
   `LState` for the fields they cut, for example `LState { log: v.log.take(n), durable_len: n, ..st.gview() }`. Once
-  the eleven are done, `gview()` is `replay(self.glog())`. Order, from
+  the eleven are done, `gview()` is `replay(self.glog())`.
+
+  Progress, each step with all OpenRaft modules verified:
+  - `next_g` (2026-11-20). Gone: 3 ghost assignments, 7 struct-literal items, the declaration. 1,300 verified.
+    `lemma_acc_mono_order` (`follow.rs`, already at `rlimit(20)`) went over: it hides `Engine::coupled`, which it
+    does not use, rather than raise its limit. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.

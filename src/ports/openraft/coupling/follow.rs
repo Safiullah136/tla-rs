@@ -2000,6 +2000,7 @@ impl Engine {
         requires acc_state(mid, v, seg, post),
         ensures forall|i: int, j: int| #![trigger post.gs.log_g@[i], post.gs.log_g@[j]] 0 <= i < j < post.gs.log_g@.len() ==> post.gs.log_g@[i].term <= post.gs.log_g@[j].term,
     {
+        hide(Engine::coupled);   // [StateMatch 1b] not needed here; its view reads the replay
         Engine::lemma_accept_comps(mid, v, seg);
         Engine::lemma_acc_log(mid, v, seg, post.log_ids);
         let st = mid.state;

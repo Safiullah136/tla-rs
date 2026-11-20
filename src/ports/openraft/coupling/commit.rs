@@ -170,7 +170,6 @@ impl RaftState {
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
                 match_g: Ghost(if cond { old(self).gs.match_g@.insert(f as u64, mi as u64) } else { old(self).gs.match_g@ }),
-                next_g: Ghost(if cond { old(self).gs.next_g@.insert(f as u64, u64_inc(mi as u64)) } else { old(self).gs.next_g@ }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
@@ -196,7 +195,6 @@ impl RaftState {
         proof { reveal(RaftState::tick_post); }   // [O10-13]
         let ghost g0 = self.gs;
         self.gs.match_g = Ghost(if cond { g0.match_g@.insert(f as u64, mi as u64) } else { g0.match_g@ });
-        self.gs.next_g = Ghost(if cond { g0.next_g@.insert(f as u64, u64_inc(mi as u64)) } else { g0.next_g@ });
     }
 
     /// [O4-3] The leader commits up to `n`, if `cond`: `LAdvanceCommitIndex` (the caller shows the guard).
@@ -426,7 +424,6 @@ impl Engine {
             e1.state == (RaftState { gs: GhostState {
                 tl: e1.state.gs.tl,
                 match_g: Ghost(if rec { e0.state.gs.match_g@.insert(rank(e0.state.universe(), node) as u64, log_id.unwrap().index) } else { e0.state.gs.match_g@ }),
-                next_g: Ghost(if rec { e0.state.gs.next_g@.insert(rank(e0.state.universe(), node) as u64, u64_inc(log_id.unwrap().index)) } else { e0.state.gs.next_g@ }),
                 ..e0.state.gs }, ..e0.state }),
             e1.state.log_ok(),
             fully_closed(e1.state.glog()),

@@ -1060,7 +1060,7 @@ pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
         commit_index: state.commit_view(),
         votes_granted: g.votes_g@,
         match_index: g.match_g@,
-        next_index: g.next_g@,
+        next_index: replay(state.glog()).next_index,   // [replay]
         pending_reads: g.reads_g@,
         served_ctxs: g.served_g@,
         config: state.active_conf().0,   // [O8-3] the effective membership (coupling.md §2.13)

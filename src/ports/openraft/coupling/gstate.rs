@@ -52,7 +52,6 @@ pub struct GhostState {
     /// the spec's per-role records, kept across role changes as the spec keeps them
     pub votes_g: Ghost<Set<int>>,
     pub match_g: Ghost<Map<u64, u64>>,
-    pub next_g: Ghost<Map<u64, u64>>,
     /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
     /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
     pub durable_g: Ghost<int>,
@@ -84,7 +83,6 @@ impl GhostState {
             voted_for_g: Ghost(0),
             votes_g: Ghost(Set::empty()),
             match_g: Ghost(Map::empty()),
-            next_g: Ghost(Map::empty()),
             durable_g: Ghost(0),
             sent_g: Ghost(0),
             accepted_g: Ghost(0),
@@ -102,7 +100,6 @@ impl GhostState {
         &&& self.voted_for_g@ == 0
         &&& self.votes_g@ == Set::<int>::empty()
         &&& self.match_g@ == Map::<u64, u64>::empty()
-        &&& self.next_g@ == Map::<u64, u64>::empty()
         &&& self.durable_g@ == 0
         &&& self.sent_g@ == 0
         &&& self.accepted_g@ == 0
@@ -124,7 +121,7 @@ impl RaftState {
     pub open spec fn gview(&self) -> LState {
         LState {
             has_voted: self.gs.voted_g@, voted_for: self.gs.voted_for_g@, log: self.gs.log_g@,
-            votes_granted: self.gs.votes_g@, match_index: self.gs.match_g@, next_index: self.gs.next_g@,
+            votes_granted: self.gs.votes_g@, match_index: self.gs.match_g@,
             pending_reads: self.gs.reads_g@, served_ctxs: self.gs.served_g@,
             accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@, sent_len: self.gs.sent_g@,
             ..replay(self.glog())
@@ -1049,7 +1046,7 @@ pub broadcast proof fn lemma_gview(st: RaftState)
     ensures
         (#[trigger] st.gview()).log == st.gs.log_g@ && st.gview().has_voted == st.gs.voted_g@
             && st.gview().voted_for == st.gs.voted_for_g@ && st.gview().votes_granted == st.gs.votes_g@
-            && st.gview().match_index == st.gs.match_g@ && st.gview().next_index == st.gs.next_g@
+            && st.gview().match_index == st.gs.match_g@
             && st.gview().pending_reads == st.gs.reads_g@ && st.gview().served_ctxs == st.gs.served_g@
             && st.gview().accepted == st.gs.accepted_g@ && st.gview().durable_len == st.gs.durable_g@
             && st.gview().sent_len == st.gs.sent_g@,
@@ -1072,7 +1069,7 @@ impl Clone for GhostState {
         GhostState {
             tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
             voted_g: Ghost::assume_new(), voted_for_g: Ghost::assume_new(), votes_g: Ghost::assume_new(), match_g: Ghost::assume_new(),
-            next_g: Ghost::assume_new(), durable_g: Ghost::assume_new(), sent_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
+            durable_g: Ghost::assume_new(), sent_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
             reads_g: Ghost::assume_new(), served_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }
     }
