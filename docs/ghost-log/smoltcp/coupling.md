@@ -962,6 +962,10 @@ fifteen ties of §2.2.
 | `tie_out` is `true` | `tie_out`, the window clause | 229/9 | `send_slice`, `lemma_emit_ok`, `lemma_send_post`, `lemma_max_sent_bound`, the three ACK-phase lemmas, `lemma_us_timer`, `lemma_early` |
 | `tie_incarnation` is `incarnation == 0` | the one `true` tie | 235/3 | `listen`, `connect`, `lemma_early`: each starts an incarnation, so the code cannot keep the clause; `true` is the strongest tie it keeps |
 
+**Gate** on the pushed tree after phases 2 and 3 (`ef0ebc52`): green, the six jobs, 10,387/0, about 29 minutes;
+logs `~/gate-logs/smoltcp-statematch-ef0ebc52`. The one trigger note is `src/ports/qdrant/reshard.rs:511`, on
+main before this branch (the gate of `208409e2` has it too); smoltcp has none.
+
 **Aligned with §8.4** (`theory/contract-framework.md` on branch `statematch-format`, 3a598d5c, which appeared
 while phase 2 ran). `view` is written field by field with `// [code]` / `// [replay]`; each tie's doc comment
 gives per clause when it holds and the relation; `tie_incarnation` has a `reason:`; a clause that reads a
