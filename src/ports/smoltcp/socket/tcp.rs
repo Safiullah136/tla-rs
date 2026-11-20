@@ -929,12 +929,23 @@ impl<'a> Socket<'a> {
     }
 }
 
-// [N3] The coupling to the endpoint spec (coupling.md §2): the ghost log replays to the endpoint
-// `ep()`, every closed segment of it is a step of the spec (`log_inv`), and the socket's fields agree
-// with `ep()` through the views (`rel`).
+// [N3] The coupling to the endpoint spec (coupling.md §2, §12): the ghost log replays to the endpoint
+// `ep()`, every closed segment of it is a step of the spec (`log_inv`), the view is the replay (StateMatch,
+// `coupled`), and the socket's fields agree with `ep()` (`rel`).
 impl<'a> Socket<'a> {
     pub closed spec fn ep(&self) -> Endpoint {
         replay(self.gh.log@@)
+    }
+
+    /// [StateMatch, coupling.md §12] α: the endpoint the socket reads as. `open` reads the code (`open_of`); every
+    /// other field reads the replay, which the relation ties to the code.
+    pub closed spec fn view(&self) -> Endpoint {
+        Endpoint { open: open_of(self.state), ..self.ep() }
+    }
+
+    /// [StateMatch, coupling.md §12] The view is the replay of the ghost log.
+    pub closed spec fn coupled(&self) -> bool {
+        self.view() == self.ep()
     }
 
     pub closed spec fn rel(&self) -> bool {
@@ -1023,15 +1034,19 @@ impl<'a> Socket<'a> {
     pub closed spec fn adv_shift(&self) -> u8 { self.remote_win_shift }
     pub closed spec fn peer_scale(&self) -> u8 { match self.remote_win_scale { Some(sc) => sc, None => 0u8 } }
 
-    pub closed spec fn coupled(&self) -> bool {
+    /// [N3] The node invariant (coupling.md §12): the log is well formed (`hlog_inv`), the replayed endpoint
+    /// is one the spec reaches (`ep_ok`), StateMatch (`coupled`), and the code's fields agree with the replayed
+    /// ones (`rel`). Until 2026-11-20 this conjunction was named `coupled`.
+    pub closed spec fn node_inv(&self) -> bool {
         &&& hlog_inv(self.gh.log@)
         &&& ep_ok(self.ep())
+        &&& self.coupled()
         &&& self.rel()
     }
 
     /// [A20-8] What the coupling certifies of the log, for the run model (`ports/smoltcp/exec_bridge.rs`).
     pub proof fn lemma_exec_cert(&self)
-        requires self.coupled(),
+        requires self.node_inv(),
         ensures log_inv(tcp_cfg(), self.ghost_log()),
     {
     }
@@ -1073,21 +1088,21 @@ impl<'a> Socket<'a> {
     /// [N3] Close what `process` closes when it returns early (`lemma_early`). Ghost only.
     fn log_early<'r>(&mut self, Ghost(s0): Ghost<Socket<'a>>, Ghost(sb): Ghost<Socket<'a>>, Ghost(repr): Ghost<TcpRepr<'r>>,
         Ghost(reply): Ghost<Option<(IpRepr, TcpRepr<'static>)>>, Ghost(t): Ghost<nat>)
-        requires s0.wf(), s0.coupled(), old(self).wf(), s0.log_now() <= t, s0.state != State::Closed,
+        requires s0.wf(), s0.node_inv(), old(self).wf(), s0.log_now() <= t, s0.state != State::Closed,
             sb == (Socket { local_rx_last_seq: sb.local_rx_last_seq, ..s0 }),
             old(self).drop_frame(sb, reply) || old(self).reset_frame(sb, repr, reply),
-        ensures self.wf(), self.coupled(),
+        ensures self.wf(), self.node_inv(),
             // [N10-3] the records consume the segment received, and their one `Send`, if any, is the reply
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(repr))
                 && rec_sends(rs) == self.reply_sends(reply),
             *self == (Socket { gh: SocketGhost { log: self.gh.log, ..old(self).gh }, ..*old(self) }),
             old(self).gh == s0.gh, // [N10-3] nothing was logged since `s0`
     {
-        proof { s0.lemma_early(sb, *self, repr, reply, t); s0.lemma_coupled_elim(); }
+        proof { s0.lemma_early(sb, *self, repr, reply, t); s0.lemma_node_inv_elim(); }
         let ghost s1 = *self; // [N10-3]
         self.log_steps(Ghost(s0.early_recs(*self, repr, reply, t)));
         proof {
-            self.lemma_coupled_intro();
+            self.lemma_node_inv_intro();
             s0.lemma_early_io(s1, *self, repr, reply, t); // [N10-3]
         }
     }
@@ -1163,7 +1178,7 @@ impl<'a> Socket<'a> {
                 &&& wrap32(os.0 - ss.0) + payload.len() <= repr.payload@.len()
                 &&& payload =~= repr.payload@.subrange(wrap32(os.0 - ss.0) as int, wrap32(os.0 - ss.0) + payload.len())
             },
-        ensures self.wf(), self.coupled(),
+        ensures self.wf(), self.node_inv(),
             // [N10-3] the records consume the segment received, and their one `Send`, if any, is the reply
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(repr))
                 && rec_sends(rs) == self.reply_sends(reply),
@@ -1184,7 +1199,7 @@ impl<'a> Socket<'a> {
         }
         self.log_steps(Ghost(s0.main_recs(s_ur, *self, repr, ws, ss, payload, off, reply, t)));
         proof {
-            self.lemma_coupled_intro();
+            self.lemma_node_inv_intro();
             s0.lemma_main_io(s_ur, s_pl, *self, repr, ws, ss, payload, off, reply, t); // [N10-3]
         }
     }
@@ -1282,7 +1297,7 @@ impl<'a> Socket<'a> {
     }
 
     proof fn lemma_open_recs(&self, step: Step, open: Open)
-        requires self.coupled(), self.state == State::Closed || self.state == State::TimeWait,
+        requires self.node_inv(), self.state == State::Closed || self.state == State::TimeWait,
             step == Step::Listen || step == Step::Connect, step == Step::Listen <==> open == Open::Listen,
             step == Step::Connect <==> open == Open::Active,
         ensures chain_ok(tcp_cfg(), self.ep(), self.log_now(), self.open_recs(step, open)),
@@ -1457,14 +1472,14 @@ impl<'a> Socket<'a> {
 
     /// [N3] Clearing `pending_fast_retransmit` keeps the coupling (the spec has no such flag).
     proof fn lemma_frame_pfr(a: Socket<'a>, b: Socket<'a>)
-        requires a.coupled(), b == (Socket { pending_fast_retransmit: b.pending_fast_retransmit, ..a }),
-        ensures b.coupled(),
+        requires a.node_inv(), b == (Socket { pending_fast_retransmit: b.pending_fast_retransmit, ..a }),
+        ensures b.node_inv(),
     {
     }
 
     /// [N3] An allowed segment closes as the spec's `Emit`, at a time not before the log's.
     proof fn lemma_emit_step(&self, seg: Segment, t: nat)
-        requires self.coupled(), emit_ok(self.ep(), seg), self.log_now() <= t,
+        requires self.node_inv(), emit_ok(self.ep(), seg), self.log_now() <= t,
         ensures ({ let r = self.emit_rec(seg, t);
                 &&& endpoint_step(tcp_cfg(), r.now, self.ep(), r.post, r.recv, r.sent, r.step)
                 &&& hlog_inv(self.gh.log@) && ep_ok(self.ep()) && last_now(self.gh.log@@) <= r.now }),
@@ -1473,7 +1488,7 @@ impl<'a> Socket<'a> {
 
     /// [N3] What `dispatch_send` built is a segment the spec allows.
     proof fn lemma_emit_ok(&self, repr: TcpRepr, off: int, fr: bool, zwp: bool, ka: bool, seq_b: i32, pl_b: Seq<u8>)
-        requires self.wf(), self.coupled(), self.built(repr, off, fr, zwp, ka, seq_b, pl_b),
+        requires self.wf(), self.node_inv(), self.built(repr, off, fr, zwp, ka, seq_b, pl_b),
             // NG-send (`ng_send`) is gone:
             // [fix TCP-10] #10 gone: FIN-WAIT-1 is no longer entered with the SYN unacknowledged
             // [fix TCP-11] #11 gone: `built` bounds a fast retransmission by what is in flight
@@ -1570,7 +1585,7 @@ impl<'a> Socket<'a> {
     #[verifier::rlimit(120)] // [fix TCP-13] passes at 60
     proof fn lemma_send_post(&self, s2: Socket<'a>, repr: TcpRepr, off: int, fr: bool, zwp: bool, ka: bool,
         seq_b: i32, pl_b: Seq<u8>, t: nat)
-        requires self.wf(), self.coupled(), self.built(repr, off, fr, zwp, ka, seq_b, pl_b),
+        requires self.wf(), self.node_inv(), self.built(repr, off, fr, zwp, ka, seq_b, pl_b),
             emit_ok(self.ep(), self.out_seg(repr)), // [fix TCP-11] (#11 gone)
             hlog_inv(s2.gh.log@), ep_ok(s2.ep()), s2.ep() == self.emit_rec(self.out_seg(repr), t).post,
             s2.gh.iss == self.gh.iss, s2.gh.irs == self.gh.irs, s2.state == self.state,
@@ -1587,7 +1602,7 @@ impl<'a> Socket<'a> {
                     + (if repr.control == TcpControl::Syn || repr.control == TcpControl::Fin { 1int } else { 0int }))));
                 if wrap32(self.remote_last_seq.0 - m.0) > 0 { self.remote_last_seq } else { m }
             }),
-        ensures s2.coupled(),
+        ensures s2.node_inv(),
     {
         let e = self.ep();
         let e2 = s2.ep();
@@ -1712,7 +1727,7 @@ impl<'a> Socket<'a> {
 
     /// [fix TCP-13] `max_sent` lies within SND.UNA plus the queued text, the SYN and the FIN.
     proof fn lemma_max_sent_bound(&self)
-        requires self.wf(), self.coupled(), self.state != State::Closed, self.state != State::Listen,
+        requires self.wf(), self.node_inv(), self.state != State::Closed, self.state != State::Listen,
         ensures self.ep().una <= self.ep().max_sent <= self.ep().una + 0x4000_0004,
             max_ok(self.remote_max_seq, self.gh.iss@, self.ep().max_sent),
     {
@@ -1908,7 +1923,7 @@ impl<'a> Socket<'a> {
     pub closed spec fn ap_pre(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
         sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat) -> bool {
         &&& (self.wf())
-        &&& (self.coupled())
+        &&& (self.node_inv())
         &&& (self.log_now() <= t)
         &&& (self.state != State::Closed)
         &&& (sent_syn == (self.state == State::SynSent || self.state == State::SynReceived))
@@ -2164,7 +2179,7 @@ impl<'a> Socket<'a> {
     proof fn lemma_text_phase(&self, e3: Endpoint, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr,
         ws: TcpSeqNumber, ss: TcpSeqNumber, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat)
         requires
-            self.wf(), self.coupled(), self.state != State::Closed, self.state != State::Listen,
+            self.wf(), self.node_inv(), self.state != State::Closed, self.state != State::Listen,
             self.state != State::SynSent, repr.control != TcpControl::Syn, repr.control != TcpControl::Rst,
             e3.rcvd == self.ep().rcvd && e3.rcv_nxt == self.ep().rcv_nxt && e3.consumed == self.ep().consumed
                 && e3.peer_fin == self.ep().peer_fin && e3.open == Open::Active && e3.peer_syn,
@@ -2295,7 +2310,7 @@ impl<'a> Socket<'a> {
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
         ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>) -> bool {
         &&& (self.wf())
-        &&& (self.coupled())
+        &&& (self.node_inv())
         &&& (self.state != State::Closed)
         &&& (sent_syn == (self.state == State::SynSent || self.state == State::SynReceived))
         &&& (sent_fin == (self.state == State::FinWait1 || self.state == State::LastAck || self.state == State::Closing))
@@ -2510,7 +2525,7 @@ impl<'a> Socket<'a> {
     proof fn lemma_fin_phase(&self, s_ur: Socket<'a>, s_pl: Socket<'a>, repr: TcpRepr, ws: TcpSeqNumber,
         ss: TcpSeqNumber, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>)
         requires
-            self.wf(), self.coupled(), self.state != State::Closed, self.state != State::Listen,
+            self.wf(), self.node_inv(), self.state != State::Closed, self.state != State::Listen,
             self.state != State::SynSent, repr.control == TcpControl::Fin, wrap32(ws.0 - ss.0) >= 0,
             s_ur.rx_buffer == self.rx_buffer && s_ur.assembler == self.assembler,
             s_pl.pl_post(s_ur, payload, off, reply), s_pl.wf(), self.rx_fin_received == false,
@@ -2623,7 +2638,7 @@ impl<'a> Socket<'a> {
     proof fn lemma_us_timer(&self, s_cw: Socket<'a>, s_us: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool,
         ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize)
         requires
-            self.wf(), self.coupled(), self.state != State::Closed,
+            self.wf(), self.node_inv(), self.state != State::Closed,
             sent_syn == (self.state == State::SynSent || self.state == State::SynReceived),
             sent_fin == (self.state == State::FinWait1 || self.state == State::LastAck || self.state == State::Closing),
             self.spec_ack_ok(&repr, sent_syn, sent_fin),
@@ -2671,7 +2686,7 @@ impl<'a> Socket<'a> {
 
     /// [N3] A reply is a segment the spec allows.
     proof fn lemma_reply_ok(&self, p: TcpRepr)
-        requires self.wf(), self.coupled(), self.ok_reply(p),
+        requires self.wf(), self.node_inv(), self.ok_reply(p),
         ensures emit_ok(self.ep(), self.out_seg(p)), seg_len(self.out_seg(p)) == 0 || self.out_seg(p).rst,
     {
         let e = self.ep();
@@ -2684,22 +2699,23 @@ impl<'a> Socket<'a> {
     }
 
     /// [N3] The coupling from its parts (for callers that hide it).
-    proof fn lemma_coupled_intro(&self)
+    proof fn lemma_node_inv_intro(&self)
         requires hlog_inv(self.gh.log@), ep_ok(self.ep()), self.rel(),
-        ensures self.coupled(),
+        ensures self.node_inv(),
     {
+        assert(open_of(self.state) == self.ep().open); // [StateMatch] `rel`'s first two clauses
     }
 
     /// [N3] The coupling's parts.
-    proof fn lemma_coupled_elim(&self)
-        requires self.coupled(),
+    proof fn lemma_node_inv_elim(&self)
+        requires self.node_inv(),
         ensures hlog_inv(self.gh.log@), ep_ok(self.ep()), self.rel(),
     {
     }
 
     /// [N3] `process`'s early returns close `early_recs`, and the coupling holds after them.
     proof fn lemma_early(&self, sb: Socket<'a>, s1: Socket<'a>, repr: TcpRepr, reply: Option<(IpRepr, TcpRepr)>, t: nat)
-        requires self.wf(), self.coupled(), s1.wf(), self.log_now() <= t, self.state != State::Closed,
+        requires self.wf(), self.node_inv(), s1.wf(), self.log_now() <= t, self.state != State::Closed,
             sb == (Socket { local_rx_last_seq: sb.local_rx_last_seq, ..*self }),
             s1.drop_frame(sb, reply) || s1.reset_frame(sb, repr, reply),
         ensures ({ let rs = self.early_recs(s1, repr, reply, t);
@@ -2713,7 +2729,7 @@ impl<'a> Socket<'a> {
         reveal_with_fuel(chain_ok, 4);
         assert(s1.ep() == e);
         if let Some(p) = reply {
-            assert(s1.coupled());
+            assert(s1.node_inv());
             s1.lemma_reply_ok(p.1);
         }
         assert(rs.len() > 0);
@@ -2949,7 +2965,7 @@ pub open spec fn net_contract(logs: Seq<Seq<Entry>>, sched: Seq<int>) -> bool {
 /// `glog_compose::theorem_compose`). With `recv_slice`'s and `send_slice`'s output coupling (§7.3 of
 /// coupling.md), S1 says: what the application read from `a` is a prefix of what `b`'s application wrote.
 pub proof fn theorem_port_compose<'x, 'y>(a: Socket<'x>, b: Socket<'y>, sched: Seq<int>)
-    requires a.coupled(), b.coupled(), net_contract(seq![a.ghost_log(), b.ghost_log()], sched),
+    requires a.node_inv(), b.node_inv(), net_contract(seq![a.ghost_log(), b.ghost_log()], sched),
     ensures streams_ok(a.ep(), b.ep()), streams_ok(b.ep(), a.ep()),
 {
     let logs = seq![a.ghost_log(), b.ghost_log()];
@@ -2973,7 +2989,7 @@ pub proof fn theorem_port_compose<'x, 'y>(a: Socket<'x>, b: Socket<'y>, sched: S
 /// sockets read it alike, `lemma_view_agree`); each socket opens once. No premise over the whole schedule
 /// is left: the schedule is the library's `theorem_run`, and `net_contract` follows.
 pub proof fn theorem_port_run<'x, 'y>(a: Socket<'x>, b: Socket<'y>, stamp: Seq<Seq<int>>)
-    requires a.coupled(), b.coupled(),
+    requires a.node_inv(), b.node_inv(),
         crate::protocol::ghost_log_run::run_ok::<crate::protocol::Tcp::ghost_log::TcpP>(tcp_cfg(), seq![a.ghost_log(), b.ghost_log()], stamp),
     ensures streams_ok(a.ep(), b.ep()), streams_ok(b.ep(), a.ep()),
 {
@@ -2990,7 +3006,7 @@ pub proof fn theorem_port_run<'x, 'y>(a: Socket<'x>, b: Socket<'y>, stamp: Seq<S
 /// of the other end's reference point (NG-net: fewer than 2^31 octets apart), and `b` scales `a`'s
 /// window by the shift `a` advertised. Before `b` has `a`'s SYN, only the SYN (offset 0) is read.
 pub proof fn lemma_view_agree<'x, 'y>(a: Socket<'x>, b: Socket<'y>, repr: TcpRepr)
-    requires a.coupled(), b.coupled(), a.ep().open == Open::Active,
+    requires a.node_inv(), b.node_inv(), a.ep().open == Open::Active,
         b.ep().peer_syn ==> b.irs() == a.iss()
             && rcv_point(b.ep()) - 0x8000_0000 <= a.out_seg(repr).seq < rcv_point(b.ep()) + 0x8000_0000,
         !b.ep().peer_syn ==> a.out_seg(repr).seq == 0,
@@ -3089,6 +3105,11 @@ pub proof fn lemma_wrapm_add(x: int, n: int)
 }
 
 /// [N3] The states after the application closed its side (a FIN is queued).
+/// [StateMatch, coupling.md §12] The spec's `open` read off the socket's state: CLOSED, LISTEN, any other state.
+pub open spec fn open_of(s: State) -> Open {
+    if s == State::Closed { Open::Closed } else if s == State::Listen { Open::Listen } else { Open::Active }
+}
+
 pub open spec fn fin_state(s: State) -> bool {
     s == State::FinWait1 || s == State::FinWait2 || s == State::Closing || s == State::TimeWait || s == State::LastAck
 }
@@ -3241,7 +3262,7 @@ impl<'a> Socket<'a> {
                     && b.spec_len() == 0, // [N3, NG-app] the receive buffer starts empty
             forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (tx_buffer,), b)
                 ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
-        ensures r.wf(), r.spec_state() == State::Closed, r.coupled(), // [N3]
+        ensures r.wf(), r.spec_state() == State::Closed, r.node_inv(), // [N3]
             r.ghost_log() == Seq::<Entry>::empty(), // [A20-8] a fresh socket's log is empty (the run model's first boundary)
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
@@ -3311,7 +3332,7 @@ impl<'a> Socket<'a> {
     /// Enable or disable TCP Timestamp.
     pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>)
         requires old(self).wf(), // [N2]
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3345,7 +3366,7 @@ impl<'a> Socket<'a> {
     /// In all these cases, `CongestionControl::Reno` is a better choice of congestion control algorithm.
     pub fn set_congestion_control(&mut self, congestion_control: CongestionControl)
         requires old(self).wf(), // [N2]
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3456,7 +3477,7 @@ impl<'a> Socket<'a> {
     /// proxy usecases.
     pub fn pause_synack(&mut self, pause: bool)
         requires old(self).wf(), // [N2]
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3525,7 +3546,7 @@ impl<'a> Socket<'a> {
     ///     the specified duration between any two packets it sends.
     pub fn set_timeout(&mut self, duration: Option<Duration>)
         requires old(self).wf(), // [fix TCP-02] (was `opt_duration_ok(duration)`, NG-config, failure-log.md #2)
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3537,7 +3558,7 @@ impl<'a> Socket<'a> {
     /// By default, the ACK delay is set to 10ms.
     pub fn set_ack_delay(&mut self, duration: Option<Duration>)
         requires old(self).wf(), // [fix TCP-02] (was `opt_duration_ok(duration)`, NG-config, failure-log.md #2)
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3562,7 +3583,7 @@ impl<'a> Socket<'a> {
     /// Lowering it takes effect at the next RTT measurement.
     pub fn set_min_rto(&mut self, duration: Duration)
         requires old(self).wf(), // [N2]
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3581,7 +3602,7 @@ impl<'a> Socket<'a> {
     /// retransmit timer has not backed off.
     pub fn set_initial_rto(&mut self, duration: Duration)
         requires old(self).wf(), // [N2]
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3606,7 +3627,7 @@ impl<'a> Socket<'a> {
     /// has ACK delay enabled.
     pub fn set_nagle_enabled(&mut self, enabled: bool)
         requires old(self).wf(), // [N2]
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3634,7 +3655,7 @@ impl<'a> Socket<'a> {
     /// to these error conditions.
     pub fn set_keep_alive(&mut self, interval: Option<Duration>)
         requires old(self).wf(), // [fix TCP-02] (was `opt_duration_ok(interval)`, NG-config, failure-log.md #2)
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3666,7 +3687,7 @@ impl<'a> Socket<'a> {
     /// [RFC 1122 § 3.2.1.7]: https://tools.ietf.org/html/rfc1122#section-3.2.1.7
     pub fn set_hop_limit(&mut self, hop_limit: Option<u8>)
         requires old(self).wf(), hop_limit != Some(0u8), // [N2] the original panics on a hop limit of 0
-        ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+        ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
@@ -3754,8 +3775,8 @@ impl<'a> Socket<'a> {
     pub fn listen<T>(&mut self, local_endpoint: T) -> Result<(), ListenError>
     where
         T: Into<IpListenEndpoint>,
-        requires old(self).wf(), call_requires(T::into, (local_endpoint,)), old(self).coupled(), // [N2], [N3]
-        ensures self.wf(), self.coupled(),
+        requires old(self).wf(), call_requires(T::into, (local_endpoint,)), old(self).node_inv(), // [N2], [N3]
+        ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
@@ -3839,9 +3860,9 @@ impl<'a> Socket<'a> {
     where
         T: Into<IpEndpoint>,
         U: Into<IpListenEndpoint>,
-        requires old(self).wf(), ctx_ok(old(cx)), old(self).coupled(), // [N2], [N3]
+        requires old(self).wf(), ctx_ok(old(cx)), old(self).node_inv(), // [N2], [N3]
             call_requires(T::into, (remote_endpoint,)), call_requires(U::into, (local_endpoint,)),
-        ensures self.wf(), ctx_ok(cx), self.coupled(),
+        ensures self.wf(), ctx_ok(cx), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
             cx.wire@@ == old(cx).wire@@, // [N10-3] nothing on the wire (the SYN leaves in `dispatch`)
     {
@@ -3918,8 +3939,8 @@ impl<'a> Socket<'a> {
     /// connection; only the remote end can close it. If you no longer wish to receive any
     /// data and would like to reuse the socket right away, use [abort](#method.abort).
     pub fn close(&mut self)
-        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
-        ensures self.wf(), self.coupled(),
+        requires old(self).wf(), old(self).node_inv(), // [N2], [N3]
+        ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
@@ -3957,8 +3978,8 @@ impl<'a> Socket<'a> {
     /// In terms of the TCP state machine, the socket may be in any state and is moved to
     /// the `CLOSED` state.
     pub fn abort(&mut self)
-        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
-        ensures self.wf(), self.coupled(),
+        requires old(self).wf(), old(self).node_inv(), // [N2], [N3]
+        ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
@@ -4171,8 +4192,8 @@ impl<'a> Socket<'a> {
     ///
     /// See also [send](#method.send).
     pub fn send_slice(&mut self, data: &[u8]) -> (r: Result<usize, SendError>) // [N10-3] the result named, for the contract
-        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
-        ensures self.wf(), self.coupled(),
+        requires old(self).wf(), old(self).node_inv(), // [N2], [N3]
+        ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
             // [N10-3] the application's input: the record is the `Write` of the bytes taken
             r matches Ok(n) ==> exists|w: Rec| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), seq![w])
@@ -4300,8 +4321,8 @@ impl<'a> Socket<'a> {
     ///
     /// See also [recv](#method.recv).
     pub fn recv_slice(&mut self, data: &mut [u8]) -> (r: Result<usize, RecvError>)
-        requires old(self).wf(), old(self).coupled(), // [N2], [N3]
-        ensures self.wf(), self.coupled(),
+        requires old(self).wf(), old(self).node_inv(), // [N2], [N3]
+        ensures self.wf(), self.node_inv(),
             r matches Ok(n) ==> data@.subrange(0, n as int) == range(old(self).ep().rcvd, old(self).ep().consumed, n as nat), // [N3]
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
             // [N10-3] the application's output: the record is the `Read` of the bytes handed out
@@ -4685,16 +4706,16 @@ impl<'a> Socket<'a> {
         repr: &TcpRepr,
     ) -> (r: Option<(IpRepr, TcpRepr<'static>)>) // [N10-3] the result named, for the contract
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), old(self).spec_accepts(ip_repr, repr), // [N2]
-            old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+            old(self).node_inv(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
             // [N3] NG-peer is gone: [fix TCP-10, TCP-13, TCP-14, TCP-09] (failure-log #10, #13 to #15)
-        ensures self.wf(), ctx_ok(cx), self.coupled(), // [N3]
+        ensures self.wf(), ctx_ok(cx), self.node_inv(), // [N3]
             // [N10-3] IOMatch: the log grows by this call's records; those that consume a segment consume the
             // one received (and one does); the reply returned for the interface to send is exactly what they
             // add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), rs)
                 && consumes_seg(rs, old(self).in_seg(*repr)) && rec_sends(rs) == self.reply_sends(r),
     {
-        hide(Socket::coupled); hide(Socket::rel); // [N3] the coupling goes through the lemmas
+        hide(Socket::node_inv); hide(Socket::rel); // [N3] the coupling goes through the lemmas
         hide(Socket::early_recs); hide(Socket::drop_frame); hide(Socket::reset_frame); // [N3]
         hide(Socket::us_post); hide(Socket::ur_post); hide(Socket::pl_post); hide(Socket::ack_recs); // [N3]
         hide(Socket::data_recs); hide(Socket::in_seg); hide(Socket::rel_send); // [N3]
@@ -5894,7 +5915,7 @@ impl<'a> Socket<'a> {
     where
         F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
         requires old(self).wf(), ctx_ok(old(cx)), // [N2]
-            old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+            old(self).node_inv(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
             old(self).ng_tw(old(cx).now.micros as int), // [N3] failure-log #9
             // [N2, NG-host] the interface's `emit` takes any packet and keeps its context in range
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
@@ -5903,7 +5924,7 @@ impl<'a> Socket<'a> {
             // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
                 (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
-        ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
+        ensures final(self).wf(), ctx_ok(final(cx)), final(self).node_inv(), // [N3]
             // [N10-3] IOMatch: the log grows by this call's records, which consume nothing; what `emit` put on
             // the wire, if anything, is the segment they add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), final(self).ghost_log(), rs) && no_recv(rs)
@@ -5940,11 +5961,11 @@ impl<'a> Socket<'a> {
     #[verifier::rlimit(60)] // [N3] passes at 30
     fn dispatch_decide<E>(&mut self, cx: &mut Context) -> (r: Result<Tuple, Result<(), E>>)
         requires old(self).wf(), ctx_ok(old(cx)), // [N2]; [fix TCP-05] (was `ng_synack_window`)
-            old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+            old(self).node_inv(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
             old(self).ng_tw(old(cx).now.micros as int), // [N3] failure-log #9
         ensures self.wf(), ctx_ok(cx),
             r matches Ok(tuple) ==> self.tuple == Some(tuple),
-            self.coupled(), self.log_now() <= cx.now.micros, // [N3]
+            self.node_inv(), self.log_now() <= cx.now.micros, // [N3]
             // [N10-3] the context is untouched; the records are timer actions: no segment in or out
             *cx == *old(cx),
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty(),
@@ -6109,7 +6130,7 @@ impl<'a> Socket<'a> {
     where
         F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
         requires old(self).wf(), ctx_ok(old(cx)), // [N2]; [fix TCP-05] (was `ng_synack_window`)
-            old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+            old(self).node_inv(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
             // [N2, NG-host] the interface's `emit` takes any packet and keeps its context in range
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
@@ -6117,12 +6138,12 @@ impl<'a> Socket<'a> {
             // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
                 (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
-        ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
+        ensures final(self).wf(), ctx_ok(final(cx)), final(self).node_inv(), // [N3]
             // [N10-3] IOMatch: what `emit` put on the wire, if anything, is what the records add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, final(self).gh.log@@, rs) && no_recv(rs)
                 && final(self).wire_ok(old(cx).wire@@, final(cx).wire@@, rec_sends(rs)),
     {
-        hide(Socket::coupled); // [N3] the coupling goes through the lemmas
+        hide(Socket::node_inv); // [N3] the coupling goes through the lemmas
         hide(wrap32); // [N3]
         hide(Socket::rwin_ok); // [fix TCP-05] the window relation goes through `lemma_rwin_frame` and `lemma_rwin_sent`
         let ghost l0 = self.gh.log@@; // [N10-3]

@@ -42,7 +42,7 @@ STEPS = {
     'tikv': dict(entries=[('lib::ports::tikv::storage::txn::scheduler', 'src/ports/tikv/storage/txn/scheduler.rs', [])],
                  crate_visible=True, inv=r'scheduler::impl&%\d+::host_inv$', growth=['extends'], send=['io_out'], recv=['io_in']),
     'smoltcp': dict(entries=[('lib::ports::smoltcp::socket::tcp', 'src/ports/smoltcp/socket/tcp.rs', [])], crate_visible=True,
-                    inv=r'tcp::impl&%\d+::coupled$', growth=['app_recs', 'grows_by'], send=['rel_send', 'app_recs'], recv=['rel_recv', 'app_recs']),
+                    inv=r'tcp::impl&%\d+::node_inv$', growth=['app_recs', 'grows_by'], send=['rel_send', 'app_recs'], recv=['rel_recv', 'app_recs']),
     # `inv_owed`: the append path ends owing its commit step (O10-13), settled by a later call
     # a step is an Engine entry point or a method of the carrier `CoreProtocol` (openraft/coupling.md §2.6, §3)
     'openraft': dict(entries=[('lib::ports::openraft::engine::engine_impl', 'src/ports/openraft/engine/engine_impl.rs', []),
