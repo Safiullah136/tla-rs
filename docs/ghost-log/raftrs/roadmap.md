@@ -2414,7 +2414,22 @@ specification's actions, and from their local conditions alone.
   (`kept_below`), or `installed_after`. The link is `RaftLog::wf`: the floor is a committed position.
 
 **Negative controls** (`scripts/compact_negative_controls.sh`; each weakens one definition the lemma reads and
-verifies the module holding the lemma). NC_RESULTS
+verifies the module holding the lemma). All six rejected (2026-11-20, each run
+verifies the named lemma alone, so the error is in it; unchanged, each of the four lemmas verifies alone):
+
+| # | Weakening | Lemma that fails |
+|---|---|---|
+| 1 | a compaction may change an entry it keeps (clause dropped from `store_compacted`) | `lemma_compact_keeps_view` |
+| 2 | a compaction may change the term at the store's snapshot position | `lemma_compact_keeps_view` |
+| 3 | the host may compact one past the persisted commit index | `theorem_compact_keeps_wf` |
+| 4 | the host may compact past the applied index | `theorem_compact_keeps_wf` |
+| 5 | `compacted_floor` one higher (a held position counted as compacted) | `theorem_step_keeps_compacted` |
+| 6 | `truncate_ok` made `true` (the follower may truncate below the commit index) | `lemma_action_keeps_committed` |
+
+Control 5 was also run against the two F2 statements, and both still verify: the F2 lemmas do not depend on where
+the floor is. Under the coupling every position of the view equals the replay, whichever side of the floor it is
+read on, so moving the floor is not a control for F2 (it was proposed as one); what the floor must not exceed is
+the commit index, and that is F3's premise.
 
 **Stale descriptions fixed with this step.** `coupling.md` §7.6 listed the storage's `compact`,
 `apply_snapshot` and `snapshot` as trusted bodies: all three are verified since 2026-10-17 (A16). `port-audit.md`
@@ -2441,8 +2456,8 @@ already true of runs with compactions; what is missing is that its statement say
    between calls (appending a Ready's entries, `apply_snapshot`, the hard state) are in the same position: the
    theorem does not name them, `advance`'s precondition (`persist_contract`) states their result. Naming
    compaction alone makes the statement more explicit about one of four writes; naming all four is a larger step
-   (each needs its own "keeps `wf`" lemma, and the append does not keep `wf` by itself while the entries are
-   still in the unstable window with a different term). A reviewer should be told which of the two is meant.
+   (each needs its own "keeps `wf`" lemma, not written and not looked into here). A reviewer should be told which of
+   the two is meant.
    (c) No proof risk is expected: the lemma the change rests on is proved.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
