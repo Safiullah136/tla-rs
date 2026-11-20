@@ -1127,6 +1127,60 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 - When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field
   added on a branch after this census fails the lint until it has a kind.
 
+### 8.4 StateMatch in one format (2026-11-20, phase 0)
+
+The ten cases write StateMatch in ten ways, so a reviewer cannot read them the same way. They are moving to one
+format, by changing the definitions themselves (no wrapper). OpenRaft is the first instance and the template
+(`openraft/coupling.md` §2.15), raft-rs the second (`raftrs/coupling.md` §1.2). This section is the format; the
+field tables follow when the instances are done.
+
+```text
+StateMatch(c, H)        :=  view(c) == replay(H)
+replay_fields_inv(c, s) :=  tie_<f1>(c, s) && tie_<f2>(c, s) && ...   (one tie per field `view` takes from the replay)
+```
+
+A reviewer reads two definitions, `view` and `replay_fields_inv`.
+
+**The rules.**
+1. *Top level.* StateMatch is the one equation `view(c) == replay(H)`.
+2. *Every field of `view` has one source*, marked where it is defined:
+   - `[code]`: computed from executable fields. The K-kind ghost constants of §8.3 (the spec constants, a static
+     universe and the ranks over it) count as code: they are fixed at construction, and raft-rs and OpenRaft both
+     read node ids and terms through them.
+   - `[replay]`: the field of the same name of the replay, `replay(H).f`, directly or through an accessor whose
+     body is exactly that. For a field the code does not determine.
+   - `[mixed: ...]`: only for a sequence (the log), by ranges of positions, each `code`, `replay` or `msg` (ghost
+     content a message or a snapshot carried, §8.3's MSG). The annotation names the ranges.
+   - Never a ghost field assigned on its own (§8.3's MIRROR), and never AUX or IN state.
+
+   In hand-written code the mark is a trailing comment on the field's line (`// [code]`, `// [replay]`,
+   `// [mixed: ...]`). In a generated view (raft-rs) it is a key of the field's schema entry, which the generator
+   writes out as the same comment.
+3. *The ties.* For every `[replay]` field, and every non-code range of a `[mixed]` one, exactly one spec function
+   `tie_<field>(c, s)`. `replay_fields_inv(c, s)` is their conjunction, in the order of the spec state's fields, in
+   the same file as `view`. A tie is the conjunction of the existing clauses that connect the field to the
+   executable state, moved there unchanged. Its doc comment states, per clause, when it holds (`always`, a role, or
+   another condition) and the relation (`eq`, `subset`, `le`/`ge`, `bound`, `window-eq`: equality over a range of
+   positions). A field no clause connects gets `true` and a `reason:`.
+4. *What counts as a tie.* A clause is a tie when it mentions an executable field, its condition included (a
+   role). A clause that mentions only replay fields, K constants and AUX ghost state constrains the replay's own
+   shape: it stays out of `replay_fields_inv`, as a predicate of its own, or as a lemma where the replay's
+   invariant already implies it. A clause about several replay fields is split by field. One that cannot be split
+   goes under its main field, and the other fields' ties name it.
+5. *The spec state is an argument.* Every tie, and every predicate that reads a replay field, takes the spec state
+   as an argument instead of reading the replay itself. The node invariant passes `replay(H)`. A proof about a state
+   the log does not describe (a restart's durable view, a follower's cut log) passes that state. This is what the
+   mechanical removal of OpenRaft's mirrors (§8.3) lacked. Its predicates read the spec state through the mirrors,
+   and its proofs built such states by setting the mirrors and keeping the log.
+6. *One place.* The node invariant reaches the ties only through `replay_fields_inv`. A clause that holds only
+   between steps, not in the middle of one, is the exception. It stays in the between-steps invariant, and the
+   field's tie names it (OpenRaft's `noop_in`).
+7. *The table.* A script reads the spec state's fields, `view` and `replay_fields_inv`, checks rules 2, 3 and 6,
+   and prints each case's field table: field, source, tie, its clauses, when, relation.
+
+The name `replay_fields_inv` is kept. No existing name covers it: raft-rs's `role_inv` and OpenRaft's `inv_g1` hold
+other clauses as well.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.

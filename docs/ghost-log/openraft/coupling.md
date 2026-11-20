@@ -742,6 +742,108 @@ part is **K row 58**: a worker sends, for the event it read, the request above u
 its own leadership's events. With §2.12 this retires K5: what a stream or a heartbeat worker sends is proved up to
 K rows 53/57/58, boundary row 59 and finding row 3 (F-O1, the stream's commit).
 
+### 2.15 StateMatch in the one format: inventory and plan (phase 0, 2026-11-20)
+
+The format is `theory/contract-framework.md` §8.4. Today `coupled` is already `replay(glog) == alpha()` (`view.rs`),
+but `view_with_role` reads eleven of `LState`'s eighteen fields from the mirrors of `GhostState` (`gstate.rs`), and the
+clauses that tie the mirrors to the code are conjuncts of `inv_g1`. The table in §2 above is out of date: it reads
+`accepted`, `durable_len` and the configuration fields from the code, and the configuration as static. Phase 3
+replaces it with the generated table.
+
+Measured at `main` `208409e2`.
+
+| Field | `view` today | Target | Clauses that tie it to the code today | When | Relation |
+|---|---|---|---|---|---|
+| `current_term` | code: `term_view` (the vote's leader id through `enc` over the universe) | code | — | — | — |
+| `role` | code: `leader` / `candidate` | code | — | — | — |
+| `has_voted` | `voted_g` | replay | none of its own: the condition of `grant_ok` | — | — |
+| `voted_for` | `voted_for_g` | replay | `grant_ok` (it names the vote's node) | `has_voted` | eq |
+| `log` | `log_g` | replay | `log_ids_agree` (length; the term of every held position); `log_mono`'s second clause (terms at most the code's term); `mem_ok` (the membership state against the log's configuration entries); `acc_ok`'s term clause (the term at the accepted index); `noop_e` (the blank entry's term); `leader_ok`'s `held_prev` (a follower's matching is in the log at its term); between steps, `noop_in` | always; `acc_ok` off a leader; `noop_e`, `held_prev`, `noop_in` at a leader | eq (length); window-eq (held terms); le (terms); eq at one position |
+| `commit_index` | code | code | — | — | — |
+| `votes_granted` | `votes_g` | replay | `tally_ok` (own vote, and every voter the candidate's progress marks granted) | Candidate | subset |
+| `match_index` | `match_g` | replay | `leader_ok` (another node's matching is at most its `match_index`) | Leader | le |
+| `next_index` | `next_g` | replay | none | — | `true` (no clause today) |
+| `pending_reads` | `reads_g` | replay | `clock_ok` (a node whose clock passed a read's key acknowledged it) | Leader | subset |
+| `served_ctxs` | `served_g` | replay | none (only `ctx_ok`: below the AUX counter `next_ctx_g`, a shape clause) | — | `true` |
+| `config`, `outgoing` | code: the effective membership through the universe; the initial configuration (K) when none is effective | code | — | — | — |
+| `conf_index`, `conf_committed` | code: `eff_index`, `com_index` | code | — | — | — |
+| `accepted` | `accepted_g` | replay | `acc_ok_e`: at a leader, the log's length; elsewhere `acc_ok`, the accepted io's index | by role | eq |
+| `durable_len` | `durable_g` | replay | `leader_ok` (the leader's own matching is at most `durable_len`) | Leader | le |
+| `sent_len` | `sent_g` | replay | none | — | `true` (no clause today) |
+
+**Shape clauses, not ties** (rule 4: no executable field):
+- `gate_log`'s `0 <= durable_len <= |log|` and `log[p].term >= 1`;
+- `log_mono`'s first clause (terms do not decrease);
+- `ctx_ok` (contexts below the AUX counter `next_ctx_g`, ascending, keyed by `rkeys_g`, acknowledged by the node
+  itself).
+
+Each is judged once the mirrors are gone: a predicate of its own, or a lemma of the replay's invariant.
+
+**Clauses that mix fields, split by field.**
+- `leader_ok`: `match_index` (another node), `durable_len` (the node itself) and `log` (`held_prev`). Its `lid_in`
+  clauses read only the code and stay a code invariant.
+- `acc_ok_e`: `accepted`. Its leader branch's `lead_io_ok` reads only the code and stays out.
+- `acc_ok`'s term clause is about `log`. It cannot be split from the `match` over the accepted io: it stays under
+  `accepted`, and `tie_log` names it.
+
+**The mirrors' footprint.** 483 references in 17 files:
+
+| Mirror | References | Writes |
+|---|---:|---:|
+| `log_g` | 213 | 17 |
+| `voted_g`, `voted_for_g` | 15, 15 | 4, 4 |
+| `votes_g` | 22 | 6 |
+| `match_g` | 23 | 6 |
+| `next_g` | 13 | 6 |
+| `durable_g` | 34 | 17 |
+| `sent_g` | 28 | 7 |
+| `accepted_g` | 35 | 11 |
+| `reads_g` | 59 | 7 |
+| `served_g` | 26 | 7 |
+
+The writes are counted as field initializers. 29 spec functions read the mirrors directly; 70 proof and 27 exec
+functions name them in contracts, frames and asserts. The spec functions:
+- the view: `view_with_role`;
+- construction: `fresh`, `gs_of_view`;
+- the ties of the table;
+- the shape clauses;
+- the entry-point premises `snap_agree_ok` (`engine_impl.rs`), `k48` and `ack_recv` (`core/protocol.rs`), and
+  `restart_ok`;
+- proof helpers: `id_here`, `acc_b1`, `acc_cut`, `acc_state`, `acc_cc_facts`, `lid_here` (`follow.rs`),
+  `committed_at_current_term` (`member.rs`), `held_prev`, `held_entry` (`stream.rs`).
+
+`next_ctx_g` and `rkeys_g` are AUX (§8.3: a fresh-name counter and the instants of the reads' keys), not view fields,
+and stay.
+
+**Why the mechanical removal failed** (branch `ghost-mirrors-or-wip`, 2026-11-09: 1,134 of 1,142). Six places build
+a state the log does not describe by setting mirrors and keeping the ticket log, then apply the predicates to it:
+- `restart_ok`'s durable view `dv` (`restart.rs`, three sites: the log cut to `n`, `durable_len = n`);
+- `gs_of_view` (a restart's ghost state read off the certificate's view);
+- the follower's cut `acc_b1` (`follow.rs`);
+- the snapshot install's `q` (`snap.rs`).
+
+With the mirrors read from the replay, these states read the uncut log. The remaining failures were three rlimit
+overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
+
+**Plan** (the format's rule 5 first, then the mirrors):
+- *1a, the interface; no mirror removed yet.* Every predicate that reads a mirror takes the spec state `s: LState`
+  and reads `s.f` where it read `gs.f_g@`. The invariant's call sites pass `self.alpha()`, which reads the mirrors,
+  so each predicate means what it meant. The six places above pass an `LState` built as their `GhostState` was
+  built, for example `LState { log: v.log.take(n), durable_len: n, ..st.alpha() }`. The premises (`restart_ok`,
+  `snap_agree_ok`, `k48`, `ack_recv`) change form only; the report lists them.
+- *1b, the mirrors, one field or a small group at a time.* `view_with_role` reads `replay(glog).f` (marked
+  `[replay]`); the call sites pass `replay(self.glog())`; the field, its writes and its frame clauses go. Order, from
+  the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
+  `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
+- *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.
+  `inv_g1` calls it; the shape clauses are decided one by one.
+
+Where the solver slows down once the replay is unfolded (the three functions above), the replay's accessor is made
+opaque and revealed locally. Each case is recorded here.
+
+**Open point, decided as the work reaches it.** `noop_in` holds between steps only (it is in `inv`, not `inv_g1`).
+It stays there, and `tie_log` names it (§8.4, rule 6).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

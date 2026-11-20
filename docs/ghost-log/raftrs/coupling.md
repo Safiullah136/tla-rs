@@ -73,6 +73,50 @@ which `coupled` made equal to the replay's field; the text below keeps the names
   writes `insert(f, m+1)`, and `LHandleAppendReject` writes `insert(f, clamp(next_idx, 1, len+1))`.
   Sends leave the shadow alone, so every send closes `LSendAppendEntries` rather than `…Advance` (§5 B5).
 
+### 1.2 StateMatch in the one format: inventory (phase 0, 2026-11-20)
+
+raft-rs is the format's second instance (`theory/contract-framework.md` §8.4; OpenRaft is the first,
+`openraft/coupling.md` §2.15). Its shape is already close:
+- `coupled` is `replay(self.log@@) == self.state_view()` (`surface/couple.rs`);
+- `state_view` reads five fields through the replay's accessors, `replay(self.log@@).f` (`ghost_fields_gen.rs`), not
+  through fields assigned on their own (A14 H).
+
+What changes is where the clauses that tie these fields to the code live: today in three places.
+
+Measured at `main` `208409e2`.
+
+| Field | Source | Clauses that tie it to the code today | When | Relation |
+|---|---|---|---|---|
+| `votes_granted` | replay | `role_inv`: the tracker's votes | Candidate | eq |
+|  |  | `role_inv`: empty | Follower, PreCandidate | eq |
+| `match_index` | replay | `role_inv`: the tracker's matches | Leader | eq |
+| `next_index` | replay | none | — | `true` (no clause today) |
+| `served_ctxs` | replay | `role_inv`: empty | not Leader | eq |
+|  |  | `served_ids_ok` (`coupling.rs`): every served context names an id below `read_only.next_id` | always | bound |
+| `conf_index` | replay | `gate_base`: `0 <= conf_index <= committed` | always | bound |
+|  |  | `gate_base`: no configuration entry in the log between `conf_index` and the applied floor (`log_conf_free`) | always | window |
+|  |  | `gate_base`: at 0, the voters are the universe and the outgoing half is empty | `conf_index == 0` | eq |
+| `log` | mixed | positions up to the compacted floor: replay, except the term at the store's snapshot index (code); positions below the unstable offset with an unstable snapshot pending: the snapshot's ghost prefix (msg); the rest: code (`RaftLog::entry_view_at`) | | |
+|  |  | replay range: none | — | `true` (nothing in the code holds the compacted entries) |
+|  |  | msg range: `gate_base`'s `snapshot_ok` on the pending snapshot (the prefix's length is the snapshot's index, its configuration the metadata's, its shape) | a snapshot pending | eq (length, configuration) |
+| the other eight | code | — | — | — |
+
+**Out of the ties.** `role_inv`'s "not Leader ==> `read_only` is empty" reads only the code. It stays a code
+invariant, and the clause about `served_ctxs` is split from it.
+
+**Generated sources.** `views_gen.rs`, `ghost_fields_gen.rs` and `scope_gen.rs` are written by repository scripts,
+not the transpiler: `scripts/views_gen.py`, `ghost_log_gen.py` and `gate_gen.py`, from `view_schema.json`,
+`ghost_log_schema.json` and `gate_schema.json`. Each file's header says to edit the schema and regenerate.
+`scripts/classify_trigger_notes.py` does not decide these.
+- *The source mark.* It goes into `view_schema.json`: each field entry gains a `source` (`code`, `replay`,
+  `mixed: ...`). The generator writes it as a comment in `state_view`, and as a column of `views.md`.
+- *The `gate_base` rows.* `conf-index-committed`, `confs-applied`, `initial-conf` and `pending-snapshot-admitted`
+  are marked "(invariant)", not "(feature)": proved, not premises. They leave `gate_schema.json` for
+  `replay_fields_inv` in `surface/couple.rs`, and `gate.md` is regenerated without them.
+- *Every call site.* Every function that requires and ensures `gate()` also carries `role_inv` (41 sites, 40 for
+  `gate_base`). `role_inv` becomes `replay_fields_inv(replay(self.log@@))` plus its code clause, so the clauses move
+  without a new conjunct at the call sites.
+
 ## 2. Message views and the emission rule
 
 ### 2.1 Message field mapping
