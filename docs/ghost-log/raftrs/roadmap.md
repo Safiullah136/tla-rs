@@ -2431,6 +2431,12 @@ the floor is. Under the coupling every position of the view equals the replay, w
 read on, so moving the floor is not a control for F2 (it was proposed as one); what the floor must not exceed is
 the commit index, and that is F3's premise.
 
+**Gate.** At `5ed68fee` (2026-11-20): format, test, lint, rolling, drift, mako pass; rolling 10,394 verified /
+0 errors; the audit indexes match and no step-contract gap is new. One trigger note, not from this step
+(`src/ports/qdrant/reshard.rs:511`, on main before it). Logs `~/gate-logs/compact-statematch-5ed68fee`. No
+executable line changed: `compact` gained one `ensures` clause; the rest is spec, proof, script and documentation.
+Branch pushed, not merged.
+
 **Stale descriptions fixed with this step.** `coupling.md` §7.6 listed the storage's `compact`,
 `apply_snapshot` and `snapshot` as trusted bodies: all three are verified since 2026-10-17 (A16). `port-audit.md`
 §6.16 described a ghost `MemStorageCore.hist`: gone since A14 H3.
