@@ -298,7 +298,7 @@ pub trait Storage {
             r is Err ==> r.unwrap_err() == Error::Store(StorageError::SnapshotTemporarilyUnavailable);
 }
 
-/// [A22] A host compaction, on the interface: store `t` is store `s` after the host dropped
+/// [A23] A host compaction, on the interface: store `t` is store `s` after the host dropped
 /// a front part of the stored window. What `MemStorageCore::compact` ensures (`MemStorageCore::compacted`,
 /// `MemStorage::lemma_compacted`), stated on the trait's spec functions, since the raft core is verified
 /// for any `T: Storage`. The window's start may only move up; the log's end, every entry still stored,
@@ -578,7 +578,7 @@ impl MemStorageCore {
         snapshot
     }
 
-    /// [A22] `new` is `old` after a `compact`: the function's postcondition as one predicate
+    /// [A23] `new` is `old` after a `compact`: the function's postcondition as one predicate
     /// (`compact` ensures it), so that `store_compacted` is tied to the verified body
     /// (`MemStorage::lemma_compacted`).
     pub open spec fn compacted(old: Self, new: Self) -> bool {
@@ -624,7 +624,7 @@ impl MemStorageCore {
             self.spec_entry_term(self.spec_snapshot_index()) == old(self).spec_entry_term(old(self).spec_snapshot_index()),
             self.spec_hard_state() == old(self).spec_hard_state(),
             self.spec_trigger_log_unavailable() == old(self).spec_trigger_log_unavailable(),
-            Self::compacted(*old(self), *self), // [A22] the same, as the predicate the node-level lemma reads
+            Self::compacted(*old(self), *self), // [A23] the same, as the predicate the node-level lemma reads
     {
         if compact_index <= self.first_index() {
             // Don't need to treat this case as an error.
@@ -820,7 +820,7 @@ impl MemStorage {
         self.core
     }
 
-    /// [A22] A `MemStorage` whose core went through `compact` is a compacted store on the interface.
+    /// [A23] A `MemStorage` whose core went through `compact` is a compacted store on the interface.
     pub proof fn lemma_compacted(s: Self, t: Self)
         requires MemStorageCore::compacted(s.spec_core(), t.spec_core()),
         ensures store_compacted(s, t),

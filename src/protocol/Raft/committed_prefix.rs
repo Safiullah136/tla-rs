@@ -1,4 +1,4 @@
-//! [A22] The committed prefix of the replayed log is stable. A `Set(RaftLog, v)` record
+//! [A23] The committed prefix of the replayed log is stable. A `Set(RaftLog, v)` record
 //! replaces the whole log field, so that the ghost log only grows says nothing about the
 //! replayed spec log. What keeps a committed position is the specification itself: every
 //! action but one leaves the log below the commit index alone (the follower's append
@@ -75,14 +75,14 @@ pub proof fn lemma_kept_keeps_prefix(s: LState, s_: LState, index: int, prefix: 
     if index > 0 {
         assert(s_.log[index - 1] == s.log[index - 1]); // the last committed position: the new log reaches it
     }
-    assert forall|k: int| 0 <= k < index implies s_.log.take(index)[k] == prefix[k] by {
+    assert forall|k: int| 0 <= k < index implies s_.log.take(index)[k] == #[trigger] prefix[k] by {
         assert(s.log.take(index)[k] == s.log[k]);
         assert(s_.log[k] == s.log[k]);
     }
     assert(s_.log.take(index) =~= prefix);
 }
 
-/// [A22, F3] Across any growth of a ghost log whose closed segments are actions, the
+/// [A23, F3] Across any growth of a ghost log whose closed segments are actions, the
 /// committed prefix of the replayed log is kept, or a snapshot was installed in between
 /// and the replayed log starts with its prefix.
 pub proof fn theorem_committed_prefix_kept(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)

@@ -1,4 +1,4 @@
-//! [A22] Host compaction keeps the coupling. Between two calls of a node the host may
+//! [A23] Host compaction keeps the coupling. Between two calls of a node the host may
 //! drop a front part of the stored log (`MemStorageCore::compact`; raft-rs never calls
 //! it itself). The view reads a compacted position from the replay of the ghost log
 //! (`RaftLog::entry_view_at`), so the coupling says nothing there afterwards; what makes
@@ -47,7 +47,7 @@ pub open spec fn compact_host_ok<T: Storage>(a: Raft<T>, b: Raft<T>) -> bool {
     }
 }
 
-/// [A22, F2] The view does not move at a compaction: over the replay of the ghost log,
+/// [A23, F2] The view does not move at a compaction: over the replay of the ghost log,
 /// the compacted log reads as the log before did, and the coupling is kept.
 pub proof fn lemma_compact_keeps_view<T: Storage>(a: Raft<T>, b: Raft<T>)
     requires
@@ -81,7 +81,7 @@ pub proof fn lemma_compact_keeps_view<T: Storage>(a: Raft<T>, b: Raft<T>)
     assert(lb.log_view_over(base) =~= la.log_view_over(base));
 }
 
-/// [A22, F2] A host compaction between two calls keeps the boundary invariant: the node
+/// [A23, F2] A host compaction between two calls keeps the boundary invariant: the node
 /// after it is a node the next call may start from, with the same ghost log and I/O records.
 pub proof fn theorem_compact_keeps_wf<T: Storage>(a: RawNode<T>, b: RawNode<T>)
     requires
@@ -107,7 +107,7 @@ pub open spec fn kept_below(x: Seq<LLogEntry>, y: Seq<LLogEntry>, n: int) -> boo
     &&& forall|k: int| 0 <= k < n ==> #[trigger] y[k] == x[k]
 }
 
-/// [A22, F3] No call rewrites what the view reads from the replay. After any call of a
+/// [A23, F3] No call rewrites what the view reads from the replay. After any call of a
 /// node, the replayed spec log is, at every position the node had compacted when the call
 /// began, what it was; or the call installed a snapshot and the replayed log starts with
 /// that snapshot's prefix (`installed_after`). From the specification's actions
