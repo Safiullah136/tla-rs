@@ -298,6 +298,26 @@ pub trait Storage {
             r is Err ==> r.unwrap_err() == Error::Store(StorageError::SnapshotTemporarilyUnavailable);
 }
 
+/// [A22] A host compaction, on the interface: store `t` is store `s` after the host dropped
+/// a front part of the stored window. What `MemStorageCore::compact` ensures (`MemStorageCore::compacted`,
+/// `MemStorage::lemma_compacted`), stated on the trait's spec functions, since the raft core is verified
+/// for any `T: Storage`. The window's start may only move up; the log's end, every entry still stored,
+/// the snapshot's position and term, the hard state, the stored configuration and synchrony are kept.
+pub open spec fn store_compacted<T: Storage>(s: T, t: T) -> bool {
+    &&& t.wf()
+    &&& s.spec_first_index() <= t.spec_first_index()
+    &&& t.spec_last_index() == s.spec_last_index()
+    &&& forall|idx: int| t.spec_first_index() <= idx <= t.spec_last_index() ==>
+            #[trigger] t.spec_entry_term(idx) == s.spec_entry_term(idx)
+            && t.spec_entry_data(idx) == s.spec_entry_data(idx)
+            && t.spec_entry_type(idx) == s.spec_entry_type(idx)
+    &&& t.spec_snapshot_index() == s.spec_snapshot_index()
+    &&& t.spec_entry_term(t.spec_snapshot_index()) == s.spec_entry_term(s.spec_snapshot_index())
+    &&& t.spec_hard_state() == s.spec_hard_state()
+    &&& t.spec_conf_state() == s.spec_conf_state()
+    &&& t.synchronous() == s.synchronous()
+}
+
 /// The Memory Storage Core instance holds the actual state of the storage struct. To access this
 /// value, use the `rl` and `wl` functions on the main MemStorage implementation.
 #[derive(Clone)] // [port, T7] `MemStorage: Clone` used to go through `Arc`
@@ -558,6 +578,24 @@ impl MemStorageCore {
         snapshot
     }
 
+    /// [A22] `new` is `old` after a `compact`: the function's postcondition as one predicate
+    /// (`compact` ensures it), so that `store_compacted` is tied to the verified body
+    /// (`MemStorage::lemma_compacted`).
+    pub open spec fn compacted(old: Self, new: Self) -> bool {
+        &&& new.wf()
+        &&& old.spec_first_index() <= new.spec_first_index()
+        &&& new.spec_last_index() == old.spec_last_index()
+        &&& forall|idx: int| new.spec_first_index() <= idx <= new.spec_last_index() ==>
+                #[trigger] new.spec_entry_term(idx) == old.spec_entry_term(idx)
+                && new.spec_entry_data(idx) == old.spec_entry_data(idx)
+                && new.spec_entry_type(idx) == old.spec_entry_type(idx)
+        &&& new.spec_snapshot_index() == old.spec_snapshot_index()
+        &&& new.spec_entry_term(new.spec_snapshot_index()) == old.spec_entry_term(old.spec_snapshot_index())
+        &&& new.spec_hard_state() == old.spec_hard_state()
+        &&& new.spec_conf_state() == old.spec_conf_state()
+        &&& new.spec_trigger_log_unavailable() == old.spec_trigger_log_unavailable()
+    }
+
     /// Discards all log entries prior to compact_index.
     /// It is the application's responsibility to not attempt to compact an index
     /// greater than RaftLog.applied.
@@ -586,6 +624,7 @@ impl MemStorageCore {
             self.spec_entry_term(self.spec_snapshot_index()) == old(self).spec_entry_term(old(self).spec_snapshot_index()),
             self.spec_hard_state() == old(self).spec_hard_state(),
             self.spec_trigger_log_unavailable() == old(self).spec_trigger_log_unavailable(),
+            Self::compacted(*old(self), *self), // [A22] the same, as the predicate the node-level lemma reads
     {
         if compact_index <= self.first_index() {
             // Don't need to treat this case as an error.
@@ -779,6 +818,19 @@ impl MemStorage {
     /// [port, A2] The core as seen by specifications (the field is private).
     pub closed spec fn spec_core(&self) -> MemStorageCore {
         self.core
+    }
+
+    /// [A22] A `MemStorage` whose core went through `compact` is a compacted store on the interface.
+    pub proof fn lemma_compacted(s: Self, t: Self)
+        requires MemStorageCore::compacted(s.spec_core(), t.spec_core()),
+        ensures store_compacted(s, t),
+    {
+        assert forall|idx: int| t.spec_first_index() <= idx <= t.spec_last_index() implies
+            #[trigger] t.spec_entry_term(idx) == s.spec_entry_term(idx)
+            && t.spec_entry_data(idx) == s.spec_entry_data(idx)
+            && t.spec_entry_type(idx) == s.spec_entry_type(idx) by {
+            assert(t.spec_core().spec_entry_term(idx) == s.spec_core().spec_entry_term(idx));
+        }
     }
 }
 
