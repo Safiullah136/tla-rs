@@ -21,7 +21,7 @@ set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
 rc=0
-control() {   # name, file, text to replace, replacement, lemma expected to fail, modules...
+control() {   # name, file, text to replace, replacement, lemma expected to fail, its module
     name=$1; f=$2; old=$3; new=$4; want=$5; shift 5
     [ -z "$(git status --porcelain "$f")" ] || { echo "$f has changes: commit them first" >&2; exit 2; }
     python3 - "$f" "$old" "$new" <<'PY' || { echo "NOT APPLIED: $name"; rc=1; return; }
@@ -31,13 +31,13 @@ s = open(p).read()
 assert s.count(old) == 1, (old, s.count(old))
 open(p, 'w').write(s.replace(old, new))
 PY
-    mods=(); for m in "$@"; do mods+=(--verify-module "$m"); done
-    out=$(timeout 1500 "$verus" --crate-type=dylib src/lib.rs --multiple-errors 20 --triggers-mode silent "${mods[@]}" 2>&1); st=$?
+    # only the named lemma is verified, so an error is an error in it
+    out=$(timeout 1500 "$verus" --crate-type=dylib src/lib.rs --triggers-mode silent --verify-only-module "$1" --verify-function "$want" 2>&1); st=$?
     git checkout -q "$f"
     if [ $st -eq 124 ]; then
         echo "NO VERDICT (timeout): $name"; rc=1
-    elif echo "$out" | grep -q "verification results::.* [1-9][0-9]* errors" && echo "$out" | grep -A8 "^error" | grep -q "$want"; then
-        echo "rejected: $name ($(echo "$out" | grep -o 'verification results::.*errors'); failing: $(echo "$out" | grep -A8 '^error' | grep -o 'fn [a-z_]*' | sort -u | tr '\n' ' '))"
+    elif echo "$out" | grep -q "verification results:: 0 verified, 1 errors"; then
+        echo "rejected: $name ($want fails)"
     else
         echo "ACCEPTED: $name"; echo "$out" | grep "verification results\|^error" | head; rc=1
     fi

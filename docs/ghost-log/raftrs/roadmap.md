@@ -2348,6 +2348,103 @@ in the two critical sections that grow it; in the sequential host it is a field.
 **Not done.** The ghost fields that are neither logs nor I/O records: OpenRaft's mirrors (shadow log, vote record, durable prefix), smoltcp's
 sequence-number origins; Mako was not part of this line (delta-rs and quinn took their handles with their own lines).
 
+### A23: a host compaction keeps StateMatch (2026-11-20, branch `compact-statematch`)
+
+**The gap.** Since A14 H3 the log view reads a compacted position (`idx <= compacted_floor()`) from the replay of
+the ghost log, so `coupled` (`replay(log) == state_view()`) compares the replay with itself there and checks
+nothing. Reading it that way is right if three things hold. F1: before an entry was dropped the view read the code
+and agreed with the ghost log (it did: an entry enters through the unstable window, and `coupled` held at the end
+of that call). F2: the view does not move at the moment of compaction. F3: afterwards no record rewrites the
+replayed log at a compacted position (a `Set(RaftLog, v)` replaces the whole field, so "the ghost log only grows"
+does not give this). F2 and F3 had no verified statement. raft-rs never calls `compact`: the host does, between
+two calls of the node, and `MemStorageCore::compact`'s contract speaks of the store only.
+
+**F2 (`src/ports/raftrs/compact.rs`, `storage.rs`).**
+
+- `store_compacted(s, t)` (`storage.rs`): a compaction on the `Storage` interface, the raft core being verified for
+  any `T: Storage`. The window's start may only move up; the log's end, every entry still stored, the snapshot's
+  position and its term, the hard state, the stored configuration and synchrony are kept. It is tied to the
+  verified body, not written beside it: `MemStorageCore::compacted(old, new)` is the same list on the core,
+  `compact` now ensures it (one more `ensures` line, proved by the body that was already verified; the stored
+  configuration is the one clause the contract did not have), and `MemStorage::lemma_compacted` turns it into
+  `store_compacted` for the trait implementation. In the port a `MemStorage` holds its core as a plain field
+  (raft-rs's `Arc<RwLock<..>>` is gone, T7), so "the node with a compacted store" is the node with that one
+  field changed: `node_compacted(a, b)`.
+- `lemma_compact_keeps_view(a, b)`: from `a.r.raft_log.wf()`, `a.coupled()`, `raft_compacted(a, b)` and the new
+  window start at or below the unstable window: `b.log_view() == a.log_view()`, `b.state_view() ==
+  a.state_view()`, `b.coupled()`. The proof is the case split of `entry_view_at`: a position compacted before
+  reads the replay on both sides (and the snapshot position's term, which the store keeps); a position dropped
+  now read the stored entry, which the coupling made equal to the replay's, and reads the replay now; a position
+  still held reads the same entry. With a snapshot pending the floor is 0 on both sides and the store is not read.
+  A compaction past the store's snapshot position needs no extra premise: `first_index - 1` is then an ordinary
+  compacted position, read from the replay, and the snapshot position keeps its term.
+- `theorem_compact_keeps_wf(a, b)`: from `a.wf()`, `node_compacted(a, b)` and `compact_host_ok`: `b.wf()` (the
+  whole boundary invariant, not the coupling alone), the same ghost log, view and state view, and `rn_call(a, b)`.
+  `lemma_call_then_compact`: a call followed by a compaction satisfies `rn_call`.
+- **The host's side, `compact_host_ok`**: the window's new start `f` is unchanged, or `f <= applied` and
+  `f <= ` the store's persisted commit index. Both are needed (controls 3 and 4) and both are the existing host
+  contract (`coupling.md` §7.4 item 9: compact only up to the applied index; B42: the host applies after it
+  persists, so what it applied is at or below the persisted commit). The first keeps the gate's confs-applied row
+  (`conf_applied_floor` is the larger of `applied` and `first_index - 1`); the second keeps `store_hs_core_ok`
+  (the persisted commit's entry is still stored, which `RaftLog::snapshot` reads) and, through it, `RaftLog::wf`
+  (the window starts at or below the unstable window and the commit index).
+
+**F3 (`src/protocol/Raft/committed_prefix.rs`, `compact.rs`).** What was looked into first: the property does
+not follow from the step contracts (a recorded log value is whatever the action computes) but from the
+specification's actions, and from their local conditions alone.
+
+- `lemma_action_keeps_committed`: every labelled action (`action_holds`) keeps the committed prefix
+  (`prefix_kept(s, s_)`: the commit index does not move back, every position below the old commit index keeps its
+  entry), or it is `LInstallSnapshot` and the new log starts with the snapshot's prefix (`holds_prefix`). **The
+  follower's append**: `LFollowerAppendEntries` carries `truncate_ok` as a conjunct, a guard on the node's own
+  state (a conflicting entry may be overwritten only at `ae_prev_index >= commit_index`). So a truncation below
+  the commit index is excluded locally, not by a global invariant; no extra single-node premise is needed
+  (control 6 removes the guard and the lemma fails).
+- **The exception, stated as it is**: `LInstallSnapshot`'s replacing branch sets the log to the snapshot's ghost
+  `prefix`. Locally nothing ties that prefix to the entries the node had committed before (only the distributed
+  invariant does), so the statement there is "the replayed log starts with the installed prefix", not "the old
+  entries are kept". In the port a restore makes a snapshot pending, the floor drops to 0 and the view reads the
+  pending snapshot's prefix until the host has applied it, so the coupling checks those positions again against
+  what the node holds.
+- `theorem_committed_prefix_kept(l1, l2, c)`: for fully closed `l1`, `l2` with `log_grows(l1, l2)` and
+  `log_inv(l2, c)`: `prefix_kept(replay(l1), replay(l2))`, or a snapshot was installed in between and
+  `replay(l2)` starts with its prefix (`installed_after`). Induction over the closed segments of the growth.
+- `theorem_step_keeps_compacted(a, b)`: from `a.wf()` and `rn_call(a, b)` (any wrapped call): the replayed log
+  of `b` has, at every position at or below `a`'s `compacted_floor()`, the entry `a`'s replay had
+  (`kept_below`), or `installed_after`. The link is `RaftLog::wf`: the floor is a committed position.
+
+**Negative controls** (`scripts/compact_negative_controls.sh`; each weakens one definition the lemma reads and
+verifies the module holding the lemma). NC_RESULTS
+
+**Stale descriptions fixed with this step.** `coupling.md` §7.6 listed the storage's `compact`,
+`apply_snapshot` and `snapshot` as trusted bodies: all three are verified since 2026-10-17 (A16). `port-audit.md`
+§6.16 described a ghost `MemStorageCore.hist`: gone since A14 H3.
+
+**A23-3, compaction in the run theorem: plan only, not implemented.** What `rn_run_ok` says of the store between
+two calls today: nothing. `rn_run_ok` asks `rn_call(st[c], st[c + 1])` of consecutive boundary states, and
+`rn_call` is a relation (the invariant after, the growth of the ghost log and of the two I/O records, the
+constants kept): it names no method and no store. One state is both where a call ends and where the next begins,
+so read literally the host does nothing in between; but since the relation does not look at the store, a boundary
+state that already includes a compaction satisfies it (`lemma_call_then_compact`). The theorem is therefore
+already true of runs with compactions; what is missing is that its statement says so. The change:
+
+1. `exec_bridge.rs`: `rn_host(a, b)`: `b == a`, or `node_compacted(a, b) && compact_host_ok(a.raft, b.raft)`.
+   `rn_run_ok` takes two state sequences per node, `pre` and `post` (`pre[0]` fresh, `rn_call(pre[c], post[c])`,
+   `rn_host(post[c], pre[c + 1])`), or one sequence of twice the length; `rn_run` keeps reading the logs and
+   records at the call boundaries (they are the same before and after a compaction).
+2. `lemma_rn_kept` and `lemma_rn_node_ok`: one more case each, closed by `theorem_compact_keeps_wf`;
+   `theorem_exec_raftrs` changes in its premise only. The run model (`ghost_log_exec.rs`) and the other cases are
+   untouched. Estimate: 60 to 100 lines in `exec_bridge.rs`, the crash-run counterpart (`crash_run.rs`, B45)
+   about as much again if it is to say the same, half a day with the gate.
+3. Risks. (a) `compact_host_ok` becomes a visible premise of the top theorem: a host contract of the same kind as
+   P1 to P3, already listed in `coupling.md` §7.4, but the statement grows. (b) The host's other store writes
+   between calls (appending a Ready's entries, `apply_snapshot`, the hard state) are in the same position: the
+   theorem does not name them, `advance`'s precondition (`persist_contract`) states their result. Naming
+   compaction alone makes the statement more explicit about one of four writes; naming all four is a larger step
+   (each needs its own "keeps `wf`" lemma, and the append does not keep `wf` by itself while the entries are
+   still in the unstable window with a different term). A reviewer should be told which of the two is meant.
+   (c) No proof risk is expected: the lemma the change rests on is proved.
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 > Since A16 (2026-10-17) the gate itself is generated from `src/ports/raftrs/surface/gate_schema.json`;
