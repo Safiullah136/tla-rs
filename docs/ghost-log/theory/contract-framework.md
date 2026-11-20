@@ -951,7 +951,7 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 |---|---|---|---|---|---|
 | raft-rs | 24 (`RawNode`) | `wf` | `log_grows` | `sent_ok` in `wf` (lifetime) | `recvd_ok` in `wf` (lifetime) |
 | Timely | 1 (`Subgraph::step`) | `wf`, `logs` | `is_prefix_of` inline | `outputs_ok` in `logs` | `received` |
-| smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `coupled` | `app_recs` / `grows_by` | per call (`rel_send`) | per call (`rel_recv`) |
+| smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `node_inv` (until 2026-11-20 `coupled`) | `app_recs` / `grows_by` | per call: `reply_sends` (`process`), `wire_ok` (`dispatch`), `app_recs` (the API calls). Until 2026-11-20 the column named `rel_send`, a StateMatch clause every step reached through its invariant (`smoltcp/coupling.md` §12.6) | per call: `consumes_seg` (`process`), `no_recv` (`dispatch`), `app_recs` (the API calls); until 2026-11-20 `rel_recv`, likewise |
 | Kademlia | 17 (`Behaviour`) | `inv` | `log_grows` | per call at `poll_k3`, the only place messages leave (accepted) | `recv_ok` in `inv` |
 | TiKV, sequential host | 4 (`Host`: `arrive`, `run_next`, `effect`, `deadline`) | `host_inv` | `extends` at `effect`; the store unchanged at the other three (accepted) | `io_out` in `host_inv` | a premise on arrival (`cmd_ready`, `cmd_ticketed`; accepted) |
 | TiKV, concurrent host | `CHost`: critical sections, not function boundaries | the atomic invariant (§9, §10) | — | `io_out` in the invariant | — |

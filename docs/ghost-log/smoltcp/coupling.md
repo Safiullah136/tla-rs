@@ -10,9 +10,12 @@ the obligations that actually fail.
   (`crate::protocol::Tcp::endpoint`). The coupling is `alpha(socket) == replay(log)`. Every closed
   segment of the log is one `endpoint_step`.
 - **The code keeps less than the spec.** The spec state includes history: every byte written, every
-  byte received, the highest offset ever sent, everything read. The socket therefore carries ghost
-  fields for that history, and `alpha` reads them together with the concrete fields. The concrete
-  fields are tied to the ghost ones by the relation `rel` (§2), part of the invariant.
+  byte received, the highest offset ever sent, everything read. The socket's view (`view`, §2) reads
+  `open` off the code and every other field off the replay of the log, so StateMatch is the equation
+  `view() == replay(log)`. What ties a replayed field to the code is that field's clause `tie_<field>`;
+  the clauses together are `replay_fields_inv` (§2). Beside the log the socket keeps two ghost
+  constants, the ISNs `iss` and `irs` (§2.4). (The design below first stored a ghost endpoint `g` and
+  related the code to it by one relation `rel`; §2 is the form as built since 2026-11-20, §12.)
 - **Granularity.** One call of `process` closes up to five reception actions, in RFC order, plus an
   `Emit` for its reply. One call of `dispatch` closes one `Emit`, or a timer action. The application
   calls close one action each. The log is appended in RFC order at the end of a call, so the order in
@@ -87,50 +90,101 @@ returns the reply, under the NG-host contract that a returned reply is sent unch
 
 ## 2. State correspondence
 
+This section is the form as built (2026-11-20, §12). §6 and §7 record how it was reached, in the names of
+the time (`coupled` for the node invariant, `rel` for the relation).
+
 ### 2.1 The relation
 
-`alpha(socket)` is the ghost endpoint `g` itself: the socket stores the spec state in ghost form.
-The invariant then has three parts:
+The socket's ghost state is `gh: SocketGhost { log, iss, irs }`: the log (a `GLog<TcpP>`) and the two ISNs.
+`ep()` is `replay(log)`. The node invariant `node_inv` (`socket/tcp.rs`) has five parts:
 
-- `coupled`: `g == replay(ghost_log)`.
-- `rel(socket, g)`: the concrete fields agree with `g` through the views below.
-- `log_inv(ghost_log)`: every closed segment is an `endpoint_step`.
+```
+view()              :=  Endpoint { open: open_of(state), ..ep() }
+coupled()           :=  view() == ep()                                   // StateMatch
+replay_fields_inv(e) :=  tie_incarnation(e) && tie_peer_syn(e) && ... && tie_reset(e)   // fifteen ties
+code_inv()          :=  the clauses on the code alone
+node_inv()          :=  hlog_inv(log) && ep_ok(ep()) && coupled() && replay_fields_inv(ep()) && code_inv()
+```
 
-Storing `g` rather than computing it is what the history fields force. `rel` is where the code's
-state is checked against the spec's.
+- `hlog_inv` is the log's own well-formedness: the handle's constants are the TCP configuration, it holds
+  no permission, the history starts at `init_endpoint()`, and every closed segment is an `endpoint_step`
+  (`log_inv`).
+- `ep_ok` is a property of the replayed endpoint alone (what every reachable endpoint satisfies).
+- `coupled` is StateMatch. `view` is written field by field, each line marked `// [code]` or `// [replay]`
+  (`theory/contract-framework.md` §8.4, rule 2). `open` is the one field it reads off the code: CLOSED ↦
+  `Closed`, LISTEN ↦ `Listen`, every other state ↦ `Active` (TIME-WAIT included until `Finish`). For every
+  other field `view` takes the replay's own value, so the equation holds for it trivially.
+- `replay_fields_inv(ep())` is where the code's state is checked against the spec's: one tie per field
+  that reads the replay, in the order of `Endpoint`'s fields (§2.2). Each clause of a tie has its condition
+  written in it, and the tie's doc comment gives, per clause, when it holds and the relation (`eq`, `ge`,
+  `subset`, `window-eq`, and `eq modulo 2^32 through` a ghost constant). A clause that reads a second replayed
+  field sits under one field and is named in the other's tie. A condition "open" is `open_of(state) ==
+  Active`, read off the code; with `coupled` it is the replay's `open == Active`.
+- `code_inv` holds the clauses that mention no spec field: LISTEN has nothing queued and no pending close;
+  the close timer runs only in TIME-WAIT (or CLOSED after an abort from it); a close is pending only in
+  SYN-RECEIVED; the SYN states have nothing reassembled. They are not StateMatch and sit beside it.
 
-### 2.2 Views
+Why only `open` reads the code: the code's sequence numbers are modulo 2^32 and the spec's offsets are
+not; its buffers hold a window of what the spec records in full; and several fields are fixed by the code
+only in some states (`fin_queued` and `passive` while open, `peer_syn` while open). `view` does not put
+state conditions in to make more fields read the code.
 
-| Spec field | Code side | View |
-|---|---|---|
-| `open` | `state`, `tuple` | CLOSED ↦ Closed; LISTEN ↦ Listen; every other state ↦ Active (TIME-WAIT included until `Finish`) |
-| `peer_syn` | `state` | not in {CLOSED, LISTEN, SYN-SENT} (the peer's SYN has been taken) |
-| `out` | ghost `g.out`; the TX ring buffer | the TX buffer's contents are `out[una_data ..]`, where `una_data` is the stream index at SND.UNA |
-| `fin_queued` | `state` | in {FIN-WAIT-1, FIN-WAIT-2, CLOSING, TIME-WAIT, LAST-ACK} (the application closed) |
-| `una` | `local_seq_no` | `(iss + una) mod 2^32 == local_seq_no`; ghost `iss` |
-| `max_sent` | ghost, raised at each emission | `remote_last_seq` ≤ `iss + max_sent` (modulo 2^32, as a bounded distance). The code rewinds `remote_last_seq` on RTO; the spec's `max_sent` never goes back |
-| `snd_edge` | `remote_win_len`, `local_seq_no` at the last window update | `snd_edge ≥ una + remote_win_len` (the spec keeps the largest edge) |
-| `rcvd`, `rcv_nxt` | the RX ring buffer, the assembler, `remote_seq_no`; ghost `irs` | `rcv_nxt` is the stream index at `remote_seq_no + rx_len` (minus the FIN if taken). The RX buffer holds `rcvd[consumed .. rcv_nxt]`. The assembler's data at offset `k` is `rcvd[rcv_nxt + k]`, its bytes in the RX buffer's unallocated part |
-| `consumed` | ghost, raised by `Read` | `remote_seq_no` = `irs + 1 + consumed` (+1 after the peer's FIN) |
-| `peer_fin` | `rx_fin_received` | `Some(rcv_nxt)` exactly when `rx_fin_received` |
-| `app_in` | ghost | the bytes `recv` returned, appended |
-| `passive`, `both_done_at`, `reset` | `state`, ghost time | `passive`: the FIN arrived before the application closed (CLOSE-WAIT, LAST-ACK). `both_done_at`: ghost, set when the FINs are done, moved at each emission in TIME-WAIT |
-| `incarnation` | ghost | raised by `Listen`/`Connect` |
+### 2.2 The fields
 
-Ghost fields added to `Socket`: `g: Endpoint`, `iss: int`, `irs: int`, `ghost_log: Seq<Entry>`.
+| Field | `view` reads | `tie_<field>` (its conjuncts) | Kind of relation |
+|---|---|---|---|
+| `open` | the code: `open_of(state)` | none: the equation | equal |
+| `incarnation` | the replay | `true`: the code keeps no count of `Listen` and `Connect` | none |
+| `peer_syn` | the replay | LISTEN: false. Not in: the RX buffer and the assembler are empty. Open: in exactly past SYN-SENT | equal while open; an implication to the code otherwise |
+| `out` | the replay | LISTEN: empty. Open: the TX buffer is `unacked(e)` (`out` from `una_data(e)` on); `una == 0` ⇒ `out` empty | equal on a window |
+| `fin_queued` | the replay | LISTEN: false. Open: `fin_state(state)`, or SYN-RECEIVED with a close pending | equal |
+| `una` | the replay | LISTEN: 0. Open: `local_seq_no == (iss + una) mod 2^32`; `una == 0` exactly in SYN-SENT and SYN-RECEIVED; `una > fin_slot(e)` exactly in FIN-WAIT-2 and TIME-WAIT | equal modulo 2^32 through `iss`; relative to the state and to `out` |
+| `max_sent` | the replay | LISTEN: 0. Open: `una + d <= max_sent` (or `una == 0 && d <= 1`, a SYN counted before it is emitted), `d` the distance from SND.UNA to SND.NXT; `remote_max_seq == (iss + max_sent) mod 2^32` | equal modulo 2^32 through `iss`; an inequality relative to `una` |
+| `snd_edge` | the replay | LISTEN: 0. Open: the peer's current window ends within it; so does what was sent of the text | inequality (lower bounds only) |
+| `rcvd` | the replay | LISTEN: empty. Peer's SYN in: the RX buffer is `rcvd` on `[consumed, consumed + rx_len)`. And not CLOSED: the assembler's data at `k` is `rcvd[rcv_nxt + k]`, in the RX buffer's free part | equal on a window; the rest is history |
+| `rcv_nxt` | the replay | LISTEN: 0. Peer's SYN in: `rcv_nxt == consumed + rx_len` (CLOSED: `>=`, `reset()` may have discarded the buffer). SYN states: 0 | relative to `consumed` |
+| `consumed` | the replay | LISTEN: 0. Peer's SYN in, not CLOSED: `remote_seq_no == (irs + 1 + consumed + [FIN in]) mod 2^32` | equal modulo 2^32 through `irs` |
+| `peer_fin` | the replay | LISTEN: none. Not CLOSED: in exactly when `rx_fin_received`. Peer's SYN in, not CLOSED: at `rcv_nxt`. CLOSE-WAIT, LAST-ACK, CLOSING, TIME-WAIT: in | existence equal to the code's flag; the value relative to `rcv_nxt` |
+| `app_in` | the replay | LISTEN: empty | equal, in LISTEN only |
+| `passive` | the replay | LISTEN: false. Open: exactly CLOSE-WAIT and LAST-ACK | equal |
+| `both_done_at` | the replay | LISTEN: none. TIME-WAIT: some | existence, in TIME-WAIT |
+| `reset` | the replay | LISTEN: false | equal, in LISTEN only |
 
-**Offsets.**
-- The spec's offsets are unbounded. The code's sequence numbers are 32-bit: the view is
-  `(iss + offset) mod 2^32`.
-- `una`, `max_sent` and `rcv_nxt` grow by less than 2^31 per call (N2 bounds every buffer by 2^30),
-  so each update unwraps uniquely. The lemmas are N2's `wrap32` family, plus `types.rs`'s offset lemmas
-  from the first cut (roadmap §2).
+LISTEN's conjuncts are the fresh endpoint (`e == fresh(e.incarnation, Listen)`), one field per tie.
+
+**The kinds of relation.** A tie is not an equation between a code expression and the field. The kinds:
+
+- *Equal modulo 2^32, through a ghost constant* (`una`, `max_sent`, `consumed`). The code's 32-bit
+  sequence number is the field's offset past the ISN, modulo 2^32. The ISN is a ghost constant (§2.4), not
+  a function of the log. `una`, `max_sent` and `rcv_nxt` grow by less than 2^31 per call (N2 bounds every
+  buffer by 2^30), so each update unwraps uniquely; the lemmas are N2's `wrap32` family and `types.rs`'s
+  offset lemmas from the first cut (roadmap §2).
+- *Equal on a window* (`out`, `rcvd`). The code's buffer is a contiguous part of the field: the
+  unacknowledged text, the unread text. The part outside the window is history the code discarded.
+- *Relative to another field* (`rcv_nxt` to `consumed`; `peer_fin`'s value to `rcv_nxt`; `max_sent` and
+  `una` to each other). These tie the replayed fields to each other through the code's lengths.
+- *Inequality* (`snd_edge`): the spec keeps the largest edge ever advertised; the code keeps the current
+  window, which lies within it.
+- *Existence* (`peer_fin`, `both_done_at`): the code keeps a flag, or a state, not the value.
+- *In LISTEN only* (`app_in`, `reset`) and *none* (`incarnation`): the code keeps nothing of the field
+  past the fresh endpoint.
 
 ### 2.3 Not in the view (α forgets)
 
 The timers and RTT estimator, the congestion controller, Nagle, the delayed-ACK timer, SACK state,
 `remote_mss`, the timestamp generator, `hop_limit`, `listen_endpoint`, `synack_paused`,
 `challenge_ack_timer`, the assembler's contig layout (only its data enters the view).
+
+### 2.4 The ghost constants `iss` and `irs`
+
+The ISNs are ghost auxiliary constants, of the kind of raft-rs's and OpenRaft's `universe`
+(`ghost_fields_lint.py` lists them as K). They cannot be read from the log: the spec's segments carry
+offsets (`out_seg`, `in_seg`), never the wire's sequence numbers, and the one I/O record (`Context::wire`)
+holds emitted packets only. `iss` is set by `connect` (and the SYN-RECEIVED transition from LISTEN) before
+the SYN is emitted; `irs` at the peer's SYN. Each is constant for an incarnation. They are constrained only
+through `tie_una`, `tie_max_sent`, `tie_consumed` and the segment views. Defining them from the state, as
+`local_seq_no - una`, would make those ties trivial and drop what they say: that the difference stays the
+same over the connection.
 
 ## 3. Segment views
 
@@ -830,10 +884,12 @@ The brief's starting table (measured at `208409e2`) differs from the code in fou
   (`connect`, the SYN-RECEIVED transition, the SYN-ACK's arrival), and constrained only through S1, S3 and B1
   (`tie_una`, `tie_max_sent`, `tie_consumed`) and the segment views `out_seg`/`in_seg`.
 - **Names.** `coupled` becomes StateMatch, `view() == ep()`, as in the other cases. The old three-part
-  conjunction becomes the node invariant `inv`, `hlog_inv(log) && ep_ok(ep()) && coupled() &&
+  conjunction becomes the node invariant `node_inv`, `hlog_inv(log) && ep_ok(ep()) && coupled() &&
   replay_fields_inv(ep()) && code_inv()`. `hlog_inv` is the log's own well-formedness, `ep_ok` the replayed
-  endpoint's own property; neither is StateMatch. The 59 uses of `coupled()` in contracts and proofs
-  (`socket/tcp.rs`, `exec_bridge.rs`) become `inv()`; the run theorem's statement changes in that name only.
+  endpoint's own property; neither is StateMatch. The uses of `coupled()` in contracts and proofs
+  (`socket/tcp.rs`, `exec_bridge.rs`) become `node_inv()`; the run theorem's statement changes in that name
+  only. (`node_inv`, not `inv` as first planned: `socket/tcp.rs` already has `RttEstimator::inv` and
+  `Timer::inv`, and Qdrant's node invariant has the same name.)
 - **The code-only clauses** (R3b, R5, C3, C7b) are not StateMatch: they mention no spec field. They move to a
   predicate `code_inv`, conjoined in `inv`, with the same conditions. `wf` and `rwin_ok` are out of scope and
   unchanged.
@@ -856,3 +912,86 @@ The brief's starting table (measured at `208409e2`) differs from the code in fou
 Negative controls (at least three): `view`'s `open` mapped wrongly, `tie_una`'s `iss` replaced, `tie_out` made
 `true`; each in a definition the verified module uses, and that module verified. There is no smoltcp negative
 control script that names `rel_*` (`glog_negative_controls.sh` only lists `GLog::new` sites).
+
+### 12.6 As built (phases 1 and 2)
+
+**Phase 1** (`d2f47b3d`). `view()` and `coupled() := view() == ep()`. The old conjunction is renamed `node_inv`
+and gains `coupled()` as a conjunct (which `rel`'s first two clauses imply). 72 call sites `.coupled()` become
+`.node_inv()`; `lemma_coupled_intro`/`_elim` become `lemma_node_inv_intro`/`_elim`; `hide(Socket::coupled)`
+becomes `hide(Socket::node_inv)`. Gate green on the pushed tree (10,387/0, logs
+`~/gate-logs/smoltcp-statematch-p1-d2f47b3d`).
+
+**Phase 2** (`5a38aa0f`, then aligned with §8.4). `rel`, `rel_recv`, `rel_active`, `rel_send` and `rel_conn` are
+gone. `node_inv` is `hlog_inv && ep_ok(ep()) && coupled() && replay_fields_inv(ep()) && code_inv()`, with the
+fifteen ties of §2.2.
+
+- *The strength is the same.* Before `rel` was deleted, a temporary lemma
+  `rel() <==> coupled() && replay_fields_inv(ep()) && code_inv()` was verified (1/0), then removed with `rel`.
+- *Where the clauses went* is §12.1's last column, with one change: a condition "Active" is read off the code
+  (`open_of(state) == Active`) instead of the replay (`e.open == Active`). Under `coupled` the two are equal.
+  The reason is the ACK phase: its bundle `ap_post` (and the data phase's `dp_pre`) states the send side at an
+  intermediate pair, the socket `s_ur` after `process_update_state` and the endpoint `e3` after the ACK's
+  records. There the socket may already be CLOSED (LAST-ACK, its FIN acknowledged) while `e3` is still open.
+  With the code's condition, the four send ties (`tie_una`, `tie_max_sent`, `tie_out`, `tie_snd_edge`) hold at
+  that pair and replace `rel_send`; with the replay's, `tie_una`'s state clauses would not. One fact was added
+  there: `next_state` is never LISTEN or SYN-SENT.
+- *Proof changes.* `ap_post`, `dp_pre` and the ACK phase name the four send ties. The four lemmas that ensured
+  `X.rel()` of a socket with its new log (`dp_post`, `lemma_data_match`, the main phase, `lemma_early`) ensure
+  `coupled`, `replay_fields_inv` and `code_inv` of it. `process` hides `replay_fields_inv`, `code_inv` and the
+  four send ties where it hid `rel` and `rel_send`. `lemma_max_sent_bound` and `lemma_view_agree` name the ties
+  they read. Renamed, no other change: `lemma_ap_coupled` to `lemma_ap_log_ok`, `lemma_data_rel` to
+  `lemma_data_match`. No `rlimit` was raised, no executable line changed, nothing is assumed.
+- *Theorem statements.* Every statement that named `coupled()` (the eight steps' contracts, `theorem_port_run`,
+  `theorem_port_compose`, `lemma_view_agree`, the run model's instance in `exec_bridge.rs`) now names
+  `node_inv()`, which is the old `coupled` plus `coupled()`'s equation, itself implied by the old `rel`. Each
+  statement is equivalent before and after; none changed otherwise.
+- *The step contracts.* `scripts/locality/step_contracts.py` named smoltcp's IOMatch columns `rel_send` and
+  `rel_recv`, StateMatch's send and receive clauses. Every step reached them through its invariant, so
+  StateMatch alone met both IOMatch columns. The row now names the predicates the steps state about their
+  I/O: `reply_sends`, `wire_ok`, `app_recs` (send) and `consumes_seg`, `no_recv`, `app_recs` (receive). All
+  eight steps meet both columns with them; no new gap.
+- *Times* (the tcp module, 238/0, default rlimit, with other Verus runs alongside): 535 s before phase 2,
+  664 s and 557 s after.
+
+**Negative controls** (each a mutant worktree of `5a38aa0f`, the tcp module verified at the default rlimit):
+
+| Mutation | Definition | Result | Where it fails |
+|---|---|---|---|
+| `open_of` reads LISTEN as open | `view`'s one `[code]` field | 236/2 | `listen` (cannot establish `coupled`), `lemma_early` (the reset back to LISTEN) |
+| `tie_una`'s `iss` replaced by `irs` | `tie_una`, the modulo-2^32 clause | 232/6 | `connect`, `lemma_send_post`, the three ACK-phase lemmas, `lemma_view_agree` (composition) |
+| `tie_out` is `true` | `tie_out`, the window clause | 229/9 | `send_slice`, `lemma_emit_ok`, `lemma_send_post`, `lemma_max_sent_bound`, the three ACK-phase lemmas, `lemma_us_timer`, `lemma_early` |
+| `tie_incarnation` is `incarnation == 0` | the one `true` tie | 235/3 | `listen`, `connect`, `lemma_early`: each starts an incarnation, so the code cannot keep the clause; `true` is the strongest tie it keeps |
+
+**Aligned with §8.4** (`theory/contract-framework.md` on branch `statematch-format`, 3a598d5c, which appeared
+while phase 2 ran). `view` is written field by field with `// [code]` / `// [replay]`; each tie's doc comment
+gives per clause when it holds and the relation; `tie_incarnation` has a `reason:`; a clause that reads a
+second replayed field says "Also `f`" and `f`'s tie names it. The StateMatch function keeps the name `coupled`,
+as in raft-rs and OpenRaft.
+
+### 12.7 Where this case and the format differ
+
+Recorded for the format (§8.4), not settled here:
+
+1. **Equality modulo 2^32 through a ghost constant** (`una`, `max_sent`, `consumed`) is not in §8.4's list of
+   relations (`eq`, `subset`, `le`/`ge`, `bound`, `window-eq`). The ties say `eq modulo 2^32 through iss`
+   (`irs`). quinn, TiKV and delta-rs have no such numbers; any TCP-like case will.
+2. **`iss` and `irs`** are constant per incarnation, set at the SYN, not at construction, so they are not §8.3's
+   K as §8.4 defines it ("fixed at construction"). They are not MIRROR either (no spec field copies them) and
+   cannot be read from the log (§2.4). `view` does not read them; the ties do. The format needs a place for a
+   ghost constant per incarnation.
+3. **A field the code fixes in some states** (`fin_queued` and `passive` while open; `peer_syn` while open) has
+   no source in §8.4: `[mixed]` is for a sequence's position ranges. Here they read the replay, and their ties
+   hold the open-state equation.
+4. **Clauses on the code alone** (`code_inv`: R3b, R5, C3, C7b) have no slot in §8.4. Rule 4 places clauses on
+   the replay alone. Here they sit beside StateMatch in `node_inv`.
+5. **Conditions read off the code.** Rule 3 moves clauses "unchanged". Here the "open" condition moved from the
+   replay to the code, for the reason in §12.6 (a proof state the log does not describe, rule 5's situation).
+   The format could say which side a condition may read.
+6. **Rule 5 beyond StateMatch.** Predicates outside StateMatch still read `self.ep()`: the record builders
+   (`write_rec`, `emit_rec`, ...), the segment views (`out_seg`, `in_seg`), `ng_tw`, the phase bundles. They
+   were not changed; the phase bundles already take the endpoint where it differs (`e3`).
+7. **The step-contract checker** finds a step's IOMatch names anywhere in the closure of its postcondition. In
+   raft-rs (`sent_ok`, `recvd_ok`), kad (`recv_ok`), TiKV (`io_out`), OpenRaft (`recorded`) and Qdrant (`reads`)
+   those names are conjuncts of the invariant, so restating the invariant meets the column. That is the
+   design there (IOMatch is part of the invariant), but the column then checks the invariant, not the step.
+   smoltcp's columns named StateMatch clauses, which is what was wrong; it now names its I/O predicates.
