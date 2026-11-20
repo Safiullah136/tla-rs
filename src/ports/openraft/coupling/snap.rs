@@ -17,7 +17,7 @@ use crate::ports::openraft::coupling::gstate::GhostState;
 
 verus! {
 
-broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+broadcast use {crate::ports::openraft::coupling::grows::group_log_grows, crate::ports::openraft::coupling::gstate::lemma_gview}; // [O11] the step contract's growth, chained; [StateMatch 1a] gview's fields
 
 
 /// The snapshot's content in the view: the sender's log prefix up to the snapshot's last id (K row 47).
@@ -88,7 +88,7 @@ impl Engine {
     /// the order of indices; at the vote of the accepted io and at or below its log id, this log holds the
     /// snapshot's id; the cluster commit's id has its term in the content at or below the snapshot, and a leader at
     /// least the snapshot's above it (a committed prefix is in every later leader's log; S6's `AcceptedAgrees`).
-    pub(crate) open spec fn snap_agree_ok(&self, v: VoteOf, sn: SmSnapshotOf) -> bool {
+    pub(crate) open spec fn snap_agree_ok(&self, v: VoteOf, sn: SmSnapshotOf, s: LState) -> bool {
         let st = self.state;
         let u = st.universe();
         let x = snap_last(sn);
@@ -105,14 +105,14 @@ impl Engine {
             }
         // [O8-3d, S9] log matching below a held id: the content is this log's prefix; and a committed membership entry
         // beyond the snapshot is not below the snapshot's membership id (the ids of one log ascend with the index)
-        &&& st.log_ids.at_view(x.index as int) == Some(x) ==> (forall|j: int| #![trigger p[j]] 0 <= j < x.index ==> st.gs.log_g@[j] == p[j])
+        &&& st.log_ids.at_view(x.index as int) == Some(x) ==> (forall|j: int| #![trigger p[j]] 0 <= j < x.index ==> s.log[j] == p[j])
                 && (st.com_index() > x.index ==> !p_gt(sn.meta.last_membership.log_id, (*st.membership_state.committed).log_id))
         // [O8-3d, B row 25's form] a conflicting snapshot lies above the committed membership entry (a committed entry is
         // in the sender's log, with the prefix below it)
         &&& (st.log_ids.at_view(x.index as int) matches Some(l) && l != x) ==> st.com_index() < x.index
         &&& st.cc_lid() matches Some(y) ==> {
                 &&& (y.index >= 1 && y.index <= x.index) ==> p[y.index - 1].term == enc(u, y.leader_id.term, y.leader_id.node_id)
-                &&& (y.index >= 1 && y.index <= x.index && st.log_ids.at_view(x.index as int) == Some(x)) ==> st.gs.log_g@[y.index - 1].term == enc(u, y.leader_id.term, y.leader_id.node_id)
+                &&& (y.index >= 1 && y.index <= x.index && st.log_ids.at_view(x.index as int) == Some(x)) ==> s.log[y.index - 1].term == enc(u, y.leader_id.term, y.leader_id.node_id)
                 &&& y.index > x.index ==> enc(u, y.leader_id.term, y.leader_id.node_id) >= enc(u, x.leader_id.term, x.leader_id.node_id)
             }
     }
@@ -276,7 +276,7 @@ impl Engine {
         requires
             mid.inv(),
             mid.snap_req_ok(v, sn),
-            mid.snap_agree_ok(v, sn),
+            mid.snap_agree_ok(v, sn, mid.state.gview()),
             mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
             !installed ==> (!p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted) || !p_gt(sn.meta.last_log_id, mid.state.snapshot_meta.last_log_id)),
             installed ==> p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted),
@@ -346,7 +346,7 @@ impl Engine {
         requires
             mid.inv(),
             mid.snap_req_ok(v, sn),
-            mid.snap_agree_ok(v, sn),
+            mid.snap_agree_ok(v, sn, mid.state.gview()),
             mid.state.vote.data == v,
             e0.state.gs == mid.state.gs,
             snap_installed(mid.state, e0.state, v, sn),
@@ -357,7 +357,7 @@ impl Engine {
             let st = mid.state;
             let x = snap_last(sn);
             let held = st.log_ids.at_view(x.index as int) == Some(x);
-            &&& q.mem_ok()
+            &&& q.mem_ok(q.gview())
             &&& held ==> q.active_conf() == st.active_conf() && q.eff_index() == st.eff_index()
             // [S9 §4f] the committed membership: kept, or the content's last configuration entry (the snapshot's)
             &&& held ==> q.com_index() == st.com_index() || q.com_index() == last_conf_index(snap_prefix(sn))
@@ -413,7 +413,7 @@ impl Engine {
             installed,
             mid.inv(),
             mid.snap_req_ok(v, sn),
-            mid.snap_agree_ok(v, sn),
+            mid.snap_agree_ok(v, sn, mid.state.gview()),
             mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
             e0.wf(),
             e0.config == mid.config, e0.leader == mid.leader, e0.candidate == mid.candidate,
@@ -446,7 +446,7 @@ impl Engine {
             let x = snap_last(sn);
             let i = x.index as int;
             let held = st.log_ids.at_view(i) == Some(x);
-            &&& q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in() && q.snap_in()
+            &&& q.log_ids_agree(q.gview()) && q.gate_log(q.gview()) && q.log_mono(q.gview()) && q.commit_in() && q.snap_in()
             &&& q.commit_view() == i
             &&& held ==> q.log_ids.last_spec() == st.log_ids.last_spec() && (forall|mm: LogIdOf| #[trigger] st.lid_in(mm) ==> q.lid_in(mm))
             &&& !held ==> q.log_ids.last_spec() == Some(x) && q.log_ids.purged == Some(x) && q.log_ids.key_log_ids@.len() == 0 && q.gs.log_g@ == snap_prefix(sn)
@@ -504,9 +504,9 @@ impl Engine {
                 assert(pp + 1 == i);
             }
         }
-        assert(q.log_ids_agree());
-        assert(q.gate_log());
-        assert(q.log_mono());
+        assert(q.log_ids_agree(q.gview()));
+        assert(q.gate_log(q.gview()));
+        assert(q.log_mono(q.gview()));
         assert(q.commit_in());
         assert(q.snap_in());
     }
@@ -519,7 +519,7 @@ impl Engine {
         requires
             mid.inv(),
             mid.snap_req_ok(v, sn),
-            mid.snap_agree_ok(v, sn),
+            mid.snap_agree_ok(v, sn, mid.state.gview()),
             mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
             e0.wf(),
             e0.config == mid.config, e0.leader == mid.leader, e0.candidate == mid.candidate,
@@ -574,7 +574,7 @@ impl Engine {
             Engine::lemma_wire_ok_out(mid, post);
         Engine::lemma_resp_ok_step(mid, e0, post);   // [O10-13]
             Engine::lemma_resp_ok_step(mid, e0, post);   // [O10-13]
-            assert(q.gate_log());
+            assert(q.gate_log(q.gview()));
             assert(post.inv_g0());
             return;
         }
@@ -601,7 +601,7 @@ impl Engine {
         assert(post.alpha() == replay(q.glog()));
         Engine::lemma_wire_ok_out(mid, post);
         Engine::lemma_resp_ok_step(mid, e0, post);   // [O10-13]
-        assert(q.acc_ok());
+        assert(q.acc_ok(q.gview()));
         // the cluster commit lies in one log with the accepted id: the snapshot's (B row 47), or the old one, kept
         assert(q.cc_ok()) by {
             if let (Some(aq), Some(y)) = (q.acc_lid(), q.cc_lid()) {
@@ -644,7 +644,7 @@ impl Engine {
         requires
             mid.inv(),
             mid.snap_req_ok(v, sn),
-            mid.snap_agree_ok(v, sn),
+            mid.snap_agree_ok(v, sn, mid.state.gview()),
             mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
             old(self).wf(),
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,

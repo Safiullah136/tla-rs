@@ -117,7 +117,7 @@ pub open spec fn eff_below_vote(st: RaftState) -> bool {
 /// initialization entry's.
 pub proof fn lemma_eff_below_vote(st: RaftState)
     requires
-        st.mem_ids_in(), st.log_ids.wf(), st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        st.mem_ids_in(), st.log_ids.wf(), st.log_ids_agree(st.gview()), st.log_mono(st.gview()), st.gate_log(st.gview()),
         st.universe().finite(), st.universe().contains(st.vote.data.leader_id.node_id), st.vote.data.leader_id.term > 0,
         st.log_ids.last_spec() is Some,
         st.term_view() == crate::ports::openraft::coupling::rank::enc(st.universe(), st.vote.data.leader_id.term, st.vote.data.leader_id.node_id),
@@ -513,8 +513,8 @@ impl RaftState {
     /// [O8-3] The membership state against the shadow log: the effective membership is the last configuration entry
     /// of the log, the committed one the configuration entry before it (or the same), each at its index, and at index
     /// 0 (the initialization entry) the initial configuration.
-    pub open spec fn mem_ok(&self) -> bool {
-        self.mem_ok_log(self.gs.log_g@)
+    pub open spec fn mem_ok(&self, s: LState) -> bool {
+        self.mem_ok_log(s.log)
     }
 
     /// [contract audit, B rows 12 and 21] A membership's log id is this log's (`id_in`).
@@ -555,10 +555,10 @@ impl RaftState {
     /// `mem_ok`; the committed index is then the effective one.
     pub proof fn lemma_mem_keep_commit(a: RaftState, b: RaftState)
         requires
-            a.mem_ok(),
+            a.mem_ok(a.gview()),
             mem_frame(a.membership_state, b.membership_state),
             b.gs.universe == a.gs.universe, b.gs.c == a.gs.c, b.gs.log_g@ == a.gs.log_g@,
-        ensures b.mem_ok(), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
+        ensures b.mem_ok(b.gview()), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
             b.com_index() == a.com_index() || b.com_index() == a.eff_index(),
     {
         RaftState::lemma_mem_keep(a, b);
@@ -570,7 +570,7 @@ impl RaftState {
     /// old effective one.
     pub proof fn lemma_mem_append(a: RaftState, b: RaftState, es: Seq<LLogEntry>, j: int)
         requires
-            a.mem_ok(),
+            a.mem_ok(a.gview()),
             b.gs.universe == a.gs.universe, b.gs.c == a.gs.c,
             b.gs.log_g@ == a.gs.log_g@ + es,
             0 <= j < es.len(),
@@ -581,7 +581,7 @@ impl RaftState {
             (*b.membership_state.effective).log_id is Some,
             b.eff_index() == a.gs.log_g@.len() + j + 1,
         ensures
-            b.mem_ok(), b.active_conf() == mem_view(a.universe(), eff_mem(b)), b.com_index() == a.eff_index(), b.eff_index() >= 1,
+            b.mem_ok(b.gview()), b.active_conf() == mem_view(a.universe(), eff_mem(b)), b.com_index() == a.eff_index(), b.eff_index() >= 1,
     {
         let g = a.gs.log_g@;
         let g2 = b.gs.log_g@;
@@ -603,14 +603,14 @@ impl RaftState {
     /// configuration: `mem_ok`, and the same active configuration.
     pub proof fn lemma_mem_keep(a: RaftState, b: RaftState)
         requires
-            a.mem_ok(),
+            a.mem_ok(a.gview()),
             mem_frame(a.membership_state, b.membership_state),
             b.gs.universe == a.gs.universe, b.gs.c == a.gs.c,
             a.gs.log_g@.len() <= b.gs.log_g@.len(),
             forall|p: int| #![trigger b.gs.log_g@[p]] 0 <= p < a.gs.log_g@.len() ==> b.gs.log_g@[p] == a.gs.log_g@[p],
             forall|p: int| #![trigger b.gs.log_g@[p]] a.gs.log_g@.len() <= p < b.gs.log_g@.len() ==> b.gs.log_g@[p].change is NoChange,
         ensures
-            b.mem_ok(), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
+            b.mem_ok(b.gview()), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
     {
         let g = a.gs.log_g@;
         let g2 = b.gs.log_g@;
@@ -652,7 +652,7 @@ pub open spec fn mem_appended(a: crate::ports::openraft::type_config::alias::Mem
 #[verifier::spinoff_prover]
 pub proof fn lemma_append_mem(a: RaftState, b: RaftState, es: Seq<EntryOf>)
     requires
-        a.mem_ok(),
+        a.mem_ok(a.gview()),
         mem_appended(a.membership_state, b.membership_state, es),
         b.gs.universe == a.gs.universe, b.gs.c == a.gs.c,
         es.len() >= 1,
@@ -664,7 +664,7 @@ pub proof fn lemma_append_mem(a: RaftState, b: RaftState, es: Seq<EntryOf>)
         // [K row 36] the request's membership entries are well formed, the initialization entry's the initial configuration
         forall|j: int| #![trigger es[j]] 0 <= j < es.len() && es[j].payload is Membership ==> mem_wf(a.universe(), entry_mem(es[j]))
             && (es[j].log_id.index == 0 ==> mem_view(a.universe(), entry_mem(es[j])) == (a.gc().init_config, Set::<int>::empty())),
-    ensures b.mem_ok(),
+    ensures b.mem_ok(b.gview()),
 {
     let u = a.universe();
     let g1 = a.gs.log_g@;
@@ -843,7 +843,7 @@ impl RaftState {
     }
 
     pub proof fn lemma_mem_ok_second_last(&self)
-        requires self.mem_ok(), self.com_index() < self.eff_index() || self.eff_index() == 0,
+        requires self.mem_ok(self.gview()), self.com_index() < self.eff_index() || self.eff_index() == 0,
         ensures second_last_conf_index(self.gs.log_g@) == self.com_index(),
     {
         self.lemma_mem_ok_second_last_g(self.gs.log_g@);
@@ -861,7 +861,7 @@ impl RaftState {
     /// [S9 §4f] Under `mem_ok` and K row 54, the committed membership is the spec's known-committed entry after a
     /// restart at commit `nc`.
     pub proof fn lemma_mem_ok_restart_committed(&self, nc: int)
-        requires self.mem_ok(), self.restart_mem_ok(nc),
+        requires self.mem_ok(self.gview()), self.restart_mem_ok(nc),
         ensures restart_conf_committed(self.gs.log_g@, nc) == self.com_index(),
     {
         self.lemma_conf_of_log_g(self.gs.log_g@);
@@ -895,7 +895,7 @@ pub proof fn lemma_log_conf_push(c: LConstants, g: Seq<LLogEntry>, e: LLogEntry)
 impl RaftState {
     /// [O8-3d] The active configuration is the fold of the log up to its last configuration entry, the effective one.
     pub proof fn lemma_conf_of_log(&self)
-        requires self.mem_ok(),
+        requires self.mem_ok(self.gview()),
         ensures
             last_conf_index(self.gs.log_g@) == self.eff_index(),
             prefix_config(self.gc(), self.gs.log_g@.take(self.eff_index())) == self.active_conf(),
@@ -928,7 +928,7 @@ impl RaftState {
     /// [O8-3d] The spec's cut rule (`conf_after_cut`) on a state in `mem_ok` is the configuration of the kept prefix.
     pub proof fn lemma_conf_after_cut_log(a: RaftState, s: LState, n: int)
         requires
-            a.mem_ok(), 0 <= n <= a.gs.log_g@.len(),
+            a.mem_ok(a.gview()), 0 <= n <= a.gs.log_g@.len(),
             s.log == a.gs.log_g@, s.config == a.active_conf().0, s.outgoing == a.active_conf().1, s.conf_index == a.eff_index(),
         ensures conf_after_cut(a.gc(), s, n) == log_conf(a.gc(), a.gs.log_g@.take(n)),
     {
@@ -958,7 +958,7 @@ impl RaftState {
             snap_mem_ok(a.universe(), a.gc(), sm, p),
             stored_same(eff_of(b.membership_state), sm), stored_same(com_of(b.membership_state), sm),
             b.gs.log_g@ == p,
-        ensures b.mem_ok(),
+        ensures b.mem_ok(b.gview()),
     {
         let u = a.universe();
         lemma_mem_same(u, eff_of(b.membership_state).membership, sm.membership);
@@ -972,14 +972,14 @@ impl RaftState {
     #[verifier::spinoff_prover]
     pub proof fn lemma_mem_snap_held(a: RaftState, b: RaftState, sm: StoredOf, p: Seq<LLogEntry>, i: int)
         requires
-            a.mem_ok(),
+            a.mem_ok(a.gview()),
             b.gs.universe == a.gs.universe, b.gs.c == a.gs.c, b.gs.log_g@ == a.gs.log_g@,
             snap_mem_ok(a.universe(), a.gc(), sm, p),
             p.len() == i, i <= a.gs.log_g@.len(),
             forall|j: int| #![trigger p[j]] 0 <= j < i ==> a.gs.log_g@[j] == p[j],
             a.com_index() > i ==> !p_gt(sm.log_id, com_of(a.membership_state).log_id),
             mem_snap(a.membership_state, b.membership_state, sm, i),
-        ensures b.mem_ok(), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
+        ensures b.mem_ok(b.gview()), b.active_conf() == a.active_conf(), b.eff_index() == a.eff_index(),
     {
         let u = a.universe();
         let g = a.gs.log_g@;
@@ -1032,7 +1032,7 @@ impl RaftState {
     /// configuration the spec's (`conf_after_cut`). The committed entry is never cut (B rows 5, 25).
     pub proof fn lemma_cut_mem(a: RaftState, b: RaftState, s: LState, n: int)
         requires
-            a.mem_ok(),
+            a.mem_ok(a.gview()),
             0 <= n < a.gs.log_g@.len(),
             b.membership_state == mem_cut(a.membership_state, n + 1),
             a.com_index() <= n,
@@ -1040,7 +1040,7 @@ impl RaftState {
             b.gs.universe == a.gs.universe, b.gs.c == a.gs.c,
             s.log == a.gs.log_g@, s.config == a.active_conf().0, s.outgoing == a.active_conf().1, s.conf_index == a.eff_index(),
         ensures
-            b.mem_ok(),
+            b.mem_ok(b.gview()),
             b.active_conf() == (conf_after_cut(a.gc(), s, n).0, conf_after_cut(a.gc(), s, n).1),
             b.eff_index() == conf_after_cut(a.gc(), s, n).2,
     {
@@ -1074,7 +1074,7 @@ impl RaftState {
     /// [O8-3c] A member (of the effective membership, or a voter of the committed one) has a membership entry: the
     /// effective membership has a log id.
     pub proof fn lemma_member_eff_some(&self, id: u64)
-        requires self.mem_ok(),
+        requires self.mem_ok(self.gview()),
             self.membership_state.contains_spec(id) || (*self.membership_state.committed).membership.is_voter_spec(id),
         ensures (*self.membership_state.effective).log_id is Some,
     {
@@ -1087,7 +1087,7 @@ impl RaftState {
 
     /// [O8-3c] A quorum set that is the effective membership: its view is the active configuration.
     pub proof fn lemma_qs_conf(&self, qs: crate::ports::openraft::proposer::LeaderQuorumSet)
-        requires self.mem_ok(), qs_ok(qs, *self),
+        requires self.mem_ok(self.gview()), qs_ok(qs, *self),
         ensures mem_wf(self.universe(), *qs), mem_view(self.universe(), *qs) == self.active_conf(),
     {
         lemma_mem_same(self.universe(), qs_mem(qs), eff_mem(*self));

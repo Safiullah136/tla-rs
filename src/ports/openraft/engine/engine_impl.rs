@@ -1013,7 +1013,7 @@ impl Engine
         self.ghost_ae_vote(Ghost(pre), Ghost(vote), Ghost(crate::ports::openraft::coupling::snap::snap_msg(pre.state.universe(), vote, sn)));   // [O4-5] LStepDown when the term rises
         let ghost mid = *self;   // [O4-5]
         proof { let u = pre.state.universe(); let xs = set![(crate::ports::openraft::coupling::rank::rank(u, vote.leader_id.node_id), crate::ports::openraft::coupling::snap::snap_msg(u, vote, sn))]; crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, m1.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, m1.state, mid.state, xs); assert(mid.state.universe() == u); }   // [A20-7] so far: the vote's update, the step down
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(47, mid.snap_agree_ok(vote, sn)); }   // [O4-5, B row 47] the snapshot lies in one log with this node's ids
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(47, mid.snap_agree_ok(vote, sn, mid.state.gview())); }   // [O4-5, B row 47] the snapshot lies in one log with this node's ids
         proof { assert(mid.state.reader_ok()) by { reveal(RaftState::wf); } }   // [O8-3d] the membership contract of `install_full_snapshot` reads the log ids
         let leader_vote = self.following_leader_vote();
         proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); reveal(crate::ports::openraft::shims::verus_glue::io_demoted); } }   // [O3] the accepted io is at most the (committed) vote ([fix, F-O2] a committed vote is not demoted)

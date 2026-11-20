@@ -221,9 +221,9 @@ impl Engine {
         &&& st.gs == Self::gs_of_view(st.gs, v)
         &&& st.wf() && st.has_room()
         &&& st.term_view() == v.current_term
-        &&& st.grant_ok()
-        &&& st.ctx_ok()
-        &&& dv.log_ids_agree() && dv.gate_log() && dv.log_mono() && dv.commit_in() && dv.snap_in()
+        &&& st.grant_ok(st.gview())
+        &&& st.ctx_ok(st.gview())
+        &&& dv.log_ids_agree(dv.gview()) && dv.gate_log(dv.gview()) && dv.log_mono(dv.gview()) && dv.commit_in() && dv.snap_in()
         &&& st.commit_view() <= v.commit_index
         &&& st.io_state.log_progress.accepted == Some(IOId::of_vote_spec(st.vote.data))
         &&& st.io_state.log_progress.flushed is None
@@ -537,13 +537,13 @@ impl Engine {
         let v = restart_view(k0, io);
         let dlog = v.log.take(n);
         let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), durable_g: Ghost(n), ..st.gs }, ..st };
-        assert(q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in() && q.snap_in());   // the clauses against the durable log
+        assert(q.log_ids_agree(q.gview()) && q.gate_log(q.gview()) && q.log_mono(q.gview()) && q.commit_in() && q.snap_in());   // the clauses against the durable log
         assert(q.gs.log_g@ == dlog);   // [O8-3] the durable prefix
-        assert(q.mem_ok());
+        assert(q.mem_ok(q.gview()));
         q.lemma_conf_of_log();   // [O8-3d] the durable log's last configuration entry
         q.lemma_mem_ok_restart_committed(st.commit_view());   // [S9 §4f]
         assert(post.alpha() == replay(q.glog()));
-        assert(q.acc_ok());
+        assert(q.acc_ok(q.gview()));
         Engine::lemma_out_frame_refl(post.output);
         Engine::lemma_wire_ok_frame(post, post);
         assert(post.inv_g0());
@@ -584,9 +584,9 @@ impl Engine {
         let v = restart_view(k0, io);
         let dlog = v.log.take(n);
         let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), durable_g: Ghost(n), ..st.gs }, ..st };
-        assert(q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in() && q.snap_in());   // the clauses against the durable log
+        assert(q.log_ids_agree(q.gview()) && q.gate_log(q.gview()) && q.log_mono(q.gview()) && q.commit_in() && q.snap_in());   // the clauses against the durable log
         assert(q.gs.log_g@ == dlog);   // [O8-3] the durable prefix
-        assert(q.mem_ok());
+        assert(q.mem_ok(q.gview()));
         q.lemma_conf_of_log();   // [O8-3d] the durable log's last configuration entry
         q.lemma_mem_ok_restart_committed(st.commit_view());   // [S9 §4f]
         // [fix, F-O2] the accepted io is the stored, committed vote's (`restart_ok`: the vote's io, no log id)
@@ -598,7 +598,7 @@ impl Engine {
         crate::ports::openraft::coupling::cover::lemma_cover_demote(post.state.gs.tl@@, st.vote.data, q.vote.data, st.io_state.log_progress.accepted);   // [O12-2] the coverage invariant at the demoted vote
         assert(q.log_ok());
         assert(e.alpha() == replay(q.glog()));
-        assert(q.acc_ok());
+        assert(q.acc_ok(q.gview()));
         Engine::lemma_out_frame_refl(e.output);
         Engine::lemma_wire_ok_frame(e, e);
         assert(e.inv_g0());

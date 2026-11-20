@@ -310,7 +310,7 @@ impl Engine {
                     }
                 }
             }
-            assert(st.acc_ok());
+            assert(st.acc_ok(st.gview()));
         }
     }
 }
@@ -640,7 +640,7 @@ impl Engine {
                         ..e.state.gs }, ..e.state }, ..e })
             }),
         ensures
-            post.state.log_ids_agree(), post.state.gate_log(), post.state.log_mono(), post.state.commit_in(), post.state.snap_in(),
+            post.state.log_ids_agree(post.state.gview()), post.state.gate_log(post.state.gview()), post.state.log_mono(post.state.gview()), post.state.commit_in(), post.state.snap_in(),
             post.wire_ok(),
     {
         let u = mid.state.universe();
@@ -696,9 +696,9 @@ impl Engine {
                     }
                 }
             }
-            assert(post.state.gate_log());
-            assert(post.state.log_ids_agree());
-            assert(post.state.log_mono());
+            assert(post.state.gate_log(post.state.gview()));
+            assert(post.state.log_ids_agree(post.state.gview()));
+            assert(post.state.log_mono(post.state.gview()));
             assert(post.state.commit_in());
             assert(post.state.snap_in());
         }
@@ -785,7 +785,7 @@ impl Engine {
             post.gs.accepted_g == mid.state.gs.accepted_g,
             post.gs.universe == mid.state.gs.universe,
         ensures
-            post.acc_ok(),
+            post.acc_ok(post.gview()),
     {
         reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
@@ -1553,7 +1553,7 @@ pub open spec fn acc_sc(st: RaftState, seg: LogSegment) -> int {
 /// [O4-4] A present id at index 1 or above is this log's.
 pub proof fn lemma_present(st: RaftState, x: LogIdOf)
     requires
-        st.log_ids.wf(), st.commit_in(), st.log_ids_agree(), st.ids_agree_at(x), present_at(st, x), x.index >= 1,
+        st.log_ids.wf(), st.commit_in(), st.log_ids_agree(st.gview()), st.ids_agree_at(x), present_at(st, x), x.index >= 1,
         st.log_ids.last_index_view() < u64::MAX,
     ensures
         st.id_here(x),
@@ -1925,7 +1925,7 @@ impl Engine {
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_acc_agree(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
-        ensures post.log_ids_agree(), post.gate_log(),
+        ensures post.log_ids_agree(post.gview()), post.gate_log(post.gview()),
     {
         // [O10-15] parts of the invariant a follower's accept does not read: hidden, so the solver does not unfold them
         // (the function sat at its rlimit's edge and tipped when the leader invariant grew a clause)
@@ -1988,7 +1988,7 @@ impl Engine {
     /// [O4-4] After the accept, the shadow log's terms do not decrease and stay at most the current term.
     pub(crate) proof fn lemma_acc_mono(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
-        ensures post.log_mono(),
+        ensures post.log_mono(post.gview()),
     {
         Engine::lemma_acc_mono_order(mid, v, seg, post);   // [O8-3] split for the limit
         Engine::lemma_acc_mono_bound(mid, v, seg, post);
@@ -2011,7 +2011,7 @@ impl Engine {
         let cut = acc_cut(mid, seg);
         let base = st.gs.log_g@;
         let g2 = post.gs.log_g@;
-        assert(st.log_mono());
+        assert(st.log_mono(st.gview()));
         assert(u.finite()) by { reveal(Engine::wf); }
         assert forall|i: int, j: int| #![trigger g2[i], g2[j]] 0 <= i < j < g2.len() implies g2[i].term <= g2[j].term by {
             if scc < k && j >= cut {
@@ -2046,7 +2046,7 @@ impl Engine {
         let cut = acc_cut(mid, seg);
         let base = st.gs.log_g@;
         let g2 = post.gs.log_g@;
-        assert(st.log_mono());
+        assert(st.log_mono(st.gview()));
         assert(u.finite()) by { reveal(Engine::wf); }
         assert forall|i: int| #![trigger g2[i]] 0 <= i < g2.len() implies g2[i].term <= post.term_view() by {
             if scc < k && i >= cut {
@@ -2150,7 +2150,7 @@ impl Engine {
         ensures ({
             let st = mid.state;
             let b1 = acc_b1(mid, seg);
-            &&& b1.mem_ok()
+            &&& b1.mem_ok(b1.gview())
             &&& b1.gs.log_g@ == st.gs.log_g@.take(acc_cut(mid, seg))
             &&& acc_cut(mid, seg) <= st.gs.log_g@.len()
             &&& b1.gs.universe == st.gs.universe && b1.gs.c == st.gs.c
@@ -2209,14 +2209,14 @@ impl Engine {
             post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
             post.gs.log_g@ == acc_glog(mid, v, seg),
             first_conflict(mid.state, seg.entries@, 0) < seg.entries.len(),
-            acc_b1(mid, seg).mem_ok(),
+            acc_b1(mid, seg).mem_ok(acc_b1(mid, seg).gview()),
             acc_b1(mid, seg).gs.log_g@ == mid.state.gs.log_g@.take(acc_cut(mid, seg)),
             acc_cut(mid, seg) <= mid.state.gs.log_g@.len(),
             acc_b1(mid, seg).gs.universe == mid.state.gs.universe && acc_b1(mid, seg).gs.c == mid.state.gs.c,
             first_conflict(mid.state, seg.entries@, 0) < acc_t0(seg) ==> acc_cut(mid, seg) == 0,
             crate::ports::openraft::coupling::member::mem_appended(acc_b1(mid, seg).membership_state, post.membership_state,
                 seg.entries@.subrange(first_conflict(mid.state, seg.entries@, 0), seg.entries.len() as int)),
-        ensures post.mem_ok(),
+        ensures post.mem_ok(post.gview()),
     {
         // [O10] the `hide(accepted_after_step_aside)` of O9 is gone: with the log layer an instance of the
         // library the function is no longer in this module's reachable set, and Verus 0.2026.10.12 panics on
@@ -2272,7 +2272,7 @@ impl Engine {
             acc_mem_rel(mid.state, post.membership_state, seg),
         ensures ({
             let p = acc_post(mid.state.gc(), replay(mid.state.glog()), mid.state.universe(), v, seg, acc_sc(mid.state, seg), acc_t0(seg));
-            &&& post.mem_ok()
+            &&& post.mem_ok(post.gview())
             &&& post.active_conf() == (p.config, p.outgoing)
             &&& post.eff_index() == p.conf_index
         }),
@@ -2402,7 +2402,7 @@ impl Engine {
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_appended_cc(b1: RaftState, post: RaftState, es2: Seq<EntryT>, cut: int, placed: bool)
         requires
-            b1.mem_ok(), post.mem_ok(),
+            b1.mem_ok(b1.gview()), post.mem_ok(post.gview()),
             post.gs.universe == b1.gs.universe, post.gs.c == b1.gs.c,
             crate::ports::openraft::coupling::member::mem_appended(b1.membership_state, post.membership_state, es2),
             b1.eff_index() <= cut, b1.com_index() <= cut, b1.gs.log_g@.len() == cut,
@@ -2466,7 +2466,7 @@ impl Engine {
         let cut = acc_cut(mid, seg);
         let b1 = acc_b1(mid, seg);
         let es2 = es.subrange(scc, k);
-        &&& b1.mem_ok() && post.mem_ok()
+        &&& b1.mem_ok(b1.gview()) && post.mem_ok(post.gview())
         &&& post.gs.universe == b1.gs.universe && post.gs.c == b1.gs.c
         &&& crate::ports::openraft::coupling::member::mem_appended(b1.membership_state, post.membership_state, es2)
         &&& b1.eff_index() <= cut && b1.com_index() <= cut && b1.gs.log_g@.len() == cut
@@ -2712,7 +2712,7 @@ pub proof fn lemma_lid_gt(u: Set<u64>, x: LogIdOf, y: LogIdOf)
 /// greater; at the same index they are the same.
 pub proof fn lemma_lid_here_le(st: RaftState, x: LogIdOf, y: LogIdOf)
     requires
-        st.universe().finite(), st.log_mono(),
+        st.universe().finite(), st.log_mono(st.gview()),
         log_id_wf(st.universe(), Some(x)), log_id_wf(st.universe(), Some(y)),
         1 <= x.index <= y.index, (y.index as int) <= st.gs.log_g@.len(),
         st.gs.log_g@[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id),
@@ -2853,7 +2853,7 @@ impl Engine {
             post.io_state.log_progress.accepted == acc_io_after(mid.state.io_state.log_progress.accepted, crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, seg.prev_log_id, seg.entries@),
             post.gs.accepted_g@ == acc_post(mid.state.gc(), replay(mid.state.glog()), mid.state.universe(), v, seg, acc_sc(mid.state, seg), acc_t0(seg)).accepted,
         ensures
-            post.acc_ok(),
+            post.acc_ok(post.gview()),
     {
         reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf);

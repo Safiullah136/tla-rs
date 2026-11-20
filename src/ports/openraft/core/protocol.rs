@@ -210,7 +210,7 @@ impl CoreProtocol
 
         if lh.leader.is_self_quorum() {
             tx.send(Ok(linearizer)).ok();
-            proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now)); }   // [O4-7, K row 48] no clock entry is past now
+            proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now, self.engine.state.gview())); }   // [O4-7, K row 48] no clock entry is past now
             self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(now));   // [O4-7] LReadRequest
             proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.self_conf()); self.engine.lemma_self_quorum(self.engine.state.gs.reads_g@.len() - 1); }   // [O4-7, B row 51, restated 2026-10-31] a single voter: the active configuration is this node
             self.engine.ghost_read_answer(Ghost(self.engine.state.gs.reads_g@.len() - 1));   // [O4-7] LReadAnswer at once
@@ -248,7 +248,7 @@ impl CoreProtocol
         let deadline = crate::ports::openraft::shims::verus_glue::instant_add(now, wait_timeout);
         let pending_read = PendingRead::new(deadline, linearizer, tx);
         self.pending_reads.push(min_quorum_acked_at, pending_read);
-        proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at)); }   // [O4-7, K row 48] no clock entry is past the key (`now - 0`)
+        proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at, self.engine.state.gview())); }   // [O4-7, K row 48] no clock entry is past the key (`now - 0`)
         self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(min_quorum_acked_at));   // [O4-7] LReadRequest
         self.reschedule_pending_read_check();
     }

@@ -17,7 +17,7 @@ use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf, InstantOf};
 
 verus! {
 
-broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+broadcast use {crate::ports::openraft::coupling::grows::group_log_grows, crate::ports::openraft::coupling::gstate::lemma_gview}; // [O11] the step contract's growth, chained; [StateMatch 1a] gview's fields
 
 
 /// Segment `k0` of `l` answered the leader's own read `(ctx, index)`: the read was pending at the segment's start and
@@ -188,8 +188,8 @@ pub proof fn lemma_noop_new(st: RaftState, n: LogIdOf)
     requires
         st.log_ids.wf(),
         st.has_room(),
-        st.log_ids_agree(),
-        st.gate_log(),
+        st.log_ids_agree(st.gview()),
+        st.gate_log(st.gview()),
         noop_new(st, n),
         st.vote.data.leader_id.term > 0,
     ensures ({
@@ -479,7 +479,7 @@ impl Engine {
             old(self).inv(),
             old(self).leader is Some,
             read_index_ok(old(self).alpha(), ri),
-            old(self).k48(key),   // [O4-7, K row 48] no clock entry is past the key
+            old(self).k48(key, old(self).state.gview()),   // [O4-7, K row 48] no clock entry is past the key
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
@@ -574,9 +574,9 @@ impl Engine {
 
     /// [O4-7, K row 48] ReadIndex with a monotone clock: no voter's clock (an instant the leader recorded, at most
     /// `now`) lies past `key` (`now - 0`).
-    pub(crate) open spec fn k48(&self, key: InstantOf) -> bool {
+    pub(crate) open spec fn k48(&self, key: InstantOf, s: LState) -> bool {
         &&& self.leader matches Some(l) ==> forall|t: int| 0 <= t < l.clock_progress.entries@.len() && (#[trigger] l.clock_progress.entries@[t]).val is Some ==> !ilt(key, l.clock_progress.entries@[t].val.unwrap())   // [O8-3d] per entry
-        &&& forall|p: int| #![trigger self.state.gs.reads_g@[p]] 0 <= p < self.state.gs.reads_g@.len() ==> !ilt(key, self.state.gs.rkeys_g@[self.state.gs.reads_g@[p].ctx])   // the earlier keys are at most it
+        &&& forall|p: int| #![trigger s.pending_reads[p]] 0 <= p < s.pending_reads.len() ==> !ilt(key, self.state.gs.rkeys_g@[s.pending_reads[p].ctx])   // the earlier keys are at most it
     }
 }
 

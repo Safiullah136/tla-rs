@@ -89,7 +89,7 @@ impl Engine {
             self.state.universe().contains(self.config.id),
             forall|j: int| 0 <= j < self.leader.unwrap().progress.entries@.len() ==> (#[trigger] self.leader.unwrap().progress.entries@[j]).matching is None,   // [O8-3d] the learners too
         ensures
-            self.leader_ok(),
+            self.leader_ok(self.state.gview()),
     {
         let vp = self.leader.unwrap().progress;
         let u = self.state.universe();
@@ -415,7 +415,7 @@ impl Engine {
                 || e1.leader.unwrap().progress.qa_of_voter(),
             // what the acknowledgement says (K row 34)
             log_id matches Some(m) ==> e0.state.lid_in(m),
-            (node != e0.config.id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(e0.state, log_id),   // [O10-15]
+            (node != e0.config.id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(e0.state, log_id, e0.state.gview()),   // [O10-15]
             (node == e0.config.id && log_id is Some) ==> log_id.unwrap().index as int <= e0.state.gs.durable_g@,
             node != e0.config.id ==> e0.state.universe().contains(node),
             // the spec's match index, raised where it was below
@@ -458,7 +458,7 @@ impl Engine {
             &&& e1.state.lid_in(m)
             &&& e.id == me ==> m.index as int <= g1.durable_g@
             &&& (e.id != me && u.contains(e.id)) ==> g1.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= g1.match_g@[rank(u, e.id) as u64]
-            &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m))   // [O10-15]
+            &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m), e1.state.gview())   // [O10-15]
         } by {
             let e = p1.entries@[j];
             assert(mid.progress.entries@.contains(e));
@@ -482,7 +482,7 @@ impl Engine {
             let t = choose|t: int| 0 <= t < p1.voter_count && t < p1.entries.len() && #[trigger] p1.entries@[t].progress_spec() == p1.quorum_accepted;
             assert(p1.entries@[t].matching == p1.quorum_accepted);
         }
-        assert(e1.leader_ok());
+        assert(e1.leader_ok(e1.state.gview()));
         Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
         assert(e1.inv_g0());
     }
@@ -562,8 +562,8 @@ impl Engine {
         }
         assert(e1.lead_cc_e());
         assert(e1.cc_e());
-        assert(e1.acc_ok_e());
-        assert(e1.state.gate_log());
+        assert(e1.acc_ok_e(e1.state.gview()));
+        assert(e1.state.gate_log(e1.state.gview()));
         assert(e1.state.commit_in());
         lemma_snap_keep(e0.state, e1.state);   // [O4-5]
         Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
@@ -664,12 +664,12 @@ impl Engine {
             &&& e.id == e1.config.id ==> m.index as int <= e1.state.gs.durable_g@
             &&& (e.id != e1.config.id && e1.state.universe().contains(e.id)) ==> e1.state.gs.match_g@.contains_key(rank(e1.state.universe(), e.id) as u64)
                     && m.index <= e1.state.gs.match_g@[rank(e1.state.universe(), e.id) as u64]
-            &&& e.id != e1.config.id ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m))   // [O10-15]
+            &&& e.id != e1.config.id ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m), e1.state.gview())   // [O10-15]
         } by {
             assert(p1.entries@[j].id_spec() == p0.entries@[j].id_spec());
             assert(p1.entries@[j].progress_spec() == p0.entries@[j].progress_spec());
         }
-        assert(e1.leader_ok());
+        assert(e1.leader_ok(e1.state.gview()));
         Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
         assert(e1.inv_g0());
     }
@@ -683,7 +683,7 @@ impl RaftState {
     pub(crate) open spec fn ack_ok(&self, me: u64, target: u64, res: Result<crate::ports::openraft::replication::response::ReplicationResult, String>) -> bool {
         &&& target != me
         &&& self.universe().contains(target)
-        &&& (res matches Ok(p) && p.0 matches Ok(Some(m)) ==> self.lid_in(m) && crate::ports::openraft::coupling::stream::held_prev(*self, Some(m)))   // [O10-15] stated in full: the leader sent it from its log, whose prefix does not change at one vote
+        &&& (res matches Ok(p) && p.0 matches Ok(Some(m)) ==> self.lid_in(m) && crate::ports::openraft::coupling::stream::held_prev(*self, Some(m), self.gview()))   // [O10-15] stated in full: the leader sent it from its log, whose prefix does not change at one vote
     }
 }
 

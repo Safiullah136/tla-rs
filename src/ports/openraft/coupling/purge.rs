@@ -26,7 +26,7 @@ pub open spec fn built_snap_ok(st: RaftState, meta: Option<crate::ports::openraf
 /// [O4-5] What the install's log-id reasoning starts from (the state's invariant parts, a well-formed snapshot id).
 pub open spec fn install_pre(st: RaftState, x: LogIdOf) -> bool {
     &&& st.wf() && st.has_room()
-    &&& st.log_ids_agree() && st.log_mono() && st.gate_log() && st.commit_in()
+    &&& st.log_ids_agree(st.gview()) && st.log_mono(st.gview()) && st.gate_log(st.gview()) && st.commit_in()
     &&& st.universe().finite()
     &&& log_id_wf(st.universe(), Some(x)) && x.index >= 1
 }
@@ -48,7 +48,7 @@ pub open spec fn with_ids(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>) -> 
 pub proof fn lemma_purge_index(st: RaftState, i: int)
     requires
         st.log_ids.wf(),
-        st.log_ids_agree(), st.log_mono(), st.gate_log(), st.snap_in(),
+        st.log_ids_agree(st.gview()), st.log_mono(st.gview()), st.gate_log(st.gview()), st.snap_in(),
         st.snapshot_meta.last_log_id matches Some(x) && i <= x.index,
         0 <= i,
         match st.purge_upto { Some(u) => u.index <= i, None => true },
@@ -97,7 +97,7 @@ pub proof fn lemma_purge_index(st: RaftState, i: int)
 pub proof fn lemma_id_in_purge(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>, u: LogIdOf, x: LogIdOf)
     requires
         st.log_ids.wf(),
-        st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        st.log_ids_agree(st.gview()), st.log_mono(st.gview()), st.gate_log(st.gview()),
         crate::ports::openraft::coupling::member::id_in(st.log_ids, x),
         purged_by(st.log_ids, l1, u),
     ensures crate::ports::openraft::coupling::member::id_in(l1, x),
@@ -152,7 +152,7 @@ pub proof fn lemma_id_in_purge(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>
 pub proof fn lemma_leader_below(st: RaftState, u: LogIdOf, x: LogIdOf)
     requires
         st.log_ids.wf(),
-        st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        st.log_ids_agree(st.gview()), st.log_mono(st.gview()), st.gate_log(st.gview()),
         st.log_ids.at_view(u.index as int) == Some(u),
         st.log_ids.at_view(x.index as int) == Some(x),
         x.index <= u.index,
@@ -181,7 +181,7 @@ pub proof fn lemma_leader_below(st: RaftState, u: LogIdOf, x: LogIdOf)
 pub proof fn lemma_purged_below_snap(st: RaftState, x: LogIdOf)
     requires
         st.log_ids.wf(),
-        st.log_ids_agree(), st.log_mono(), st.gate_log(), st.commit_in(),
+        st.log_ids_agree(st.gview()), st.log_mono(st.gview()), st.gate_log(st.gview()), st.commit_in(),
         st.universe().finite(),
         log_id_wf(st.universe(), Some(x)), x.index >= 1,
         <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(x), &st.io_state.apply_progress.accepted) == Some(core::cmp::Ordering::Greater),
@@ -234,7 +234,7 @@ pub proof fn lemma_purged_below_snap(st: RaftState, x: LogIdOf)
 pub proof fn lemma_lid_in_purge(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>, u: LogIdOf, m: LogIdOf)
     requires
         st.log_ids.wf(),
-        st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        st.log_ids_agree(st.gview()), st.log_mono(st.gview()), st.gate_log(st.gview()),
         purged_by(st.log_ids, l1, u),
         st.lid_in(m),
     ensures
@@ -320,8 +320,8 @@ impl Engine {
             lemma_at_view_holds(l1, p + 1);
             lemma_at_view_holds(l0, p + 1);
         }
-        assert(st1.log_ids_agree());
-        assert(st1.gate_log());
+        assert(st1.log_ids_agree(st1.gview()));
+        assert(st1.gate_log(st1.gview()));
         assert(st1.commit_in());
         // the snapshot and the purge target: held at or above the target, else below the new purged id
         assert(st1.snap_in()) by {

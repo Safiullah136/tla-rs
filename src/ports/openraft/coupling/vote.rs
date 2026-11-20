@@ -22,7 +22,7 @@ use crate::ports::openraft::raft_state::RaftState;
 
 verus! {
 
-broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+broadcast use {crate::ports::openraft::coupling::grows::group_log_grows, crate::ports::openraft::coupling::gstate::lemma_gview}; // [O11] the step contract's growth, chained; [StateMatch 1a] gview's fields
 
 
 impl Engine {
@@ -140,7 +140,7 @@ impl Engine {
         // [O4-3] the term only grows: the log's terms and the committed id stay below it
         self.lemma_campaign_guards(t_new);
         assert(post.state.term_view() > self.state.term_view());
-        assert(post.state.log_mono());
+        assert(post.state.log_mono(post.state.gview()));
         assert(post.state.commit_in());
         // the request's view is the recorded one
         assert(self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
@@ -465,7 +465,7 @@ impl Engine {
                     assert(req.vote == pre.state.vote.data);
                     assert(!down && acc == s.accepted);
                 }
-                assert(self.state.acc_ok());
+                assert(self.state.acc_ok(self.state.gview()));
             }
         }
         proof {   // [O11] the spec records written after the recordings leave the ticket log as it was
@@ -837,7 +837,7 @@ impl Engine {
                 assert(self.state.vote.data == pre.state.vote.data);
                 assert(self.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted);
             }
-            assert(self.acc_ok_e());
+            assert(self.acc_ok_e(self.state.gview()));
             Engine::lemma_wire_ok_frame(pre, *self);
         }
         proof {   // [O11] the recording grew the log; the spec records written after it leave the ticket log as it was
@@ -1037,7 +1037,7 @@ impl Engine {
                     assert(self.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted);
                 }
             }
-            assert(self.acc_ok_e());
+            assert(self.acc_ok_e(self.state.gview()));
             Engine::lemma_wire_ok_frame(pre, *self);
         }
     }
@@ -1158,7 +1158,7 @@ impl Engine {
             assert(a.durable_len == rp.durable_len);
             assert(a.sent_len == rp.sent_len);
             assert(self.alpha() == replay(self.state.glog()));
-            assert(self.acc_ok_e());
+            assert(self.acc_ok_e(self.state.gview()));
             Engine::lemma_wire_ok_frame(pre, *self);
         }
     }

@@ -464,7 +464,7 @@ impl Engine {
                 &&& post.state.lid_in(m)
                 &&& e.id == self.config.id ==> m.index as int <= post.state.gs.durable_g@
                 &&& (e.id != self.config.id && u.contains(e.id)) ==> post.state.gs.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= post.state.gs.match_g@[rank(u, e.id) as u64]
-                &&& e.id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(post.state, Some(m))   // [O10-15] the shadow log only grew
+                &&& e.id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(post.state, Some(m), post.state.gview())   // [O10-15] the shadow log only grew
             }) by {
             let e = l2.progress.entries@[t];
             let m = e.matching.unwrap();
@@ -478,7 +478,7 @@ impl Engine {
             assert(0 <= i < l1.progress.entries@.len() && l1.progress.entries@[i].matching == Some(m) && l1.progress.entries@[i].id == e.id);
             crate::ports::openraft::coupling::commit::lemma_lid_in_grow(self.state, post.state, m);
             if e.id != self.config.id && m.index >= 1 {   // [O10-15] the held position lies in the old shadow log
-                assert(crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m)));
+                assert(crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m), self.state.gview()));
                 assert(post.state.gs.log_g@[m.index - 1] == self.state.gs.log_g@[m.index - 1]);
             }
         }
@@ -567,9 +567,9 @@ impl Engine {
         lemma_append_mem_ids(self.state, post.state, self.state.vote.data.leader_id, jm is Some);
         // [contract audit, B row 14] the invariant in three separate queries (one query over all of it runs out of
         // resources once `Leader::wf` grew a clause)
-        assert(post.universe_ok() && post.state.log_ok() && fully_closed(post.state.glog()) && post.coupled() && post.state.log_ids_agree() && post.state.gate_log() && post.state.mem_ok() && post.state.mem_ids_in()) by {}
-        assert(post.state.grant_ok() && post.wire_ok() && post.roles_ok() && post.tally_ok() && post.qs_inv() && post.leader_ok() && post.state.log_mono() && post.state.commit_in()) by {}
-        assert(post.state.snap_in() && post.state.ctx_ok() && post.noop_e() && post.clock_ok() && post.acc_ok_e() && post.cc_e() && post.lead_cc_e() && post.resp_ok() && post.cc_vote_e(None) && post.noop_in()) by {}
+        assert(post.universe_ok() && post.state.log_ok() && fully_closed(post.state.glog()) && post.coupled() && post.state.log_ids_agree(post.state.gview()) && post.state.gate_log(post.state.gview()) && post.state.mem_ok(post.state.gview()) && post.state.mem_ids_in()) by {}
+        assert(post.state.grant_ok(post.state.gview()) && post.wire_ok() && post.roles_ok() && post.tally_ok(post.state.gview()) && post.qs_inv() && post.leader_ok(post.state.gview()) && post.state.log_mono(post.state.gview()) && post.state.commit_in()) by {}
+        assert(post.state.snap_in() && post.state.ctx_ok(post.state.gview()) && post.noop_e(post.state.gview()) && post.clock_ok(post.state.gview()) && post.acc_ok_e(post.state.gview()) && post.cc_e() && post.lead_cc_e() && post.resp_ok() && post.cc_vote_e(None) && post.noop_in(post.state.gview())) by {}
     }
 }
 

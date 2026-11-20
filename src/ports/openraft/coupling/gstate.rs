@@ -118,6 +118,19 @@ impl RaftState {
     /// as if closed at once (`tickets.rs`). It replays to the raw state; the step lemmas compute it.
     pub open spec fn glog(&self) -> Seq<Entry> { view(self.gs.tl@@) }
 
+    /// [StateMatch 1a] The spec state the coupling's predicates read (`theory/contract-framework.md` §8.4, rule 5):
+    /// the eleven mirrored fields from the mirrors, the rest (which those predicates do not read) from the replay.
+    /// Phase 1b takes the eleven from the replay too, a field at a time; then this is `replay(self.glog())`.
+    pub open spec fn gview(&self) -> LState {
+        LState {
+            has_voted: self.gs.voted_g@, voted_for: self.gs.voted_for_g@, log: self.gs.log_g@,
+            votes_granted: self.gs.votes_g@, match_index: self.gs.match_g@, next_index: self.gs.next_g@,
+            pending_reads: self.gs.reads_g@, served_ctxs: self.gs.served_g@,
+            accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@, sent_len: self.gs.sent_g@,
+            ..replay(self.glog())
+        }
+    }
+
     /// [O10-13] The certified log: what the refinement, the composition and a restart read.
     pub open spec fn gcert(&self) -> Seq<Entry> { cert(self.gs.tl@@) }
 
@@ -1026,6 +1039,21 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
         sent_len: 0int,
         ..s
     }
+}
+
+
+/// [StateMatch 1a] `gview`'s eleven mirrored fields (`view.rs`), as facts the solver has at every `gview`: without them
+/// a quantifier of a predicate (its trigger on `s.pending_reads[j]`, `s` a state's `gview()`) does not fire on the
+/// mirrors' terms. Here, not in `view.rs`, so that the modules that use it can broadcast it without a cycle.
+pub broadcast proof fn lemma_gview(st: RaftState)
+    ensures
+        (#[trigger] st.gview()).log == st.gs.log_g@ && st.gview().has_voted == st.gs.voted_g@
+            && st.gview().voted_for == st.gs.voted_for_g@ && st.gview().votes_granted == st.gs.votes_g@
+            && st.gview().match_index == st.gs.match_g@ && st.gview().next_index == st.gs.next_g@
+            && st.gview().pending_reads == st.gs.reads_g@ && st.gview().served_ctxs == st.gs.served_g@
+            && st.gview().accepted == st.gs.accepted_g@ && st.gview().durable_len == st.gs.durable_g@
+            && st.gview().sent_len == st.gs.sent_g@,
+{
 }
 
 } // verus!

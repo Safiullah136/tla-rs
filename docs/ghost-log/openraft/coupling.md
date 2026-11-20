@@ -826,13 +826,34 @@ With the mirrors read from the replay, these states read the uncut log. The rema
 overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
 
 **Plan** (the format's rule 5 first, then the mirrors):
-- *1a, the interface; no mirror removed yet.* Every predicate that reads a mirror takes the spec state `s: LState`
-  and reads `s.f` where it read `gs.f_g@`. The invariant's call sites pass `self.alpha()`, which reads the mirrors,
-  so each predicate means what it meant. The six places above pass an `LState` built as their `GhostState` was
-  built, for example `LState { log: v.log.take(n), durable_len: n, ..st.alpha() }`. The premises (`restart_ok`,
-  `snap_agree_ok`, `k48`, `ack_recv`) change form only; the report lists them.
-- *1b, the mirrors, one field or a small group at a time.* `view_with_role` reads `replay(glog).f` (marked
-  `[replay]`); the call sites pass `replay(self.glog())`; the field, its writes and its frame clauses go. Order, from
+- *1a, the interface; no mirror removed yet.* The predicates that are invariant clauses, premises, or applied to a
+  state the log does not describe take the spec state `s: LState` as their last argument, and read `s.f` where they
+  read `gs.f_g@`. There are sixteen:
+  - on `RaftState`: `log_mono`, `ctx_ok`, `acc_ok`, `gate_log`, `grant_ok`, `log_ids_agree`, `mem_ok`;
+  - on `Engine`: `noop_e`, `clock_ok`, `noop_in`, `acc_ok_e`, `leader_ok`, `tally_ok`, and the premises `k48` and
+    `snap_agree_ok`;
+  - the free `held_prev`.
+
+  Every call passes the state's `gview()` (`gstate.rs`): the eleven mirrored fields from the mirrors, the rest from
+  the replay, which these predicates do not read. So each predicate means what it meant, the six places above included,
+  which pass their own state's `gview()` for now. Between converted predicates the argument is passed on. The proof
+  helpers that read mirrors of real states only (`acc_cut`, `id_here`, `lid_here`, `held_entry`, ...) are left for
+  1b, where they read the replay.
+
+  **Done 2026-11-20.** 16 definitions and 162 calls. All OpenRaft modules: 1,300 verified, 0 errors, against
+  1,299 before; the one more is `lemma_gview`. 8 min 22 s, against 8 min 15 s. Two things it took:
+  - *`lemma_gview` (`gstate.rs`).* A broadcast lemma stating `gview()`'s eleven fields as the mirrors. Without it,
+    a predicate's quantifier, now triggered on `s.pending_reads[j]` with `s` a state's `gview()`, did not fire on a
+    proof's terms over the mirrors (three asserts in `read.rs`), and four functions ran out of rlimit
+    (`ghost_read_ack`, `ghost_snap_stale`, `ghost_vote_req`, `lemma_or_kept`).
+  - *Only where it is needed.* Broadcast in every module that names `gview()`, it pushed `follow.rs`'s and
+    `commit.rs`'s largest functions over rlimit. It is broadcast in `read.rs`, `snap.rs`, `vote.rs` and
+    `exec_bridge.rs` only. `gview` itself moved from `view.rs` to `gstate.rs`: a module cannot broadcast a lemma
+    about a function it defines (Verus reports the module-level reveal as a cycle).
+- *1b, the mirrors, one field or a small group at a time.* `view_with_role` and `gview` read `replay(glog).f`
+  (marked `[replay]`); the field, its writes and its frame clauses go. The six places above then pass an explicit
+  `LState` for the fields they cut, for example `LState { log: v.log.take(n), durable_len: n, ..st.gview() }`. Once
+  the eleven are done, `gview()` is `replay(self.glog())`. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.

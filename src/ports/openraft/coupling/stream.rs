@@ -73,11 +73,11 @@ pub open spec fn seg_consecutive(prev: Option<LogIdOf>, es: Seq<EntryT>) -> bool
 
 /// [O10-14] A log id the state's shadow log holds with its term (index 0, the initialization entry, is outside the
 /// view and carries term 0 on the wire).
-pub open spec fn held_prev(st: RaftState, p: Option<LogIdOf>) -> bool {
+pub open spec fn held_prev(st: RaftState, p: Option<LogIdOf>, s: LState) -> bool {
     match p {
         None => true,
-        Some(x) => x.index == 0 || ((x.index as int) <= st.gs.log_g@.len()
-            && st.gs.log_g@[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id)),
+        Some(x) => x.index == 0 || ((x.index as int) <= s.log.len()
+            && s.log[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id)),
     }
 }
 
@@ -91,7 +91,7 @@ pub open spec fn held_entry(st: RaftState, e: EntryT) -> bool {
 /// store returned are the shadow log's at their indices), and whose universe holds the stream's target, another node.
 pub(crate) open spec fn stream_snapshot(e: Engine, v: LeaderIdOf, target: u64, prev: Option<LogIdOf>, es: Seq<EntryT>) -> bool {
     &&& snap_base(e, v, target)
-    &&& held_prev(e.state, prev)
+    &&& held_prev(e.state, prev, e.state.gview())
     &&& forall|t: int| #![trigger es[t]] 0 <= t < es.len() ==> held_entry(e.state, es[t])
 }
 
@@ -149,7 +149,7 @@ pub(crate) proof fn lemma_menu(e: Engine, target: u64)
 pub(crate) proof fn lemma_comp_sent(e: Engine, v: VoteOf, target: u64, p: Option<LogIdOf>, x: Option<EntryT>)
     requires
         snap_base(e, v.leader_id, target),
-        held_prev(e.state, p),
+        held_prev(e.state, p, e.state.gview()),
         match x {
             None => log_id_index(p) <= e.state.gs.log_g@.len(),
             Some(et) => et.log_id.index >= 1 && et.log_id.index as int == log_id_index(p) + 1 && held_entry(e.state, et),
@@ -186,7 +186,7 @@ pub(crate) proof fn lemma_stream_sent(e: Engine, v: VoteOf, target: u64, seg: Lo
     let es = seg.entries@;
     let k = es.len();
     // the prev of component `t` is held
-    assert forall|t: int| 0 <= t < k && #[trigger] es[t].log_id.index >= 1 implies held_prev(st, comp_prev(seg, t))
+    assert forall|t: int| 0 <= t < k && #[trigger] es[t].log_id.index >= 1 implies held_prev(st, comp_prev(seg, t), st.gview())
         && es[t].log_id.index as int == log_id_index(comp_prev(seg, t)) + 1 by {
         if t > 0 {
             assert(held_entry(st, es[t - 1]));
