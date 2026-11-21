@@ -1155,6 +1155,59 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 - When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field
   added on a branch after this census fails the lint until it has a kind.
 
+### 8.5 The I/O boundary across the cases (2026-11-21)
+
+The statements about messages (IOMatch, the run theorem's network premise) are over the log or over ghost I/O
+records, not over the real messages. The design meant one thing to connect them: an I/O wrapper. Every real send
+and receive goes through it (it forwards a call to a network interface, or it is the point where a queue or a
+return value crosses to the host), and its contract says the record gains exactly what crossed. This is an
+inventory of what each case has, read from the code of `208409e2` by three read-only surveys (not re-checked line
+by line; each survey's own "not determined" items are kept below). Nothing here is a wrong proof. It is a list of
+where the connection is proved, where it is a stated assumption, and where it is missing.
+
+| Case | Messages leave by | Send record | Send wrapper and its contract on the record | Paths past the wrapper | Receive record | Receive entries and what they say | Run model's `sent` / `recvd` |
+|---|---|---|---|---|---|---|---|
+| raft-rs | an internal queue, returned in `Ready` / `LightReady` | `sent` (`GHist`) | `hand_out`, verified, private: equation `sent' == sent + out`. Not exported: the steps state `grows(sent)` and "recorded in the log" | none in verified code; `raft` and `msgs` are `pub`, nothing forbids the host reading the queue | `recvd` (`GHist`) | `step`: equation. `step_checked`: nothing (closed 2026-11-21). `Raft::step` / `Raft::step_checked` (reachable through the `pub` field): no record | the records |
+| OpenRaft | a command queue the host drains; return values; stream requests; heartbeat events; snapshot by host code not in the port | none | `EngineOutput::hand_out`, verified: equation on the real queue only. `next_request`: "recorded", on a trusted row. `broadcast`: trusted, a premise only | the queue's exit is host code not in the port; the snapshot send has no interface | none | every handler states `log_grows_in` (the new receipts are within the given set, an upper bound); an equation on the log's receipts on the append path only | free parameters `ins` / `outs`, tied by the step contracts: every out is recorded, every new receipt reads an in. Not: every out left, every in was handed in |
+| Mako | the return value of `step` | none | none | the handlers are `pub` beside `step` | none | `step`: the receipts appended are among the event's (upper bound), under `ginv && coupled` | none (`run_ok` over the logs) |
+| Kademlia | a queue the host drains through `poll_k3` | none | `hand_out`, verified: requires the `Send` in the log; equation on the real queue. `poll_k3`: "recorded in the log" | `preload_new_handler` (outside the verified region) hands parked requests straight to a handler | `ginputs` (host events the log consumed) | `on_connection_handler_event_k3`: `inv` and growth only; three arms and one early return record nothing; the token is assumed by the shell | read off the log |
+| smoltcp | `dispatch` calls the host's closure; `process` returns a reply | `Context::wire` (`GHist`), the closure's path only | `emit_recorded`, verified: equation on `wire`, forwarded from an assumed contract of the host's closure | `process`'s reply never enters `wire`; `wire` is a `pub` field | none | `process`: on the log, the segment consumed is the argument | read off the log |
+| Timely | a call to the progress channel | `sent()` on the trusted channel | `push`, trusted: equation. `Progcaster::send`, verified: equation, conditional | none found for progress messages; data messages between operators have no record | `received()` on the trusted channel | `pull`, trusted: equation. `recv`, verified: equation | none (its run model has no `sent` / `recvd`); a lifetime equation record == log's sends inside `logs()`, guarded |
+| TiKV | the client's callback; a read's value by return | `outs` (replies the spec observes) | `execute_recorded`: no clause on the record; the record is pushed at separate proof sites | `read_get` returns the value recorded at `read_snap`; the `drive_*` helpers; four trusted functions with the callback | none (`CHost`: a token map of arrivals) | `arrive`: nothing (a premise, `cmd_ready`); `CHost::arrive` has no `ensures` | not instantiated |
+| Qdrant | a call to the trusted notifier | `responses` (`GHist`) | `notify_operation`, trusted: requires the close recorded last; equation, assumed | one site; `pub` function and field | none | `apply_normal_entry`: equation on the log; `apply_entries`: conditional | `responses` / read off the log |
+| quinn | bytes into the host's buffer | `gsent` (`GHist`) | six verified `send_*`: require the frame last in the log; equation with the bytes written | BLOCKED frames (outside the spec) and the STREAM payload are written to the buffer directly | `grecvd` (`GHist`) | the `received_*` handlers: equation on the log, under peer premises; the record follows through the invariant. Nothing when a premise fails | the records |
+| delta-rs | a call to the trusted `put_opts` | `StoreView.puts` (`GHist`) | `put_opts`, trusted: requires the put last in the log; equation, assumed; re-exported by `commit` | `write_commit_entry`, `abort_commit_entry`, `object_store()` carry no record; the real entry (`into_future`) is unverified glue that makes the ghost arguments | `WLog.recvd`, extended by a ghost "learn" at two points, not at the reads | the read shims: growth and membership of the store view, nothing on `recvd` | the records |
+
+What the table says:
+
+1. **No case has the wrapper as designed.** Every case wrote its own; the library supplies the container (`GHist`)
+   and `picks`, not a wrapper or its contract. `sent_last` is defined three times (Delta, Qdrant, quinn).
+2. **Sends are in better shape than receives.** Eight cases have a send wrapper of some kind, six with an equation
+   (three of those assumed, in a trusted function). A receive wrapper exists in Timely only; elsewhere the entry
+   points record, and what they state ranges from an equation (raft-rs `step`, quinn and Qdrant on the log) to an
+   upper bound (OpenRaft, Mako) to nothing (Kademlia, TiKV).
+3. **"Only through the wrapper" is nowhere enforced by a check.** Where it holds, it holds by a single call site,
+   a private function or an invariant on the queue. Record fields are `pub` and `GHist::push` is public, so the
+   record itself is protected by convention.
+4. **The equation rarely reaches the step.** Where a wrapper has it, the public step usually keeps only growth or
+   membership (raft-rs, Kademlia, TiKV, Timely). smoltcp's `dispatch`, Qdrant's `apply_normal_entry` and delta-rs's
+   `commit` do export it.
+5. **Four cases' run models do not read an I/O record** (Kademlia, smoltcp read the log; Timely and Mako have
+   none), and OpenRaft's reads free parameters. Reading the log is sound when IOMatch holds at the boundary in
+   both directions; the step contracts give "what left is recorded" more often than "what is recorded left".
+
+Real paths past the wrapper, to decide case by case: Kademlia's `preload_new_handler`; smoltcp's reply from
+`process` (it is stated on the log, not in `wire`); quinn's STREAM payload; TiKV's `read_get`; delta-rs's
+store calls without the record; OpenRaft's snapshot send.
+
+Found on the way: in `src/ports/openraft/engine/engine_impl.rs`, `handle_install_full_snapshot`'s clause
+`out_frame_but_last(old(self).output, self.output)` stands after a `//` on its line, so it is a comment and not
+a postcondition. Not changed here.
+
+Not determined by the surveys: every `queued_events` push site of Kademlia one by one; whether smoltcp's host
+sends `rst_reply` outside `process`; Timely's data-channel pushers; what OpenRaft's host does when it drains the
+queue; whether anything restricts access to `raft.msgs` in raft-rs.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
