@@ -217,4 +217,32 @@ pub(crate) proof fn lemma_stream_sent(e: Engine, v: VoteOf, target: u64, seg: Lo
     }
 }
 
+// ---------------------------------------------------------------
+// [A24] A stream's request as a hand-over: the components the run model reads it as (roadmap.md 0.10)
+// ---------------------------------------------------------------
+
+/// Every spec message the follower may read the request as, each to the target: the first component (a refusal's),
+/// the entry-less component, and one component per entry (an entry at index 0 has none; the first stands in).
+pub(crate) open spec fn stream_wires(u: Set<u64>, v: VoteOf, target: u64, seg: LogSegment) -> Seq<(int, LRaftMessage)> {
+    let f = rank(u, target);
+    seq![(f, first_comp(u, v, seg)), (f, empty_comp(u, v, seg))]
+        + Seq::new(seg.entries@.len(), |t: int| (f, if seg.entries@[t].log_id.index >= 1 { ent_comp(u, v, seg, t) } else { first_comp(u, v, seg) }))
+}
+
+/// IOMatch for the request handed out: every component it stands for is a send the leader recorded.
+pub(crate) proof fn lemma_stream_wires_sent(e: Engine, v: VoteOf, target: u64, seg: LogSegment)
+    requires stream_sent(e, v, target, seg),
+    ensures crate::ports::openraft::coupling::heartbeat::wires_sent(e.state.glog(), stream_wires(e.state.universe(), v, target, seg)),
+{
+    let u = e.state.universe();
+    let ws = stream_wires(u, v, target, seg);
+    let l = e.state.glog();
+    assert forall|i: int| 0 <= i < ws.len() implies crate::ports::openraft::coupling::heartbeat::wire_sent(l, #[trigger] ws[i]) by {
+        if i >= 2 {
+            let t = i - 2;
+            assert(seg.entries@[t] == seg.entries@[t]);
+        }
+    }
+}
+
 } // verus!

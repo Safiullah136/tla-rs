@@ -35,13 +35,16 @@ pub struct StreamProtocol {
     pub event_watcher: EventWatcher,
     pub payload: Option<Payload>,
     pub inflight_id: Option<InflightId>,
+    /// [port, A24] The stream's send record (`protocol/ghost_log_io.rs`): the components of every request it handed
+    /// its task to send. Ghost; extended by `next_request` only (`scripts/io_boundary_lint.py`).
+    pub gsent: Tracked<crate::protocol::ghost_log_io::IoRec<(int, crate::protocol::RaftOR::types::LRaftMessage)>>,
 }
 
 impl StreamProtocol {
     /// [O4-8] Host: `StreamState::get_log_id_range` (waits on the published submitted id; TO5: called, not awaited).
     #[verifier::external_body]
     fn get_log_id_range(&mut self) -> Option<LogIdRange>
-        ensures self.replication_context == old(self).replication_context,
+        ensures self.replication_context == old(self).replication_context, self.gsent == old(self).gsent,   // [A24] the host code has no access to the ghost record
     {
         unimplemented!("host: replication/stream_state.rs get_log_id_range")
     }
@@ -50,7 +53,7 @@ impl StreamProtocol {
     #[verifier::external_body]
     fn read_log_entries(&mut self, log_id_range: LogIdRange) -> (r: Result<(Vec<EntryOf>, LogIdRange), StorageError>)
         // [K row 53] the log store returns the requested range's entries in order, from right after `prev`
-        ensures self.replication_context == old(self).replication_context,
+        ensures self.replication_context == old(self).replication_context, self.gsent == old(self).gsent,   // [A24] the host code has no access to the ghost record
             match r {
             Ok((es, rng)) => rng.prev == log_id_range.prev
                 && (es.len() > 0 ==> <EntryOf as RaftEntry>::log_id_spec(&es@[0]).index == <Option<LogIdOf> as LogIdOptionExt>::next_index_spec(&log_id_range.prev))
@@ -64,7 +67,7 @@ impl StreamProtocol {
     /// [O4-8] Host: `StreamState::backoff_if_enabled`.
     #[verifier::external_body]
     fn backoff_if_enabled(&mut self)
-        ensures self.replication_context == old(self).replication_context,
+        ensures self.replication_context == old(self).replication_context, self.gsent == old(self).gsent,   // [A24] the host code has no access to the ghost record
     {
         unimplemented!("host: replication/stream_state.rs backoff_if_enabled")
     }
@@ -84,7 +87,11 @@ impl StreamProtocol {
             // send the leader recorded, at a state of the stream's vote (K row 57 for where the values come from)
             r matches Ok(Some(req)) ==> exists|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, old(self).replication_context.leader_vote.leader_id, old(self).replication_context.target, req.prev_log_id, req.entries@)
                 && crate::ports::openraft::coupling::stream::stream_sent(e, req.vote, old(self).replication_context.target,
-                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),
+                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries })
+                // [A24] and those components are what the stream's send record gained (IOMatch at the hand-over)
+                && crate::protocol::ghost_log_io::sent_gains(old(self).gsent@@, self.gsent@@, crate::ports::openraft::coupling::stream::stream_wires(e.state.universe(), req.vote, old(self).replication_context.target,
+                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries })),
+            !(r matches Ok(Some(_))) ==> crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@),   // [A24] no request, nothing handed out
     {
         // An empty range still sends one RPC and is then cleared by `update_sent()`.
         let Some(log_id_range) = self.get_log_id_range() else {
@@ -143,6 +150,8 @@ impl StreamProtocol {
             let seg = crate::ports::openraft::raft::message::LogSegment { prev_log_id: payload.prev_log_id, entries: payload.entries };
             assert(payload.vote.leader_id == v);
             crate::ports::openraft::coupling::stream::lemma_stream_sent(e, payload.vote, target, seg);
+            // [port, A24] the send wrapper for the stream: the request's components join its send record
+            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_wires(e.state.universe(), payload.vote, target, seg));
         }
         if let Some(first) = payload.entries.first() {
             crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
@@ -168,7 +177,7 @@ impl StreamProtocol {
     ///
     /// Clears the payload when its completion rule is satisfied.
     fn update_sent(&mut self, sent: &LogIdRange)
-        ensures self.replication_context == old(self).replication_context, self.event_watcher == old(self).event_watcher,   // [O4-8]
+        ensures self.replication_context == old(self).replication_context, self.event_watcher == old(self).event_watcher, self.gsent == old(self).gsent,   // [O4-8]
     {
         let sent_last = sent.last.clone();
 
