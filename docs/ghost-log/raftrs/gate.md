@@ -61,14 +61,10 @@ hand-written explanation of it (read the expression, use the explanation).
 | `conf-shape` | any | `self.prs.conf_shape_ok()` | the configuration's shape (raft-rs `check_invariants`): a progress exactly for the tracked nodes, learners are no voters, staged learners are voters of the outgoing half, an automatic leave is pending only in a joint configuration | A9-2 |
 | `voters-nonempty` | any | `self.voters().len() > 0` | the configuration is never empty (raft-rs refuses to remove the last voter, `apply_pre`); this node itself may have left it | A9 |
 | `log-universe` | any | `self.r.raft_log.universe@ == self.universe()` | the log reads its entries in the same universe |  |
-| `conf-index-committed` | any | `0 <= self.conf_g() <= self.r.raft_log.committed` | the applied configuration index (`conf_g`, the spec's `conf_index`) is a committed position | A9 |
 | `applied-in-log` | any | `self.r.raft_log.applied <= self.r.raft_log.spec_last_index()` | the applied entries are in the log: at or below the commit index, or, after a restart with `Config::applied` above the stored commit index, at or below the log's end [fix F1] |  |
-| `confs-applied` | any | `log_conf_free(self.log_view(), self.conf_g(), self.conf_applied_floor())` | every configuration entry up to the applied cursor, or up to the snapshot the log was last restored from, has been applied (the host applies them in log order, `apply_conf_change`, before it advances `applied`: `apply_ok`) | A9, A10 |
-| `initial-conf` | any | `(self.conf_g() == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())` | until the first configuration entry is applied, the configuration is the initial one, and stable | A9-2 |
 | `reads-ok` | any | `self.reads_ok()` | the read bookkeeping names voters and answers by quorum (`bindings.rs`) | A8 |
 | `persisted-below-unstable` | any | `self.r.raft_log.persisted < self.r.raft_log.unstable.offset` | the persisted position sits below the unstable window (raft-rs's invariant) | A10 |
 | `store-hard-state` | any | `self.r.store_hs_core_ok()` | the store's persisted hard state is one this node handed out, in Ready order | B42 |
-| `pending-snapshot-admitted` | any | `self.r.raft_log.unstable.snapshot is Some ==> snapshot_ok(self.universe(), self.c@, self.r.raft_log.unstable.snapshot.unwrap())` | a pending snapshot is one the boundary admitted (`snapshot_ok`, `couple.rs`) | A10, B40 |
 
 
 ## 3. gate_role: by role
@@ -88,4 +84,4 @@ hand-written explanation of it (read the expression, use the explanation).
 
 ## 4. Counts
 
-14 feature clauses, 20 invariant clauses, 10 modeled message types.
+14 feature clauses, 16 invariant clauses, 10 modeled message types.

@@ -110,20 +110,20 @@ impl<T: Storage> Raft<T> {
     /// alpha: the node as the spec's per-server state (`LState`). `has_voted` is `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the gate keeps out of the id space); the candidate / leader bookkeeping is read from the replay (`ghost_fields_gen.rs`). The table: `views.md` §1.
     pub open spec fn state_view(&self) -> LState {
         LState {
-            current_term: self.r.term as int,
-            role: role_view(self.r.state),
-            has_voted: self.r.vote != 0,
-            voted_for: if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) },
-            log: self.log_view(),
-            commit_index: self.r.raft_log.committed as int,
-            votes_granted: self.votes_g(),
-            match_index: self.match_g(),
-            next_index: self.next_g(),
-            pending_reads: self.reads_view(),
-            served_ctxs: self.served_g(),
-            config: self.config_view(),
-            outgoing: self.outgoing_view(),
-            conf_index: self.conf_g(),
+            current_term: self.r.term as int,   // [code]
+            role: role_view(self.r.state),   // [code]
+            has_voted: self.r.vote != 0,   // [code]
+            voted_for: if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) },   // [code]
+            log: self.log_view(),   // [mixed: code in the store and the unstable window; replay at the compacted positions; msg (a pending snapshot's ghost prefix) below the unstable offset]
+            commit_index: self.r.raft_log.committed as int,   // [code]
+            votes_granted: self.votes_g(),   // [replay]
+            match_index: self.match_g(),   // [replay]
+            next_index: self.next_g(),   // [replay]
+            pending_reads: self.reads_view(),   // [code]
+            served_ctxs: self.served_g(),   // [replay]
+            config: self.config_view(),   // [code]
+            outgoing: self.outgoing_view(),   // [code]
+            conf_index: self.conf_g(),   // [replay]
         }
     }
 }

@@ -11,22 +11,22 @@ verbatim; the views they call (`rank`, `log_view`, `entry_value`, `ctx_view`, th
 
 The node as the spec's per-server state (`LState`). `has_voted` is `vote != INVALID_ID` (raft-rs encodes "no vote" as id 0, which the gate keeps out of the id space); the candidate / leader bookkeeping is read from the replay (`ghost_fields_gen.rs`).
 
-| spec field | reads as | raft-rs site | notes |
-|---|---|---|---|
-| `current_term` | `self.r.term as int` | `RaftCore.term` | direct |
-| `role` | `role_view(self.r.state)` | `RaftCore.state` | Follower / Candidate / Leader direct; a PreCandidate reads as a Follower (it has changed no modeled state, A7) |
-| `has_voted` | `self.r.vote != 0` | `RaftCore.vote` | raft-rs's "no vote" is id 0 |
-| `voted_for` | `if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) }` | `RaftCore.vote` | the vote's rank in the universe |
-| `log` | `self.log_view()` | `RaftLog` (unstable + store) | `RaftLog::log_view_over(base)`: the compacted positions are read from the replay's own log (A14 H3) |
-| `commit_index` | `self.r.raft_log.committed as int` | `RaftLog.committed` | direct |
-| `votes_granted` | `self.votes_g()` | replay (`prs.votes` while a candidate) | V1: role-frozen, read from the replay |
-| `match_index` | `self.match_g()` | replay (`prs.progress[id].matched` while a leader) | V2: leader-frozen, read from the replay |
-| `next_index` | `self.next_g()` | replay (`prs.progress[id].next_idx`) | V3: written when one of three actions closes |
-| `pending_reads` | `self.reads_view()` | `read_only` (the pending reads) | A8: `read_req_view_of`, each read's context, index, status and origin |
-| `served_ctxs` | `self.served_g()` | replay | A8 V4: the contexts already answered |
-| `config` | `self.config_view()` | `prs.conf.voters.incoming` | V5: `idx_view(universe, voters)`, the voters' ranks in the static universe (A9) |
-| `outgoing` | `self.outgoing_view()` | `prs.conf.voters.outgoing` | A9-2: the outgoing half's ranks (empty when stable) |
-| `conf_index` | `self.conf_g()` | replay (raft-rs only has `pending_conf_index`) | V5: the applied configuration's index |
+| spec field | reads as | raft-rs site | notes | source |
+|---|---|---|---|---|
+| `current_term` | `self.r.term as int` | `RaftCore.term` | direct | code |
+| `role` | `role_view(self.r.state)` | `RaftCore.state` | Follower / Candidate / Leader direct; a PreCandidate reads as a Follower (it has changed no modeled state, A7) | code |
+| `has_voted` | `self.r.vote != 0` | `RaftCore.vote` | raft-rs's "no vote" is id 0 | code |
+| `voted_for` | `if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) }` | `RaftCore.vote` | the vote's rank in the universe | code |
+| `log` | `self.log_view()` | `RaftLog` (unstable + store) | `RaftLog::log_view_over(base)`: the compacted positions are read from the replay's own log (A14 H3) | mixed: code in the store and the unstable window; replay at the compacted positions; msg (a pending snapshot's ghost prefix) below the unstable offset |
+| `commit_index` | `self.r.raft_log.committed as int` | `RaftLog.committed` | direct | code |
+| `votes_granted` | `self.votes_g()` | replay (`prs.votes` while a candidate) | V1: role-frozen, read from the replay | replay |
+| `match_index` | `self.match_g()` | replay (`prs.progress[id].matched` while a leader) | V2: leader-frozen, read from the replay | replay |
+| `next_index` | `self.next_g()` | replay (`prs.progress[id].next_idx`) | V3: written when one of three actions closes | replay |
+| `pending_reads` | `self.reads_view()` | `read_only` (the pending reads) | A8: `read_req_view_of`, each read's context, index, status and origin | code |
+| `served_ctxs` | `self.served_g()` | replay | A8 V4: the contexts already answered | replay |
+| `config` | `self.config_view()` | `prs.conf.voters.incoming` | V5: `idx_view(universe, voters)`, the voters' ranks in the static universe (A9) | code |
+| `outgoing` | `self.outgoing_view()` | `prs.conf.voters.outgoing` | A9-2: the outgoing half's ranks (empty when stable) | code |
+| `conf_index` | `self.conf_g()` | replay (raft-rs only has `pending_conf_index`) | V5: the applied configuration's index | replay |
 
 ## 2. A wire message as the spec's (`msg_view`)
 

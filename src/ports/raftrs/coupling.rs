@@ -1987,8 +1987,11 @@ impl<T: Storage> Raft<T> {
 
     /// [fix F9] Every context this leader answered at its term names a request id below
     /// the next one (B31, the caller's fresh context, deleted: the leader names its reads).
-    pub open spec fn served_ids_ok(&self) -> bool {
-        forall|c: int| #[trigger] self.served_g().contains(c) ==>
+    pub open spec fn served_ids_ok(&self) -> bool { self.served_ids_in(replay(self.log@@)) }
+
+    /// [`tie_served_ctxs`; fix F9] `served_ids_ok` at a spec state.
+    pub open spec fn served_ids_in(&self, s: LState) -> bool {
+        forall|c: int| #[trigger] s.served_ctxs.contains(c) ==>
             exists|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
                 n < self.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n))
     }
@@ -2024,6 +2027,7 @@ impl<T: Storage> Raft<T> {
         &&& self.gate_base()
         &&& self.c_bound()
         &&& self.coupled()
+        &&& self.replay_fields_core(replay(self.log@@)) // [StateMatch] the role-independent ties (they were rows of `gate_base`)
         &&& self.wire_ok()
         &&& self.hlog_inv()
         &&& log_wf(self.log@@)
@@ -4432,6 +4436,7 @@ impl<T: Storage> Raft<T> {
     pub proof fn lemma_confs_applied(&self, s: LState)
         requires
             self.gate_base(), self.gate_role(), self.c_bound(),
+            self.tie_conf_index(replay(self.log@@)), // [StateMatch] the rows that left `gate_base`
             self.r.state == StateRole::Leader,
             self.r.pending_conf_index <= self.r.raft_log.applied,
             s.log == self.log_view(),

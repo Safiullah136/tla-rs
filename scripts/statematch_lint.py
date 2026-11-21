@@ -30,6 +30,15 @@ CASES = {
         # no field reads a mirror: a ghost field of the state other than the K constants
         forbid=r'\bgs?\.\w+_g\b|\.gs\.(?!c\b|universe\b)',
     ),
+    'raft-rs': dict(
+        spec=('src/protocol/Raft/types.rs', 'LState'),
+        view=('src/ports/raftrs/surface/views_gen.rs', 'state_view'),   # generated from view_schema.json
+        ties='src/ports/raftrs/surface/couple.rs',
+        # a [replay] field reads an accessor of the replay: `self.x_g()` with body `replay(self.log@@).f`
+        replay=r'self\.(?P<acc>\w+_g)\(\)',
+        accessors='src/ports/raftrs/ghost_fields_gen.rs',
+        forbid=r'\.gs\.|_g@',
+    ),
 }
 
 
@@ -112,8 +121,14 @@ def check(case, cfg):
             errs.append(f'{f}: no source mark ([code] / [replay] / [mixed: ..])')
         if re.search(cfg['forbid'], expr):
             errs.append(f'{f}: reads a ghost field assigned on its own: `{expr}`')
-        if mark == 'replay' and not re.fullmatch(cfg['replay'].format(f=f), expr):
-            errs.append(f'{f}: marked [replay] but is `{expr}`')
+        if mark == 'replay':
+            m = re.fullmatch(cfg['replay'].replace('{f}', f), expr)
+            if not m:
+                errs.append(f'{f}: marked [replay] but is `{expr}`')
+            elif 'accessors' in cfg:   # the accessor's body is the replay's field of this name
+                acc = open(os.path.join(ROOT, cfg['accessors'])).read()
+                if not re.search(r'fn ' + m.group('acc') + r'\(&self\)[^{]*\{\s*replay\(self\.log@@\)\.' + f + r'\s*\}', acc):
+                    errs.append(f'{f}: `{expr}` is not the replay\'s `{f}` ({cfg["accessors"]})')
         if mark == 'code' and re.search(r'\breplay\(', expr):
             errs.append(f'{f}: marked [code] but reads the replay')
         if mark == 'code':
