@@ -413,7 +413,7 @@ pub(super) proof fn lemma_fresh_recv(rs: Recv, w: u64)
 pub(super) proof fn lemma_rel_open_remote(w: StreamsState, s0: StreamsState, s1: StreamsState, id: StreamId,
     g: qe::Endpoint, c: qe::Config)
     requires
-        w.wf(), s0 == (StreamsState { g: s0.g, glog: s0.glog, gon: s0.gon, gsent: s0.gsent, grecvd: s0.grecvd, ..w }),
+        w.wf(), s0 == (StreamsState { glog: s0.glog, gon: s0.gon, gsent: s0.gsent, grecvd: s0.grecvd, ..w }),
         rel(s0, g, c), s0.remote_opened_by(s1, id), id.spec_value() < varint_bound(),
         id.spec_initiator() == s0.side || id.spec_index() < s0.max_remote[id.spec_dir() as int],
     ensures rel(s1, qe::open_remote(c, g, sid(id)), c),
@@ -611,7 +611,7 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
 
 /// `rel` reads the code's fields only (not the ghost ones).
 pub(super) proof fn lemma_rel_code(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config)
-    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
+    requires s1 == (StreamsState { glog: s1.glog, gon: s1.gon, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
     ensures rel(s1, g, c) == rel(s0, g, c),
 {
     reveal(rel_v);
@@ -743,7 +743,7 @@ pub(super) proof fn lemma_recv_post_msd(s: StreamsState, g: qe::Endpoint, c: qe:
 pub(super) proof fn lemma_max_data(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config, n: u64)
     requires
         rel(s0, g, c), g.closed is None, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
-        s1 == (StreamsState { max_data: s1.max_data, send: s1.send, recv: s1.recv, g: s1.g, glog: s1.glog, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
+        s1 == (StreamsState { max_data: s1.max_data, send: s1.send, recv: s1.recv, glog: s1.glog, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
         s1.max_data == (if s0.max_data >= n { s0.max_data } else { n }),
     ensures ({
         let g1 = recv_post(c, g, qt::Frame::MaxData { max: n as nat });
@@ -770,7 +770,7 @@ pub(super) proof fn lemma_max_streams(s0: StreamsState, s1: StreamsState, g: qe:
     requires
         rel(s0, g, c), g.closed is None, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
         s1 == (StreamsState { max: s1.max, send: s1.send, recv: s1.recv, streams_blocked: s1.streams_blocked,
-            events: s1.events, g: s1.g, glog: s1.glog, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
+            events: s1.events, glog: s1.glog, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
         count <= 0x1000_0000_0000_0000 ==> s1.max[dir as int] == (if count > s0.max[dir as int] { count } else {
             s0.max[dir as int] }) && s1.max[1 - dir as int] == s0.max[1 - dir as int],
     ensures ({
@@ -956,7 +956,7 @@ pub(super) proof fn lemma_rel_v_rx_update(s0: StreamsState, rv0: Map<StreamId, O
 /// `rel_v` does not read the ghost fields.
 pub(super) proof fn lemma_rel_v_code(s0: StreamsState, s1: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l: nat,
     g: qe::Endpoint, c: qe::Config)
-    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
+    requires s1 == (StreamsState { glog: s1.glog, gon: s1.gon, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
     ensures rel_v(s1, rv, l, g, c) == rel_v(s0, rv, l, g, c),
 {
     reveal(rel_v);

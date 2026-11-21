@@ -796,3 +796,10 @@ against the configuration), `free_ok`, and `send_ok`'s "what is queued for retra
     (what smoltcp did, on a flat state of 16 fields). 54 uses of `rel`, 28 reveals of `rel_v`, 54 uses of the two slot
     relations. About a week.
 - *4.* The lint's nested mode, the field tables into §2, three negative controls, the gate.
+
+### 9.5 Record
+
+**Step 1, the mirror (2026-11-21).** `StreamsState.g` is gone: `g()` is `replay(glog.start(), glog@)`. 188 reads
+renamed, 23 ghost writes and 10 frame clauses removed. The writes were all `g = if live { post } else { g }` right
+after the step's log append, so no proof read the field between the two. Quinn modules and the Quic spec: 478
+verified, 0 errors, at the first run. The ghost-field census has no MIRROR field for quinn any more.
