@@ -22,7 +22,7 @@ use crate::ports::openraft::raft_state::RaftState;
 
 verus! {
 
-broadcast use {crate::ports::openraft::coupling::grows::group_log_grows, crate::ports::openraft::coupling::gstate::lemma_gview}; // [O11] the step contract's growth, chained; [StateMatch 1a] gview's fields
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
 
 
 impl Engine {
@@ -48,7 +48,7 @@ impl Engine {
         assert(self.state.gc().conf_eager);   // [O8-3c] eager: a campaigner need not be a voter of the active configuration
         assert(no_conf_entry_in(s1, s1.conf_index, s1.commit_index)) by {
             assert forall|i: int| s1.conf_index < i <= s1.commit_index && i <= s1.log.len() implies !#[trigger] conf_entry_at(s1, i) by {
-                assert(self.state.gs.log_g@[i - 1].change is NoChange);   // `mem_ok`: none past the effective entry
+                assert(replay(self.state.glog()).log[i - 1].change is NoChange);   // `mem_ok`: none past the effective entry
             }
         }
     }
@@ -72,10 +72,10 @@ impl Engine {
         assert(self.alpha() == replay(self.state.glog()));
         assert(self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
         if self.state.log_ids.last_spec() is Some && self.state.log_ids.last_spec().unwrap().index > 0 { self.state.log_ids.lemma_last_leader(); }
-        let n = self.state.gs.log_g@.len();
+        let n = replay(self.state.glog()).log.len();
         if n > 0 {
             assert(self.state.log_ids.holds_index(n as int));
-            assert(self.state.gs.log_g@[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
+            assert(replay(self.state.glog()).log[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
         }
     }
 
@@ -128,8 +128,8 @@ impl Engine {
         ensures
             post.inv(),
     {
-        RaftState::lemma_mem_keep(self.state, post.state);   // [O8-3]
-        self.state.lemma_member_eff_some(self.config.id);   // [O8-3c] the effective membership is an entry's
+        RaftState::lemma_mem_keep(self.state, post.state, self.state.gview(), post.state.gview());   // [O8-3]
+        self.state.lemma_member_eff_some(self.config.id, self.state.gview());   // [O8-3c] the effective membership is an entry's
         assert(post.alpha() == replay(post.state.glog()));
         let u = self.state.universe();
         let c = self.state.gc();
@@ -142,10 +142,10 @@ impl Engine {
         // the request's view is the recorded one
         assert(self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
         if self.state.log_ids.last_spec() is Some && self.state.log_ids.last_spec().unwrap().index > 0 { self.state.log_ids.lemma_last_leader(); }
-        let n = self.state.gs.log_g@.len();
+        let n = replay(self.state.glog()).log.len();
         if n > 0 {
             assert(self.state.log_ids.holds_index(n as int));
-            assert(self.state.gs.log_g@[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
+            assert(replay(self.state.glog()).log[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
         }
         assert(vote_req_view(u, req) == request_vote_of(s1, c, enc(u, t_new, self.config.id)));
         // [O10-13] the replies queued before stay bound
@@ -279,17 +279,17 @@ impl Engine {
     pub(crate) proof fn lemma_last_view(&self)
         requires self.inv(),
         ensures
-            self.state.gs.log_g@.len() == log_id_index(self.state.log_ids.last_spec()),
-            last_term(self.state.gs.log_g@) == log_id_term(self.state.universe(), self.state.log_ids.last_spec()),
+            replay(self.state.glog()).log.len() == log_id_index(self.state.log_ids.last_spec()),
+            last_term(replay(self.state.glog()).log) == log_id_term(self.state.universe(), self.state.log_ids.last_spec()),
     {
         let u = self.state.universe();
         assert(self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
-        let n = self.state.gs.log_g@.len();
+        let n = replay(self.state.glog()).log.len();
         if let Some(l) = self.state.log_ids.last_spec() {
             if l.index > 0 {
                 self.state.log_ids.lemma_last_leader();
                 assert(self.state.log_ids.holds_index(n as int));
-                assert(self.state.gs.log_g@[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
+                assert(replay(self.state.glog()).log[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
             }
         }
     }
@@ -433,7 +433,7 @@ impl Engine {
             lemma_prefix_trans(l0, l1, l2);
             lemma_prefix_trans(l0, l2, self.state.glog());
             Engine::lemma_wf_ghost_only(&old_self, self);
-            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state, pre.state.gview(), self.state.gview());   // [O8-3]
             assert(self.state.snap_in() == pre.state.snap_in());   // [contract audit] the snapshot, the purge target, the log ids and the commit stay
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
@@ -742,7 +742,7 @@ impl Engine {
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
             RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
             Engine::lemma_resp_ok_kept(pre, *self);
-            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state, pre.state.gview(), self.state.gview());   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -941,7 +941,7 @@ impl Engine {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13] the reply binding's transport
             Engine::lemma_resp_ok_kept(pre, *self);
-            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state, pre.state.gview(), self.state.gview());   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -997,7 +997,7 @@ impl Engine {
                         if let Some(a) = io.last_log_id_spec() {
                             assert(pre.state.lid_in(a));
                             lemma_enc_order(u, a.leader_id.term, a.leader_id.node_id, a.leader_id.term, a.leader_id.node_id);
-                            if a.index >= 1 { assert(pre.state.gs.log_g@[a.index - 1].term >= 1); }
+                            if a.index >= 1 { assert(replay(pre.state.glog()).log[a.index - 1].term >= 1); }
                         }
                     }
                     assert(replay(pre.state.glog()).accepted == 0);
@@ -1097,7 +1097,7 @@ impl Engine {
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
             RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
             Engine::lemma_resp_ok_kept(pre, *self);
-            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state, pre.state.gview(), self.state.gview());   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             assert(rp == step_down_post(s, t));
@@ -1158,7 +1158,7 @@ impl Engine {
         assert(vp.quorum_set.is_quorum_spec(a));
         // [O8-3c] a quorum of the effective membership is, in ranks, a quorum of the active configuration
         assert(a.subset_of(u));
-        self.state.lemma_qs_conf(vp.quorum_set);
+        self.state.lemma_qs_conf(vp.quorum_set, self.state.gview());
         crate::ports::openraft::coupling::member::lemma_mem_quorum(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set), a);
         crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set));
         // the ranks of the granted voters are granted votes

@@ -1004,7 +1004,7 @@ impl RaftState {
         reveal(probe_ok_of);
         broadcast use vstd::laws_cmp::group_laws_cmp;
         let l = self.log_ids;
-        let g = self.gs.log_g@;
+        let g = replay(self.glog()).log;
         let u = self.universe();
         assert(keys_ascend(l.key_log_ids@));
         assert forall|a: int, b: int| #![trigger l.at_view(a), l.at_view(b)]
@@ -1056,7 +1056,7 @@ pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
         role: role,
         has_voted: replay(state.glog()).has_voted,   // [replay]
         voted_for: replay(state.glog()).voted_for,   // [replay]
-        log: g.log_g@,
+        log: replay(state.glog()).log,   // [replay]
         commit_index: state.commit_view(),
         votes_granted: replay(state.glog()).votes_granted,   // [replay]
         match_index: replay(state.glog()).match_index,   // [replay]
@@ -1829,7 +1829,7 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf);
-        RaftState::lemma_mem_keep(pre.state, post.state);   // [O8-3d]
+        RaftState::lemma_mem_keep(pre.state, post.state, pre.state.gview(), post.state.gview());   // [O8-3d]
         assert(post.alpha() == pre.alpha());
         if let Some(l2) = post.leader {
             let l1 = *pre.leader.unwrap();

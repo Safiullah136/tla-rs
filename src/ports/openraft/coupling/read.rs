@@ -17,7 +17,7 @@ use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf, InstantOf};
 
 verus! {
 
-broadcast use {crate::ports::openraft::coupling::grows::group_log_grows, crate::ports::openraft::coupling::gstate::lemma_gview}; // [O11] the step contract's growth, chained; [StateMatch 1a] gview's fields
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
 
 
 /// Segment `k0` of `l` answered the leader's own read `(ctx, index)`: the read was pending at the segment's start and
@@ -193,7 +193,7 @@ pub proof fn lemma_noop_new(st: RaftState, n: LogIdOf)
         noop_new(st, n),
         st.vote.data.leader_id.term > 0,
     ensures ({
-        let g = st.gs.log_g@;
+        let g = replay(st.glog()).log;
         &&& 1 <= n.index as int <= g.len() + 1
         &&& (n.index as int) <= g.len() ==> g[n.index as int - 1].term == st.term_view()
         &&& st.log_ids.at_view(n.index as int) == Some(n) ==> (n.index as int) <= g.len()
@@ -201,7 +201,7 @@ pub proof fn lemma_noop_new(st: RaftState, n: LogIdOf)
 {
     reveal(crate::ports::openraft::engine::LogIdList::wf);
     let l = st.log_ids;
-    let g = st.gs.log_g@;
+    let g = replay(st.glog()).log;
     let i = n.index as int;
     assert(keys_ascend(l.key_log_ids@));
     lemma_at_view_beyond(l);
@@ -369,7 +369,7 @@ impl Engine {
         crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id();
         let st = self.state;
         let u = st.universe();
-        let g = st.gs.log_g@;
+        let g = replay(st.glog()).log;
         let n = self.leader.unwrap().noop_log_id;
         let v = st.vote.data.leader_id;
         let cc = st.io_state.cluster_committed.value.unwrap();
@@ -417,7 +417,7 @@ impl Engine {
         let n = self.leader.unwrap().noop_log_id;
         let st = self.state;
         let u = st.universe();
-        let g = st.gs.log_g@;
+        let g = replay(st.glog()).log;
         let s = self.alpha();
         assert(s.log == g && s.current_term == st.term_view() && s.commit_index == st.commit_view());
         if let Some(c) = st.io_state.apply_progress.accepted {
@@ -525,7 +525,7 @@ impl Engine {
             assert(self.alpha() == replay(self.state.glog()));
             lemma_rank_bounds(self.state.universe(), self.config.id);
             let rs = replay(self.state.glog());
-            assert(rs.log == self.state.gs.log_g@);
+            assert(rs.log == replay(self.state.glog()).log);
             assert(rs.commit_index == self.state.commit_view());
             if let Some(x) = self.state.io_state.apply_progress.accepted { assert(self.state.lid_in(x)); }
         }
@@ -814,7 +814,7 @@ impl Engine {
         // [O8-3c] a quorum of the effective membership (the clock counts the progress's quorum set): in ranks a
         // quorum of the active configuration
         crate::ports::openraft::coupling::member::lemma_mem_same_trans(crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set), crate::ports::openraft::coupling::member::qs_mem(l.progress.quorum_set), crate::ports::openraft::coupling::member::eff_mem(self.state));   // [O8-3d] a copy of the progress's quorum set
-        self.state.lemma_qs_conf(cp.quorum_set);
+        self.state.lemma_qs_conf(cp.quorum_set, self.state.gview());
         crate::ports::openraft::coupling::member::lemma_mem_quorum_any(u, crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set), a);
         crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set));
         let b = a.intersect(u);

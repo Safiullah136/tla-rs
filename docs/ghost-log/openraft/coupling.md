@@ -887,7 +887,21 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
       `gate_log` and `log_mono`. The durable prefix `n` was the mirror `durable_g` of `dv`.
     - *Two lemmas' frames by hand.* `post.gs.accepted_g == mid.state.gs.accepted_g` (`follow.rs`) is the replays'
       `accepted`; `g1.durable_g@` (`commit.rs`) is `e1`'s replay's.
-    - *`lemma_or_kept`* (`exec_bridge.rs`) hides `Engine::coupled`. Hiding `replay` did not bring it under the limit. Order, from
+    - *`lemma_or_kept`* (`exec_bridge.rs`) hides `Engine::coupled`. Hiding `replay` did not bring it under the limit.
+  - `log_g` (2026-11-21), the last. 5 ghost assignments, 18 items, 218 reads. `gview()` is now `replay(self.glog())`,
+    and `lemma_gview` is gone. The states the log does not describe pass their own spec state:
+    - `restart_ok`: `dvs = LState { log: v.log.take(n), durable_len: n, ..dv.gview() }`. `gs_of_view` and the clause
+      `st.gs == gs_of_view(st.gs, v)` are gone; with no mirror left, the clause said nothing.
+    - The follower's cut: `acc_b1_s(mid, seg)`, the kept prefix with the rest of the replay (`follow.rs`).
+      `lemma_appended_cc` takes it as `b1s`.
+    - The snapshot install: `lemma_snap_mem` takes `qs`, the install's spec state.
+    - Thirteen membership lemmas (`member.rs`) take the spec state of each state they read, appended last:
+      `lemma_mem_keep_commit`, `lemma_mem_append`, `lemma_mem_keep`, `lemma_append_mem`, `lemma_conf_after_cut_log`,
+      `lemma_mem_snap_content`, `lemma_mem_snap_held`, `lemma_cut_mem`, and, on `self`, `lemma_mem_ok_second_last`,
+      `lemma_mem_ok_restart_committed`, `lemma_conf_of_log`, `lemma_member_eff_some`, `lemma_qs_conf`. Rule 5 for
+      lemmas: the cut and the install apply them to a state the log does not describe.
+
+    1,299 verified, 0 errors (one fewer: `lemma_gview`). Time: 17 min 41 s, against 8 min 15 s before 1a. Open. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.

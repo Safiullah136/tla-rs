@@ -42,8 +42,6 @@ use crate::ports::openraft::coupling::segment::recvs_in;
 
 verus! {
 
-broadcast use crate::ports::openraft::coupling::gstate::lemma_gview; // [StateMatch 1a]
-
 
 /// [A20-7] One spec component on the wire, with its two ends.
 pub struct OrWire {

@@ -286,7 +286,7 @@ impl Engine {
             // [contract audit, B row 12] `g` is a log id of this log, at its shadow log term, above the commit
             self.state.lid_in(g),
             (g.index as int) > self.state.commit_view(),
-            (g.index as int) <= self.state.gs.log_g@.len() && self.state.gs.log_g@[g.index - 1].term == enc(self.state.universe(), g.leader_id.term, g.leader_id.node_id),
+            (g.index as int) <= replay(self.state.glog()).log.len() && replay(self.state.glog()).log[g.index - 1].term == enc(self.state.universe(), g.leader_id.term, g.leader_id.node_id),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf);
         broadcast use vstd::laws_cmp::group_laws_cmp;
@@ -296,7 +296,7 @@ impl Engine {
         let s = replay(st.glog());
         let c = st.gc();
         let vp = self.leader.unwrap().progress;
-        let gl = st.gs.log_g@;
+        let gl = replay(st.glog()).log;
         let ids = st.log_ids;
         let n = g.index as int;
         assert(s == self.alpha());
@@ -345,7 +345,7 @@ impl Engine {
         assert(!p_ge(None::<LogIdOf>, q));
         let sv = vp.voters_ge_with(-1, q, q);
         assert(vp.quorum_set.is_quorum_spec(sv));
-        st.lemma_qs_conf(vp.quorum_set);
+        st.lemma_qs_conf(vp.quorum_set, st.gview());
         crate::ports::openraft::coupling::member::lemma_mem_quorum_any(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set), sv);
         crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set));
         let su = sv.intersect(u);
@@ -518,7 +518,7 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         assert(e1.wf());
-        RaftState::lemma_mem_keep(e0.state, e1.state);   // [O8-3]
+        RaftState::lemma_mem_keep(e0.state, e1.state, e0.state.gview(), e1.state.gview());   // [O8-3]
         assert(e1.alpha() == replay(e1.state.glog()));
         Engine::lemma_wire_ok_frame(e0, e1);
         if adv {

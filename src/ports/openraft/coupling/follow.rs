@@ -204,7 +204,7 @@ impl Engine {
             replay(self.state.glog()).role is Follower,
             self.state.gs.universe == pre.state.gs.universe,
             self.state.gs.c == pre.state.gs.c,   // [O8-4] the constants (the initial configuration is no longer a function of the universe)
-            self.state.gs.log_g == pre.state.gs.log_g,
+            replay(self.state.glog()).log == replay(pre.state.glog()).log,
     {
         proof { reveal(crate::ports::openraft::shims::verus_glue::io_demoted); }   // [fix, F-O2] the demoted vote's accepted io names no log id
         let ghost u = pre.state.universe();
@@ -257,7 +257,7 @@ impl Engine {
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
             RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
             Engine::lemma_resp_ok_kept(pre, *self);
-            RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
+            RaftState::lemma_mem_keep(pre.state, self.state, pre.state.gview(), self.state.gview());   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
             if down {
@@ -382,7 +382,6 @@ impl RaftState {
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
-                log_g: Ghost(match cut { Some(n) => old(self).gs.log_g@.take(n), None => old(self).gs.log_g@ }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
@@ -401,7 +400,6 @@ impl RaftState {
         proof { assert(sends[0] == (src, reject_resp(s, c))); reveal(RaftState::sends_bound); reveal(RaftState::tick_post); }   // [O10-10, O10-13]
         proof { lemma_recvs_of_segment(l0, Entry::Recv(src, m), sets, sends, label); }   // [O10-13, T7b]
         let ghost g0 = self.gs;
-        self.gs.log_g = Ghost(match cut { Some(n) => g0.log_g@.take(n), None => g0.log_g@ });
     }
 }
 
@@ -468,8 +466,8 @@ impl RaftState {
     /// [O4-4] A log id at index 1 or above is this log's: the shadow log's term at its index is its leader's, and the
     /// log ids name it where they hold the index (below the purged id the shadow log alone keeps it).
     pub open spec fn id_here(&self, x: LogIdOf) -> bool {
-        &&& (x.index as int) <= self.gs.log_g@.len()
-        &&& self.gs.log_g@[x.index - 1].term == enc(self.universe(), x.leader_id.term, x.leader_id.node_id)
+        &&& (x.index as int) <= replay(self.glog()).log.len()
+        &&& replay(self.glog()).log[x.index - 1].term == enc(self.universe(), x.leader_id.term, x.leader_id.node_id)
         &&& self.log_ids.holds_index(x.index as int) ==> self.log_ids.at_view(x.index as int) == Some(x)
     }
 
@@ -626,7 +624,6 @@ impl Engine {
                 &&& replay(post.state.glog()) == reject_post(c, s, cut)
                 &&& post == (Engine { state: RaftState { gs: GhostState {
                         tl: post.state.gs.tl,
-                        log_g: Ghost(match cut { Some(n) => e.state.gs.log_g@.take(n), None => e.state.gs.log_g@ }),
                         ..e.state.gs }, ..e.state }, ..e })
             }),
         ensures
@@ -644,7 +641,7 @@ impl Engine {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
             let st = post.state;
-            let g2 = st.gs.log_g@;
+            let g2 = replay(st.glog()).log;
             let ids = st.log_ids;
             lemma_at_view_beyond(ids);
             lemma_at_view_last(ids);
@@ -662,7 +659,7 @@ impl Engine {
                 lemma_at_view_holds(ids, q + 1);
                 lemma_at_view_holds(pre_ids, q + 1);
                 assert(q + 1 < pi);
-                assert(g2[q] == mid.state.gs.log_g@[q]);
+                assert(g2[q] == replay(mid.state.glog()).log[q]);
             }
             Engine::lemma_wire_ok_frame(mid, post);
             if cut is Some {
@@ -672,7 +669,7 @@ impl Engine {
                 if q >= 1 {
                     lemma_at_view_holds(pre_ids, q);
                     assert(pre_ids.holds_index(q));
-                    assert(mid.state.gs.log_g@[q - 1].term == enc(u, pre_ids.leader_at(q).term, pre_ids.leader_at(q).node_id));
+                    assert(replay(mid.state.glog()).log[q - 1].term == enc(u, pre_ids.leader_at(q).term, pre_ids.leader_at(q).node_id));
                 }
                 assert(ids.at_view(0) == pre_ids.at_view(0));
                 // the committed id lies below the cut
@@ -712,7 +709,6 @@ impl Engine {
                 &&& replay(post.state.glog()) == reject_post(c, s, cut)
                 &&& post == (Engine { state: RaftState { gs: GhostState {
                         tl: post.state.gs.tl,
-                        log_g: Ghost(match cut { Some(n) => e.state.gs.log_g@.take(n), None => e.state.gs.log_g@ }),
                         ..e.state.gs }, ..e.state }, ..e })
             }),
             RaftState::raw_grows(&e.state, &post.state), RaftState::bounds_kept(&e.state, &post.state),   // [O10-13] the reply binding's transport
@@ -731,11 +727,11 @@ impl Engine {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
             let st = post.state;
-            let g2 = st.gs.log_g@;
+            let g2 = replay(st.glog()).log;
             let ids = st.log_ids;
             Engine::lemma_conflict_ids(mid, v, seg, e, post);
-            if cut is Some { RaftState::lemma_cut_mem(mid.state, post.state, s, pi - 1); }   // [O8-3d] the configuration the cut leaves
-            else { RaftState::lemma_mem_keep(mid.state, post.state); }
+            if cut is Some { RaftState::lemma_cut_mem(mid.state, post.state, s, pi - 1, mid.state.gview(), post.state.gview()); }   // [O8-3d] the configuration the cut leaves
+            else { RaftState::lemma_mem_keep(mid.state, post.state, mid.state.gview(), post.state.gview()); }
             // [S9 §4f] the cut keeps the known-committed entry: the committed membership entry lies below the prev
             assert(post.state.com_index() == mid.state.com_index());
             assert(reject_post(c, s, cut).conf_committed == mid.state.com_index()) by {
@@ -766,7 +762,7 @@ impl Engine {
                 &&& forall|j: int| #![trigger post.log_ids.at_view(j)] j < pi ==> post.log_ids.at_view(j) == mid.state.log_ids.at_view(j)
                 &&& (pi >= 1 && pi <= mid.state.log_ids.last_index_view()) ==> post.log_ids.last_index_view() == pi - 1
                 &&& mid.state.log_ids.at_view(pi) is None ==> post.log_ids == mid.state.log_ids
-                &&& post.gs.log_g@ == (match cut { Some(n) => mid.state.gs.log_g@.take(n), None => mid.state.gs.log_g@ })
+                &&& replay(post.glog()).log == (match cut { Some(n) => replay(mid.state.glog()).log.take(n), None => replay(mid.state.glog()).log })
             }),
             post.log_ids.wf(),
             post.io_state == mid.state.io_state,
@@ -1465,7 +1461,7 @@ impl RaftState {
             ({
                 let p = acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0);
                 *self == (RaftState { gs: GhostState {
-                    tl: self.gs.tl, log_g: Ghost(p.log),
+                    tl: self.gs.tl,
                     ..old(self).gs }, ..*old(self) })
             }),
     {
@@ -1516,7 +1512,6 @@ impl RaftState {
             let k = choose|k: int| #![trigger l2[k]] l.len() <= k < l2.len() && l2[k] is Send && l2[k]->Send_1 == reply;
             assert(self.reply_bound(old(self).dep_now(), reply));
         }
-        self.gs.log_g = Ghost(p.log);
     }
 }
 
@@ -1549,7 +1544,7 @@ pub proof fn lemma_present(st: RaftState, x: LogIdOf)
     }
     lemma_at_view_holds(st.log_ids, x.index as int);
     if st.log_ids.at_view(x.index as int) == Some(x) {
-        assert(st.gs.log_g@[x.index - 1].term == enc(st.universe(), st.log_ids.leader_at(x.index as int).term, st.log_ids.leader_at(x.index as int).node_id));
+        assert(replay(st.glog()).log[x.index - 1].term == enc(st.universe(), st.log_ids.leader_at(x.index as int).term, st.log_ids.leader_at(x.index as int).node_id));
     }
 }
 
@@ -1573,7 +1568,7 @@ impl Engine {
             let t0 = acc_t0(seg);
             let scc = first_conflict(st, es, 0);
             let sc = acc_sc(st, seg);
-            let base = st.gs.log_g@;
+            let base = replay(st.glog()).log;
             &&& comps_ok(replay(st.glog()), u, v, seg, sc, t0)
             &&& 0 <= scc <= k
             &&& scc < t0 ==> base.len() == 0 && st.io_state.apply_progress.accepted is None && st.log_ids.at_view(0) is None
@@ -1591,7 +1586,7 @@ impl Engine {
         let t0 = acc_t0(seg);
         let scc = first_conflict(st, es, 0);
         let sc = acc_sc(st, seg);
-        let base = st.gs.log_g@;
+        let base = replay(st.glog()).log;
         let s0 = replay(st.glog());
         let ids = st.log_ids;
         assert(s0 == mid.alpha());
@@ -1785,9 +1780,15 @@ pub(crate) open spec fn acc_b1(mid: Engine, seg: LogSegment) -> RaftState {
     let idx = es[first_conflict(st, es, 0)].log_id.index as int;
     RaftState {
         membership_state: crate::ports::openraft::coupling::member::mem_cut_if(st.membership_state, idx, st.log_ids.at_view(idx) is Some),
-        gs: GhostState { log_g: Ghost(st.gs.log_g@.take(acc_cut(mid, seg))), ..st.gs },
+        gs: GhostState { ..st.gs },
         ..st
     }
+}
+
+/// [StateMatch 1b] The spec state of the accept's cut (`acc_b1`, whose code state it goes with): the log's kept
+/// prefix, the rest of the replay unchanged. The cut is not in the ghost log, so it is an argument of the predicates.
+pub(crate) open spec fn acc_b1_s(mid: Engine, seg: LogSegment) -> LState {
+    LState { log: replay(mid.state.glog()).log.take(acc_cut(mid, seg)), ..replay(mid.state.glog()) }
 }
 
 /// [O4-4] What the accept's ghost proofs assume of the request and the state before it.
@@ -1817,7 +1818,7 @@ pub(crate) open spec fn acc_glog(mid: Engine, v: VoteOf, seg: LogSegment) -> Seq
 /// [O4-4] Where the spec log is cut (its length when nothing conflicts).
 pub(crate) open spec fn acc_cut(mid: Engine, seg: LogSegment) -> int {
     let sc = acc_sc(mid.state, seg);
-    if sc < seg.entries.len() { seg.entries@[sc].log_id.index - 1 } else { mid.state.gs.log_g@.len() as int }
+    if sc < seg.entries.len() { seg.entries@[sc].log_id.index - 1 } else { replay(mid.state.glog()).log.len() as int }
 }
 
 impl Engine {
@@ -1834,7 +1835,7 @@ impl Engine {
             let sc = acc_sc(st, seg);
             let scc = first_conflict(st, es, 0);
             let cut = acc_cut(mid, seg);
-            let base = st.gs.log_g@;
+            let base = replay(st.glog()).log;
             let g2 = acc_glog(mid, v, seg);
             &&& g2.len() == ids.last_index_view()
             &&& scc == k ==> g2 == base && ids == st.log_ids
@@ -1859,7 +1860,7 @@ impl Engine {
         let sc = acc_sc(st, seg);
         let scc = first_conflict(st, es, 0);
         let cut = acc_cut(mid, seg);
-        let base = st.gs.log_g@;
+        let base = replay(st.glog()).log;
         let g2 = acc_glog(mid, v, seg);
         let pre_ids = st.log_ids;
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
@@ -1895,8 +1896,8 @@ impl Engine {
 pub(crate) open spec fn acc_state(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState) -> bool {
     &&& acc_req(mid, v, seg)
     &&& acc_ids(mid.state, post.log_ids, seg)
-    &&& post.gs.log_g@ == acc_glog(mid, v, seg)
-    &&& replay(post.glog()).durable_len == post.gs.log_g@.len()
+    &&& replay(post.glog()).log == acc_glog(mid, v, seg)
+    &&& replay(post.glog()).durable_len == replay(post.glog()).log.len()
     &&& post.gs.universe == mid.state.gs.universe
     &&& post.vote == mid.state.vote
     &&& post.io_state.apply_progress == mid.state.io_state.apply_progress
@@ -1930,8 +1931,8 @@ impl Engine {
         let sc = acc_sc(st, seg);
         let scc = first_conflict(st, es, 0);
         let cut = acc_cut(mid, seg);
-        let base = st.gs.log_g@;
-        let g2 = post.gs.log_g@;
+        let base = replay(st.glog()).log;
+        let g2 = replay(post.glog()).log;
         let ids = post.log_ids;
         let pre_ids = st.log_ids;
         assert forall|q: int| #![trigger g2[q]] 0 <= q < g2.len() && ids.holds_index(q + 1) implies
@@ -1982,7 +1983,7 @@ impl Engine {
     #[verifier::rlimit(20)] // [F9] tipped past the default when the spec's `LReadReq` gained its tag (an encoding change only)
     pub(crate) proof fn lemma_acc_mono_order(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
-        ensures forall|i: int, j: int| #![trigger post.gs.log_g@[i], post.gs.log_g@[j]] 0 <= i < j < post.gs.log_g@.len() ==> post.gs.log_g@[i].term <= post.gs.log_g@[j].term,
+        ensures forall|i: int, j: int| #![trigger replay(post.glog()).log[i], replay(post.glog()).log[j]] 0 <= i < j < replay(post.glog()).log.len() ==> replay(post.glog()).log[i].term <= replay(post.glog()).log[j].term,
     {
         hide(Engine::coupled);   // [StateMatch 1b] not needed here; its view reads the replay
         Engine::lemma_accept_comps(mid, v, seg);
@@ -1994,8 +1995,8 @@ impl Engine {
         let sc = acc_sc(st, seg);
         let scc = first_conflict(st, es, 0);
         let cut = acc_cut(mid, seg);
-        let base = st.gs.log_g@;
-        let g2 = post.gs.log_g@;
+        let base = replay(st.glog()).log;
+        let g2 = replay(post.glog()).log;
         assert(st.log_mono(st.gview()));
         assert(u.finite()) by { reveal(Engine::wf); }
         assert forall|i: int, j: int| #![trigger g2[i], g2[j]] 0 <= i < j < g2.len() implies g2[i].term <= g2[j].term by {
@@ -2018,7 +2019,7 @@ impl Engine {
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_acc_mono_bound(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
-        ensures forall|i: int| #![trigger post.gs.log_g@[i]] 0 <= i < post.gs.log_g@.len() ==> post.gs.log_g@[i].term <= post.term_view(),
+        ensures forall|i: int| #![trigger replay(post.glog()).log[i]] 0 <= i < replay(post.glog()).log.len() ==> replay(post.glog()).log[i].term <= post.term_view(),
     {
         Engine::lemma_accept_comps(mid, v, seg);
         Engine::lemma_acc_log(mid, v, seg, post.log_ids);
@@ -2029,8 +2030,8 @@ impl Engine {
         let sc = acc_sc(st, seg);
         let scc = first_conflict(st, es, 0);
         let cut = acc_cut(mid, seg);
-        let base = st.gs.log_g@;
-        let g2 = post.gs.log_g@;
+        let base = replay(st.glog()).log;
+        let g2 = replay(post.glog()).log;
         assert(st.log_mono(st.gview()));
         assert(u.finite()) by { reveal(Engine::wf); }
         assert forall|i: int| #![trigger g2[i]] 0 <= i < g2.len() implies g2[i].term <= post.term_view() by {
@@ -2068,7 +2069,7 @@ impl Engine {
         assert(post.commit_view() == st.commit_view());
         if scc < k && scc < t0 {
             // the initialization entry conflicts: this log holds nothing, so no snapshot and no purge target either
-            assert(st.gs.log_g@.len() == 0);
+            assert(replay(st.glog()).log.len() == 0);
             assert(st.log_ids.at_view(0) is None);
             assert(st.log_ids.purged is None);
             assert(st.snapshot_meta.last_log_id is None);
@@ -2135,12 +2136,12 @@ impl Engine {
         ensures ({
             let st = mid.state;
             let b1 = acc_b1(mid, seg);
-            &&& b1.mem_ok(b1.gview())
-            &&& b1.gs.log_g@ == st.gs.log_g@.take(acc_cut(mid, seg))
-            &&& acc_cut(mid, seg) <= st.gs.log_g@.len()
+            &&& b1.mem_ok(acc_b1_s(mid, seg))
+            &&& acc_b1_s(mid, seg).log == replay(st.glog()).log.take(acc_cut(mid, seg))
+            &&& acc_cut(mid, seg) <= replay(st.glog()).log.len()
             &&& b1.gs.universe == st.gs.universe && b1.gs.c == st.gs.c
-            &&& first_conflict(st, seg.entries@, 0) < acc_t0(seg) ==> st.gs.log_g@.len() == 0 && acc_cut(mid, seg) == 0
-            &&& first_conflict(st, seg.entries@, 0) >= acc_t0(seg) ==> conf_after_cut(st.gc(), replay(st.glog()), acc_cut(mid, seg)) == crate::ports::openraft::coupling::member::log_conf(st.gc(), b1.gs.log_g@)
+            &&& first_conflict(st, seg.entries@, 0) < acc_t0(seg) ==> replay(st.glog()).log.len() == 0 && acc_cut(mid, seg) == 0
+            &&& first_conflict(st, seg.entries@, 0) >= acc_t0(seg) ==> conf_after_cut(st.gc(), replay(st.glog()), acc_cut(mid, seg)) == crate::ports::openraft::coupling::member::log_conf(st.gc(), acc_b1_s(mid, seg).log)
         }),
     {
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
@@ -2153,34 +2154,34 @@ impl Engine {
         let sc = acc_sc(st, seg);
         let scc = first_conflict(st, es, 0);
         let cut = acc_cut(mid, seg);
-        let base = st.gs.log_g@;
+        let base = replay(st.glog()).log;
         let s0 = replay(st.glog());
         let idx = es[scc].log_id.index as int;
         let held = st.log_ids.at_view(idx) is Some;
         let b1 = acc_b1(mid, seg);
         let g1 = base.take(cut);
         assert(s0 == mid.alpha());
-        st.lemma_conf_of_log();
+        st.lemma_conf_of_log(st.gview());
         lemma_first_conflict(st, es, 0);
         lemma_at_view_beyond(st.log_ids);
         if scc < t0 {
             assert(idx == 0 && !held);
             assert(g1 =~= base);
-            RaftState::lemma_mem_keep(st, b1);
+            RaftState::lemma_mem_keep(st, b1, st.gview(), acc_b1_s(mid, seg));
         } else {
             assert(sc == scc && cut == idx - 1);
             if held {
                 assert(cut < base.len());
-                RaftState::lemma_cut_mem(st, b1, s0, cut);
+                RaftState::lemma_cut_mem(st, b1, s0, cut, st.gview(), acc_b1_s(mid, seg));
             } else {
                 if idx <= st.log_ids.last_index_view() {
                     lemma_at_view_holds(st.log_ids, idx);
                 }
                 assert(cut == base.len());
                 assert(g1 =~= base);
-                RaftState::lemma_mem_keep(st, b1);
+                RaftState::lemma_mem_keep(st, b1, st.gview(), acc_b1_s(mid, seg));
             }
-            b1.lemma_conf_of_log();
+            b1.lemma_conf_of_log(acc_b1_s(mid, seg));
         }
     }
 
@@ -2192,11 +2193,11 @@ impl Engine {
             acc_req(mid, v, seg),
             acc_ids(mid.state, post.log_ids, seg),
             post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
-            post.gs.log_g@ == acc_glog(mid, v, seg),
+            replay(post.glog()).log == acc_glog(mid, v, seg),
             first_conflict(mid.state, seg.entries@, 0) < seg.entries.len(),
-            acc_b1(mid, seg).mem_ok(acc_b1(mid, seg).gview()),
-            acc_b1(mid, seg).gs.log_g@ == mid.state.gs.log_g@.take(acc_cut(mid, seg)),
-            acc_cut(mid, seg) <= mid.state.gs.log_g@.len(),
+            acc_b1(mid, seg).mem_ok(acc_b1_s(mid, seg)),
+            acc_b1_s(mid, seg).log == replay(mid.state.glog()).log.take(acc_cut(mid, seg)),
+            acc_cut(mid, seg) <= replay(mid.state.glog()).log.len(),
             acc_b1(mid, seg).gs.universe == mid.state.gs.universe && acc_b1(mid, seg).gs.c == mid.state.gs.c,
             first_conflict(mid.state, seg.entries@, 0) < acc_t0(seg) ==> acc_cut(mid, seg) == 0,
             crate::ports::openraft::coupling::member::mem_appended(acc_b1(mid, seg).membership_state, post.membership_state,
@@ -2225,7 +2226,7 @@ impl Engine {
             lemma_es_index(es, scc, scc + j);
         }
         assert(es2[es2.len() - 1] == es[k - 1]);
-        assert(es2[0].log_id.index as int == b1.gs.log_g@.len() + 1 || (es2[0].log_id.index == 0 && b1.gs.log_g@.len() == 0)) by {
+        assert(es2[0].log_id.index as int == acc_b1_s(mid, seg).log.len() + 1 || (es2[0].log_id.index == 0 && acc_b1_s(mid, seg).log.len() == 0)) by {
             if scc >= t0 { assert(sc == scc); }
         }
         assert forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 implies
@@ -2241,8 +2242,8 @@ impl Engine {
             && (es2[j].log_id.index == 0 ==> crate::ports::openraft::coupling::member::mem_view(u, crate::ports::openraft::coupling::member::entry_mem(es2[j])) == (c.init_config, Set::<int>::empty())) by {
             assert(es2[j] == seg.entries@[scc + j]);
         }
-        assert forall|p: int| #![trigger post.gs.log_g@[p]] 0 <= p < b1.gs.log_g@.len() implies post.gs.log_g@[p] == b1.gs.log_g@[p] by {}
-        crate::ports::openraft::coupling::member::lemma_append_mem(b1, post, es2);
+        assert forall|p: int| #![trigger replay(post.glog()).log[p]] 0 <= p < acc_b1_s(mid, seg).log.len() implies replay(post.glog()).log[p] == acc_b1_s(mid, seg).log[p] by {}
+        crate::ports::openraft::coupling::member::lemma_append_mem(b1, post, es2, acc_b1_s(mid, seg), post.gview());
     }
 
     /// [O8-3d] The accept's membership against the spec's: `mem_ok` over the new log, and the active configuration
@@ -2253,7 +2254,7 @@ impl Engine {
             acc_req(mid, v, seg),
             acc_ids(mid.state, post.log_ids, seg),
             post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
-            post.gs.log_g@ == acc_glog(mid, v, seg),
+            replay(post.glog()).log == acc_glog(mid, v, seg),
             acc_mem_rel(mid.state, post.membership_state, seg),
         ensures ({
             let p = acc_post(mid.state.gc(), replay(mid.state.glog()), mid.state.universe(), v, seg, acc_sc(mid.state, seg), acc_t0(seg));
@@ -2275,7 +2276,7 @@ impl Engine {
         let scc = first_conflict(st, es, 0);
         let s0 = replay(st.glog());
         assert(s0 == mid.alpha());
-        st.lemma_conf_of_log();
+        st.lemma_conf_of_log(st.gview());
         lemma_first_conflict(st, es, 0);
         if t0 >= k {
             assert(fae_post(c, s0, empty_comp(u, v, seg)).config == s0.config);
@@ -2283,31 +2284,31 @@ impl Engine {
         let pp = acc_post(c, s0, u, v, seg, sc, t0);
         if scc == k {
             assert(post.membership_state == st.membership_state);
-            RaftState::lemma_mem_keep(st, post);
+            RaftState::lemma_mem_keep(st, post, st.gview(), post.gview());
             assert(post.active_conf() == (pp.config, pp.outgoing) && post.eff_index() == pp.conf_index);
         } else {
             Engine::lemma_acc_mem_cut(mid, v, seg);
             Engine::lemma_acc_mem_app(mid, v, seg, post);
-            post.lemma_conf_of_log();
-            assert(crate::ports::openraft::coupling::member::log_conf(c, post.gs.log_g@) == (post.active_conf().0, post.active_conf().1, post.eff_index()));
+            post.lemma_conf_of_log(post.gview());
+            assert(crate::ports::openraft::coupling::member::log_conf(c, replay(post.glog()).log) == (post.active_conf().0, post.active_conf().1, post.eff_index()));
             if t0 < k {
                 assert forall|i: int| #![trigger es[i]] sc <= i < k implies es[i].log_id.index as int == es[sc].log_id.index as int + (i - sc) by {
                     lemma_es_index(es, sc, i);
                 }
                 if scc < t0 {
                     // the initialization entry conflicted: the log was empty, the cut leaves nothing, the initial configuration
-                    assert(sc == 1 && st.gs.log_g@.len() == 0 && es[1].log_id.index == 1);
+                    assert(sc == 1 && replay(st.glog()).log.len() == 0 && es[1].log_id.index == 1);
                     assert(st.eff_index() == 0);
                     assert(s0.log.take(0) =~= Seq::<LLogEntry>::empty());
                     assert(conf_after_cut(c, s0, 0) == crate::ports::openraft::coupling::member::log_conf(c, s0.log.take(0)));
                 }
                 lemma_comps_conf_log(c, s0, u, es, sc, k);
-                assert(post.gs.log_g@ == log_upto(s0.log, u, es, sc, k));
+                assert(replay(post.glog()).log == log_upto(s0.log, u, es, sc, k));
                 assert((pp.config, pp.outgoing, pp.conf_index) == comps_conf(c, s0, u, es, sc, k));
             } else {
                 // one entry, the initialization entry, over an empty log: the initial configuration stays
-                assert(scc == 0 && t0 == 1 && k == 1 && st.gs.log_g@.len() == 0);
-                assert(post.gs.log_g@.len() == 0);
+                assert(scc == 0 && t0 == 1 && k == 1 && replay(st.glog()).log.len() == 0);
+                assert(replay(post.glog()).log.len() == 0);
                 assert(post.eff_index() == 0);
                 assert(st.eff_index() == 0);
                 assert((pp.config, pp.outgoing, pp.conf_index) == (s0.config, s0.outgoing, s0.conf_index));
@@ -2351,7 +2352,7 @@ impl Engine {
         let pp = acc_post(c, s0, u, v, seg, sc, t0);
         assert(s0 == mid.alpha());
         assert(c.conf_eager);
-        st.lemma_conf_of_log();
+        st.lemma_conf_of_log(st.gview());
         lemma_first_conflict(st, es, 0);
         if t0 >= k {
             let m = empty_comp(u, v, seg);
@@ -2369,7 +2370,7 @@ impl Engine {
         }
         assert forall|i: int| #![trigger es[i]] sc <= i < k implies es[i].log_id.index as int == es[sc].log_id.index as int + (i - sc) by { lemma_es_index(es, sc, i); }
         if scc < t0 {
-            assert(sc == 1 && st.gs.log_g@.len() == 0 && es[1].log_id.index == 1);
+            assert(sc == 1 && replay(st.glog()).log.len() == 0 && es[1].log_id.index == 1);
             assert(st.eff_index() == 0);
             assert(s0.log.take(0) =~= Seq::<LLogEntry>::empty());
             assert(conf_after_cut(c, s0, 0) == crate::ports::openraft::coupling::member::log_conf(c, s0.log.take(0)));
@@ -2385,17 +2386,17 @@ impl Engine {
     /// entries (`mem_appended`) over the cut state `b1` give the second-to-last configuration entry of the new log when
     /// a membership entry above index 0 is among them; else the committed membership stays.
     #[verifier::spinoff_prover]
-    pub(crate) proof fn lemma_appended_cc(b1: RaftState, post: RaftState, es2: Seq<EntryT>, cut: int, placed: bool)
+    pub(crate) proof fn lemma_appended_cc(b1: RaftState, b1s: LState, post: RaftState, es2: Seq<EntryT>, cut: int, placed: bool)
         requires
-            b1.mem_ok(b1.gview()), post.mem_ok(post.gview()),
+            b1.mem_ok(b1s), post.mem_ok(post.gview()),
             post.gs.universe == b1.gs.universe, post.gs.c == b1.gs.c,
             crate::ports::openraft::coupling::member::mem_appended(b1.membership_state, post.membership_state, es2),
-            b1.eff_index() <= cut, b1.com_index() <= cut, b1.gs.log_g@.len() == cut,
+            b1.eff_index() <= cut, b1.com_index() <= cut, b1s.log.len() == cut,
             es2.len() >= 1,
             forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() ==> es2[j].log_id.index as int == es2[0].log_id.index as int + j,
             es2[0].log_id.index as int == cut + 1 || (es2[0].log_id.index == 0 && cut == 0),
             placed <==> exists|j: int| #![trigger es2[j]] 0 <= j < es2.len() && es2[j].log_id.index >= 1 && es2[j].payload is Membership,
-        ensures post.com_index() == (if placed { second_last_conf_index(post.gs.log_g@) } else { b1.com_index() }),
+        ensures post.com_index() == (if placed { second_last_conf_index(replay(post.glog()).log) } else { b1.com_index() }),
     {
         let p = crate::ports::openraft::coupling::member::back_mems(es2, 0);
         crate::ports::openraft::coupling::member::lemma_back_mems_facts(es2, 0);
@@ -2425,7 +2426,7 @@ impl Engine {
             if es2[last].log_id.index >= 1 {
                 assert(placed) by { assert(es2[last].payload is Membership); }
                 if p.len() == 1 { assert(post.com_index() < post.eff_index()) by { assert(es2[last].log_id.index as int > cut); } }
-                post.lemma_mem_ok_second_last();
+                post.lemma_mem_ok_second_last(post.gview());
             } else {
                 // the initialization entry alone (index 0): no membership entry above index 0
                 assert(last == p0 && es2[p0].log_id.index == 0 && p0 == 0);
@@ -2451,10 +2452,10 @@ impl Engine {
         let cut = acc_cut(mid, seg);
         let b1 = acc_b1(mid, seg);
         let es2 = es.subrange(scc, k);
-        &&& b1.mem_ok(b1.gview()) && post.mem_ok(post.gview())
+        &&& b1.mem_ok(acc_b1_s(mid, seg)) && post.mem_ok(post.gview())
         &&& post.gs.universe == b1.gs.universe && post.gs.c == b1.gs.c
         &&& crate::ports::openraft::coupling::member::mem_appended(b1.membership_state, post.membership_state, es2)
-        &&& b1.eff_index() <= cut && b1.com_index() <= cut && b1.gs.log_g@.len() == cut
+        &&& b1.eff_index() <= cut && b1.com_index() <= cut && acc_b1_s(mid, seg).log.len() == cut
         &&& b1.com_index() == st.com_index()
         &&& es2.len() >= 1
         &&& forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() ==> es2[j].log_id.index as int == es2[0].log_id.index as int + j
@@ -2467,7 +2468,7 @@ impl Engine {
             acc_req(mid, v, seg),
             acc_ids(mid.state, post.log_ids, seg),
             post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
-            post.gs.log_g@ == acc_glog(mid, v, seg),
+            replay(post.glog()).log == acc_glog(mid, v, seg),
             acc_mem_rel(mid.state, post.membership_state, seg),
             first_conflict(mid.state, seg.entries@, 0) < seg.entries.len(),
         ensures Engine::acc_cc_facts(mid, seg, post),
@@ -2488,8 +2489,8 @@ impl Engine {
         assert(st.com_index() <= cut) by {
             if scc >= t0 { assert(cut == idx - 1); } else { assert(cut == 0 && idx == 0); }
         }
-        assert(b1.gs.log_g@ == st.gs.log_g@.take(cut));
-        assert(b1.gs.log_g@.len() == cut);
+        assert(acc_b1_s(mid, seg).log == replay(st.glog()).log.take(cut));
+        assert(acc_b1_s(mid, seg).log.len() == cut);
         assert forall|j: int| #![trigger es2[j]] 0 <= j < es2.len() implies es2[j].log_id.index as int == es2[0].log_id.index as int + j by {
             lemma_es_index(es, scc, scc + j);
         }
@@ -2543,7 +2544,7 @@ impl Engine {
             acc_req(mid, v, seg),
             acc_ids(mid.state, post.log_ids, seg),
             post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
-            post.gs.log_g@ == acc_glog(mid, v, seg),
+            replay(post.glog()).log == acc_glog(mid, v, seg),
             acc_mem_rel(mid.state, post.membership_state, seg),
             first_conflict(mid.state, seg.entries@, 0) < seg.entries.len(),
         ensures ({
@@ -2562,7 +2563,7 @@ impl Engine {
         let placed_spec = exists|j: int| #![trigger es[j]] acc_sc(st, seg) <= j < k && es[j].payload is Membership;
         Engine::lemma_acc_cc_facts(mid, v, seg, post);
         Engine::lemma_acc_cc_placed_iff(mid, v, seg);
-        Engine::lemma_appended_cc(acc_b1(mid, seg), post, es2, acc_cut(mid, seg), placed_spec);
+        Engine::lemma_appended_cc(acc_b1(mid, seg), acc_b1_s(mid, seg), post, es2, acc_cut(mid, seg), placed_spec);
     }
 
     /// [S9 §4f] The accept's known-committed entry against the spec's (`comps_cc`).
@@ -2571,7 +2572,7 @@ impl Engine {
             acc_req(mid, v, seg),
             acc_ids(mid.state, post.log_ids, seg),
             post.gs.universe == mid.state.gs.universe, post.gs.c == mid.state.gs.c,
-            post.gs.log_g@ == acc_glog(mid, v, seg),
+            replay(post.glog()).log == acc_glog(mid, v, seg),
             acc_mem_rel(mid.state, post.membership_state, seg),
         ensures post.com_index() == acc_post(mid.state.gc(), replay(mid.state.glog()), mid.state.universe(), v, seg, acc_sc(mid.state, seg), acc_t0(seg)).conf_committed,
     {
@@ -2699,16 +2700,16 @@ pub proof fn lemma_lid_here_le(st: RaftState, x: LogIdOf, y: LogIdOf)
     requires
         st.universe().finite(), st.log_mono(st.gview()),
         log_id_wf(st.universe(), Some(x)), log_id_wf(st.universe(), Some(y)),
-        1 <= x.index <= y.index, (y.index as int) <= st.gs.log_g@.len(),
-        st.gs.log_g@[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id),
-        st.gs.log_g@[y.index - 1].term == enc(st.universe(), y.leader_id.term, y.leader_id.node_id),
+        1 <= x.index <= y.index, (y.index as int) <= replay(st.glog()).log.len(),
+        replay(st.glog()).log[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id),
+        replay(st.glog()).log[y.index - 1].term == enc(st.universe(), y.leader_id.term, y.leader_id.node_id),
     ensures
         <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(x), &Some(y)) != Some(core::cmp::Ordering::Greater),
         x.index == y.index ==> x == y,
 {
     broadcast use vstd::laws_cmp::group_laws_cmp;
     let u = st.universe();
-    let g = st.gs.log_g@;
+    let g = replay(st.glog()).log;
     if x.index < y.index { assert(g[x.index - 1].term <= g[y.index - 1].term); }
     lemma_enc_order(u, y.leader_id.term, y.leader_id.node_id, x.leader_id.term, x.leader_id.node_id);
     lemma_enc_order(u, x.leader_id.term, x.leader_id.node_id, y.leader_id.term, y.leader_id.node_id);
@@ -2719,7 +2720,7 @@ pub proof fn lemma_lid_here_le(st: RaftState, x: LogIdOf, y: LogIdOf)
 /// [O4-4] A log id stays a log id of the log, at the shadow log's term.
 pub open spec fn lid_here(st: RaftState, a: LogIdOf) -> bool {
     &&& st.lid_in(a)
-    &&& a.index >= 1 ==> (a.index as int) <= st.gs.log_g@.len() && st.gs.log_g@[a.index - 1].term == enc(st.universe(), a.leader_id.term, a.leader_id.node_id)
+    &&& a.index >= 1 ==> (a.index as int) <= replay(st.glog()).log.len() && replay(st.glog()).log[a.index - 1].term == enc(st.universe(), a.leader_id.term, a.leader_id.node_id)
     &&& a.index == 0 ==> (st.log_ids.purged is Some || st.log_ids.at_view(0) is Some)   // [O4-4 (d)]
 }
 
@@ -2763,9 +2764,9 @@ impl Engine {
                     lemma_at_view_holds(ids, a.index as int);
                     lemma_at_view_holds(pre_ids, a.index as int);
                 }
-                if a.index >= 1 { assert(post.gs.log_g@[a.index - 1] == st.gs.log_g@[a.index - 1]); }
+                if a.index >= 1 { assert(replay(post.glog()).log[a.index - 1] == replay(st.glog()).log[a.index - 1]); }
             } else {
-                assert(st.gs.log_g@.len() == 0);
+                assert(replay(st.glog()).log.len() == 0);
                 assert(a.index == 0);
             }
         }
@@ -2807,12 +2808,12 @@ impl Engine {
             let q = l.index - 1;
             lemma_es_index(es, sc, k - 1);
             assert(q >= cut);
-            assert(post.gs.log_g@[q] == ent_view(u, es[sc + (q - cut)]));
+            assert(replay(post.glog()).log[q] == ent_view(u, es[sc + (q - cut)]));
             assert(sc + (q - cut) == k - 1);
             lemma_at_view_holds(ids, l.index as int);
         } else if l.index >= 1 {
             // present before (the prev matched; every entry was present), and the log ids are as they were
-            assert(ids == pre_ids && post.gs.log_g@ == st.gs.log_g@);
+            assert(ids == pre_ids && replay(post.glog()).log == replay(st.glog()).log);
             if k > 0 {
                 assert(present_at(st, es[k - 1].log_id));
                 assert(st.ids_agree_at(seg.entries@[k - 1].log_id));
@@ -2824,7 +2825,7 @@ impl Engine {
             if let Some(pp) = pre_ids.purged {
                 if (l.index as int) < (pp.index as int) {
                     lemma_at_view_holds(pre_ids, pp.index as int);
-                    assert(st.gs.log_g@[l.index - 1].term <= st.gs.log_g@[pp.index - 1].term);
+                    assert(replay(st.glog()).log[l.index - 1].term <= replay(st.glog()).log[pp.index - 1].term);
                 }
             }
         }
@@ -2925,8 +2926,8 @@ impl Engine {
         let ids = post.log_ids;
         let pre_ids = st.log_ids;
         if scc < k {
-            if scc < t0 { assert(st.gs.log_g@.len() == 0); }
-            assert(post.gs.log_g@[x.index - 1] == st.gs.log_g@[x.index - 1]);
+            if scc < t0 { assert(replay(st.glog()).log.len() == 0); }
+            assert(replay(post.glog()).log[x.index - 1] == replay(st.glog()).log[x.index - 1]);
             if ids.holds_index(x.index as int) {
                 lemma_at_view_holds(ids, x.index as int);
                 lemma_at_view_holds(pre_ids, x.index as int);
@@ -3025,7 +3026,7 @@ impl Engine {
                         let q = c.index - 1;
                         lemma_es_index(es, sc, t);
                         assert(q >= cut);
-                        assert(post.gs.log_g@[q] == ent_view(u, es[sc + (q - cut)]));
+                        assert(replay(post.glog()).log[q] == ent_view(u, es[sc + (q - cut)]));
                         assert(sc + (q - cut) == t);
                         lemma_at_view_holds(post.log_ids, c.index as int);
                     } else {

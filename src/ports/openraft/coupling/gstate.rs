@@ -44,7 +44,6 @@ pub struct GhostState {
     /// the static node set (K1); `rank` over it is the index space
     pub universe: Ghost<Set<u64>>,
     /// the shadow log: the spec entries of indices 1.. that the node holds (§2.1)
-    pub log_g: Ghost<Seq<LLogEntry>>,
     /// the spec's grant record: whether a vote was granted (or cast for itself) at the current term,
     /// and to whom (§2.3; the spec keeps `voted_for` when `has_voted` drops, so both are ghost)
     /// the spec's per-role records, kept across role changes as the spec keeps them
@@ -69,7 +68,6 @@ impl GhostState {
             tl: Tracked(tl0),
             c: Ghost(arbitrary()),
             universe: Ghost(arbitrary()),
-            log_g: Ghost(Seq::empty()),
             next_ctx_g: Ghost(1),
             rkeys_g: Ghost(Map::empty()),
         }
@@ -77,7 +75,6 @@ impl GhostState {
 
     pub open spec fn fresh(&self) -> bool {
         &&& self.tl@@ == empty_tlog()
-        &&& self.log_g@ == Seq::<LLogEntry>::empty()
         &&& self.next_ctx_g@ >= 1   // [O4-7]
     }
 }
@@ -88,15 +85,9 @@ impl RaftState {
     /// as if closed at once (`tickets.rs`). It replays to the raw state; the step lemmas compute it.
     pub open spec fn glog(&self) -> Seq<Entry> { view(self.gs.tl@@) }
 
-    /// [StateMatch 1a] The spec state the coupling's predicates read (`theory/contract-framework.md` §8.4, rule 5):
-    /// the eleven mirrored fields from the mirrors, the rest (which those predicates do not read) from the replay.
-    /// Phase 1b takes the eleven from the replay too, a field at a time; then this is `replay(self.glog())`.
-    pub open spec fn gview(&self) -> LState {
-        LState {
-            log: self.gs.log_g@,
-            ..replay(self.glog())
-        }
-    }
+    /// [StateMatch 1b] The spec state the coupling's predicates read (`theory/contract-framework.md` §8.4, rule 5):
+    /// the replay of the ghost log. A proof about a state the log does not describe passes that state's own.
+    pub open spec fn gview(&self) -> LState { replay(self.glog()) }
 
     /// [O10-13] The certified log: what the refinement, the composition and a restart read.
     pub open spec fn gcert(&self) -> Seq<Entry> { cert(self.gs.tl@@) }
@@ -999,14 +990,6 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
 }
 
 
-/// [StateMatch 1a] `gview`'s eleven mirrored fields (`view.rs`), as facts the solver has at every `gview`: without them
-/// a quantifier of a predicate (its trigger on `s.pending_reads[j]`, `s` a state's `gview()`) does not fire on the
-/// mirrors' terms. Here, not in `view.rs`, so that the modules that use it can broadcast it without a cycle.
-pub broadcast proof fn lemma_gview(st: RaftState)
-    ensures
-        (#[trigger] st.gview()).log == st.gs.log_g@,
-{
-}
 
 } // verus!
 
@@ -1022,7 +1005,7 @@ impl std::fmt::Debug for GhostState {
 impl Clone for GhostState {
     fn clone(&self) -> Self {
         GhostState {
-            tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
+            tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(),
             next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }
     }

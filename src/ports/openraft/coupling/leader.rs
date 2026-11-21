@@ -287,14 +287,12 @@ impl RaftState {
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
-                log_g: Ghost(old(self).gs.log_g@ + es),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost l = self.glog();
         proof { lemma_batch(l, es, self.gc(), jm); lemma_cr_closed(replay(l), es, jm); lemma_cr_log_quiet(l, es); }   // [A20-7] no receipt
         self.ghost_extend(Ghost(cr_log(l, es)), Ghost(None));   // [O10-13] the batch sends nothing
         proof { reveal(RaftState::tick_post); }
-        self.gs.log_g = Ghost(self.gs.log_g@ + es);
     }
 }
 
@@ -348,7 +346,7 @@ impl Engine {
             // every configuration entry is applied: the entries past the effective one change nothing (`mem_ok`)
             assert(s.conf_index == self.state.eff_index());
             assert forall|i: int| s.conf_index < i <= s.log.len() && i <= s.log.len() implies !#[trigger] conf_entry_at(s, i) by {
-                assert(self.state.gs.log_g@[i - 1].change is NoChange);
+                assert(replay(self.state.glog()).log[i - 1].change is NoChange);
             }
             // the parent is known committed (`ensure_committed`)
             assert(s.conf_committed == self.state.com_index());
@@ -397,7 +395,7 @@ impl Engine {
             fully_closed(post.state.glog()),
             replay(post.state.glog()) == (LState { sent_len: replay(post.state.glog()).sent_len, ..cr_post(replay(self.state.glog()), es) }),
             self.state.glog().is_prefix_of(post.state.glog()),
-            post.state.gs == (GhostState { tl: post.state.gs.tl, log_g: Ghost(self.state.gs.log_g@ + es),
+            post.state.gs == (GhostState { tl: post.state.gs.tl,
                 ..self.state.gs }),
             // the eager sends after the batch (§2.7)
             crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
@@ -418,7 +416,7 @@ impl Engine {
                 &&& mem_wf(self.state.universe(), m)
                 &&& post.state.membership_state.committed == self.state.membership_state.effective
                 &&& (*post.state.membership_state.effective).log_id is Some
-                &&& post.state.eff_index() == self.state.gs.log_g@.len() + j + 1
+                &&& post.state.eff_index() == replay(self.state.glog()).log.len() + j + 1
                 &&& (*post.state.membership_state.effective).log_id.unwrap().leader_id == self.state.vote.data.leader_id   // [contract audit] the leader's own id
                 &&& mem_same(*l2.progress.quorum_set, m)
                 &&& mem_same(*l2.clock_progress.quorum_set, *l2.progress.quorum_set)
@@ -435,20 +433,20 @@ impl Engine {
         let l1 = *self.leader.unwrap();
         let l2 = *post.leader.unwrap();
         lemma_cr_closed(s0, es, jm);   // [O8-3d] the replayed state in closed form
-        assert forall|p: int| #![trigger post.state.gs.log_g@[p]] 0 <= p < self.state.gs.log_g@.len() implies post.state.gs.log_g@[p] == self.state.gs.log_g@[p] by {}
+        assert forall|p: int| #![trigger replay(post.state.glog()).log[p]] 0 <= p < replay(self.state.glog()).log.len() implies replay(post.state.glog()).log[p] == replay(self.state.glog()).log[p] by {}
         if let Some(j) = jm {
-            RaftState::lemma_mem_append(self.state, post.state, es, j);   // [O8-3d] the configuration entry appended
+            RaftState::lemma_mem_append(self.state, post.state, es, j, self.state.gview(), post.state.gview());   // [O8-3d] the configuration entry appended
         } else {
-            assert forall|p: int| #![trigger post.state.gs.log_g@[p]] self.state.gs.log_g@.len() <= p < post.state.gs.log_g@.len() implies post.state.gs.log_g@[p].change is NoChange by {
-                assert(post.state.gs.log_g@[p] == es[p - self.state.gs.log_g@.len()]);
+            assert forall|p: int| #![trigger replay(post.state.glog()).log[p]] replay(self.state.glog()).log.len() <= p < replay(post.state.glog()).log.len() implies replay(post.state.glog()).log[p].change is NoChange by {
+                assert(replay(post.state.glog()).log[p] == es[p - replay(self.state.glog()).log.len()]);
             }
-            RaftState::lemma_mem_keep(self.state, post.state);   // [O8-3d]
+            RaftState::lemma_mem_keep(self.state, post.state, self.state.gview(), post.state.gview());   // [O8-3d]
         }
         let ghost nn = self.leader.unwrap().noop_log_id.index as int;   // [O4-7] the blank entry is in the grown log
-        if nn <= self.state.gs.log_g@.len() {
-            assert((self.state.gs.log_g@ + es)[nn - 1] == self.state.gs.log_g@[nn - 1]);
+        if nn <= replay(self.state.glog()).log.len() {
+            assert((replay(self.state.glog()).log + es)[nn - 1] == replay(self.state.glog()).log[nn - 1]);
         } else {
-            assert((self.state.gs.log_g@ + es)[nn - 1] == es[0]);
+            assert((replay(self.state.glog()).log + es)[nn - 1] == es[0]);
         }
         assert(l2.progress.voter_count <= l2.progress.entries.len()) by { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // [O4-3] V2: every entry's matching is one this leader's progress held (the same entry, or [O8-3d] a kept one),
@@ -476,7 +474,7 @@ impl Engine {
             crate::ports::openraft::coupling::commit::lemma_lid_in_grow(self.state, post.state, m);
             if e.id != self.config.id && m.index >= 1 {   // [O10-15] the held position lies in the old shadow log
                 assert(crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m), self.state.gview()));
-                assert(post.state.gs.log_g@[m.index - 1] == self.state.gs.log_g@[m.index - 1]);
+                assert(replay(post.state.glog()).log[m.index - 1] == replay(self.state.glog()).log[m.index - 1]);
             }
         }
         if l2.progress.quorum_accepted is Some {
@@ -511,8 +509,8 @@ impl Engine {
         let u = self.state.universe();
         let v = self.state.vote.data.leader_id;
         lemma_enc_order(u, v.term, v.node_id, v.term, v.node_id);
-        let g = self.state.gs.log_g@;
-        let g2 = post.state.gs.log_g@;
+        let g = replay(self.state.glog()).log;
+        let g2 = replay(post.state.glog()).log;
         let n = g.len() as int;
         assert(g2.len() == n + es.len());
         assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() && post.state.log_ids.holds_index(p + 1) implies

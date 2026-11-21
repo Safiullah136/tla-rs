@@ -177,7 +177,7 @@ impl Engine {
                 crate::ports::openraft::coupling::view::lemma_at_view_last(st0.log_ids);
                 if a.index >= 1 {
                     crate::ports::openraft::coupling::view::lemma_at_view_holds(st0.log_ids, a.index as int);
-                    assert(st0.gs.log_g@[a.index - 1].term == enc(u, st0.log_ids.leader_at(a.index as int).term, st0.log_ids.leader_at(a.index as int).node_id));
+                    assert(replay(st0.glog()).log[a.index - 1].term == enc(u, st0.log_ids.leader_at(a.index as int).term, st0.log_ids.leader_at(a.index as int).node_id));
                 }
                 assert(log_id_wf(u, st0.log_ids.last_spec()));
                 assert(st0.lid_in(a)) by { if let Some(pp) = st0.log_ids.purged { } }
@@ -190,7 +190,7 @@ impl Engine {
                 assert(st0.id_here(a));
             }
             assert(log_id_wf(u, Some(a))) by {
-                if a.index >= 1 { assert(st0.gs.log_g@[a.index - 1].term >= 1); lemma_enc_order(u, a.leader_id.term, a.leader_id.node_id, a.leader_id.term, a.leader_id.node_id); }
+                if a.index >= 1 { assert(replay(st0.glog()).log[a.index - 1].term >= 1); lemma_enc_order(u, a.leader_id.term, a.leader_id.node_id, a.leader_id.term, a.leader_id.node_id); }
             }
             // the cluster commit's id: its vote's leader's at most
             assert(enc(u, y.leader_id.term, y.leader_id.node_id) <= enc(u, cv.term, cv.node_id));
@@ -306,7 +306,7 @@ pub proof fn lemma_commit_ok_here(st: RaftState, l: LogIdOf)
     requires
         st.mem_ids_in(), st.log_ids.wf(), st.log_ids_agree(st.gview()), st.log_mono(st.gview()), st.commit_in(), st.universe().finite(),
         st.lid_in(l),
-        l.index >= 1 ==> (l.index as int) <= st.gs.log_g@.len() && st.gs.log_g@[l.index - 1].term == enc(st.universe(), l.leader_id.term, l.leader_id.node_id),
+        l.index >= 1 ==> (l.index as int) <= replay(st.glog()).log.len() && replay(st.glog()).log[l.index - 1].term == enc(st.universe(), l.leader_id.term, l.leader_id.node_id),
         (l.index as int) >= st.commit_view(),
     ensures st.commit_ok(Some(l)),
 {
@@ -314,7 +314,7 @@ pub proof fn lemma_commit_ok_here(st: RaftState, l: LogIdOf)
     broadcast use vstd::laws_cmp::group_laws_cmp;
     crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
     let u = st.universe();
-    let gl = st.gs.log_g@;
+    let gl = replay(st.glog()).log;
     let ids = st.log_ids;
     if let Some(e) = (*st.membership_state.effective).log_id {
         crate::ports::openraft::shims::verus_glue::lemma_log_id_order(l, e);
@@ -464,7 +464,7 @@ impl Engine {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         Engine::lemma_learn_facts(pre, e1, v, c);
-        RaftState::lemma_mem_keep(pre.state, e2.state);   // [O8-3]
+        RaftState::lemma_mem_keep(pre.state, e2.state, pre.state.gview(), e2.state.gview());   // [O8-3]
         broadcast use vstd::laws_cmp::group_laws_cmp;
         crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
         let st0 = pre.state;
@@ -541,7 +541,7 @@ impl Engine {
         if e2.leader is Some {
             crate::ports::openraft::coupling::rank::lemma_rank_bounds(u, e2.config.id);
             let rs = replay(st2.glog());
-            assert(rs.log == st2.gs.log_g@);
+            assert(rs.log == replay(st2.glog()).log);
             assert(rs.commit_index == st2.commit_view());
             if let Some(x) = l1 { assert(st2.lid_in(x)) by { if l1 == l0 { assert(st0.commit_in()); } } }
         }

@@ -529,8 +529,8 @@ impl CoreProtocol
                 reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
                 let x = pre.state.log_ids.last_spec().unwrap();
                 assert(log_ids.first == x.index + 1);
-                assert(log_ids.first == pre.state.gs.log_g@.len() + 1);
-                assert(self.engine.state.eff_index() == pre.state.gs.log_g@.len() + j + 1);
+                assert(log_ids.first == crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).log.len() + 1);
+                assert(self.engine.state.eff_index() == crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).log.len() + j + 1);
                 assert((*self.engine.state.membership_state.effective).log_id.unwrap().leader_id == pre.state.vote.data.leader_id);   // [contract audit] the leader's own id
             }
             pre.lemma_append_coupled(self.engine, es, jm);

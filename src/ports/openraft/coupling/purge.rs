@@ -70,7 +70,7 @@ pub proof fn lemma_purge_index(st: RaftState, i: int)
                 assert(l.at_view(x.index as int) == Some(x));
                 let li = l.at_view(i).unwrap();
                 let us = st.universe();
-                let g = st.gs.log_g@;
+                let g = crate::protocol::RaftOR::ghost_log::replay(st.glog()).log;
                 assert(li.index == i);
                 lemma_at_view_holds(l, i);
                 assert(g[i - 1].term == enc(us, li.leader_id.term, li.leader_id.node_id));   // well formed: held at a leader above term 0
@@ -108,7 +108,7 @@ pub proof fn lemma_id_in_purge(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>
     crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
     let l0 = st.log_ids;
     let us = st.universe();
-    let g = st.gs.log_g@;
+    let g = crate::protocol::RaftOR::ghost_log::replay(st.glog()).log;
     lemma_at_view_beyond(l0);
     // the held id at the new purged index, well formed
     if u.index >= 1 {
@@ -162,7 +162,7 @@ pub proof fn lemma_leader_below(st: RaftState, u: LogIdOf, x: LogIdOf)
     reveal(crate::ports::openraft::engine::LogIdList::wf);
     let l = st.log_ids;
     let u_set = st.universe();
-    let g = st.gs.log_g@;
+    let g = crate::protocol::RaftOR::ghost_log::replay(st.glog()).log;
     lemma_at_view_beyond(l);
     if x.index == 0 {
         assert(log_id_wf(u_set, l.at_view(0)));
@@ -202,7 +202,7 @@ pub proof fn lemma_purged_below_snap(st: RaftState, x: LogIdOf)
             else {
                 lemma_at_view_holds(l, p.index as int);
                 assert(l.holds_index(p.index as int) && l.leader_at(p.index as int) == p.leader_id);
-                assert(st.gs.log_g@[p.index - 1].term == enc(us, p.leader_id.term, p.leader_id.node_id));
+                assert(crate::protocol::RaftOR::ghost_log::replay(st.glog()).log[p.index - 1].term == enc(us, p.leader_id.term, p.leader_id.node_id));
             }
         }
         // the snapshot's leader is at least the commit's, which is at least the purged id's
@@ -314,8 +314,8 @@ impl Engine {
             lemma_lid_in_purge(st, l1, u, m);
         }
         // the log ids agree with the shadow log where they still hold
-        assert forall|p: int| #![trigger st1.gs.log_g@[p]] 0 <= p < st1.gs.log_g@.len() && l1.holds_index(p + 1) implies
-            st1.gs.log_g@[p].term == enc(st1.universe(), l1.leader_at(p + 1).term, l1.leader_at(p + 1).node_id)
+        assert forall|p: int| #![trigger crate::protocol::RaftOR::ghost_log::replay(st1.glog()).log[p]] 0 <= p < crate::protocol::RaftOR::ghost_log::replay(st1.glog()).log.len() && l1.holds_index(p + 1) implies
+            crate::protocol::RaftOR::ghost_log::replay(st1.glog()).log[p].term == enc(st1.universe(), l1.leader_at(p + 1).term, l1.leader_at(p + 1).node_id)
             && st1.universe().contains(l1.leader_at(p + 1).node_id) && l1.leader_at(p + 1).term > 0 by {
             lemma_at_view_holds(l1, p + 1);
             lemma_at_view_holds(l0, p + 1);

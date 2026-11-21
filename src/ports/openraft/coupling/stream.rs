@@ -83,7 +83,7 @@ pub open spec fn held_prev(st: RaftState, p: Option<LogIdOf>, s: LState) -> bool
 
 /// [O10-14] An entry the state's shadow log holds: at its index, its view.
 pub open spec fn held_entry(st: RaftState, e: EntryT) -> bool {
-    e.log_id.index >= 1 ==> ((e.log_id.index as int) <= st.gs.log_g@.len() && st.gs.log_g@[e.log_id.index - 1] == ent_view(st.universe(), e))
+    e.log_id.index >= 1 ==> ((e.log_id.index as int) <= replay(st.glog()).log.len() && replay(st.glog()).log[e.log_id.index - 1] == ent_view(st.universe(), e))
 }
 
 /// [O10-14] The state a stream's request came from (K row 57): a step boundary of this node (the invariant holds) at
@@ -128,7 +128,7 @@ pub(crate) proof fn lemma_menu(e: Engine, target: u64)
         let c = st.gc();
         let s = replay(st.glog());
         &&& s.role is Leader
-        &&& s.log == st.gs.log_g@
+        &&& s.log == replay(st.glog()).log
         &&& s.current_term == enc(u, st.vote.data.leader_id.term, st.vote.data.leader_id.node_id)
         &&& c.my_id == rank(u, st.vote.data.leader_id.node_id)
         &&& c.servers.contains(rank(u, target)) && rank(u, target) != c.my_id
@@ -151,7 +151,7 @@ pub(crate) proof fn lemma_comp_sent(e: Engine, v: VoteOf, target: u64, p: Option
         snap_base(e, v.leader_id, target),
         held_prev(e.state, p, e.state.gview()),
         match x {
-            None => log_id_index(p) <= e.state.gs.log_g@.len(),
+            None => log_id_index(p) <= replay(e.state.glog()).log.len(),
             Some(et) => et.log_id.index >= 1 && et.log_id.index as int == log_id_index(p) + 1 && held_entry(e.state, et),
         },
     ensures sent_to(e.state.glog(), rank(e.state.universe(), target), comp_msg(e.state.universe(), v, p, x)),
