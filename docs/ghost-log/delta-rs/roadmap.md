@@ -276,3 +276,73 @@ lines and changes the two `commit` call lines, which were diff-2 lines already. 
 (`scripts/bench/delta-rs/fork/make_fork.py`) strips the store view by line patterns; it was not extended to the
 transaction argument of SB-4 or to the writer's log of DL7, so the fork must be regenerated with those patterns
 added before the next performance run (the executable code is unchanged, so the measured fork stands).
+
+## 10. DL8: the I/O boundary on the library's records (2026-11-21, the user)
+
+A24's step 1 for delta-rs (`theory/contract-framework.md` §8.5, after raft-rs, smoltcp, quinn and Qdrant): the
+writer's I/O records as the library's `IoRec`, the store's shims as verified wrappers around trusted forwarding
+calls, the steps stating both directions in the library's words, and the real entry's ghost arguments as a named
+host contract instead of `Ghost::assume_new()`. Branch `deltars-io` from origin/main `e228947f`.
+
+### 10.1 Before (read from the code at `e228947f`)
+
+- **Out.** The commit loop (`kernel/transaction/mod.rs`, `commit_with_retries`) puts each attempt through
+  `FileSystemCommitter::commit` (`logstore/committer.rs`), which calls the object store's `put_opts`
+  (`shims/object_store.rs`). `put_opts` is trusted (`external_body`, the host's object store). Its precondition is
+  the send rule (`put_recorded`: the request stands in the writer's log as its last segment's send); its
+  postcondition `grows_except(old, new, Some((v, b)))` both grows the writer's view of the store `h` and appends
+  `(h.take(v), b)` to the send record `StoreView::puts` (a `GHist`): the equation on the record is assumed.
+- **In.** `LogStoreHandle::read_commit_entry(v, sv)` (trusted) returns a version's bytes and grows `h`
+  (`grows_except(.., None)`); `get_latest_version` (trusted, listing) returns a version and touches no ghost state.
+  The receive record the run model reads is `WLog::recvd` (a `GHist<DMsg>`): the `Hist` messages the writer's log
+  receives, appended by the ghost `wl_learn` at two points (`wl_put`, before each put; `wl_finish`, at the
+  return), each the whole view the writer then has (`Hist { to: me, h: dh(sv.h) }`). No read crosses it.
+- **The view `h` is the store's prefix the writer is entitled to, not only what it read.** The put shim grows it on
+  any answer (an `AlreadyExists` gives `v < h.len()`), the read shim by other writers' entries too. The commit
+  loop's proofs (landing, the conflict loop, D1's read-back) use those growth facts throughout.
+- **IOMatch over the lifetime** (`io_ok`, inside `wl_coupled` / `wl_done`): `recvd == recv_rec(log)`, and the
+  log's sends are the puts, in order.
+- **Paths past.** `write_commit_entry` / `abort_commit_entry` (the `TmpCommit` strategy) carry no record; the
+  verified `commit` requires `ConditionalPut`, so they are unreachable from verified code. `object_store()` hands
+  out the raw store; no verified code calls it.
+- **The real entry.** `IntoFuture::into_future` (external glue) calls `into_future_body(&mut StoreView::new(),
+  &mut WLog::new(Ghost::assume_new()))`. `into_future_body`'s precondition (the log coupled to this transaction,
+  the view the history the snapshot was read at, no puts, the owner's version absent) is nobody's obligation.
+- **The run model** (`coupling/dist_bridge.rs`): `sent` is `puts` (as the spec's `Put` requests), `recvd` is
+  `WLog::recvd`. The store is a contract node (gate class 2): it serves prefixes of its log (`Serve`) and lands or
+  refuses puts.
+
+### 10.2 Decisions
+
+- **The send record: `StoreView::puts`, an `IoRec<(Seq<Bytes>, Bytes)>`** (the history below the version, and the
+  bytes; unchanged element).
+- **The send wrapper: the `put_opts` shim, verified.** Its body becomes a call of a new trusted `host_put_opts`
+  (the object store's put; its contract keeps only the view's growth and the answer, not the record), followed by
+  the crossing. The request crosses on every answer: a put may land after an error answer (D1's retried 5xx), so
+  the record gains it in every case, as today. The committer's call `self.store.put_opts(..)` is unchanged.
+- **The real entry as a host contract.** `into_future_body` builds the writer's records itself (`IoRec::new()`
+  in a listed constructor), from ghost arguments the glue passes: the history the snapshot was read at and the
+  writer's constants. The glue's obligation is then one named predicate on those ghost values (the snapshot's
+  history, this transaction's identity), stated as `into_future_body`'s precondition; `Ghost::assume_new()` stays
+  only where the glue makes them, and the predicate is listed as a host contract.
+- **The receive side: two ways** (§10.3, the user's choice).
+
+### 10.3 The receive side
+
+The spec's writer learns by `Hist` messages (the store hands a prefix); the code learns by single reads and by put
+answers, and its view also grows by what the store's contract entitles it to know. Two designs:
+
+- **(A) The store's answers cross the receive record.** `WLog::recvd` becomes an `IoRec<DMsg>` crossed by the
+  read and put shims (verified wrappers around trusted forwarding calls) at each answer, with the answer's reading
+  as the spec's message: `Hist { to: me, h: dh(view after the answer) }` (a `Serve` the store may always send).
+  `io_ok`'s receive half becomes membership (every receipt of the log is one of the record's messages: the
+  log learns at `wl_put` / `wl_finish` the view the last answer left). The run model keeps reading `recvd`; its
+  messages are now crossings. Cost: the two shims, `io_ok` and the `lemma_wl_*` family, the bridge's `bound_ok`,
+  the commit loop's call sites of the read (three). About a day on top of the send side.
+- **(B) The send side and the entry contract only.** The receive record stays the ghost learning record, named as
+  such in §8.5 (the writer's receipts are the spec's `Hist` messages; the reads are checked against the view by the
+  read shim's contract, not recorded). Cost: half a day.
+
+(A) is what "the reads against `recvd`" in §8.5's plan asks for. Neither changes the view's growth facts the
+commit loop's proofs use (making reads the only source of the view would be a rewrite of those proofs, not
+proposed).
