@@ -1827,6 +1827,67 @@ impl Engine {
         }
     }
 
+    // ---- [A24] IOMatch's send half at a step (roadmap.md 0.10): what the Engine handed out during the step is what its
+    // send record gained, and every component of it is recorded in the log, to its destination
+
+    /// The step handed out some components `ws` (none: the record is as it was), each recorded in the view after it.
+    /// The wrappers say which (`EngineOutput::hand_out`, a returned reply, the heartbeats); this is what every step
+    /// states and what the run model reads.
+    pub(crate) open spec fn sent_step(pre: Engine, post: Engine) -> bool {
+        exists|ws: Seq<(int, LRaftMessage)>| #![trigger crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws)]
+            crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(post.state.glog(), ws)
+    }
+
+    /// A step that handed nothing out.
+    pub(crate) proof fn lemma_sent_step_same(pre: Engine, post: Engine)
+        requires post.output.gsent@@ == pre.output.gsent@@,
+        ensures Engine::sent_step(pre, post),
+    {
+        let ws = Seq::<(int, LRaftMessage)>::empty();
+        crate::protocol::ghost_log_io::lemma_crossed_none(pre.output.gsent@@, post.output.gsent@@);
+        assert(crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws));
+    }
+
+    /// A step that handed out `ws`.
+    pub(crate) proof fn lemma_sent_step_of(pre: Engine, post: Engine, ws: Seq<(int, LRaftMessage)>)
+        requires crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws), crate::ports::openraft_exec_bridge::outs_recorded(post.state.glog(), ws),
+        ensures Engine::sent_step(pre, post),
+    {
+    }
+
+    /// Two steps in a row.
+    pub(crate) proof fn lemma_sent_step_trans(a: Engine, b: Engine, c: Engine)
+        requires Engine::sent_step(a, b), Engine::sent_step(b, c), b.state.glog().is_prefix_of(c.state.glog()),
+        ensures Engine::sent_step(a, c),
+    {
+        let w1 = choose|ws: Seq<(int, LRaftMessage)>| #![trigger crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws)]
+            crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(b.state.glog(), ws);
+        let w2 = choose|ws: Seq<(int, LRaftMessage)>| #![trigger crate::protocol::ghost_log_io::sent_gains(b.output.gsent@@, c.output.gsent@@, ws)]
+            crate::protocol::ghost_log_io::sent_gains(b.output.gsent@@, c.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(c.state.glog(), ws);
+        crate::protocol::ghost_log_io::lemma_crossed_then(a.output.gsent@@, b.output.gsent@@, c.output.gsent@@, w1, w2);
+        let l = c.state.glog();
+        assert forall|x: int| 0 <= x < (w1 + w2).len() implies crate::ports::openraft_exec_bridge::recorded_to(l, (#[trigger] (w1 + w2)[x]).0, (w1 + w2)[x].1) by {
+            if x < w1.len() {
+                assert((w1 + w2)[x] == w1[x]);
+                crate::ports::openraft_exec_bridge::lemma_recorded_to_grows(b.state.glog(), l, w1[x].0, w1[x].1);
+            } else {
+                assert((w1 + w2)[x] == w2[x - w1.len()]);
+            }
+        }
+        assert(crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, c.output.gsent@@, w1 + w2));
+    }
+
+    /// A broadcast component handed to every node is recorded to each.
+    pub(crate) proof fn lemma_bcast_wires(l: Seq<Entry>, u: Set<u64>, m: LRaftMessage)
+        requires recorded(l, m), crate::ports::openraft_exec_bridge::bcast_kind(m),
+        ensures crate::ports::openraft_exec_bridge::outs_recorded(l, to_each(all_ranks(u), m)),
+    {
+        let ws = to_each(all_ranks(u), m);
+        assert forall|x: int| 0 <= x < ws.len() implies crate::ports::openraft_exec_bridge::recorded_to(l, (#[trigger] ws[x]).0, ws[x].1) by {
+            crate::ports::openraft_exec_bridge::lemma_recorded_bcast(l, m, ws[x].0);
+        }
+    }
+
     /// [A24] The send record alone changed (a message handed out through a wrapper): the invariant does not read it.
     pub(crate) proof fn lemma_inv_gsent(pre: Engine, post: Engine)
         requires
