@@ -967,6 +967,61 @@ The unmutated tree: 1,299 verified, 0 errors.
 **Open point, decided as the work reaches it.** `noop_in` holds between steps only (it is in `inv`, not `inv_g1`).
 It stays there, and `tie_log` names it (§8.4, rule 6).
 
+### 2.16 Audit of two replay fields: the reads and the durable prefix (2026-11-21)
+
+The field table of §2 shows `pending_reads`, `served_ctxs` and `durable_len` with weak ties or none. This audit
+follows each from the code to the spec, to see whether a step holds only because ghost state agrees with ghost state.
+It read the code and the pinned upstream (`third_party/openraft`); it ran no new proof. No defect found; three
+unstated host assumptions found, listed at the end.
+
+**The reads.**
+- *Where the code keeps them.* The carrier's `PendingReadQueue` (`core/linearizable_read`), keyed by the instant
+  each read needs a quorum to pass. It is host code outside `verus!`. The spec's `pending_reads` and the AUX map
+  `rkeys_g` (context to instant) are its ghost image.
+- *What is verified.* Each push is followed by `ghost_read_request` at the same key (`LReadRequest`). Each
+  `process_pending_reads` computes, over the spec's reads and `rkeys_g`, the last read keyed below the clock's quorum
+  value, and records `LReadAnswer` up to it (`lemma_clock_quorum` gives the quorum). The single-voter path records
+  its answer at once.
+- *What is trusted.* K row 50: `drain_satisfied(q)` answers exactly the queued reads keyed below `q`.
+- *What no invariant states.* That the code's queue is a part of the spec's queue, read for read, with the same key
+  and read log id. The proof needs it for "a read the code answers is one the spec answers", and K row 50 does not
+  say it. It holds for these reasons:
+  - a push adds the same read to both;
+  - `drain_expired` and `drain_all_with_error` remove from the code's queue only (answered with an error);
+  - the spec empties its queue when the node stops leading, and so does the code. The only place the Engine drops
+    its leader is `become_following`, which prepends `Command::FailPendingReads`; the executor (host,
+    `raft_core.rs`) runs it by calling `fail_pending_reads`. A leader does not campaign (`do_elect` returns at
+    once), so no other path leaves a leadership;
+  - a restart loses the queue.
+- *Assumption 1 (new, to add to the host rows).* The executor runs `FailPendingReads` before the next
+  `process_pending_reads`. Without it a read queued under one leadership could be answered under a later one, from
+  a queue the spec no longer has. The port has `fail_pending_reads` but no caller: the executor is not ported.
+- *The contexts.* `served_ctxs` and the counter `next_ctx_g` name the spec's reads; the code names a read by its key
+  and sequence number. Nothing is lost for safety: the spec only asks that a new context is fresh.
+
+**The durable prefix.**
+- *Where the code keeps it.* `io_state.log_progress`: `accepted` (the io handed to storage) and `flushed` (the io
+  storage reported). No clause compares `durable_len` with `flushed`.
+- *Why none is needed.* The spec's `durable_len` moves with the step (a follower's log change is durable when its
+  reply is sent; a campaign flushes the whole log), while the code flushes later. The gap is carried by the tickets
+  (§4): every segment is a ticket whose dependency is the accepted io, certified when a flush report covers that
+  io. A crash keeps the certified log and the released tickets only (`restart_cert`). So a `durable_len` the spec
+  claimed early is in the certified log only once the io behind it flushed. `cover_ok` ties the open tickets'
+  dependencies to the code's vote and accepted io; it is in `log_ok`, proved.
+- *The one tie.* `leader_durable_ok`: the leader's own matching is at most `durable_len`. The leader counts itself
+  toward a commit by that matching, and the spec's commit rule counts the leader up to `durable_len`.
+- *What is trusted at a restart* (`restart_ok`, K row 41): the store holds the certificate's log to a length `n`
+  with `durable_len <= n <= |log|`; and R1 (`out_claims_durable`): a ticket that claims durability and whose sends
+  are out is covered by the durable io.
+- *Assumption 2 (R1, already a row; restated).* R1 is the executor's order: a campaign's request leaves after
+  `SaveVote`. It is the one place where "sent" and "durable" meet, and it is host code.
+- *Assumption 3 (already K row 41).* `durable_len <= n`: the store really holds what a covered flush report said.
+  This is the storage's contract, with K3 (the stored values are the log's).
+
+**Reading.** Neither field hides a step that only compares ghost with ghost in the verified part. Both end at the
+unported executor and storage: the order of commands (`FailPendingReads`, `SaveVote` before the send) and what a
+flush report means. A port of the executor's command loop would turn assumptions 1 and 2 into proofs.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
