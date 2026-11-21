@@ -544,3 +544,17 @@ node's log and the receive record).
 - The host builds the manager with `responses` matching its history and `recvd` matching its agreement log, as the
   run model's first boundary states (`p_bound`).
 - The configuration change's own answer (above), outside R1's scope.
+
+**Controls** (`scripts/qdrant/negative_controls.py qd14-*`, on `16d56c49`, 27 minutes):
+
+| Control | Result |
+|---|---|
+| `qd14-nocross`: `notify_operation` does not cross | 15/1: its two send postconditions fail |
+| `qd14-sentsame`: `apply_normal_entry` states `sent_same` where it answers | 5/1: that postcondition fails (and the body goes over its rlimit) |
+| `qd14-recvdsame`: `apply_normal_entry` states `recvd_same` | 4/2: that postcondition fails, and `apply_entries_impl`'s assertion on the record's entries |
+| `qd14-rxdrop`: `rx_reading` always `None` | 5/1: `apply_normal_entry` goes over its rlimit (the weaker kind of rejection: the solver gives up rather than reports the clause) |
+| `qd14-lint`: a crossing in `apply_entries_impl` | it verifies; `io_boundary_lint.py` reports it (exit 1) |
+
+**Gates.** QD14-1 (`da69a7b3`): green, 10,418/0, 0 notes. After main (`269e33b6`, raft-rs's StateMatch format) was
+merged in, the merged tree (`60b3ce8b`): green, 10,423/0, 0 notes, about 29 minutes; logs
+`~/gate-logs/merge-qdrant-io-60b3ce8b`.
