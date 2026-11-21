@@ -901,7 +901,12 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
       `lemma_mem_ok_restart_committed`, `lemma_conf_of_log`, `lemma_member_eff_some`, `lemma_qs_conf`. Rule 5 for
       lemmas: the cut and the install apply them to a state the log does not describe.
 
-    1,299 verified, 0 errors (one fewer: `lemma_gview`). Time: 17 min 41 s, against 8 min 15 s before 1a. Open. Order, from
+    1,299 verified, 0 errors (one fewer: `lemma_gview`). Time: 17 min 41 s, against 8 min 15 s before 1a.
+  - *The time, closed* (2026-11-21). Per-function timing (`--output-json --time-expanded`) put the increase in two
+    functions that stayed under their limits: `Engine::append_entries` (51 s to 531 s, at `rlimit(80)`) and
+    `ghost_become_leader` (22 s to 84 s). Both hide the core's `replay` now: 27 s and 8 s. All OpenRaft modules:
+    1,299 verified; wall time 461 s against 620 s for the tree before 1a in the same timed run, CPU time 2,173 s
+    against 2,902 s. The largest increase left is `lemma_orc_kept` (`exec_bridge.rs`), 2 s to 18 s. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.
