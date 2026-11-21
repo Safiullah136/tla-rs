@@ -428,10 +428,10 @@ pub struct RawNode<T: Storage> {
     // Index which the given committed entries should start from.
     pub commit_since_index: u64, // [port, T9] fields `pub` (they appear in the contracts below)
     /// [A19] IOMatch's I/O record, the send half: every message handed to the host (`gen_light_ready`).
-    pub sent: Tracked<crate::protocol::ghost_log_handle::GHist<Message>>, // [A21-7] a history: written by `hand_out` only
+    pub sent: Tracked<crate::protocol::ghost_log_io::IoRec<Message>>, // [A24] an I/O record: extended by `hand_out` only (`scripts/io_boundary_lint.py`)
     /// [A19] and the receive half: every message handed to `step`, and where this incarnation's log began
     /// (a restarted node's log carries the receipts of its earlier life).
-    pub recvd: Tracked<crate::protocol::ghost_log_handle::GHist<Message>>, // [A21-7] a history: written by `step` only
+    pub recvd: Tracked<crate::protocol::ghost_log_io::IoRec<Message>>, // [A24] an I/O record: extended by `step` only (`scripts/io_boundary_lint.py`)
     pub recv_base: Ghost<nat>,
 }
 
@@ -630,8 +630,8 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
-            sent: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
-            recvd: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
+            sent: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A19, A24]
+            recvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A19, A24]
             recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
@@ -765,8 +765,8 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
-            sent: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
-            recvd: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
+            sent: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A19, A24]
+            recvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A19, A24]
             recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
@@ -1132,8 +1132,8 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
-            sent: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
-            recvd: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
+            sent: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A19, A24]
+            recvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A19, A24]
             recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
@@ -1163,10 +1163,7 @@ impl<T: Storage> RawNode<T> {
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
                 ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(old(self).raft.universe(), old(self).raft.c@, m.snapshot.unwrap()),
-        ensures
-            // [A19] IOMatch's receive half, stated by the step: a refused message leaves the I/O record as it
-            // was, a stepped one joins it (2026-11-20: `step` said so, this entry point did not)
-            self.recvd@@ == old(self).recvd@@ || self.recvd@@ == old(self).recvd@@.push(m),
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@) || crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, self.recvd@@, seq![m]), // [A24] IOMatch at the step: what crossed
     {
         if Self::gated_msg_type(m.get_msg_type()) {
             return Err(Error::StepOutsideGate);
@@ -1192,7 +1189,7 @@ impl<T: Storage> RawNode<T> {
             old(self).persist_storage_ok(),
             old(self).ready_matches(rd), // [0b-0]
             old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9] `advance` applies up to the last Ready's committed entries
-        ensures
+        ensures r is Ok ==> crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, r->Ok_0.spec_messages()), r is Err ==> crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
             r is Ok ==> self.light_certified(r->Ok_0), // [A13 F3]
     {
         if !self.persist_records_check(rd.number()) {
@@ -1219,6 +1216,7 @@ impl<T: Storage> RawNode<T> {
     /// Sets priority of node.
     #[inline]
     pub fn set_priority(&mut self, priority: i64)
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         let ghost pre = self.raft;
         self.raft.set_priority(priority);
@@ -1238,6 +1236,7 @@ impl<T: Storage> RawNode<T> {
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
         requires old(self).raft.headroom(), old(self).raft.singleton_persisted(), // [0b-0 B23]
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         self.raft.tick()
     }
@@ -1248,6 +1247,7 @@ impl<T: Storage> RawNode<T> {
     pub fn campaign(&mut self) -> Result<()>
         requires old(self).raft.headroom(),   // [fix F7] no `promotable`
             old(self).raft.singleton_persisted(), // [0b-0 B23]
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgHup);
@@ -1260,6 +1260,7 @@ impl<T: Storage> RawNode<T> {
     /// Propose proposes data to be appended to the raft log.
     pub fn propose(&mut self, context: impl Into<Bytes>, data: impl Into<Bytes>) -> Result<()>
         requires old(self).raft.index_headroom(),
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgPropose);
@@ -1278,6 +1279,7 @@ impl<T: Storage> RawNode<T> {
     ///
     /// If it's not leader, nothing will happen.
     pub fn ping(&mut self)
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         self.raft.ping()
     }
@@ -1342,9 +1344,10 @@ impl<T: Storage> RawNode<T> {
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).raft.step_pre(m),
             old(self).raft.propose_in_universe(m), // [A9 B34]
-        ensures self.recvd@@ == old(self).recvd@@.push(m), // [A19] the message joins the I/O record
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, self.recvd@@, seq![m]), // [A24] IOMatch at the step: what crossed
+            self.recvd@@ == old(self).recvd@@.push(m), // [A19] the message joins the I/O record
     {
-        proof { self.recvd.borrow_mut().push(m); } // [A19, A21-7]
+        proof { self.recvd.borrow_mut().cross(seq![m]); crate::protocol::ghost_log_io::lemma_crossed_one(old(self).recvd@@, self.recvd@@, m); } // [A19, A24] the receive wrapper: the message handed in joins the record
         // Ignore unexpected local messages receiving over network
         if is_local_msg(m.get_msg_type()) {
             return Err(Error::StepLocalMsg);
@@ -1368,6 +1371,7 @@ impl<T: Storage> RawNode<T> {
     // defers a read inside it)
     pub fn on_entries_fetched(&mut self, context: GetEntriesContext)
         requires outside_gate(),
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         match context.0 {
             GetEntriesFor::SendAppend {
@@ -1407,19 +1411,20 @@ impl<T: Storage> RawNode<T> {
         ensures
             out@ == old(self).raft.msgs@,
             self.raft.msgs@.len() == 0,
-            self.sent@@ == old(self).sent@@ + out@,
+            crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, out@), // [A24] the send wrapper's contract: the record gains exactly what leaves
             self.raft == (Raft { msgs: self.raft.msgs, ..old(self).raft }),
             *self == (RawNode { raft: self.raft, sent: self.sent, ..*old(self) }),
     {
         let out = crate::ports::raftrs::shims::take_vec(&mut self.raft.msgs);
-        proof { let s2 = self.sent@@ + out@; assert(self.sent@@.is_prefix_of(s2)) by { assert(self.sent@@ =~= s2.subrange(0, self.sent@@.len() as int)); } self.sent.borrow_mut().extend_to(s2); } // [A21-7]
+        proof { self.sent.borrow_mut().cross(out@); } // [A24]
         out
     }
 
     step_contract! {
     /// Generates a LightReady that has the committed entries and messages but no commit index.
     fn gen_light_ready(&mut self) -> (rd: LightReady)
-        ensures self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+        ensures crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, rd.spec_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+            self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
             self.max_number == old(self).max_number, // [B45, R2' (c)] the Ready being built keeps its number
             // [0b-0] only the uncommitted-size bookkeeping, the outbox and the apply cursor move
             self.raft.r == (RaftCore { uncommitted_state: self.raft.r.uncommitted_state, ..old(self).raft.r }),
@@ -1518,7 +1523,8 @@ impl<T: Storage> RawNode<T> {
             (old(self).prev_ss.raft_state != StateRole::Leader && old(self).raft.r.state == StateRole::Leader) ==>
                 forall|i: int| 0 <= i < old(self).records@.len() ==>
                     (#[trigger] old(self).records@[i]).last_entry is None && old(self).records@[i].snapshot is None,
-        ensures self.records@.len() > 0,
+        ensures crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, rd.spec_light_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+            self.records@.len() > 0,
             // [A11 B45] every message this Ready hands out has its sends in the Ready's
             // certificate (the last pending one): a host that sends them only after the
             // Ready is persisted emits nothing a crash could disown
@@ -1781,7 +1787,8 @@ impl<T: Storage> RawNode<T> {
     #[verifier::rlimit(60)] // [A10] the snapshot record's two-step stabilization (stable_snap, stable_entries)
     fn commit_ready(&mut self, rd: Ready)
         requires old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
-        ensures self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] a helper that does no I/O
+            self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
             // [0b-0] what `advance_append` compares afterwards
             self.raft.r == (RaftCore { raft_log: self.raft.r.raft_log, ..old(self).raft.r }),
             self.raft.r.raft_log.committed == old(self).raft.r.raft_log.committed,
@@ -1833,7 +1840,7 @@ impl<T: Storage> RawNode<T> {
         requires old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index, // [0b-0]
             old(self).raft.apply_ok(applied as int), // [A9]
-        ensures
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] a helper that does no I/O
             crate::ports::raftrs::certs::marks_kept(old(self).raft.log@@, self.raft.log@@), // [A14 H2]
             self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
@@ -1851,7 +1858,8 @@ impl<T: Storage> RawNode<T> {
     /// updates that become valid after ready being persisted.
     pub fn on_persist_ready(&mut self, number: u64)
         requires old(self).snap_records_ok(), // [A10 B43]
-        ensures self.raft.prs.conf == old(self).raft.prs.conf,
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+            self.raft.prs.conf == old(self).raft.prs.conf,
             // [0b-0] see `Raft::on_persist_entries`
             self.raft.r.state == old(self).raft.r.state, self.raft.r.term == old(self).raft.r.term,
             self.raft.r.vote == old(self).raft.r.vote,
@@ -1956,7 +1964,8 @@ impl<T: Storage> RawNode<T> {
             // [A9] the host applied every configuration entry the Readies handed it
             // (`apply_conf_change`, in log order) before advancing
             old(self).raft.apply_ok(old(self).commit_since_index as int),
-        ensures self.light_certified(light), // [A13 F3]
+        ensures crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, light.spec_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+            self.light_certified(light), // [A13 F3]
     {
         let applied = self.commit_since_index;
         let light_rd = self.advance_append(rd);
@@ -1977,7 +1986,8 @@ impl<T: Storage> RawNode<T> {
     pub fn advance_append(&mut self, rd: Ready) -> (light: LightReady)
         requires old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
             old(self).snap_records_ok(), // [A10 B43]
-        ensures self.raft.prs.conf == old(self).raft.prs.conf,
+        ensures crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, light.spec_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+            self.raft.prs.conf == old(self).raft.prs.conf,
             // [A13 F3, B45] the LightReady has a certificate of its own (the last pending one):
             // its messages are recorded in it, and it carries the hard state with the LightReady's
             // commit index; a host that stores that commit index before sending the messages
@@ -2050,6 +2060,7 @@ impl<T: Storage> RawNode<T> {
     #[inline]
     pub fn advance_append_async(&mut self, rd: Ready)
         requires old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         self.commit_ready(rd);
     }
@@ -2061,6 +2072,7 @@ impl<T: Storage> RawNode<T> {
     pub fn advance_apply(&mut self)
         requires old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9]
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         self.commit_apply(self.commit_since_index);
     }
@@ -2075,7 +2087,7 @@ impl<T: Storage> RawNode<T> {
             // this node has handed out
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index,
             old(self).raft.apply_ok(applied as int), // [A9]
-        ensures
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
             crate::ports::raftrs::certs::marks_kept(old(self).raft.log@@, self.raft.log@@), // [A14 H2]
             self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
@@ -2090,7 +2102,7 @@ impl<T: Storage> RawNode<T> {
     /// entries through it, in log order, before advancing (`apply_pre`).
     pub fn apply_conf_change_v2(&mut self, cc: &ConfChangeV2) -> (r: Result<ConfState>)
         requires old(self).raft.apply_pre(*cc),
-        ensures
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
             // [A9-2] accepted exactly when the spec's change applies to the applied configuration
             r is Ok <==> crate::protocol::Raft::raft::change_applies(old(self).raft.config_view(), old(self).raft.outgoing_view(),
                 crate::ports::raftrs::alpha::gated_cc_view(old(self).raft.universe(), crate::ports::raftrs::alpha::cc_v2_view(*cc))),
@@ -2125,6 +2137,7 @@ impl<T: Storage> RawNode<T> {
     step_contract! {
     /// ReportUnreachable reports the given node is not reachable for the last send.
     pub fn report_unreachable(&mut self, id: u64)
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgUnreachable);
@@ -2139,6 +2152,7 @@ impl<T: Storage> RawNode<T> {
     /// ReportSnapshot reports the status of the sent snapshot.
     /// [A10] Inside the gate: a local MsgSnapStatus (progress-only at the leader).
     pub fn report_snapshot(&mut self, id: u64, status: SnapshotStatus)
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         let rej = status == SnapshotStatus::Failure;
         let mut m = Message::default();
@@ -2157,6 +2171,7 @@ impl<T: Storage> RawNode<T> {
     /// the leader's term must be greater than the request term (last_index's term).
     pub fn request_snapshot(&mut self) -> Result<()>
         requires outside_gate(),
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         self.raft.request_snapshot()
     }
@@ -2166,6 +2181,7 @@ impl<T: Storage> RawNode<T> {
     /// TransferLeader tries to transfer leadership to the given transferee.
     // [A7-4] inside the gate: a local MsgTransferLeader (term 0) naming the transferee
     pub fn transfer_leader(&mut self, transferee: u64)
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgTransferLeader);
@@ -2186,6 +2202,7 @@ impl<T: Storage> RawNode<T> {
         requires
             rctx@.len() > 0,
             old(self).raft.r.state == StateRole::Leader ==> old(self).raft.r.read_only.next_id < u64::MAX,
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgReadIndex);
@@ -2226,6 +2243,7 @@ impl<T: Storage> RawNode<T> {
     // [A3] `batch_append` is a gate flag: outside the gate. [A9+] `skip_bcast_commit` is inside
     // (skipping a broadcast only sends less)
     pub fn skip_bcast_commit(&mut self, skip: bool)
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         self.raft.skip_bcast_commit(skip)
     }
@@ -2236,6 +2254,7 @@ impl<T: Storage> RawNode<T> {
     #[inline]
     pub fn set_batch_append(&mut self, batch_append: bool)
         requires outside_gate(),
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
     {
         self.raft.set_batch_append(batch_append)
     }
