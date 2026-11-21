@@ -390,4 +390,18 @@ What stays as it was, and why:
   and neither is the record. That is the gate, not the record.
 
 Verified (default rlimit): `streams::state` 88/0, `streams` 210/0, `streams::couple` 60/0, `streams::recv` with
-`streams::exec_bridge` 27/0. Negative controls: `scripts/quinn_io_negative_controls.sh` (five; results below).
+`streams::exec_bridge` 27/0. The step-contract check: quinn's 29 steps with no gap; the crate's listed gaps 123 -> 73
+(quinn's 50 accepted send and receive gaps gone).
+
+Negative controls (`scripts/quinn_io_negative_controls.sh`, five). The first run rejected the three record controls
+(the MAX_DATA wrapper records nothing: `send_max_data` fails; a consumed frame not recorded: `glog_rec` fails; a
+handler that says nothing was handed in: `received_max_data` fails) and found two things wrong with the controls'
+own checks:
+
+- *The writer control* did fail (`write_control_frames`, one error), but `--verify-function` took seven functions
+  and the script asked for "0 verified, 1 errors". It now takes any error and names where it is.
+- *The lint control* was accepted: `scripts/io_boundary_lint.py` looked for `.cross(` only on lines naming `sent`,
+  `recvd` or `rec`, so quinn's `gsent` / `grecvd` were never read. The lint now reads every `.cross(` (and fails on
+  any other method of that name in the crate, which would make that reading wrong); by hand, the control is then
+  reported (`reset_acked`). This is what the control is for: without it the lint would have passed on quinn while
+  checking nothing.

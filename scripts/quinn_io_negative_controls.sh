@@ -33,8 +33,9 @@ control() {   # name, file, text to replace, replacement, function expected to f
     git checkout -q "$f"
     if [ $st -eq 124 ]; then
         echo "NO VERDICT (timeout): $name"; rc=1
-    elif echo "$out" | grep -q "verification results:: 0 verified, 1 errors"; then
-        echo "rejected: $name ($want fails)"
+    elif echo "$out" | grep -qE "verification results:: [0-9]+ verified, [1-9][0-9]* errors"; then
+        # `--verify-function` may take more than one function (a name shared by several impls); name where it failed
+        echo "rejected: $name ($want fails; $(echo "$out" | grep -E -A3 '^error' | grep -m1 -- '-->' | sed 's/^ *--> *//'))"
     else
         echo "ACCEPTED: $name"; echo "$out" | grep "verification results\|^error" | head; rc=1
     fi

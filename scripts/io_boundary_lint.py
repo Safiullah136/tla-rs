@@ -80,7 +80,9 @@ def main():
             spec = allowed.get(path, {})
             for i, raw in enumerate(lines):
                 line = re.sub(r'//.*', '', raw)
-                if re.search(r'\.cross\(', line) and re.search(r'\b(sent|recvd|rec)\b|IoRec', line):
+                # every `.cross(` is the record's: no other type in the crate has a method of that name (a field's
+                # name is not looked at: quinn's records are `gsent` / `grecvd`, and a filter on the name missed them)
+                if re.search(r'\.cross\(', line):
                     seen['cross'] += 1
                     fn = enclosing_fn(lines, i)
                     if fn not in spec.get('wrappers', []):
@@ -96,6 +98,10 @@ def main():
                     st = enclosing_struct(lines, i)
                     if f'{st}.{m.group(1)}' not in spec.get('fields', []):
                         bad.append(f'{path}:{i + 1}: an I/O record field `{st}.{m.group(1)}` that is not listed')
+    others = [f'{r}/{n}' for r, _, ns in os.walk('src') for n in ns if n.endswith('.rs') and os.path.join(r, n) != LIB
+              and re.search(r'\bfn cross\b', open(os.path.join(r, n)).read())]
+    for o in others:
+        bad.append(f'{o}: defines a method `cross`; the lint reads every `.cross(` as the I/O record\'s (rename it)')
     for b in bad:
         print(b)
     print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records over "
