@@ -279,7 +279,7 @@ added before the next performance run (the executable code is unchanged, so the 
 
 ## 10. DL8: the I/O boundary on the library's records (2026-11-21, the user)
 
-A24's step 1 for delta-rs (`theory/contract-framework.md` §8.5, after raft-rs, smoltcp, quinn and Qdrant): the
+A24's step 2 for delta-rs (`theory/contract-framework.md` §8.5, after step 1's raft-rs, smoltcp, quinn and Qdrant): the
 writer's I/O records as the library's `IoRec`, the store's shims as verified wrappers around trusted forwarding
 calls, the steps stating both directions in the library's words, and the real entry's ghost arguments as a named
 host contract instead of `Ghost::assume_new()`. Branch `deltars-io` from origin/main `e228947f`.
@@ -379,3 +379,44 @@ The user chose (A) (2026-11-21).
     receipt of the log is one of the run's messages by `recvs_answered`; the run starts from an empty record.
   - **Callers.** `committer.commit` and `WinningCommitSummary::try_new` state `rx_grows` (their callees cross);
     the commit loop's proof blocks are unchanged except the lemma preconditions they already discharge.
+  - **Two Verus notes.** A `broadcast use` inside `commit_with_retries` (a function nested in `into_future_body`)
+    did not reach its `.await?` exits; at module level it does. The lemma's own proof needed the prefix spelled
+    out (`subrange`) to be stable.
+- **DL8-3, the real entry.** `PreparedCommit::into_future_entry(self, h0, i)` (verified) is the glue's body now. It
+  makes the view with `StoreView::new(h0, me)` (the history the transaction was prepared against, its id, empty
+  records), crosses the store's first answer (`Snapshot`, `known = h0`: the host read that snapshot before the
+  commit), makes the writer's log with `WLog::new(wconsts(i, me, K))`, proves the coupling (`lemma_wl_fresh`) and
+  runs `into_future_body`. Its precondition is one named host contract, `entry_ok(h0)`: the configuration gate
+  (`gate_ok`), the preparation against `h0` (`prepared`) and the fresh transaction id (`absent(h0, txn_owner)`).
+  Its postcondition is `into_future_body`'s theorem from `h0` (`writer_ok`, `wl_done`), with the final view and log
+  returned as ghost values. The glue (`IntoFuture::into_future`, external) passes `Ghost::assume_new()` for the
+  two erased ghost arguments: what it owes is `entry_ok`, and the writer's index is free. Until DL8-3 the glue
+  made the view and the log itself, and `into_future_body`'s whole precondition was nobody's obligation (the log's
+  constants came from `Ghost::assume_new()`). `into_future_body`'s contract is unchanged.
+  - One Verus note: a `Ghost(x)` pattern in an async fn's parameter list is an internal Verus error
+    ("ill-formed unwrap_parameter header"); the entry takes plain `Ghost<_>` values.
+- **DL8-4, the checks.** `scripts/io_boundary_lint.py` lists delta-rs's wrappers (`put_opts`,
+  `read_commit_entry`, the snapshot's `try_new` and `update`, `into_future_entry`), its fresh constructor
+  (`StoreView::new`) and record fields (`StoreView.puts`, `StoreView.recvd`). `scripts/ghost_fields_lint.py`:
+  `StoreView.recvd` is IO, `WLog.recvd` is gone. `scripts/glog_negative_controls.sh`: `writer.rs` makes no
+  `GHist` any more. **No row in `step_contracts.py` yet.** The checker's step is a `&mut self` method whose premise
+  names the invariant; delta-rs's writer has one host-facing step, the entry (by value), and the run model's steps
+  are segments inside the commit loop (between `wl_put` / `wl_finish`), not functions. Each store call states its
+  crossing in the library's words at the wrapper (`sent_gains`, `recvd_gains`); a whole transaction's gain would
+  be "what it crossed", which adds nothing to `io_ok`. Left to A24 step 4 (the checker, strict, every case), which
+  needs a notion of step for this shape.
+- **DL8-5, controls** (`scripts/deltars/negative_controls.py`, `dl8-*`): the put's crossing removed
+  (`dl8-put-nocross`), a read's (`dl8-read-nocross`), the snapshot update's (`dl8-replay-nocross`), an answer
+  crossing with the view from before it (`dl8-stale`), the entry without the snapshot's answer (`dl8-noentry`), the
+  run model reading an answer as a history it did not tell (`dl8-reading`), and a crossing outside the wrappers
+  (`dl8-lint`: it verifies, the lint reports it). All rejected (2026-11-21), and the earlier eleven still are:
+
+  | control | mutation | rejected by |
+  |---|---|---|
+  | `dl8-put-nocross` | `put_opts` does not cross the request | `grows_except` and `sent_gains` at `put_opts` |
+  | `dl8-read-nocross` | `read_commit_entry` does not cross the answer | `recvd_gains` at `read_commit_entry`; `lemma_rx_cross` |
+  | `dl8-replay-nocross` | the snapshot's `update` does not cross | `recvd_gains` at `update`; `lemma_rx_cross` |
+  | `dl8-stale` | the put's answer crosses with the view before it | `lemma_rx_cross` (`known` is not the view) |
+  | `dl8-noentry` | the entry runs without the snapshot's answer | `lemma_wl_fresh` (`rx_known`) |
+  | `dl8-reading` | an answer read as the empty history | `lemma_answered_learn` (the learned view is no answer's reading) |
+  | `dl8-lint` | a crossing in `committer.commit` | `io_boundary_lint.py` (`commit` is not a listed wrapper) |

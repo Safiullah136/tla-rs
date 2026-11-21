@@ -1393,6 +1393,33 @@ model reads both records. Controls `qd14-*` (five). For the library: the same an
 record the host builds needs no constructor in the lint, and a step whose I/O statement holds only in scope writes
 it as an implication, which the strict checker accepts by name.
 
+**delta-rs as built (A24 step 2, DL8, 2026-11-21; `delta-rs/roadmap.md` §10).** Both records are `IoRec`s on the
+writer's view of the store (`StoreView::puts`, `StoreView::recvd`). The four store calls that were trusted are
+verified wrappers around trusted forwarding calls whose contracts keep only the answer and the view's growth:
+`put_opts` (send: the request with the history below its version, on every answer, since a put may land after an
+error; receive: the answer), `read_commit_entry` and the snapshot's `try_new` and `update` (receive). A receive
+record entry is the answer with the history the writer knows after it (`SAns`, as smoltcp's `TcpIo` and Qdrant's
+`QIo`: the reading depends on the moment). The ghost record the log used to keep (`WLog::recvd`, extended by a
+ghost "learn") is gone: IOMatch's receive half is now that every receipt of the writer's log is the reading of one
+of the record's answers (membership, not equality: the log learns at its own points, so not every answer is a
+receipt), and that the view is the last answer's. The real entry is verified (`into_future_entry`): it makes the
+records, lets the prepared snapshot cross as the store's first answer, and asks the glue for one named host
+contract (`entry_ok`) instead of building the ghost arguments with `Ghost::assume_new()`. No executable line of
+the port changed (the wrappers' bodies were `unimplemented!` stand-ins). Controls `dl8-*` (seven, one a lint
+control).
+
+**Is the library's interface enough? (delta-rs's answer.)** Yes for the records and the four predicates. Three
+things the case met:
+- *A receive half by membership.* The log does not receive every answer; it learns a view at chosen points. The
+  case writes "every receipt is some answer's reading" itself (`answered`, `lemma_answered_grow`,
+  `lemma_answered_learn`). A library form of that relation (a record, a reading, the log's receipts), with the
+  growth lemma, would serve any case whose node learns a summary of several answers.
+- *Exits without a proof block.* An `.await?` returns the callee's error before any proof can run, so the growth
+  lemma had to be a broadcast (at module level: inside a nested function it did not reach the exits).
+- *The checker.* delta-rs has no row: its one host-facing step is the entry, by value, and the run model's steps are
+  segments inside the commit loop. The wrappers state the gains; a row needs a notion of step the checker does not
+  have yet (step 4).
+
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
 (OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).

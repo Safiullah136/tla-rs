@@ -57,11 +57,14 @@ CASES = {
     # [A24, QD14] Qdrant: answers leave through `notify_operation` (it forwards to the host's notifier); the host
     # builds the manager, so no constructor of the port makes a record (qdrant/host.md §8)
     # [A24, DL8] delta-rs: a commit's request leaves through the `put_opts` shim (it forwards to the host's object
-    # store, `host_put_opts`); the writer's view of the store is made by `StoreView::new` (delta-rs/roadmap.md §10)
+    # store, `host_put_opts`); the store's answers come in through the read, replay and put shims, and the prepared
+    # snapshot at the real entry; the writer's view of the store is made by `StoreView::new` (delta-rs/roadmap.md §10)
     'deltars': {
         'src/ports/deltars/shims/object_store.rs': dict(wrappers=['put_opts']),
         'src/ports/deltars/logstore/mod.rs': dict(wrappers=['read_commit_entry']),
         'src/ports/deltars/kernel/snapshot.rs': dict(wrappers=['try_new', 'update']),
+        # [DL8-3] the real entry: the history the commit was prepared against crosses as the store's first answer
+        'src/ports/deltars/kernel/transaction/mod.rs': dict(wrappers=['into_future_entry']),
         'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts', 'StoreView.recvd']),
     },
     'qdrant': {

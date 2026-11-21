@@ -20,7 +20,8 @@ use crate::ports::deltars::kernel::snapshot::snapshot_version; // [port, diff-2]
 use crate::ports::deltars::coupling::store::{StoreView, owner, absent, mine_at, lemma_landed, lemma_not_landed, lemma_grows_absent, lemma_grows_trans}; // [port, diff-2]
 use crate::ports::deltars::coupling::history::{abs_log, decode, table_props, table_proto, views_eq}; // [port, diff-2]
 use crate::ports::deltars::coupling::landing::*; // [port, diff-2]
-use crate::ports::deltars::coupling::writer::{WLog, wl_coupled, wl_done, wl_put, wl_finish, lemma_wl_push, lemma_wl_grow}; // [port, DL7-2]
+use crate::ports::deltars::coupling::writer::{WLog, wl_coupled, wl_done, wl_put, wl_finish, lemma_wl_push, lemma_wl_grow, wconsts, lemma_wl_fresh}; // [port, DL7-2], [DL8-3]
+use crate::ports::deltars::coupling::store::{SAns, SAnswer}; // [DL8-3]
 use crate::ports::deltars::kernel::snapshot::{snap_h, crs_h}; // [port, diff-2]
 use crate::ports::deltars::table::config::tp_iso; // [port, diff-2]
 use crate::protocol::Delta::model; // [port, diff-2]
@@ -924,6 +925,54 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
     }
 }
 
+impl<'a> PreparedCommit<'a> { // [DL8-3, A24] the real entry
+    /// [DL8-3] The host's obligation at the real entry (gate class 2, port-audit.md §4): the commit is configured as
+    /// the port covers it (`gate_ok`, port-audit.md §5), it was prepared against the store's history `h0` (its read
+    /// snapshot replays `h0` up to the read version, its actions were built from that snapshot, its bytes are their
+    /// JSON: `prepared`), and no version of `h0` carries its transaction id (`CommitData::new` draws a fresh one;
+    /// D1's fix, host part).
+    pub closed spec fn entry_ok(&self, h0: Seq<Bytes>) -> bool {
+        &&& self.gate_ok()
+        &&& absent(h0, self.txn_owner())
+        &&& self.prepared(h0)
+    }
+
+    /// [DL8-3, A24] The real entry (`IntoFuture::into_future`'s body). It makes the writer's view of the store and its
+    /// records (`StoreView::new`, empty) and the writer's ghost log (`WLog::new`, empty, bound to writer `i` and this
+    /// transaction), lets the history the transaction was prepared against cross as the store's first answer (the
+    /// host read that snapshot before the commit), and runs the commit loop. The glue's one obligation is `entry_ok`
+    /// of the ghost history it names; the result is `into_future_body`'s theorem from that history, with the final
+    /// view and log returned as ghost values.
+    /// (The ghost arguments are plain `Ghost` values: a `Ghost(x)` pattern in an async fn's header is an internal
+    /// Verus error.)
+    pub async fn into_future_entry(self, h0: Ghost<Seq<Bytes>>, i: Ghost<int>)
+        -> (out: (DeltaResult<PostCommit>, Ghost<StoreView>, Ghost<WLog>))
+        requires
+            self.entry_ok(h0@),
+        ensures
+            out.1@.me@ == self.txn_owner(),
+            out.2@.log@.consts() == wconsts(i@, self.txn_owner(), self.txn_in(h0@)),
+            writer_ok(WriterRun { me: self.txn_owner(), k: self.txn_in(h0@), sv: out.1@, report: report_of(out.0) }),
+            wl_done(out.2@, self.txn_in(h0@), out.1@, report_of(out.0)),
+    {
+        let ghost h0 = h0@;
+        let ghost i = i@;
+        let ghost me = self.txn_owner();
+        let ghost K = self.txn_in(h0);
+        let mut sv = StoreView::new(Ghost(h0), Ghost(me));
+        proof {
+            let s0 = sv;
+            let x = SAns { answer: SAnswer::Snapshot, known: h0 };
+            sv.recvd.borrow_mut().cross(seq![x]); // the snapshot's history crosses as the store's first answer
+            crate::protocol::ghost_log_io::lemma_crossed_one(s0.recvd@@, sv.recvd@@, x);
+        }
+        let mut wl = WLog::new(Ghost(wconsts(i, me, K)));
+        proof { lemma_wl_fresh(wl, K, sv); }
+        let r = self.into_future_body(&mut sv, &mut wl).await;
+        (r, Ghost(sv), Ghost(wl))
+    }
+}
+
 /// Represents items for the post commit hook
 pub struct PostCommit {
     /// The winning version number of the commit
@@ -937,7 +986,9 @@ pub struct PostCommit {
     metrics: CommitMetrics,
 }
 
-// [port, DT2] the `IntoFuture` impl of `PreparedCommit` (host glue, not verified): its body is `into_future_body`.
+// [port, DT2] the `IntoFuture` impl of `PreparedCommit` (host glue, not verified): its body is the real entry
+// `into_future_entry` [DL8-3]. Its ghost arguments are erased; the host's obligation on them is `entry_ok` (the
+// history the commit was prepared against, and this transaction's fresh id), and the writer's index is free.
 // Compiled in ordinary builds only: in a verification build, rustc's `Send` check of the boxed future reaches into the
 // async fn before Verus's erasure is set up (an internal Verus error).
 #[cfg(not(verus_keep_ghost))]
@@ -947,7 +998,7 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.into_future_body(&mut StoreView::new(), &mut WLog::new(Ghost::assume_new())).await })
+        Box::pin(async move { self.into_future_entry(Ghost::assume_new(), Ghost::assume_new()).await.0 }) // [DL8-3]
     }
 }
 

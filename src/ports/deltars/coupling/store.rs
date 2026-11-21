@@ -80,12 +80,19 @@ pub proof fn lemma_rx_cross(a: StoreView, b: StoreView, x: SAns)
 }
 
 impl StoreView {
-    /// A fresh view (the host glue's; in a verification build the caller's precondition fixes `h` and `me`).
-    pub fn new() -> Self {
-        let tracked h: GHist<Bytes> = GHist::new(Seq::empty());
+    /// A fresh view: the history the transaction was prepared against and the transaction's id, with empty records.
+    /// [DL8-3] Called by the real entry (`PreparedCommit::into_future_entry`) only, whose host contract (`entry_ok`)
+    /// names `h0`; the entry then crosses the snapshot's answer.
+    pub fn new(Ghost(h0): Ghost<Seq<Bytes>>, Ghost(me): Ghost<int>) -> (r: Self)
+        ensures
+            r.h@@ == h0, r.me@ == me,
+            r.puts@@ == Seq::<(Seq<Bytes>, Bytes)>::empty(),
+            r.recvd@@ == Seq::<SAns>::empty(),
+    {
+        let tracked h: GHist<Bytes> = GHist::new(h0);
         let tracked puts: IoRec<(Seq<Bytes>, Bytes)> = IoRec::new(); // [DL8]
         let tracked recvd: IoRec<SAns> = IoRec::new(); // [DL8]
-        StoreView { h: Tracked(h), me: Ghost(0), puts: Tracked(puts), recvd: Tracked(recvd) }
+        StoreView { h: Tracked(h), me: Ghost(me), puts: Tracked(puts), recvd: Tracked(recvd) }
     }
 }
 

@@ -138,6 +138,12 @@ committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
 
   The rest are DL2's (the put-if-absent register, replay, predicate extension). `coupling.md` §4 lists them per
   step.
+- **The entry contract** [DL8-3]: `PreparedCommit::entry_ok(h0)`, the precondition of the real entry
+  `into_future_entry` (roadmap §10.4): the configuration gate (`gate_ok`, §5), the commit prepared against the
+  store's history `h0` (`prepared`), and its transaction id in no version of `h0` (`absent`; `CommitData::new`
+  draws a fresh one). The glue `IntoFuture::into_future` stays external and passes the two ghost arguments as
+  `Ghost::assume_new()` (erased); before DL8-3 it built the view and the writer's log itself, and
+  `into_future_body`'s precondition was not stated as anyone's obligation.
 - **std assumptions** (`assume_specification`, `shims/glue.rs`):
   - `<[T]>::to_vec` (length and element-wise clone);
   - `Option::as_deref` (presence);
