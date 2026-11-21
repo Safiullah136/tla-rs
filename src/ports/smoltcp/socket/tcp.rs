@@ -38,6 +38,8 @@ use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat
 use crate::protocol::Tcp::ghost_log::{grows_by, rec_sends, sent_seq, no_recv, consumes_seg, lemma_grows_nil, lemma_grows_push,
     lemma_grows_concat, lemma_replay_rec, lemma_rec_sends_concat, app_recs, lemma_app_none, lemma_app_recs, lemma_app_one}; // [N10-3] what a call's records say about its I/O
 use crate::ports::smoltcp::socket::{WireSeg, wire_of, TcpIo}; // [N10-3], [A24]
+use crate::protocol::Tcp::ghost_log::consumed_at; // [A24]
+use crate::protocol::ghost_log_core::sends_between; // [A24]
 use crate::protocol::ghost_log_io::{IoRec, sent_gains, sent_same, recvd_gains, recvd_same}; // [A24] the I/O records and their step predicates
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
@@ -3233,6 +3235,227 @@ pub proof fn lemma_view_agree<'x, 'y>(a: Socket<'x>, b: Socket<'y>, repr: TcpRep
     }
 }
 
+// ---------------------------------------------------------------
+// [A24] IOMatch over a run: the I/O records against the log (smoltcp/coupling.md §13)
+// ---------------------------------------------------------------
+
+/// [A24] The segments of a run of crossings, as the socket read them.
+pub open spec fn io_segs(ios: Seq<TcpIo>) -> Seq<Segment> {
+    Seq::new(ios.len(), |k: int| ios[k].seg)
+}
+
+/// [A24] The send record against the log: its segments are the log's `Send`s, in order. Every packet handed out was
+/// recorded first, and every recorded send was handed out.
+pub open spec fn sent_logged(sent: Seq<TcpIo>, l: Seq<Entry>) -> bool {
+    io_segs(sent) == sends_between::<TcpP>(l, 0, l.len() as int)
+}
+
+/// [A24] The receive record against the log: every segment the log consumed was handed in, and every segment handed
+/// in was consumed. (Not in order: one segment is consumed by up to five records.)
+pub open spec fn recvd_logged(recvd: Seq<TcpIo>, l: Seq<Entry>) -> bool {
+    &&& forall|q: int| #![trigger consumed_at(l, q)] consumed_at(l, q) is Some
+            ==> exists|t: int| 0 <= t < recvd.len() && consumed_at(l, q) == Some((#[trigger] recvd[t]).seg)
+    &&& forall|t: int| #![trigger recvd[t]] 0 <= t < recvd.len()
+            ==> exists|q: int| #[trigger] consumed_at(l, q) == Some(recvd[t].seg)
+}
+
+/// [A24] Both.
+pub open spec fn io_logged(sent: Seq<TcpIo>, recvd: Seq<TcpIo>, l: Seq<Entry>) -> bool {
+    sent_logged(sent, l) && recvd_logged(recvd, l)
+}
+
+/// [A24] A call whose records send `io_segs(ios)` and whose send record gains `ios` keeps the send record logged.
+proof fn lemma_sent_logged_step(s0: Seq<TcpIo>, s1: Seq<TcpIo>, ios: Seq<TcpIo>, l0: Seq<Entry>, l1: Seq<Entry>, rs: Seq<Rec>)
+    requires sent_logged(s0, l0), s1 == s0 + ios, grows_by(l0, l1, rs), rec_sends(rs) == io_segs(ios),
+    ensures sent_logged(s1, l1),
+{
+    crate::protocol::Tcp::ghost_log::lemma_sends_entries(l0, rs, 0);
+    assert(io_segs(s1) =~= io_segs(s0) + io_segs(ios));
+}
+
+/// [A24] A call whose records receive nothing and whose receive record is as it was keeps it logged.
+proof fn lemma_recvd_logged_quiet(r: Seq<TcpIo>, l0: Seq<Entry>, l1: Seq<Entry>, rs: Seq<Rec>)
+    requires recvd_logged(r, l0), grows_by(l0, l1, rs), no_recv(rs),
+    ensures recvd_logged(r, l1),
+{
+    crate::protocol::Tcp::ghost_log::lemma_consumed_entries(l0, rs);
+    assert forall|q: int| #![trigger consumed_at(l1, q)] consumed_at(l1, q) is Some
+        implies exists|t: int| 0 <= t < r.len() && consumed_at(l1, q) == Some((#[trigger] r[t]).seg) by {
+        if q >= l0.len() {
+            let i = choose|i: int| 0 <= i < rs.len() && #[trigger] rs[i].recv == consumed_at(l0 + entries_of(rs), q);
+            assert(rs[i].recv is None);
+        }
+        assert(consumed_at(l1, q) == consumed_at(l0, q));
+    }
+    assert forall|t: int| #![trigger r[t]] 0 <= t < r.len() implies exists|q: int| #[trigger] consumed_at(l1, q) == Some(r[t].seg) by {
+        let q = choose|q: int| #[trigger] consumed_at(l0, q) == Some(r[t].seg);
+        assert(0 <= q < l0.len());
+        assert(consumed_at(l1, q) == consumed_at(l0, q));
+    }
+}
+
+/// [A24] A call whose records consume the segment `x.seg` (and nothing else), and whose receive record gains `x`,
+/// keeps it logged.
+proof fn lemma_recvd_logged_one(r0: Seq<TcpIo>, r1: Seq<TcpIo>, x: TcpIo, l0: Seq<Entry>, l1: Seq<Entry>, rs: Seq<Rec>)
+    requires recvd_logged(r0, l0), r1 == r0 + seq![x], grows_by(l0, l1, rs), consumes_seg(rs, x.seg),
+    ensures recvd_logged(r1, l1),
+{
+    crate::protocol::Tcp::ghost_log::lemma_consumed_entries(l0, rs);
+    assert(r1[r0.len() as int] == x);
+    assert forall|q: int| #![trigger consumed_at(l1, q)] consumed_at(l1, q) is Some
+        implies exists|t: int| 0 <= t < r1.len() && consumed_at(l1, q) == Some((#[trigger] r1[t]).seg) by {
+        if q >= l0.len() {
+            let i = choose|i: int| 0 <= i < rs.len() && #[trigger] rs[i].recv == consumed_at(l0 + entries_of(rs), q);
+            assert(rs[i].recv == Some(x.seg));
+            assert(consumed_at(l1, q) == Some(r1[r0.len() as int].seg));
+        } else {
+            assert(consumed_at(l1, q) == consumed_at(l0, q));
+            let t = choose|t: int| 0 <= t < r0.len() && consumed_at(l0, q) == Some((#[trigger] r0[t]).seg);
+            assert(r1[t] == r0[t]);
+        }
+    }
+    assert forall|t: int| #![trigger r1[t]] 0 <= t < r1.len() implies exists|q: int| #[trigger] consumed_at(l1, q) == Some(r1[t].seg) by {
+        if t < r0.len() {
+            assert(r1[t] == r0[t]);
+            let q = choose|q: int| #[trigger] consumed_at(l0, q) == Some(r0[t].seg);
+            assert(0 <= q < l0.len());
+            assert(consumed_at(l1, q) == consumed_at(l0, q));
+        } else {
+            let i = choose|i: int| 0 <= i < rs.len() && (#[trigger] rs[i]).recv == Some(x.seg);
+            let q = choose|q: int| l0.len() <= q && #[trigger] consumed_at(l0 + entries_of(rs), q) == rs[i].recv;
+            assert(consumed_at(l1, q) == Some(r1[t].seg));
+        }
+    }
+}
+
+impl<'a> Socket<'a> {
+    /// [A24] IOMatch over the socket's lifetime: its I/O records against its log. Not a part of `node_inv`: it
+    /// holds at the boundaries of a run's calls, from the fresh socket (`lemma_io_inv_fresh`) and each call's own
+    /// I/O equations (`io_step`, `lemma_io_inv_step`), coupling.md §13.
+    pub closed spec fn io_inv(&self) -> bool {
+        io_logged(self.gh.sent@@, self.gh.recvd@@, self.gh.log@@)
+    }
+
+    /// [A24] What a verified call ensures of its I/O records against its log, by kind (the run model's calls): an
+    /// application call or a setter records nothing that crosses and nothing crosses; `dispatch` records no receipt
+    /// and the send record gains what `emit` took, read as the records' `Send`; `process` records the consumption of
+    /// the segment it was handed and the reply it returns, and the records gain both.
+    pub closed spec fn io_step(a: Socket<'a>, b: Socket<'a>) -> bool {
+        ||| app_recs(a.ghost_log(), b.ghost_log()) && sent_same(a.sent_io(), b.sent_io()) && recvd_same(a.recvd_io(), b.recvd_io())
+        ||| exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs) && no_recv(rs)
+                && b.emitted(a.sent_io(), b.sent_io(), rec_sends(rs)) && recvd_same(a.recvd_io(), b.recvd_io())
+        ||| exists|ip: IpRepr, repr: TcpRepr<'static>, r: Option<(IpRepr, TcpRepr<'static>)>| #[trigger] b.process_io(a, ip, repr, r)
+                && exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs)
+                    && consumes_seg(rs, a.in_seg(repr)) && rec_sends(rs) == b.reply_sends(r)
+    }
+
+    /// [A24] A fresh socket: nothing logged, nothing crossed.
+    pub proof fn lemma_io_inv_fresh(&self)
+        requires self.ghost_log() == Seq::<Entry>::empty(), self.sent_io() == Seq::<TcpIo>::empty(),
+            self.recvd_io() == Seq::<TcpIo>::empty(),
+        ensures self.io_inv(),
+    {
+        let l = self.gh.log@@;
+        assert(io_segs(self.gh.sent@@) =~= sends_between::<TcpP>(l, 0, l.len() as int));
+    }
+
+    /// [A24] Every verified call keeps IOMatch over the lifetime.
+    pub proof fn lemma_io_inv_step(a: Socket<'a>, b: Socket<'a>)
+        requires a.io_inv(), Socket::io_step(a, b),
+        ensures b.io_inv(),
+    {
+        let (la, lb) = (a.gh.log@@, b.gh.log@@);
+        let (sa, sb, ra, rb) = (a.gh.sent@@, b.gh.sent@@, a.gh.recvd@@, b.gh.recvd@@);
+        if app_recs(la, lb) && sent_same(sa, sb) && recvd_same(ra, rb) {
+            reveal(app_recs);
+            let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(la, lb, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty();
+            assert(sb =~= sa + Seq::<TcpIo>::empty());
+            assert(io_segs(Seq::<TcpIo>::empty()) =~= Seq::<Segment>::empty());
+            lemma_sent_logged_step(sa, sb, Seq::<TcpIo>::empty(), la, lb, rs);
+            lemma_recvd_logged_quiet(ra, la, lb, rs);
+        } else if exists|rs: Seq<Rec>| #[trigger] grows_by(la, lb, rs) && no_recv(rs)
+                && b.emitted(sa, sb, rec_sends(rs)) && recvd_same(ra, rb) {
+            let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(la, lb, rs) && no_recv(rs)
+                && b.emitted(sa, sb, rec_sends(rs)) && recvd_same(ra, rb);
+            if sent_same(sa, sb) && rec_sends(rs) == Seq::<Segment>::empty() {
+                assert(sb =~= sa + Seq::<TcpIo>::empty());
+                assert(io_segs(Seq::<TcpIo>::empty()) =~= Seq::<Segment>::empty());
+                lemma_sent_logged_step(sa, sb, Seq::<TcpIo>::empty(), la, lb, rs);
+            } else {
+                let io = choose|io: TcpIo| #[trigger] sent_gains(sa, sb, seq![io]) && rec_sends(rs) == seq![io.seg] && io.seg == b.out_seg_w(io.wire);
+                assert(io_segs(seq![io]) =~= seq![io.seg]);
+                lemma_sent_logged_step(sa, sb, seq![io], la, lb, rs);
+            }
+            lemma_recvd_logged_quiet(ra, la, lb, rs);
+        } else {
+            let (ip, repr, r) = choose|ip: IpRepr, repr: TcpRepr<'static>, r: Option<(IpRepr, TcpRepr<'static>)>| #[trigger] b.process_io(a, ip, repr, r)
+                && exists|rs: Seq<Rec>| #[trigger] grows_by(la, lb, rs) && consumes_seg(rs, a.in_seg(repr)) && rec_sends(rs) == b.reply_sends(r);
+            let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(la, lb, rs) && consumes_seg(rs, a.in_seg(repr)) && rec_sends(rs) == b.reply_sends(r);
+            let out = b.reply_io(r);
+            assert(io_segs(out) =~= b.reply_sends(r));
+            lemma_sent_logged_step(sa, sb, out, la, lb, rs);
+            let x = TcpIo { wire: wire_of(ip, repr), seg: a.in_seg(repr) };
+            assert(a.seg_io(ip, repr) == seq![x]);
+            lemma_recvd_logged_one(ra, rb, x, la, lb, rs);
+        }
+    }
+
+    /// [A24] What the run model reads of IOMatch at a boundary: every packet handed out is a `Send` of the log, and
+    /// every segment the log consumed is one handed in; the records only grow along a call.
+    pub proof fn lemma_io_inv_bound(&self)
+        requires self.io_inv(),
+        ensures
+            forall|u: int| 0 <= u < self.sent_io().len() ==> exists|t: int| 0 <= t < self.ghost_log().len()
+                && #[trigger] self.ghost_log()[t] is Send && self.ghost_log()[t]->Send_1 == (#[trigger] self.sent_io()[u]).seg,
+            forall|q: int| 0 <= q < self.ghost_log().len() && (#[trigger] self.ghost_log()[q]) is Close
+                && self.ghost_log()[q]->Close_0.recv is Some ==> exists|t: int| 0 <= t < self.recvd_io().len()
+                    && Some((#[trigger] self.recvd_io()[t]).seg) == self.ghost_log()[q]->Close_0.recv,
+    {
+        let l = self.gh.log@@;
+        assert forall|u: int| 0 <= u < self.sent_io().len() implies exists|t: int| 0 <= t < self.ghost_log().len()
+            && #[trigger] self.ghost_log()[t] is Send && self.ghost_log()[t]->Send_1 == (#[trigger] self.sent_io()[u]).seg by {
+            assert(io_segs(self.gh.sent@@)[u] == self.sent_io()[u].seg);
+            crate::protocol::Tcp::ghost_log::lemma_sends_between_from(l, 0, l.len() as int, u);
+        }
+        assert forall|q: int| 0 <= q < self.ghost_log().len() && (#[trigger] self.ghost_log()[q]) is Close
+            && self.ghost_log()[q]->Close_0.recv is Some implies exists|t: int| 0 <= t < self.recvd_io().len()
+                && Some((#[trigger] self.recvd_io()[t]).seg) == self.ghost_log()[q]->Close_0.recv by {
+            assert(consumed_at(l, q) == self.ghost_log()[q]->Close_0.recv);
+            let rr = self.gh.recvd@@;
+            assert(recvd_logged(rr, l));
+            let t = choose|t: int| 0 <= t < rr.len() && consumed_at(l, q) == Some((#[trigger] rr[t]).seg);
+            assert(self.recvd_io()[t] == rr[t]);
+        }
+    }
+
+    /// [A24] A call's records only grow, and its log grows by whole records.
+    pub proof fn lemma_io_step_grows(a: Socket<'a>, b: Socket<'a>)
+        requires Socket::io_step(a, b),
+        ensures app_recs(a.ghost_log(), b.ghost_log()) || exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs),
+            a.sent_io().len() <= b.sent_io().len() && b.sent_io().take(a.sent_io().len() as int) == a.sent_io(),
+            a.recvd_io().len() <= b.recvd_io().len() && b.recvd_io().take(a.recvd_io().len() as int) == a.recvd_io(),
+    {
+        let (sa, sb, ra, rb) = (a.sent_io(), b.sent_io(), a.recvd_io(), b.recvd_io());
+        if app_recs(a.ghost_log(), b.ghost_log()) && sent_same(sa, sb) && recvd_same(ra, rb) {
+        } else if exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs) && no_recv(rs)
+                && b.emitted(sa, sb, rec_sends(rs)) && recvd_same(ra, rb) {
+            let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs) && no_recv(rs)
+                && b.emitted(sa, sb, rec_sends(rs)) && recvd_same(ra, rb);
+            if !(sent_same(sa, sb) && rec_sends(rs) == Seq::<Segment>::empty()) {
+                let io = choose|io: TcpIo| #[trigger] sent_gains(sa, sb, seq![io]) && rec_sends(rs) == seq![io.seg] && io.seg == b.out_seg_w(io.wire);
+                assert(sb.take(sa.len() as int) =~= sa);
+            }
+        } else {
+            let (ip, repr, r) = choose|ip: IpRepr, repr: TcpRepr<'static>, r: Option<(IpRepr, TcpRepr<'static>)>| #[trigger] b.process_io(a, ip, repr, r)
+                && exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs) && consumes_seg(rs, a.in_seg(repr)) && rec_sends(rs) == b.reply_sends(r);
+            assert(sb.take(sa.len() as int) =~= sa);
+            assert(rb.take(ra.len() as int) =~= ra);
+        }
+        assert(sa.take(sa.len() as int) =~= sa);
+        assert(ra.take(ra.len() as int) =~= ra);
+    }
+}
+
 /// [N3] The code's 32-bit `+` (one wrap at most) is addition modulo 2^32 on the spec's offsets.
 /// [fix TCP-13] SND.MAX, as a sequence number, is the spec's `max_sent` past the ISS (opaque: the
 /// proofs that need it reveal it, the others carry it along).
@@ -6195,6 +6418,9 @@ impl<'a> Socket<'a> {
 
     /// [port, NT7] `dispatch`, part 1: the timers, and the decision whether to send.
     #[verifier::rlimit(60)] // [N3] passes at 30
+    // [A24] its own solver: with the records' frame it went over its limit in the whole-crate run (gate of
+    // b4717fbe), not in the module's (coupling.md §13.4)
+    #[verifier::spinoff_prover]
     fn dispatch_decide<E>(&mut self, cx: &mut Context) -> (r: Result<Tuple, Result<(), E>>)
         requires old(self).wf(), ctx_ok(old(cx)), // [N2]; [fix TCP-05] (was `ng_synack_window`)
             old(self).node_inv(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
@@ -6203,7 +6429,7 @@ impl<'a> Socket<'a> {
             r matches Ok(tuple) ==> self.tuple == Some(tuple),
             self.node_inv(), self.log_now() <= cx.now.micros, // [N3]
             // [N10-3] the context is untouched; the records are timer actions: no segment in or out
-            *cx == *old(cx), self.io_kept(*old(self)), // [A24]
+            *cx == *old(cx), self.gh.sent == old(self).gh.sent, self.gh.recvd == old(self).gh.recvd, // [A24]
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty(),
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
