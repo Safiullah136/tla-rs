@@ -57,6 +57,8 @@ TABLE = {
     ('mako', 'core/src/node.rs', 'RaftCore.g_log_'): ('H', "the core's ghost log; V1-V3 are read from its replay"),
     # OpenRaft: `coupled` is replay(glog) == alpha, and alpha reads the eleven fields the code does not determine from the replay (StateMatch 1b, no mirror left)
     ('openraft', 'coupling/gstate.rs', 'GhostState.tl'): ('H', 'the ticket log: history, ledger, open tickets'),
+    ('openraft', 'engine/engine_output.rs', 'EngineOutput.gsent'): ('IO', 'the components handed out (A24)'),
+    ('openraft', 'engine/engine_output.rs', 'EngineOutput.grecvd'): ('IO', 'the components read from what was handed in (A24)'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.c'): ('K', 'the spec constants'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.universe'): ('K', 'the static node set'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.next_ctx_g'):

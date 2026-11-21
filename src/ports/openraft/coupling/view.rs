@@ -735,6 +735,7 @@ pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
     &&& forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() && (is_msg_cmd(post.commands@[i]) || post.commands@[i] is Respond) ==>
         exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
     &&& post.pending_responds == pre.pending_responds
+    &&& post.gsent == pre.gsent && post.grecvd == pre.grecvd   // [A24] no I/O
 }
 
 /// [O10-13] A step that queued one reply, last: everything else as `out_frame`.
@@ -743,6 +744,7 @@ pub open spec fn out_frame_but_last(pre: EngineOutput, post: EngineOutput) -> bo
     &&& forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() - 1 && (is_msg_cmd(post.commands@[i]) || post.commands@[i] is Respond) ==>
         exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
     &&& post.pending_responds == pre.pending_responds
+    &&& post.gsent == pre.gsent && post.grecvd == pre.grecvd   // [A24] no I/O
 }
 
 // ---------------------------------------------------------------

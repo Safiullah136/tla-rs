@@ -27,6 +27,12 @@ pub struct EngineOutput
 
     /// Pending responds waiting for IO conditions to be met before sending.
     pub pending_responds: PendingResponds,
+
+    /// [port, A24] The I/O records (`protocol/ghost_log_io.rs`): every spec component the Engine has handed out, with
+    /// its destination, and every one it has read from what it was handed, with its source. Ghost; extended only by
+    /// this structure's wrappers (`scripts/io_boundary_lint.py`). The host's draining of `commands` leaves them.
+    pub gsent: Tracked<crate::protocol::ghost_log_io::IoRec<(int, crate::protocol::RaftOR::types::LRaftMessage)>>,
+    pub grecvd: Tracked<crate::protocol::ghost_log_io::IoRec<(int, crate::protocol::RaftOR::types::LRaftMessage)>>,
 }
 
 impl Default for EngineOutput
@@ -35,6 +41,8 @@ impl Default for EngineOutput
         Self {
             commands: VecDeque::new(),
             pending_responds: PendingResponds::default(),
+            gsent: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, A24]
+            grecvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()),
         }
     }
 }
@@ -46,6 +54,8 @@ impl EngineOutput
         Self {
             commands: VecDeque::with_capacity(command_buffer_size),
             pending_responds: PendingResponds::new(pending_capacity),
+            gsent: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, A24]
+            grecvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()),
         }
     }
 
@@ -57,6 +67,7 @@ impl EngineOutput
     pub(crate) fn push_command(&mut self, cmd: Command)
         requires !crate::ports::openraft::coupling::view::net_cmd(cmd),   // [O14] a command that carries a message goes through `hand_out`
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] no I/O
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
         self.commands.push_back(cmd)
@@ -68,6 +79,7 @@ impl EngineOutput
     pub(crate) fn hand_out(&mut self, state: &crate::ports::openraft::raft_state::RaftState, cmd: Command, Ghost(m): Ghost<crate::protocol::RaftOR::types::LRaftMessage>)
         requires crate::ports::openraft::coupling::view::msg_cert(*state, cmd, m),
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] no I/O
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
         self.commands.push_back(cmd)
@@ -76,6 +88,7 @@ impl EngineOutput
     pub(crate) fn prepend_command(&mut self, cmd: Command)
         requires !crate::ports::openraft::coupling::view::net_cmd(cmd),   // [O14]
         ensures self.commands@ == seq![cmd] + old(self).commands@, self.pending_responds == old(self).pending_responds,
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] no I/O
     {
         crate::ports::openraft::shims::tracing::debug!("push front command: {:?}", cmd);
         self.commands.push_front(cmd)
@@ -91,7 +104,8 @@ impl EngineOutput
         requires match cmd { Command::Respond { when, .. } => when is Some, _ => true },   // [B row] a Respond command is postponed only with a condition
         // [O10-13] the move the reply binding follows: a reply on a log io joins `on_log_io` with that io, the queue
         // is untouched; any other command goes back to the front
-        ensures match cmd {
+        ensures self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] no I/O
+            match cmd {
             Command::Respond { when: Some(Condition::IOFlushed { io_id }), resp } =>
                 self.pending_responds.on_log_io@ == old(self).pending_responds.on_log_io@.push(PendingRespond { wait_for: io_id, respond: resp }) && self.commands@ == old(self).commands@,
             Command::Respond { .. } => self.pending_responds.on_log_io@ == old(self).pending_responds.on_log_io@ && self.commands@ == old(self).commands@,
@@ -134,7 +148,7 @@ impl EngineOutput
 
     /// Pop the first command to run from the queue.
     pub(crate) fn pop_command(&mut self) -> (r: Option<Command>)
-        ensures self.pending_responds == old(self).pending_responds,
+        ensures self.pending_responds == old(self).pending_responds, self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] no I/O
             match r { Some(c) => old(self).commands@.len() > 0 && c == old(self).commands@[0] && self.commands@ == old(self).commands@.subrange(1, old(self).commands@.len() as int), None => self.commands@ == old(self).commands@ },
     {
         self.commands.pop_front()
