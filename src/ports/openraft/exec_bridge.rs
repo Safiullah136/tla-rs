@@ -439,6 +439,7 @@ pub(crate) proof fn lemma_or_kept(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<E
         outs_recorded(st[c].state.glog(), cat(outs, c)),
     decreases c,
 {
+    hide(Engine::coupled);   // [StateMatch 1b] not needed here
     if c > 0 {
         lemma_or_kept(u, cfg0, i, st, ins, outs, ts, te, c - 1);
         let c1 = c - 1;

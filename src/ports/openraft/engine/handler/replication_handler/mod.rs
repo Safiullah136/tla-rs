@@ -291,7 +291,7 @@ impl<'x> ReplicationHandler<'x>
             crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(),   // [O4-3]
             log_id matches Some(m) ==> old(state).lid_in(m),   // [K row 34] the acknowledged id is one this leader sent
             (node_id != old(config).id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(*old(state), log_id, old(state).gview()),   // [O10-15, K row 34] in its shadow log, at its term
-            (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= old(state).gs.durable_g@,   // this node's own: flushed (LFlush)
+            (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= crate::protocol::RaftOR::ghost_log::replay(old(state).glog()).durable_len,   // this node's own: flushed (LFlush)
             node_id != old(config).id ==> old(state).universe().contains(node_id),   // [K row 34]
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(old(state), state, crate::ports::openraft::coupling::commit::ack_reads(*old(state), node_id, log_id)), node_id == old(config).id ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state),   // [A20-7] a follower's report is read as its acknowledgement
             crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay

@@ -105,8 +105,6 @@ impl Engine {
             fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl,
-                accepted_g: Ghost(0int),
-                durable_g: Ghost(self.state.gs.log_g@.len() as int),
                 ..self.state.gs
             }),
             replay(post.state.glog()) == timeout_post(
@@ -421,7 +419,6 @@ impl Engine {
         }
         // the spec's records
         let ghost g0 = self.state.gs;
-        self.state.gs.accepted_g = Ghost(if granted { acc } else { g0.accepted_g@ });
         proof {
             // [O10-13] the reply is raw-recorded or owed by its ticket on the vote's io; the settle after it keeps that
             assert(grant_sends[0] == (src, grant_resp));
@@ -544,7 +541,6 @@ impl Engine {
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost s1 = self.state;   // [O10-13]
-        self.state.gs.accepted_g = Ghost(n);
         proof {
             assert(self.alpha() == replay(self.state.glog()));
             lemma_rank_bounds(self.state.universe(), self.config.id);
@@ -741,7 +737,6 @@ impl Engine {
         let ghost st_r = self.state;   // [O11]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
@@ -942,7 +937,6 @@ impl Engine {
         proof { crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(down, opener, set![(src, m)]); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(down, opener), set![(src, m)]); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13] the reply binding's transport
@@ -1006,7 +1000,7 @@ impl Engine {
                             if a.index >= 1 { assert(pre.state.gs.log_g@[a.index - 1].term >= 1); }
                         }
                     }
-                    assert(pre.state.gs.accepted_g@ == 0);
+                    assert(replay(pre.state.glog()).accepted == 0);
                 } else {
                     assert(self.state.vote.data == pre.state.vote.data);
                     assert(self.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted);
@@ -1098,7 +1092,6 @@ impl Engine {
         proof { crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, set![(src, m)]); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), set![(src, m)]); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.accepted_g = Ghost(0int);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport

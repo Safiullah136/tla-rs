@@ -50,9 +50,7 @@ pub struct GhostState {
     /// the spec's per-role records, kept across role changes as the spec keeps them
     /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
     /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
-    pub durable_g: Ghost<int>,
     /// S6's accepted prefix (tied to the code's accepted log IO on the follower path, O4-4)
-    pub accepted_g: Ghost<int>,
     /// S7's read queue and retired contexts
     /// [O4-7] the next fresh read context (S7's contexts are the counter's values)
     pub next_ctx_g: Ghost<int>,
@@ -72,8 +70,6 @@ impl GhostState {
             c: Ghost(arbitrary()),
             universe: Ghost(arbitrary()),
             log_g: Ghost(Seq::empty()),
-            durable_g: Ghost(0),
-            accepted_g: Ghost(0),
             next_ctx_g: Ghost(1),
             rkeys_g: Ghost(Map::empty()),
         }
@@ -82,8 +78,6 @@ impl GhostState {
     pub open spec fn fresh(&self) -> bool {
         &&& self.tl@@ == empty_tlog()
         &&& self.log_g@ == Seq::<LLogEntry>::empty()
-        &&& self.durable_g@ == 0
-        &&& self.accepted_g@ == 0
         &&& self.next_ctx_g@ >= 1   // [O4-7]
     }
 }
@@ -100,7 +94,6 @@ impl RaftState {
     pub open spec fn gview(&self) -> LState {
         LState {
             log: self.gs.log_g@,
-            accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@,
             ..replay(self.glog())
         }
     }
@@ -490,7 +483,7 @@ impl RaftState {
             self.log_ok(),
             fully_closed(self.glog()),
             replay(self.glog()) == (LState { durable_len: replay(old(self).glog()).log.len() as int, ..replay(old(self).glog()) }),
-            self.gs_frame(old(self), GhostState { durable_g: Ghost(replay(old(self).glog()).log.len() as int), ..old(self).gs }),
+            self.gs_frame(old(self), GhostState { ..old(self).gs }),
             old(self).glog().is_prefix_of(self.glog()),
             old(self).raised() ==> self.raised(),   // [O12-2]
     {
@@ -513,7 +506,6 @@ impl RaftState {
         }
         self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         proof { reveal(RaftState::tick_post); }   // [O10-13]
-        self.gs.durable_g = Ghost(n);
     }
 
     /// [LTimeout] The campaign at the spec term `t`: a closed segment `Tick, Set(..)×9, Send(RequestVote),
@@ -533,7 +525,6 @@ impl RaftState {
             fully_closed(self.glog()),
             replay(self.glog()) == timeout_post(replay(old(self).glog()), old(self).gc(), t),
             self.gs_frame(old(self), GhostState {
-                accepted_g: Ghost(0int),
                 ..old(self).gs
             }),
             old(self).glog().is_prefix_of(self.glog()),
@@ -566,7 +557,6 @@ impl RaftState {
         }
         self.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
         proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); assert(sends[0] == (0int, rv)); }
-        self.gs.accepted_g = Ghost(0int);
     }
 }
 
@@ -1014,9 +1004,7 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
 /// mirrors' terms. Here, not in `view.rs`, so that the modules that use it can broadcast it without a cycle.
 pub broadcast proof fn lemma_gview(st: RaftState)
     ensures
-        (#[trigger] st.gview()).log == st.gs.log_g@
-            && st.gview().accepted == st.gs.accepted_g@
-            && st.gview().durable_len == st.gs.durable_g@,
+        (#[trigger] st.gview()).log == st.gs.log_g@,
 {
 }
 
@@ -1035,7 +1023,6 @@ impl Clone for GhostState {
     fn clone(&self) -> Self {
         GhostState {
             tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
-            durable_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
             next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }
     }

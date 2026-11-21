@@ -249,7 +249,6 @@ impl Engine {
         }
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
             assert(self.state.gs.tl == s1.gs.tl);   // [A20-7] the growth, stated: the recording, then ghost fields only
             assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&old_self.state, &s1, set![(src, m)]));
@@ -294,7 +293,7 @@ impl Engine {
                 if !down {
                     // the same ballot, now committed: nothing was accepted at the uncommitted one
                     assert(!pre.state.vote.data.committed);
-                    assert(pre.state.gs.accepted_g@ == 0);
+                    assert(replay(pre.state.glog()).accepted == 0);
                 }
             } else {
                 assert(v == pre.state.vote.data);
@@ -384,7 +383,6 @@ impl RaftState {
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
                 log_g: Ghost(match cut { Some(n) => old(self).gs.log_g@.take(n), None => old(self).gs.log_g@ }),
-                durable_g: Ghost(match cut { Some(n) => durable_after_cut(replay(old(self).glog()), n), None => old(self).gs.durable_g@ }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
@@ -404,7 +402,6 @@ impl RaftState {
         proof { lemma_recvs_of_segment(l0, Entry::Recv(src, m), sets, sends, label); }   // [O10-13, T7b]
         let ghost g0 = self.gs;
         self.gs.log_g = Ghost(match cut { Some(n) => g0.log_g@.take(n), None => g0.log_g@ });
-        self.gs.durable_g = Ghost(match cut { Some(n) => durable_after_cut(s, n), None => g0.durable_g@ });
     }
 }
 
@@ -630,7 +627,6 @@ impl Engine {
                 &&& post == (Engine { state: RaftState { gs: GhostState {
                         tl: post.state.gs.tl,
                         log_g: Ghost(match cut { Some(n) => e.state.gs.log_g@.take(n), None => e.state.gs.log_g@ }),
-                        durable_g: Ghost(match cut { Some(n) => durable_after_cut(s, n), None => e.state.gs.durable_g@ }),
                         ..e.state.gs }, ..e.state }, ..e })
             }),
         ensures
@@ -717,7 +713,6 @@ impl Engine {
                 &&& post == (Engine { state: RaftState { gs: GhostState {
                         tl: post.state.gs.tl,
                         log_g: Ghost(match cut { Some(n) => e.state.gs.log_g@.take(n), None => e.state.gs.log_g@ }),
-                        durable_g: Ghost(match cut { Some(n) => durable_after_cut(s, n), None => e.state.gs.durable_g@ }),
                         ..e.state.gs }, ..e.state }, ..e })
             }),
             RaftState::raw_grows(&e.state, &post.state), RaftState::bounds_kept(&e.state, &post.state),   // [O10-13] the reply binding's transport
@@ -776,7 +771,7 @@ impl Engine {
             post.log_ids.wf(),
             post.io_state == mid.state.io_state,
             post.vote == mid.state.vote,
-            post.gs.accepted_g == mid.state.gs.accepted_g,
+            replay(post.glog()).accepted == replay(mid.state.glog()).accepted,
             post.gs.universe == mid.state.gs.universe,
         ensures
             post.acc_ok(post.gview()),
@@ -1470,7 +1465,7 @@ impl RaftState {
             ({
                 let p = acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0);
                 *self == (RaftState { gs: GhostState {
-                    tl: self.gs.tl, log_g: Ghost(p.log), accepted_g: Ghost(p.accepted), durable_g: Ghost(p.durable_len),
+                    tl: self.gs.tl, log_g: Ghost(p.log),
                     ..old(self).gs }, ..*old(self) })
             }),
     {
@@ -1522,8 +1517,6 @@ impl RaftState {
             assert(self.reply_bound(old(self).dep_now(), reply));
         }
         self.gs.log_g = Ghost(p.log);
-        self.gs.accepted_g = Ghost(p.accepted);
-        self.gs.durable_g = Ghost(p.durable_len);
     }
 }
 
@@ -1903,7 +1896,7 @@ pub(crate) open spec fn acc_state(mid: Engine, v: VoteOf, seg: LogSegment, post:
     &&& acc_req(mid, v, seg)
     &&& acc_ids(mid.state, post.log_ids, seg)
     &&& post.gs.log_g@ == acc_glog(mid, v, seg)
-    &&& post.gs.durable_g@ == post.gs.log_g@.len()
+    &&& replay(post.glog()).durable_len == post.gs.log_g@.len()
     &&& post.gs.universe == mid.state.gs.universe
     &&& post.vote == mid.state.vote
     &&& post.io_state.apply_progress == mid.state.io_state.apply_progress
@@ -2843,7 +2836,7 @@ impl Engine {
         requires
             acc_state(mid, v, seg, post),
             post.io_state.log_progress.accepted == acc_io_after(mid.state.io_state.log_progress.accepted, crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, seg.prev_log_id, seg.entries@),
-            post.gs.accepted_g@ == acc_post(mid.state.gc(), replay(mid.state.glog()), mid.state.universe(), v, seg, acc_sc(mid.state, seg), acc_t0(seg)).accepted,
+            replay(post.glog()).accepted == acc_post(mid.state.gc(), replay(mid.state.glog()), mid.state.universe(), v, seg, acc_sc(mid.state, seg), acc_t0(seg)).accepted,
         ensures
             post.acc_ok(post.gview()),
     {
@@ -2875,7 +2868,7 @@ impl Engine {
             assert(l_opt == seg.prev_log_id);
         }
         let li = log_id_index(l_opt);
-        assert(post.gs.accepted_g@ == (if li >= st.gs.accepted_g@ { li } else { st.gs.accepted_g@ })) by {
+        assert(replay(post.glog()).accepted == (if li >= replay(st.glog()).accepted { li } else { replay(st.glog()).accepted })) by {
             if t0 < k { lemma_es_index(es, 0, k - 1); } else if k == 1 { assert(es[0].log_id.index == 0); }
         }
         let n = crate::ports::openraft::raft_state::IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, log_id: l_opt });

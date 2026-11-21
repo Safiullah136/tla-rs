@@ -1067,8 +1067,8 @@ pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
         outgoing: state.active_conf().1,
         conf_index: state.eff_index(),
         conf_committed: state.com_index(),   // [S9 §4f] openraft's committed membership
-        accepted: g.accepted_g@,
-        durable_len: g.durable_g@,
+        accepted: replay(state.glog()).accepted,   // [replay]
+        durable_len: replay(state.glog()).durable_len,   // [replay]
         sent_len: replay(state.glog()).sent_len,   // [replay]
     }
 }

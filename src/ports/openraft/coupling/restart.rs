@@ -180,7 +180,6 @@ impl Engine {
     pub open spec fn gs_of_view(g: GhostState, v: LState) -> GhostState {
         GhostState {
             log_g: Ghost(v.log),
-            durable_g: Ghost(v.durable_len), accepted_g: Ghost(v.accepted),
             ..g
         }
     }
@@ -201,7 +200,8 @@ impl Engine {
         let c = st.gc();
         let kl = restart_cert(k0, io);
         let v = restart_view(k0, io);
-        let dv = RaftState { gs: GhostState { log_g: Ghost(v.log.take(n)), durable_g: Ghost(n), ..st.gs }, ..st };
+        let dv = RaftState { gs: GhostState { log_g: Ghost(v.log.take(n)), ..st.gs }, ..st };
+        let dvs = LState { durable_len: n, ..dv.gview() };   // [StateMatch 1b] the durable view's spec state: the durable prefix is `n`
         &&& self.universe_ok()
         &&& tl_ok(k0, c)
         // [O12-3] finding (i), "every message sent is certified", is a theorem (`lemma_restart_sends`) of: the crashed
@@ -221,7 +221,7 @@ impl Engine {
         &&& st.term_view() == v.current_term
         &&& st.grant_ok(v)   // [StateMatch 1b] the certificate's view: the ghost log is set by `ghost_restart`
         &&& st.ctx_ok(v)
-        &&& dv.log_ids_agree(dv.gview()) && dv.gate_log(dv.gview()) && dv.log_mono(dv.gview()) && dv.commit_in() && dv.snap_in()
+        &&& dv.log_ids_agree(dvs) && dv.gate_log(dvs) && dv.log_mono(dvs) && dv.commit_in() && dv.snap_in()
         &&& st.commit_view() <= v.commit_index
         &&& st.io_state.log_progress.accepted == Some(IOId::of_vote_spec(st.vote.data))
         &&& st.io_state.log_progress.flushed is None
@@ -419,7 +419,6 @@ impl Engine {
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         self.state.gs.log_g = Ghost(dlog);
-        self.state.gs.accepted_g = Ghost(0int);
         proof {
             let lf = self.state.glog();
             lemma_prefix_trans(l0, l2, lf);
@@ -508,8 +507,7 @@ impl Engine {
             !(st.vote.data.committed && st.vote.data.leader_id.node_id == post.config.id && st.vote.data.leader_id.term > 0),   // [O4-6] no resume: no committed vote of this node above term 0
             post.state.log_ok(), fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
-                tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
-                accepted_g: Ghost(0int),
+                tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
@@ -526,7 +524,7 @@ impl Engine {
         let c = st.gc();
         let v = restart_view(k0, io);
         let dlog = v.log.take(n);
-        let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), durable_g: Ghost(n), ..st.gs }, ..st };
+        let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), ..st.gs }, ..st };
         assert(q.log_ids_agree(q.gview()) && q.gate_log(q.gview()) && q.log_mono(q.gview()) && q.commit_in() && q.snap_in());   // the clauses against the durable log
         assert(q.gs.log_g@ == dlog);   // [O8-3] the durable prefix
         assert(q.mem_ok(q.gview()));
@@ -552,8 +550,7 @@ impl Engine {
             post.state.log_ok(), fully_closed(post.state.glog()),
             crate::ports::openraft::coupling::cover::flat(post.state.gs.tl@@, st.io_state.log_progress.accepted),   // [O12-2] the restart's tickets: all on the stored vote's io, none changes the term
             post.state.gs == (GhostState {
-                tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
-                accepted_g: Ghost(0int),
+                tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
@@ -571,7 +568,7 @@ impl Engine {
         let c = st.gc();
         let v = restart_view(k0, io);
         let dlog = v.log.take(n);
-        let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), durable_g: Ghost(n), ..st.gs }, ..st };
+        let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), ..st.gs }, ..st };
         assert(q.log_ids_agree(q.gview()) && q.gate_log(q.gview()) && q.log_mono(q.gview()) && q.commit_in() && q.snap_in());   // the clauses against the durable log
         assert(q.gs.log_g@ == dlog);   // [O8-3] the durable prefix
         assert(q.mem_ok(q.gview()));

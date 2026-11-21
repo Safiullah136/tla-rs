@@ -881,7 +881,13 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
       the step lemmas state of the replay, never the definition. With it, `ghost_learn_commit` passes at its
       `rlimit(120)`, and `lemma_accept_comps` at the default, so its `rlimit(15)` is gone.
   - `reads_g` (2026-11-21). 13 ghost assignments, 8 items, 31 reads moved to the replay (three in `core/protocol.rs`,
-    which names the replay with its full path). 1,300 verified, no other change. Order, from
+    which names the replay with its full path). 1,300 verified, no other change.
+  - `accepted_g`, `durable_g` (2026-11-21). 16 ghost assignments, 30 items, 11 reads. 1,300 verified, after:
+    - *`restart_ok`'s durable view.* It passes `dvs = LState { durable_len: n, ..dv.gview() }` to `log_ids_agree`,
+      `gate_log` and `log_mono`. The durable prefix `n` was the mirror `durable_g` of `dv`.
+    - *Two lemmas' frames by hand.* `post.gs.accepted_g == mid.state.gs.accepted_g` (`follow.rs`) is the replays'
+      `accepted`; `g1.durable_g@` (`commit.rs`) is `e1`'s replay's.
+    - *`lemma_or_kept`* (`exec_bridge.rs`) hides `Engine::coupled`. Hiding `replay` did not bring it under the limit. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.

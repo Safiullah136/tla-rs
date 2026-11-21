@@ -288,7 +288,6 @@ impl RaftState {
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
                 log_g: Ghost(old(self).gs.log_g@ + es),
-                accepted_g: Ghost(if es.len() == 0 { old(self).gs.accepted_g@ } else { (old(self).gs.log_g@.len() + es.len()) as int }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost l = self.glog();
@@ -296,7 +295,6 @@ impl RaftState {
         self.ghost_extend(Ghost(cr_log(l, es)), Ghost(None));   // [O10-13] the batch sends nothing
         proof { reveal(RaftState::tick_post); }
         self.gs.log_g = Ghost(self.gs.log_g@ + es);
-        self.gs.accepted_g = Ghost(if es.len() == 0 { self.gs.accepted_g@ } else { self.gs.log_g@.len() as int });
     }
 }
 
@@ -400,7 +398,6 @@ impl Engine {
             replay(post.state.glog()) == (LState { sent_len: replay(post.state.glog()).sent_len, ..cr_post(replay(self.state.glog()), es) }),
             self.state.glog().is_prefix_of(post.state.glog()),
             post.state.gs == (GhostState { tl: post.state.gs.tl, log_g: Ghost(self.state.gs.log_g@ + es),
-                accepted_g: Ghost(if es.len() == 0 { self.state.gs.accepted_g@ } else { (self.state.gs.log_g@.len() + es.len()) as int }),
                 ..self.state.gs }),
             // the eager sends after the batch (§2.7)
             crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
@@ -462,7 +459,7 @@ impl Engine {
                 let e = l2.progress.entries@[t];
                 let m = e.matching.unwrap();
                 &&& post.state.lid_in(m)
-                &&& e.id == self.config.id ==> m.index as int <= post.state.gs.durable_g@
+                &&& e.id == self.config.id ==> m.index as int <= replay(post.state.glog()).durable_len
                 &&& (e.id != self.config.id && u.contains(e.id)) ==> replay(post.state.glog()).match_index.contains_key(rank(u, e.id) as u64) && m.index <= replay(post.state.glog()).match_index[rank(u, e.id) as u64]
                 &&& e.id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(post.state, Some(m), post.state.gview())   // [O10-15] the shadow log only grew
             }) by {

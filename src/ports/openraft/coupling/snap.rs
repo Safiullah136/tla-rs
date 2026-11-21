@@ -436,8 +436,6 @@ impl Engine {
                 &&& post.state.gs == (GhostState {
                         tl: post.state.gs.tl,
                         log_g: Ghost(if installed && !held { snap_prefix(sn) } else { mid.state.gs.log_g@ }),
-                        durable_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).durable_len),
-                        accepted_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).accepted),
                         ..mid.state.gs })
             }),
         ensures ({
@@ -543,8 +541,6 @@ impl Engine {
                 &&& post.state.gs == (GhostState {
                         tl: post.state.gs.tl,
                         log_g: Ghost(if installed && !held { snap_prefix(sn) } else { mid.state.gs.log_g@ }),
-                        durable_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).durable_len),
-                        accepted_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).accepted),
                         ..mid.state.gs })
             }),
         ensures
@@ -691,8 +687,6 @@ impl Engine {
         proof { RaftState::lemma_tick_grows(old_self.state, s1); }
         let ghost g0 = self.state.gs;
         self.state.gs.log_g = Ghost(if installed && !held { p } else { g0.log_g@ });
-        self.state.gs.durable_g = Ghost(snap_post(s, c, installed, held, i, p, cc).durable_len);
-        self.state.gs.accepted_g = Ghost(snap_post(s, c, installed, held, i, p, cc).accepted);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.state.gs.tl == s1.gs.tl);
