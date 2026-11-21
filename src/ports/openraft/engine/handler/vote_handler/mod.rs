@@ -123,10 +123,11 @@ impl VoteHandler<'_>
 
             let ghost out0 = *output;   // [O10-13]
             let resp = Respond::new(res, tx);
+            let ghost ds = seq![rd];   // [A24]
             output.hand_out(state, Command::Respond {   // [port, O14] `push_command`
                 when: condition,
                 resp,
-            }, Ghost(rm), Ghost(seq![rd]));
+            }, Ghost(rm), Ghost(ds));
             proof { assert(crate::ports::openraft::coupling::view::to_each(seq![rd], rm) =~= seq![(rd, rm)]); }   // [A24]
             proof { crate::ports::openraft::engine::Engine::lemma_out_frame_push_last(out0, *output); }   // [O10-13]
 

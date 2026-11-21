@@ -852,10 +852,11 @@ impl Engine
         let vs = crate::ports::openraft::engine::ValueSender::new(stream_result, tx);   // [O10-10, T3] `Respond::new` written out: its `From` has no spec
         // [O14] the reply is certified before it is handed out: `append_entries` recorded its segment
         let ghost am = crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, sr);
+        let ghost ds = seq![crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)];   // [A24] to the leader
         self.output.hand_out(&self.state, Command::Respond {   // [port, O14] `push_command`
             when: condition,
             resp: Respond::AppendEntries(vs),
-        }, Ghost(am), Ghost(seq![crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)]));   // [A24] to the leader
+        }, Ghost(am), Ghost(ds));
         proof {
             Engine::lemma_out_frame_push_last(e1.output, self.output);   // [O10-13]
             Engine::lemma_out_frame_but_last_trans(pre.output, e1.output, self.output);
@@ -1042,10 +1043,11 @@ impl Engine
             crate::ports::openraft::coupling::sends::lemma_sent_from_to(self.state.glog(), e1.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(u, vote.leader_id.node_id), rm);   // [O14] recorded: what `hand_out` requires
         }
         let resp = Respond::new(res, tx);
+        let ghost ds = seq![crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)];   // [A24] to the leader
         self.output.hand_out(&self.state, Command::Respond {   // [port, O14] `push_command`
             when: cond,
             resp,
-        }, Ghost(rm), Ghost(seq![crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)]));   // [A24] to the leader
+        }, Ghost(rm), Ghost(ds));
         proof {
             Engine::lemma_out_frame_push_last(i1.output, self.output);   // [O10-13]
             assert(self.last_resp_bound());   // a snapshot reply is outside the binding
