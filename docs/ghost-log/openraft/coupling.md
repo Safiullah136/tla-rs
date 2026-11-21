@@ -953,6 +953,17 @@ eleven `tie_<field>` in the view's order, each with its clauses, when and relati
 All OpenRaft modules: 1,299 verified, 0 errors. One fix: `follow.rs` hid `Engine::leader_ok`, which the invariant
 no longer reaches there (Verus panics on hiding a definition the module does not use); it hides the four parts.
 
+**Negative controls** (2026-11-21, at `1a1b51ab`; each mutant in `view.rs`, all OpenRaft modules verified, so the
+modules that use the mutated definition are among them):
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| A `[code]` field of the view reads the wrong value: `commit_index: state.commit_view() + 1` | 17 errors | `commit`, `fcommit`, `follow`, `heartbeat`, `leader`, `read`, `restart`, `snap`, `view`, `vote`, a handler |
+| A tie's inequality reversed: `leader_match_ok` with `m.index >= s.match_index[..]` | 4 errors | `commit`, `leader` |
+| A tie replaced by `true`: `tie_voted_for` | 3 errors | `fcommit`, `leader`, `vote` |
+
+The unmutated tree: 1,299 verified, 0 errors.
+
 **Open point, decided as the work reaches it.** `noop_in` holds between steps only (it is in `inv`, not `inv_g1`).
 It stays there, and `tie_log` names it (§8.4, rule 6).
 
