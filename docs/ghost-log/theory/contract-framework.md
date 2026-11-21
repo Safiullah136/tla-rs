@@ -1208,6 +1208,44 @@ Not determined by the surveys: every `queued_events` push site of Kademlia one b
 sends `rst_reply` outside `process`; Timely's data-channel pushers; what OpenRaft's host does when it drains the
 queue; whether anything restricts access to `raft.msgs` in raft-rs.
 
+**The plan to close it (2026-11-21, proposed; not started).** What "closed" means, per case and per direction:
+
+- *S (send).* The wrapper's contract is an equation, `sent' == sent + what left`, it requires what leaves to stand
+  in the log as a `Send`, and the public step that hands the messages out states the same equation in terms of
+  what it returns.
+- *R (receive).* The entry's contract is an equation, `recvd' == recvd + what was handed in`, and every `Recv` the
+  step records reads one of those.
+- *N (no way past).* A check, run by the gate, that the I/O types cross only through the wrapper: the record
+  cannot be extended elsewhere (the handle is private, as `guarded_resource!` makes the log), and an entry point
+  whose signature carries an I/O type is one of the listed ones.
+- *T (trusted).* What stays trusted is named and is a forwarding call only; an assumption on a host (a closure, a
+  shell, a channel) is written as a contract of that call.
+
+Steps:
+
+0. *The interface, once, in the library* (with raft-rs as the first instance). An I/O record handle with a private
+   extension: `out(msgs)` (requires each message recorded as a `Send`; ensures the equation) and `in(m)` (ensures
+   the equation); `sent_last` moved to the library; a macro clause for the step's export. The no-way-past check.
+1. *Cases where a clause or a visibility is missing* (about half a day to a day each): raft-rs (export the
+   equation; close the `pub` queue and record fields or state why not), quinn (the STREAM payload through the
+   wrapper; the branches where a peer premise fails), smoltcp (the reply of `process` into the record; `wire`
+   private), Qdrant (the record and the notifier's visibility; the entries that record nothing).
+2. *Cases where a record or an entry contract is missing* (one to two days each): Kademlia (a send record; the
+   receive entry's contract; `preload_new_handler` either verified or a named host contract), Timely (the records
+   into its run model; the data messages' scope stated), delta-rs (the real entry: `into_future`'s glue as a
+   contract instead of `assume_new`; the reads against `recvd`).
+3. *Cases where the boundary itself is not modeled* (two to three days each): OpenRaft (an I/O record at the
+   queue's exit, `ins` / `outs` read from it instead of free; an interface for the snapshot send; the commented
+   clause), TiKV (the callback wrapper's contract on `outs`; `arrive`'s record and postcondition; the read's
+   value; its run model).
+4. *The checker, strict*: every case with `emit` / `take` lists, no `unclassified` cell left, the no-way-past
+   check in the gate.
+5. *The trusted base, restated per case* from what steps 1 to 3 leave.
+
+Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
+case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
+(OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
