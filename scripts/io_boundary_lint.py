@@ -33,10 +33,21 @@ CASES = {
             fields=['RawNode.sent', 'RawNode.recvd'],
         ),
     },
+    # [A24] quinn: frames leave through the six `send_*` wrappers (each writes one frame's encoding to the host's
+    # buffer; a STREAM frame's payload is copied after its header, `write_stream_frames`); frames come in at the
+    # `received_*` handlers, whose segment `couple::glog_rec` records together with the frame it consumes
+    'quinn': {
+        'src/ports/quinn/connection/streams/state.rs': dict(
+            wrappers=['send_max_data', 'send_reset', 'send_stop', 'send_max_stream_data', 'send_max_streams', 'send_stream_meta'],
+            fresh=['new', 'set_params'],   # a fresh state; the coupling (and its records) starts at `set_params`
+            fields=['StreamsState.gsent', 'StreamsState.grecvd'],
+        ),
+        'src/ports/quinn/connection/streams/couple.rs': dict(wrappers=['glog_rec']),
+    },
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'smoltcp', 'timely', 'tikv', 'qdrant', 'quinn', 'deltars']
+PENDING = ['openraft', 'kad', 'smoltcp', 'timely', 'tikv', 'qdrant', 'deltars']
 
 
 def enclosing_fn(lines, i):

@@ -134,9 +134,42 @@ pub proof fn lemma_io_append(l: Seq<crate::protocol::Quic::ghost_log::Entry>, r:
     }
 }
 
+/// [A24] A run of segments: the send record gains the frames they send; a run that consumes nothing leaves the
+/// receive record as it was. What a step that writes frames states of its records (`logged_emits_io`).
+pub proof fn lemma_io_grows(l0: Seq<crate::protocol::Quic::ghost_log::Entry>, rs: Seq<crate::protocol::Quic::ghost_log::Rec>)
+    ensures
+        crate::protocol::ghost_log_exec::picks(l0 + crate::protocol::Quic::ghost_log::entries_of(rs), sent_of())
+            == crate::protocol::ghost_log_exec::picks(l0, sent_of()) + crate::protocol::Quic::ghost_log::rec_sends(rs),
+        crate::protocol::Quic::ghost_log::no_recv(rs) ==>
+            crate::protocol::ghost_log_exec::picks(l0 + crate::protocol::Quic::ghost_log::entries_of(rs), recv_of())
+                == crate::protocol::ghost_log_exec::picks(l0, recv_of()),
+    decreases rs.len(),
+{
+    if rs.len() == 0 {
+        assert(l0 + crate::protocol::Quic::ghost_log::entries_of(rs) =~= l0);
+        assert(crate::protocol::ghost_log_exec::picks(l0, sent_of()) + crate::protocol::Quic::ghost_log::rec_sends(rs)
+            =~= crate::protocol::ghost_log_exec::picks(l0, sent_of()));
+    } else {
+        let r = rs[0];
+        let rest = rs.drop_first();
+        let l1 = l0 + crate::protocol::Quic::ghost_log::rec_entries(r);
+        lemma_io_append(l0, r);
+        lemma_io_grows(l1, rest);
+        assert(l0 + crate::protocol::Quic::ghost_log::entries_of(rs) =~= l1 + crate::protocol::Quic::ghost_log::entries_of(rest));
+        assert(crate::protocol::ghost_log_exec::picks(l0, sent_of()) + crate::protocol::Quic::ghost_log::rec_sends(rs)
+            =~= (crate::protocol::ghost_log_exec::picks(l0, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r))
+                + crate::protocol::Quic::ghost_log::rec_sends(rest));
+        if crate::protocol::Quic::ghost_log::no_recv(rs) {
+            assert(rs[0].recv is None);
+            assert forall|i: int| 0 <= i < rest.len() implies (#[trigger] rest[i]).recv is None by { assert(rest[i] == rs[i + 1]); }
+            assert(crate::protocol::ghost_log_exec::picks(l0, recv_of()) + recv_seq(r) =~= crate::protocol::ghost_log_exec::picks(l0, recv_of()));
+        }
+    }
+}
+
 /// [Q8-1, Q8-2] One closed segment is recorded, and with it the frame it consumed (the receive record): the one
 /// way the port's code extends the log. The log with the segment refines (the handle's requirement).
-pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog<crate::protocol::Quic::ghost_log::QuicP>, tracked recvd: &mut crate::protocol::ghost_log_handle::GHist<qt::Frame>,
+pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog<crate::protocol::Quic::ghost_log::QuicP>, tracked recvd: &mut crate::protocol::ghost_log_io::IoRec<qt::Frame>,
     r: crate::protocol::Quic::ghost_log::Rec)
     requires
         crate::protocol::Quic::ghost_log::log_inv(old(glog).consts(), old(glog).start(), old(glog)@),
@@ -144,6 +177,8 @@ pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog
     ensures
         *glog == crate::protocol::ghost_log_handle::GLog::<crate::protocol::Quic::ghost_log::QuicP>::spec_of_from(old(glog).start(), old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), old(glog).consts()),
         recvd@ == old(recvd)@ + recv_seq(r),
+        r.recv is None ==> recvd@ == old(recvd)@, // [A24] a segment that consumes nothing leaves the record
+        r.recv matches Some(f) ==> recvd@ == old(recvd)@.push(f),
         crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), sent_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r),
         crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), recv_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, recv_of()) + recv_seq(r),
         r.sent is None ==> crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), sent_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, sent_of()),
@@ -153,12 +188,9 @@ pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog
     if r.sent is None { assert(crate::protocol::ghost_log_exec::picks(glog@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r) =~= crate::protocol::ghost_log_exec::picks(glog@, sent_of())); }
     else { assert(crate::protocol::ghost_log_exec::picks(glog@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r) =~= crate::protocol::ghost_log_exec::picks(glog@, sent_of()).push(r.sent->Some_0)); }
     glog.extend_closed(crate::protocol::Quic::ghost_log::rec_entries(r));
-    if r.recv is Some {
-        recvd.push(r.recv->Some_0);
-        assert(old(recvd)@.push(r.recv->Some_0) =~= old(recvd)@ + recv_seq(r));
-    } else {
-        assert(old(recvd)@ =~= old(recvd)@ + recv_seq(r));
-    }
+    recvd.cross(recv_seq(r)); // [A24] the frame the segment consumes, if any, crosses into the receive record
+    if r.recv is Some { assert(old(recvd)@ + recv_seq(r) =~= old(recvd)@.push(r.recv->Some_0)); }
+    else { assert(old(recvd)@ + recv_seq(r) =~= old(recvd)@); }
 }
 
 /// One application step of the log (no frame consumed or emitted).

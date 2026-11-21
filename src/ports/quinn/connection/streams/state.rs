@@ -198,8 +198,8 @@ pub struct StreamsState {
     pub(super) gon: Ghost<bool>,
     // [Q8-2] the I/O records: the frames written through the send interfaces, and the frames handed to the receive
     // entry points (histories: they only grow)
-    pub(super) gsent: Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>,
-    pub(super) grecvd: Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>,
+    pub(super) gsent: Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, // [A24] an I/O record: extended by the six `send_*` wrappers only
+    pub(super) grecvd: Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, // [A24] an I/O record: extended by `couple::glog_rec` only, at the receive entry points
 }
 
 /// [port, Q2] `MAX_STREAM_COUNT` (2^60: a stream id is a `VarInt`), as a literal for the solver.
@@ -368,7 +368,9 @@ impl StreamsState {
     /// [port, Q3] IOMatch for a frame handed in: the log is `o`'s with one more reception step, consuming `f`, to the
     /// spec endpoint now held.
     pub closed spec fn logged_recv(&self, o: &Self, f: qt::Frame) -> bool {
-        self.glog@@ == o.glog@@ + ql::rec_entries(couple::recv_rec(f, self.g@))
+        &&& self.glog@@ == o.glog@@ + ql::rec_entries(couple::recv_rec(f, self.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.gsent@@, self.gsent@@) // [A24] IOMatch at the step: nothing written,
+        &&& crate::protocol::ghost_log_io::recvd_gains(o.grecvd@@, self.grecvd@@, seq![f]) // the frame handed in
     }
 
     /// [port, Q3] Premise D10 (coupling.md §6): a peer stream a frame names lies below the MAX_STREAMS we advertised
@@ -406,8 +408,10 @@ impl StreamsState {
     /// step, then the spec's `Free`.
     pub closed spec fn logged_recv_free(&self, o: &Self, f: qt::Frame, x: qt::Sid) -> bool {
         let g1 = couple::recv_post(o.glog@.consts(), o.g@, f);
-        self.glog@@ == o.glog@@ + ql::rec_entries(couple::recv_rec(f, g1))
+        &&& self.glog@@ == o.glog@@ + ql::rec_entries(couple::recv_rec(f, g1))
             + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.gsent@@, self.gsent@@) // [A24] IOMatch at the step: nothing written,
+        &&& crate::protocol::ghost_log_io::recvd_gains(o.grecvd@@, self.grecvd@@, seq![f]) // the frame handed in
     }
 
     /// [port, Q3] The log is a run of spec steps that ends with the connection open, so the spec's `Close` (the
@@ -456,10 +460,13 @@ impl StreamsState {
             ql::grows_by(o.glog@@, self.glog@@, rs) && ql::no_recv(rs)
             && ql::rec_sends(rs) == couple::wframes(ws) && couple::wires_ok(ws)
             && (b0 + couple::wcat(ws)).is_prefix_of(b1)
+            // [A24] IOMatch at the step: the send record gained the frames written, the receive record nothing
+            && crate::protocol::ghost_log_io::sent_gains(o.gsent@@, self.gsent@@, couple::wframes(ws)) && crate::protocol::ghost_log_io::recvd_same(o.grecvd@@, self.grecvd@@)
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
-        self.glog@@ == o.glog@@ + ql::rec_entries(couple::app_rec(step, self.g@))
+        &&& self.glog@@ == o.glog@@ + ql::rec_entries(couple::app_rec(step, self.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.gsent@@, self.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.grecvd@@, self.grecvd@@) // [A24] no I/O
     }
 
     /// [Q8-2] The I/O records: the frames written for the host, and the frames it handed in.
@@ -558,7 +565,8 @@ impl StreamsState {
 
     /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
     pub closed spec fn gsame(&self, o: &Self) -> bool {
-        self.g == o.g && self.glog == o.glog && self.gon == o.gon && self.gsent == o.gsent && self.grecvd == o.grecvd
+        &&& self.g == o.g && self.glog == o.glog && self.gon == o.gon && self.gsent == o.gsent && self.grecvd == o.grecvd
+        &&& crate::protocol::ghost_log_io::sent_same(o.gsent@@, self.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.grecvd@@, self.grecvd@@) // [A24] no I/O
     }
 
     /// [port, Q3] `insert_remote(id)`'s effect, from `self` to `s`: nothing, unless `id` is a peer stream at or above
@@ -1104,8 +1112,8 @@ impl StreamsState {
             g: Ghost(vstd::pervasive::arbitrary()),
             glog: Tracked(crate::protocol::ghost_log_handle::GLog::new_from(vstd::pervasive::arbitrary(), vstd::pervasive::arbitrary())), // [Q8-1] replaced at `set_params`
             gon: Ghost(false),
-            gsent: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())),
-            grecvd: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())),
+            gsent: Tracked(crate::protocol::ghost_log_io::IoRec::new()),
+            grecvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()),
         }
     }
 
@@ -1176,8 +1184,8 @@ impl StreamsState {
         self.g = Ghost(g0); // [port, Q3, ghost]
         self.glog = Tracked(crate::protocol::ghost_log_handle::GLog::new_from(g0, c)); // [port, Q3, ghost] [Q8-1] the log's handle: it starts from `g0`, bound to `c`
         self.gon = Ghost(start); // [port, Q3, ghost]
-        self.gsent = Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())); // [Q8-2] the records start with the coupling
-        self.grecvd = Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty()));
+        self.gsent = Tracked(crate::protocol::ghost_log_io::IoRec::new()); // [Q8-2] the records start with the coupling
+        self.grecvd = Tracked(crate::protocol::ghost_log_io::IoRec::new());
         proof { assert(crate::protocol::ghost_log_exec::picks(Seq::<ql::Entry>::empty(), couple::sent_of()) =~= Seq::<qt::Frame>::empty()); assert(crate::protocol::ghost_log_exec::picks(Seq::<ql::Entry>::empty(), couple::recv_of()) =~= Seq::<qt::Frame>::empty()); }
         proof {
             reveal(couple::coupled_ghost);
@@ -2306,6 +2314,9 @@ impl StreamsState {
             if live {
                 assert(ql::grows_by(old(self).glog@@, self.glog@@, erecs));
                 assert(couple::wframes(ws) == ql::rec_sends(erecs));
+                // [A24] the records: the frames written, nothing received
+                Self::lemma_coupled_parts(*old(self)); Self::lemma_coupled_parts(*self);
+                couple::lemma_io_grows(old(self).glog@@, erecs);
             }
         }
     }
@@ -2504,6 +2515,9 @@ impl StreamsState {
             if live {
                 assert(ql::grows_by(old(self).glog@@, self.glog@@, erecs));
                 assert(couple::wframes(ws) == ql::rec_sends(erecs));
+                // [A24] the records: the frames written, nothing received
+                Self::lemma_coupled_parts(*old(self)); Self::lemma_coupled_parts(*self);
+                couple::lemma_io_grows(old(self).glog@@, erecs);
                 assert((old(buf)@ + couple::wcat(ws)).is_prefix_of(buf@)) by {
                     assert(buf@.subrange(0, buf@.len() as int) =~= buf@);
                 }
@@ -3374,63 +3388,68 @@ pub(super) proof fn lemma_sent_last(l0: Seq<ql::Entry>, f: qt::Frame, post: qe::
 }
 
 /// [port, Q8-3, SR] The send interface for MAX_DATA.
-fn send_max_data(buf: &mut Vec<u8>, max: VarInt, sent: &mut Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+fn send_max_data(buf: &mut Vec<u8>, max: VarInt, sent: &mut Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
     requires live ==> sent_last(log, f) && f == (qt::Frame::MaxData { max: vi(max) as nat }),
     ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::var_enc(0x10) + crate::ports::quinn::support_specs::var_enc(vi(max)),
         sent@@ == (if live { old(sent)@@.push(f) } else { old(sent)@@ }), // [Q8-2] the frame joins the send record
+        live ==> crate::protocol::ghost_log_io::sent_gains(old(sent)@@, sent@@, seq![f]), !live ==> crate::protocol::ghost_log_io::sent_same(old(sent)@@, sent@@), // [A24] the send wrapper's contract
 {
-    proof { if live { sent.borrow_mut().push(f); } }
+    proof { if live { sent.borrow_mut().cross(seq![f]); crate::protocol::ghost_log_io::lemma_crossed_one(old(sent)@@, sent@@, f); } }
     buf.write(frame::FrameType::MAX_DATA);
     buf.write(max);
 }
 
 /// [port, Q8-3, SR] The send interface for RESET_STREAM.
-fn send_reset(buf: &mut Vec<u8>, rs: frame::ResetStream, sent: &mut Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+fn send_reset(buf: &mut Vec<u8>, rs: frame::ResetStream, sent: &mut Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
     requires
         rs.spec_id().spec_value() < varint_bound(),
         live ==> sent_last(log, f) && f == (qt::Frame::ResetStream { id: couple::sid(rs.spec_id()), final_size: vi(rs.spec_final_offset()) as nat }),
     ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::reset_enc(rs),
         sent@@ == (if live { old(sent)@@.push(f) } else { old(sent)@@ }), // [Q8-2] the frame joins the send record
+        live ==> crate::protocol::ghost_log_io::sent_gains(old(sent)@@, sent@@, seq![f]), !live ==> crate::protocol::ghost_log_io::sent_same(old(sent)@@, sent@@), // [A24] the send wrapper's contract
 {
-    proof { if live { sent.borrow_mut().push(f); } }
+    proof { if live { sent.borrow_mut().cross(seq![f]); crate::protocol::ghost_log_io::lemma_crossed_one(old(sent)@@, sent@@, f); } }
     rs.encode(buf);
 }
 
 /// [port, Q8-3, SR] The send interface for STOP_SENDING.
-fn send_stop(buf: &mut Vec<u8>, frame: &frame::StopSending, sent: &mut Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+fn send_stop(buf: &mut Vec<u8>, frame: &frame::StopSending, sent: &mut Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
     requires
         crate::ports::quinn::support_specs::stop_id(*frame).spec_value() < varint_bound(),
         live ==> sent_last(log, f) && f == (qt::Frame::StopSending { id: couple::sid(crate::ports::quinn::support_specs::stop_id(*frame)) }),
     ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::stop_enc(*frame),
         sent@@ == (if live { old(sent)@@.push(f) } else { old(sent)@@ }), // [Q8-2] the frame joins the send record
+        live ==> crate::protocol::ghost_log_io::sent_gains(old(sent)@@, sent@@, seq![f]), !live ==> crate::protocol::ghost_log_io::sent_same(old(sent)@@, sent@@), // [A24] the send wrapper's contract
 {
-    proof { if live { sent.borrow_mut().push(f); } }
+    proof { if live { sent.borrow_mut().cross(seq![f]); crate::protocol::ghost_log_io::lemma_crossed_one(old(sent)@@, sent@@, f); } }
     frame.encode(buf);
 }
 
 /// [port, Q8-3, SR] The send interface for MAX_STREAM_DATA.
-fn send_max_stream_data(buf: &mut Vec<u8>, id: StreamId, max: u64, sent: &mut Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+fn send_max_stream_data(buf: &mut Vec<u8>, id: StreamId, max: u64, sent: &mut Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
     requires
         id.spec_value() < varint_bound(), max < varint_bound(),
         live ==> sent_last(log, f) && f == (qt::Frame::MaxStreamData { id: couple::sid(id), max: max as nat }),
     ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::var_enc(0x11) + crate::ports::quinn::support_specs::var_enc(id.spec_value()) + crate::ports::quinn::support_specs::var_enc(max),
         sent@@ == (if live { old(sent)@@.push(f) } else { old(sent)@@ }), // [Q8-2] the frame joins the send record
+        live ==> crate::protocol::ghost_log_io::sent_gains(old(sent)@@, sent@@, seq![f]), !live ==> crate::protocol::ghost_log_io::sent_same(old(sent)@@, sent@@), // [A24] the send wrapper's contract
 {
-    proof { if live { sent.borrow_mut().push(f); } }
+    proof { if live { sent.borrow_mut().cross(seq![f]); crate::protocol::ghost_log_io::lemma_crossed_one(old(sent)@@, sent@@, f); } }
     buf.write(frame::FrameType::MAX_STREAM_DATA);
     buf.write(id);
     buf.write_var(max);
 }
 
 /// [port, Q8-3, SR] The send interface for MAX_STREAMS.
-fn send_max_streams(buf: &mut Vec<u8>, dir: Dir, max: u64, sent: &mut Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+fn send_max_streams(buf: &mut Vec<u8>, dir: Dir, max: u64, sent: &mut Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
     requires
         max < varint_bound(),
         live ==> sent_last(log, f) && f == (qt::Frame::MaxStreams { dir: couple::dir_v(dir), max: max as nat }),
     ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::var_enc(if dir == Dir::Bi { 0x12u64 } else { 0x13u64 }) + crate::ports::quinn::support_specs::var_enc(max),
         sent@@ == (if live { old(sent)@@.push(f) } else { old(sent)@@ }), // [Q8-2] the frame joins the send record
+        live ==> crate::protocol::ghost_log_io::sent_gains(old(sent)@@, sent@@, seq![f]), !live ==> crate::protocol::ghost_log_io::sent_same(old(sent)@@, sent@@), // [A24] the send wrapper's contract
 {
-    proof { if live { sent.borrow_mut().push(f); } }
+    proof { if live { sent.borrow_mut().cross(seq![f]); crate::protocol::ghost_log_io::lemma_crossed_one(old(sent)@@, sent@@, f); } }
     buf.write(match dir {
         Dir::Uni => frame::FrameType::MAX_STREAMS_UNI,
         Dir::Bi => frame::FrameType::MAX_STREAMS_BIDI,
@@ -3439,7 +3458,7 @@ fn send_max_streams(buf: &mut Vec<u8>, dir: Dir, max: u64, sent: &mut Tracked<cr
 }
 
 /// [port, Q8-3, SR] The send interface for STREAM: the frame's header (its data follows from the send buffer).
-fn send_stream_meta(buf: &mut Vec<u8>, meta: &frame::StreamMeta, length: bool, sent: &mut Tracked<crate::protocol::ghost_log_handle::GHist<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+fn send_stream_meta(buf: &mut Vec<u8>, meta: &frame::StreamMeta, length: bool, sent: &mut Tracked<crate::protocol::ghost_log_io::IoRec<qt::Frame>>, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
     requires
         crate::ports::quinn::support_specs::meta_id(*meta).spec_value() < varint_bound(), crate::ports::quinn::support_specs::meta_start(*meta) <= crate::ports::quinn::support_specs::meta_end(*meta),
         crate::ports::quinn::support_specs::meta_end(*meta) < varint_bound(),
@@ -3448,8 +3467,9 @@ fn send_stream_meta(buf: &mut Vec<u8>, meta: &frame::StreamMeta, length: bool, s
             && off + data.len() == crate::ports::quinn::support_specs::meta_end(*meta) as nat && fin == crate::ports::quinn::support_specs::meta_fin(*meta)),
     ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::meta_enc(*meta, length),
         sent@@ == (if live { old(sent)@@.push(f) } else { old(sent)@@ }), // [Q8-2] the frame joins the send record
+        live ==> crate::protocol::ghost_log_io::sent_gains(old(sent)@@, sent@@, seq![f]), !live ==> crate::protocol::ghost_log_io::sent_same(old(sent)@@, sent@@), // [A24] the send wrapper's contract
 {
-    proof { if live { sent.borrow_mut().push(f); } }
+    proof { if live { sent.borrow_mut().cross(seq![f]); crate::protocol::ghost_log_io::lemma_crossed_one(old(sent)@@, sent@@, f); } }
     meta.encode(length, buf);
 }
 
