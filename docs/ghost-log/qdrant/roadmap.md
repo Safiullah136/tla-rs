@@ -698,3 +698,12 @@ expected (each mutates the verified function's own contract, or is verified in t
 touches no Qdrant file), so main was merged into the branch and the gate run again on the merged tree: green on
 `a74172db` (10,382 verified, 0 errors; logs `~/gate-logs/qdrant-p3b-a74172db`).
 
+
+## 15. QD14: the I/O boundary on the library's records (2026-11-21, the user)
+
+A24's step 1 for Qdrant (`theory/contract-framework.md` §8.5), after smoltcp and quinn: the send record `responses`
+and a new receive record `recvd` as the library's `IoRec`, `notify_operation` a verified wrapper around a trusted
+forwarding call (the assumed equation on `responses` becomes a proved one), `apply_normal_entry` the receive
+wrapper, every step stating both directions in the library's words, and the run model reading both records.
+Design: `host.md` §8. Steps QD14-1 (send), QD14-2 (receive), QD14-3 (`rx_inv`, run model, checker, lints), QD14-4
+(docs, controls). Branch `qdrant-io` from origin/main `4a6f53fe`.
