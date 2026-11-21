@@ -1132,6 +1132,8 @@ impl StreamsState {
             self.wf(),
             // [Q3] from the state `new` left (no 0-RTT), the coupling starts with an empty log
             old(self).pristine_off() ==> self.coupled() && self.spec_glog().len() == 0,
+            // [A24] and the I/O records with it: empty (nothing has crossed since the coupling began)
+            crate::protocol::ghost_log_io::sent_same(Seq::<qt::Frame>::empty(), self.sent_rec()), crate::protocol::ghost_log_io::recvd_same(Seq::<qt::Frame>::empty(), self.recvd_rec()),
     {
         let ghost start = old(self).pristine_off();
         self.initial_max_stream_data_uni = params.initial_max_stream_data_uni;
@@ -1237,6 +1239,7 @@ impl StreamsState {
     pub(crate) fn zero_rtt_rejected(&mut self)
         requires old(self).wf(), old(self).zero_rtt_ok(),
         ensures self.wf(),
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_rec(), self.sent_rec()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd_rec(), self.recvd_rec()), // [A24] no I/O
     {
         let ghost s0 = *self;
         let ghost me = self.side;
@@ -2634,12 +2637,15 @@ impl StreamsState {
     pub(crate) fn retransmit_all_for_0rtt(&mut self)
         requires old(self).wf(), old(self).zero_rtt_unacked(),
         ensures self.wf(),
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_rec(), self.sent_rec()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd_rec(), self.recvd_rec()), // [A24] no I/O
     {
         for dir in Dir::iter()
             invariant self.wf(), self.zero_rtt_unacked(), self.next == old(self).next,
+                self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24]
         {
             for index in 0..self.next[dir as usize]
                 invariant self.wf(), self.zero_rtt_unacked(), self.next == old(self).next,
+                    self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24]
             {
                 let id = StreamId::new(Side::Client, dir, index);
                 let ghost s1 = *self;

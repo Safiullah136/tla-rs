@@ -147,14 +147,9 @@ QUINN_RECV = ['received', 'received_max_data', 'received_max_stream_data', 'rece
 QUINN_STEPS = ['accept', 'finish', 'open', 'read', 'received_reset', 'reset', 'set_priority', 'stop', 'write', 'write_chunks',
                'next', 'poll', 'received_ack_of', 'reset_acked', 'retransmit', 'retransmit_all_for_0rtt', 'set_max_concurrent',
                'set_params', 'set_receive_window', 'set_send_window', 'zero_rtt_rejected'] + QUINN_EMIT + QUINN_RECV
-for n in QUINN_STEPS:
-    if n not in QUINN_EMIT:
-        KNOWN_GAPS[('quinn', n, 'send')] = ('accepted', 'frames leave only through `write_control_frames` / `write_stream_frames`, '
-                                           'which state the bytes written (`logged_emits_io`, `wire_of`); this step\'s records send no frame')
-    if n not in QUINN_RECV:
-        KNOWN_GAPS[('quinn', n, 'recv')] = ('accepted', 'frames come in only through the `received_*` handlers, which state the frame '
-                                           'consumed (`recv_rec`; `received_reset` is also the handle\'s reset query, which consumes '
-                                           'none); an application call states its own data and results (`wrote`, `read_matches`)')
+# [A24] quinn's I/O columns are strict (every step states both directions in its growth predicate), so the send and
+# receive gaps accepted until 2026-11-21 (frames leave only through the writers, come in only through the handlers)
+# are no longer listed: a step that does no I/O says so (`sent_same`, `recvd_same`).
 KNOWN_GAPS[('quinn', 'set_params', 'growth')] = ('accepted', 'the coupling starts here: the log is created, empty, from the fresh '
                                                  'endpoint (`coupled_live` holds after, not before)')
 for n in ['zero_rtt_rejected', 'retransmit_all_for_0rtt']:

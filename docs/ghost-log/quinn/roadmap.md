@@ -348,3 +348,46 @@ Q8-2, Q8-6, then the gate, the audit of the six points, and the merge into main 
   green on the merged tree `081ea03d`: 6/6, rolling 10,247 verified / 0 errors, no trigger notes (logs
   `~/gate-logs/merge-qd-081ea03d`). In the merged crate `received_max_stream_data` exceeded its resource limit
   (30, now 60), as did raft-rs's `RawNode::ready` (20, now 40); neither proof changed.
+
+## 10. Q9 (A24 step 1, 2026-11-21): the I/O records on the library's wrapper contract
+
+Why: `theory/contract-framework.md` §8.5. The run model reads quinn's two records, and `io_rec` (in `coupled`) ties
+them to the log, but no step stated what its own I/O did to them: the step-contract checker reached the I/O names
+only through the invariant, and the records were `GHist`s any code in the module could push to.
+
+What changed (no executable line):
+
+- `StreamsState::gsent` and `StreamsState::grecvd` are `ghost_log_io::IoRec<qt::Frame>`. The send record is extended
+  only by the six `send_*` wrappers (`cross(seq![f])`), the receive record only by `couple::glog_rec`, which records a
+  segment together with the frame it consumes (`cross(recv_seq(r))`, empty for a segment that consumes none).
+  `scripts/io_boundary_lint.py` lists them and fails the gate on any other extension, on a fresh record outside
+  `new` and `set_params`, and on another `IoRec` field.
+- Each send wrapper states the library's contract: `live ==> sent_gains(old, new, seq![f])`, `!live ==> sent_same`.
+- Every step states both directions, through the growth predicate it already states: `logged_recv` and
+  `logged_recv_free` (the handlers: nothing written, `recvd_gains(.., seq![f])` with `f` the frame handed in),
+  `logged_emits_io` (the two writers: `sent_gains(.., wframes(ws))`, the frames whose bytes the buffer gained, and
+  nothing received), `logged_app`, `logged_stop`, `logged_read`, `logged_free`, `gsame` (no I/O). `set_params` states
+  that the records start empty; `zero_rtt_rejected` and `retransmit_all_for_0rtt` (outside the coupling) that they
+  are unchanged.
+- One lemma, `couple::lemma_io_grows`: a run of segments moves the send record by the frames they send and, when
+  none consumes a frame, leaves the receive record. The two writers call it at their end.
+- `scripts/locality/step_contracts.py`: quinn is strict (`strict_io`): 29 steps, every one stating each direction,
+  the gain at the two writers and the six handlers. Its accepted send and receive gaps are gone.
+
+What it settles from §8.5: the equation now reaches the public steps (it stopped at `io_rec`); the INTERNAL_ERROR
+branch of `received` states the frame handed in (its `logged_recv` carries it); the receive record has one writer.
+
+What stays as it was, and why:
+
+- *The STREAM payload.* `send_stream_meta` records the frame and writes its header; the caller copies the data
+  bytes after it (the stream is borrowed until then). This is not a path past the record: the frame recorded is the
+  whole frame, and `logged_emits_io` states that the bytes appended are the frames' encodings, header and data
+  (`wires_ok`, `wire_of`). Moving the copy into the wrapper would change the code.
+- *The BLOCKED frames* (`STREAMS_BLOCKED`, `DATA_BLOCKED`, `STREAM_DATA_BLOCKED`) are outside the spec and are not
+  recorded. `logged_emits_io` says the buffer *begins with* the recorded frames' encodings (`is_prefix_of`), so a
+  BLOCKED frame written after them is not claimed. That is a scope statement, listed in §5.
+- *A handler whose premise fails* (D1, D5, D10, D14, D19 in §5) states only `wf`: the coupling is not claimed there,
+  and neither is the record. That is the gate, not the record.
+
+Verified (default rlimit): `streams::state` 88/0, `streams` 210/0, `streams::couple` 60/0, `streams::recv` with
+`streams::exec_bridge` 27/0. Negative controls: `scripts/quinn_io_negative_controls.sh` (five; results below).
