@@ -43,14 +43,9 @@ pub struct GhostState {
     pub c: Ghost<LConstants>,
     /// the static node set (K1); `rank` over it is the index space
     pub universe: Ghost<Set<u64>>,
-    /// the shadow log: the spec entries of indices 1.. that the node holds (§2.1)
-    /// the spec's grant record: whether a vote was granted (or cast for itself) at the current term,
-    /// and to whom (§2.3; the spec keeps `voted_for` when `has_voted` drops, so both are ghost)
-    /// the spec's per-role records, kept across role changes as the spec keeps them
-    /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
-    /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
-    /// S6's accepted prefix (tied to the code's accepted log IO on the follower path, O4-4)
-    /// S7's read queue and retired contexts
+    // [StateMatch 1b] The eleven spec fields the code does not determine (the log, the grant record, the per-role
+    // records, the accepted, durable and sent prefixes, the reads) are not kept here: the view reads them from the
+    // replay of `tl` (`view.rs`, `[replay]`; coupling.md §2.15).
     /// [O4-7] the next fresh read context (S7's contexts are the counter's values)
     pub next_ctx_g: Ghost<int>,
     /// [O4-7] each read context's key: the instant its read was queued at (`min_quorum_acked_at`)
