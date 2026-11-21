@@ -486,6 +486,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.vote_req_ok(req),   // [K row 29] a well-formed vote request from another node
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(old(self).state.universe(), req))]),   // [A20-7] the receipts read the request
             self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded
+            crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, seq![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id))]),   // [A24] IOMatch at the step: the reply returned is what the send record gained
             crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // [A20-7] ... to the candidate
             // [O10-13] honest IOMatch: the host holds the reply until the vote's io flushes (`IOId::new(vote)`); by then it is raw-recorded, or it is owed by a ticket on that io now
             self.state.reply_bound(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data)), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),
@@ -516,7 +517,9 @@ impl Engine
                 );
 
                 self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
-                return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
+                let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);   // [port, A24, T3] the reply named, to record it
+                let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
+                return vr;
             }
         }
 
@@ -529,7 +532,9 @@ impl Engine
         if leader.is_lease_valid(self.config.timer_config.leader_lease) {
             crate::ports::openraft::shims::tracing::info!("reject vote-request: quorum-ack lease has not yet expired");
             self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
-            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
+            let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);   // [port, A24, T3] the reply named, to record it
+            let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
+            return vr;
         }
         }
         }
@@ -550,7 +555,9 @@ impl Engine
             // Return the updated vote, this way the candidate knows which vote is granted, in case
             // the candidate's vote is changed after sending the vote request.
             self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
-            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
+            let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);   // [port, A24, T3] the reply named, to record it
+            let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
+            return vr;
         }
 
         // Then check vote just as it does for every incoming event.
@@ -568,7 +575,9 @@ impl Engine
             crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs);
             crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.state, xs);
         }
-        VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())
+        let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok());   // [port, A24, T3] the reply named, to record it
+        let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
+        vr
     }
 
     /// Handle a Pre-Vote request.

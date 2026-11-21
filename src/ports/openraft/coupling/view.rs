@@ -743,10 +743,16 @@ pub open spec fn cmd_ok(u: Set<u64>, log: Seq<Entry>, c: Command) -> bool {
 /// A function that outputs no message and no reply: every message command and every `Respond` in the queue was
 /// there before, and the pending replies are as they were ([O10-13]: the replies' bindings are an invariant, so a
 /// step may add a reply only through `out_frame_but_last`).
-pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
+/// The frame of a step that queued no message: the commands. ([A24] `out_frame` adds that nothing was handed out;
+/// the invariant's lemmas need this part only, so they also serve a step that changed the send record alone.)
+pub open spec fn out_frame0(pre: EngineOutput, post: EngineOutput) -> bool {
     &&& forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() && (is_msg_cmd(post.commands@[i]) || post.commands@[i] is Respond) ==>
         exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
     &&& post.pending_responds == pre.pending_responds
+}
+
+pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
+    &&& out_frame0(pre, post)
     &&& post.gsent == pre.gsent && crate::protocol::ghost_log_io::sent_same(pre.gsent@@, post.gsent@@)   // [A24] nothing handed out
 }
 
@@ -1343,7 +1349,7 @@ impl Engine {
             post.state.universe() == pre.state.universe(), post.state.gc() == pre.state.gc(),
             RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
             pre.state.glog().is_prefix_of(post.state.glog()),
-            out_frame(pre.output, post.output),
+            out_frame0(pre.output, post.output),
         ensures post.resp_ok(),
     {
         reveal(Engine::resp_ok_at);
@@ -1790,7 +1796,7 @@ impl Engine {
     pub(crate) proof fn lemma_wire_ok_frame(pre: Engine, post: Engine)
         requires
             pre.wire_ok(),
-            out_frame(pre.output, post.output),
+            out_frame0(pre.output, post.output),
             pre.state.glog().is_prefix_of(post.state.glog()),
             post.state.universe() == pre.state.universe(),
         ensures
@@ -1803,7 +1809,7 @@ impl Engine {
     pub(crate) proof fn lemma_wire_ok_out(pre: Engine, post: Engine)
         requires
             pre.wire_ok(),
-            out_frame(pre.output, post.output) || out_frame_but_last(pre.output, post.output),
+            out_frame0(pre.output, post.output) || out_frame_but_last(pre.output, post.output),
             pre.state.glog().is_prefix_of(post.state.glog()),
             post.state.universe() == pre.state.universe(),
         ensures
@@ -1821,13 +1827,28 @@ impl Engine {
         }
     }
 
+    /// [A24] The send record alone changed (a message handed out through a wrapper): the invariant does not read it.
+    pub(crate) proof fn lemma_inv_gsent(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: EngineOutput { gsent: post.output.gsent, ..pre.output }, ..pre }),
+        ensures
+            post.inv(),
+    {
+        assert(out_frame0(pre.output, post.output)) by {
+            assert forall|i: int| #![trigger post.output.commands@[i]] 0 <= i < post.output.commands@.len() implies
+                0 <= i < pre.output.commands@.len() && pre.output.commands@[i] == post.output.commands@[i] by {}
+        }
+        Engine::lemma_inv_out(pre, post);
+    }
+
     /// A change of the ghost state alone keeps the code's invariant.
     /// [O4-7] A step that outputs no message command and changes nothing else keeps the invariant.
     pub(crate) proof fn lemma_inv_out(pre: Engine, post: Engine)
         requires
             pre.inv(),
             post == (Engine { output: post.output, ..pre }),
-            out_frame(pre.output, post.output),
+            out_frame0(pre.output, post.output),
         ensures
             post.inv(),
     {
