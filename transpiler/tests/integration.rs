@@ -7792,8 +7792,7 @@ fn test_marshalable_cli_deterministic_output() {
 
     // Run twice
     let run = |label: &str| -> String {
-        let output_file =
-            test_tmp().join(format!("test_marshalable_deterministic_{}.rs", label));
+        let output_file = test_tmp().join(format!("test_marshalable_deterministic_{}.rs", label));
         let result = std::process::Command::new(&transpiler_bin)
             .args([
                 "generate-marshalable",

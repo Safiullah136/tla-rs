@@ -91,7 +91,8 @@ fn every_golden_passes_verus() {
 
     // Verus needs a writable directory for its own build products, and it must
     // not be the corpus.
-    let work = std::env::temp_dir().join(format!("tla_rs_corpus_v1_{}", std::process::id())) // this process's own: two runs at once removed each other's;
+    // this process's own: under one fixed name two runs at once removed each other's
+    let work = std::env::temp_dir().join(format!("tla_rs_corpus_v1_{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).expect("temp dir must be creatable");
 
