@@ -3255,12 +3255,12 @@ pub proof fn lemma_wrapm_add(x: int, n: int)
         vstd::arithmetic::div_mod::lemma_small_mod((m + n - d) as nat, d as nat); }
 }
 
-/// [N3] The states after the application closed its side (a FIN is queued).
 /// [StateMatch, coupling.md §12] The spec's `open` read off the socket's state: CLOSED, LISTEN, any other state.
 pub open spec fn open_of(s: State) -> Open {
     if s == State::Closed { Open::Closed } else if s == State::Listen { Open::Listen } else { Open::Active }
 }
 
+/// [N3] The states after the application closed its side (a FIN is queued).
 pub open spec fn fin_state(s: State) -> bool {
     s == State::FinWait1 || s == State::FinWait2 || s == State::Closing || s == State::TimeWait || s == State::LastAck
 }
