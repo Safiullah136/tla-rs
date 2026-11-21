@@ -962,6 +962,9 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 
 Mako is a crate of its own and is not in the crate's VIR; its row is read by hand from `core/src/event.rs`.
 
+What each step asks of its caller beyond the invariant (the gate and the host contract) is listed from the code
+in `step-premises.md` (`scripts/locality/step_premises.py`; 177 premises over the eight cases, 2026-11-21).
+
 **Qdrant's implication form (2026-11-10).** Qdrant's steps keep the invariant as an implication instead of requiring
 it, so that they are total: a step called outside the invariant claims nothing and still returns. The checker reads
 this form for the case (`inv_form='implication'`): a step is a `&mut self` entry point with a clause
