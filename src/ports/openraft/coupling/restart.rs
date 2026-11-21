@@ -181,8 +181,8 @@ impl Engine {
         GhostState {
             log_g: Ghost(v.log), voted_g: Ghost(v.has_voted), voted_for_g: Ghost(v.voted_for),
             votes_g: Ghost(v.votes_granted), match_g: Ghost(v.match_index),
-            durable_g: Ghost(v.durable_len), sent_g: Ghost(v.sent_len), accepted_g: Ghost(v.accepted),
-            reads_g: Ghost(v.pending_reads), served_g: Ghost(v.served_ctxs),
+            durable_g: Ghost(v.durable_len), accepted_g: Ghost(v.accepted),
+            reads_g: Ghost(v.pending_reads),
             ..g
         }
     }
@@ -423,10 +423,8 @@ impl Engine {
         self.state.gs.log_g = Ghost(dlog);
         self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.accepted_g = Ghost(0int);
-        self.state.gs.sent_g = Ghost(0int);
         self.state.gs.votes_g = Ghost(Set::<int>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
-        self.state.gs.served_g = Ghost(Set::<int>::empty());
         proof {
             let lf = self.state.glog();
             lemma_prefix_trans(l0, l2, lf);
@@ -517,8 +515,8 @@ impl Engine {
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
                 match_g: Ghost(Map::<u64, u64>::empty()),
-                accepted_g: Ghost(0int), sent_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
-                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()),
+                accepted_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
+                reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
@@ -563,8 +561,8 @@ impl Engine {
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
                 match_g: Ghost(Map::<u64, u64>::empty()),
-                accepted_g: Ghost(0int), sent_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
-                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()),
+                accepted_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
+                reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),

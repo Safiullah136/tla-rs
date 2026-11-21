@@ -106,7 +106,7 @@ impl Engine {
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl,
                 voted_g: Ghost(true), voted_for_g: Ghost(self.state.gc().my_id), votes_g: Ghost(Set::<int>::empty().insert(self.state.gc().my_id)),
-                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()), sent_g: Ghost(0int), accepted_g: Ghost(0int),
+                reads_g: Ghost(Seq::<LReadReq>::empty()), accepted_g: Ghost(0int),
                 durable_g: Ghost(self.state.gs.log_g@.len() as int),
                 ..self.state.gs
             }),
@@ -426,9 +426,7 @@ impl Engine {
         self.state.gs.voted_g = Ghost(if granted { true } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if granted { cand } else { g0.voted_for_g@ });
         self.state.gs.reads_g = Ghost(if granted { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
-        self.state.gs.served_g = Ghost(if granted { Set::<int>::empty() } else { g0.served_g@ });
         self.state.gs.accepted_g = Ghost(if granted { acc } else { g0.accepted_g@ });
-        self.state.gs.sent_g = Ghost(if granted { 0int } else { g0.sent_g@ });
         proof {
             // [O10-13] the reply is raw-recorded or owed by its ticket on the vote's io; the settle after it keeps that
             assert(grant_sends[0] == (src, grant_resp));
@@ -553,9 +551,7 @@ impl Engine {
         let ghost s1 = self.state;   // [O10-13]
         self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
-        self.state.gs.served_g = Ghost(Set::<int>::empty());
         self.state.gs.accepted_g = Ghost(n);
-        self.state.gs.sent_g = Ghost(0int);
         proof {
             assert(self.alpha() == replay(self.state.glog()));
             lemma_rank_bounds(self.state.universe(), self.config.id);
@@ -757,9 +753,7 @@ impl Engine {
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
         self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
         self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
-        self.state.gs.served_g = Ghost(if down { Set::<int>::empty() } else { g0.served_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
-        self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
@@ -964,9 +958,7 @@ impl Engine {
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
         self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
         self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
-        self.state.gs.served_g = Ghost(if down { Set::<int>::empty() } else { g0.served_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
-        self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13] the reply binding's transport
@@ -1126,9 +1118,7 @@ impl Engine {
         self.state.gs.voted_for_g = Ghost(0int);
         self.state.gs.votes_g = Ghost(Set::<int>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
-        self.state.gs.served_g = Ghost(Set::<int>::empty());
         self.state.gs.accepted_g = Ghost(0int);
-        self.state.gs.sent_g = Ghost(0int);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport

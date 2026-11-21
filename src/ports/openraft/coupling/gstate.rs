@@ -55,12 +55,10 @@ pub struct GhostState {
     /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
     /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
     pub durable_g: Ghost<int>,
-    pub sent_g: Ghost<int>,
     /// S6's accepted prefix (tied to the code's accepted log IO on the follower path, O4-4)
     pub accepted_g: Ghost<int>,
     /// S7's read queue and retired contexts
     pub reads_g: Ghost<Seq<LReadReq>>,
-    pub served_g: Ghost<Set<int>>,
     /// [O4-7] the next fresh read context (S7's contexts are the counter's values)
     pub next_ctx_g: Ghost<int>,
     /// [O4-7] each read context's key: the instant its read was queued at (`min_quorum_acked_at`)
@@ -84,10 +82,8 @@ impl GhostState {
             votes_g: Ghost(Set::empty()),
             match_g: Ghost(Map::empty()),
             durable_g: Ghost(0),
-            sent_g: Ghost(0),
             accepted_g: Ghost(0),
             reads_g: Ghost(Seq::empty()),
-            served_g: Ghost(Set::empty()),
             next_ctx_g: Ghost(1),
             rkeys_g: Ghost(Map::empty()),
         }
@@ -101,10 +97,8 @@ impl GhostState {
         &&& self.votes_g@ == Set::<int>::empty()
         &&& self.match_g@ == Map::<u64, u64>::empty()
         &&& self.durable_g@ == 0
-        &&& self.sent_g@ == 0
         &&& self.accepted_g@ == 0
         &&& self.reads_g@ == Seq::<LReadReq>::empty()
-        &&& self.served_g@ == Set::<int>::empty()
         &&& self.next_ctx_g@ >= 1   // [O4-7]
     }
 }
@@ -122,8 +116,8 @@ impl RaftState {
         LState {
             has_voted: self.gs.voted_g@, voted_for: self.gs.voted_for_g@, log: self.gs.log_g@,
             votes_granted: self.gs.votes_g@, match_index: self.gs.match_g@,
-            pending_reads: self.gs.reads_g@, served_ctxs: self.gs.served_g@,
-            accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@, sent_len: self.gs.sent_g@,
+            pending_reads: self.gs.reads_g@,
+            accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@,
             ..replay(self.glog())
         }
     }
@@ -557,7 +551,7 @@ impl RaftState {
             replay(self.glog()) == timeout_post(replay(old(self).glog()), old(self).gc(), t),
             self.gs_frame(old(self), GhostState {
                 voted_g: Ghost(true), voted_for_g: Ghost(old(self).gc().my_id), votes_g: Ghost(Set::<int>::empty().insert(old(self).gc().my_id)),
-                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()), sent_g: Ghost(0int), accepted_g: Ghost(0int),
+                reads_g: Ghost(Seq::<LReadReq>::empty()), accepted_g: Ghost(0int),
                 ..old(self).gs
             }),
             old(self).glog().is_prefix_of(self.glog()),
@@ -594,8 +588,6 @@ impl RaftState {
         self.gs.voted_for_g = Ghost(me);
         self.gs.votes_g = Ghost(Set::<int>::empty().insert(me));
         self.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
-        self.gs.served_g = Ghost(Set::<int>::empty());
-        self.gs.sent_g = Ghost(0int);
         self.gs.accepted_g = Ghost(0int);
     }
 }
@@ -1047,9 +1039,9 @@ pub broadcast proof fn lemma_gview(st: RaftState)
         (#[trigger] st.gview()).log == st.gs.log_g@ && st.gview().has_voted == st.gs.voted_g@
             && st.gview().voted_for == st.gs.voted_for_g@ && st.gview().votes_granted == st.gs.votes_g@
             && st.gview().match_index == st.gs.match_g@
-            && st.gview().pending_reads == st.gs.reads_g@ && st.gview().served_ctxs == st.gs.served_g@
+            && st.gview().pending_reads == st.gs.reads_g@
             && st.gview().accepted == st.gs.accepted_g@ && st.gview().durable_len == st.gs.durable_g@
-            && st.gview().sent_len == st.gs.sent_g@,
+           ,
 {
 }
 
@@ -1069,8 +1061,8 @@ impl Clone for GhostState {
         GhostState {
             tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
             voted_g: Ghost::assume_new(), voted_for_g: Ghost::assume_new(), votes_g: Ghost::assume_new(), match_g: Ghost::assume_new(),
-            durable_g: Ghost::assume_new(), sent_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
-            reads_g: Ghost::assume_new(), served_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
+            durable_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
+            reads_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }
     }
 }

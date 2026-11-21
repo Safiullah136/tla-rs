@@ -858,7 +858,11 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
   Progress, each step with all OpenRaft modules verified:
   - `next_g` (2026-11-20). Gone: 3 ghost assignments, 7 struct-literal items, the declaration. 1,300 verified.
     `lemma_acc_mono_order` (`follow.rs`, already at `rlimit(20)`) went over: it hides `Engine::coupled`, which it
-    does not use, rather than raise its limit. Order, from
+    does not use, rather than raise its limit.
+  - `sent_g`, `served_g` (2026-11-21). 22 ghost assignments, 19 items. The frames that said the replay changed only
+    in `sent_len`, to the mirror's value, now leave `sent_len` free: `LState { sent_len: replay(..).sent_len, ..old
+    replay }`. `ghost_read_answer` reads the served set before the step from the replay it started from. 1,300
+    verified, no other change. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.

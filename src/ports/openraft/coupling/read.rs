@@ -318,9 +318,7 @@ impl Engine {
         proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(echo, Entry::Recv(src, m), xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(pre.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(echo, Entry::Recv(src, m)), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.sent_g = Ghost(if echo { 0int } else { g0.sent_g@ });
         self.state.gs.reads_g = Ghost(if echo { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
-        self.state.gs.served_g = Ghost(if echo { Set::<int>::empty() } else { g0.served_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&pre, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -891,7 +889,6 @@ impl Engine {
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.reads_g = Ghost(if ans { rs.skip(k + 1) } else { g0.reads_g@ });
-        self.state.gs.served_g = Ghost(if ans { g0.served_g@.union(read_ctxs(rs.take(k + 1))) } else { g0.served_g@ });
         proof { RaftState::lemma_tick_grows(pre.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, s1, self.state); }   // [O10-13]
         proof { if !ans {
             Engine::lemma_wf_ghost_only(&pre, self);
@@ -913,8 +910,8 @@ impl Engine {
                 && !ilt(ks[rs2[b].ctx], ks[rs2[a].ctx]) by {
                 assert(rs2[a] == rs[a + k + 1] && rs2[b] == rs[b + k + 1]);
             }
-            assert forall|y: int| #[trigger] self.state.gs.served_g@.contains(y) implies 1 <= y < self.state.gs.next_ctx_g@ by {
-                if !g0.served_g@.contains(y) {
+            assert forall|y: int| #[trigger] replay(self.state.glog()).served_ctxs.contains(y) implies 1 <= y < self.state.gs.next_ctx_g@ by {
+                if !s.served_ctxs.contains(y) {
                     lemma_read_ctxs_contains(rs.take(k + 1), y);
                     let j = choose|j: int| 0 <= j < rs.take(k + 1).len() && (#[trigger] rs.take(k + 1)[j]).ctx == y;
                     assert(rs.take(k + 1)[j] == rs[j]);
@@ -947,7 +944,7 @@ impl Engine {
                 lemma_read_ctxs_contains(rs.take(k + 1), rs[j].ctx);
                 assert(rs.take(k + 1)[j] == rs[j]);
                 assert(read_ctxs(rs.take(k + 1)).contains(rs[j].ctx));
-                assert(replay(l).served_ctxs == self.state.gs.served_g@);
+                assert(replay(l).served_ctxs == replay(self.state.glog()).served_ctxs);
                 assert(replay(l).served_ctxs.contains(rs[j].ctx));
                 let pr = replay(l.take(boundaries(l)[k0]));
                 assert(pr.pending_reads[j].ctx == rs[j].ctx && pr.pending_reads[j].read_index == rs[j].read_index && !pr.pending_reads[j].has_origin);

@@ -253,9 +253,7 @@ impl Engine {
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
         self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
         self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
-        self.state.gs.served_g = Ghost(if down { Set::<int>::empty() } else { g0.served_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
-        self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             assert(self.state.gs.tl == s1.gs.tl);   // [A20-7] the growth, stated: the recording, then ghost fields only
             assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&old_self.state, &s1, set![(src, m)]));
@@ -1477,7 +1475,7 @@ impl RaftState {
                 let p = acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0);
                 *self == (RaftState { gs: GhostState {
                     tl: self.gs.tl, log_g: Ghost(p.log), accepted_g: Ghost(p.accepted), durable_g: Ghost(p.durable_len),
-                    sent_g: Ghost(0int), reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()),
+                    reads_g: Ghost(Seq::<LReadReq>::empty()),
                     ..old(self).gs }, ..*old(self) })
             }),
     {
@@ -1531,9 +1529,7 @@ impl RaftState {
         self.gs.log_g = Ghost(p.log);
         self.gs.accepted_g = Ghost(p.accepted);
         self.gs.durable_g = Ghost(p.durable_len);
-        self.gs.sent_g = Ghost(0int);
         self.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
-        self.gs.served_g = Ghost(Set::<int>::empty());
     }
 }
 

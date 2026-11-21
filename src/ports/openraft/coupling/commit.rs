@@ -500,7 +500,7 @@ impl Engine {
             e1.state.log_ids == e0.state.log_ids, e1.state.vote == e0.state.vote,
             e1.state.snapshot_meta == e0.state.snapshot_meta, e1.state.purge_upto == e0.state.purge_upto,   // [O4-5]
             e1.state.io_state.log_progress == e0.state.io_state.log_progress,   // [O4-4 (d)]
-            e1.state.gs == (GhostState { tl: e1.state.gs.tl, sent_g: e1.state.gs.sent_g, ..e0.state.gs }),
+            e1.state.gs == (GhostState { tl: e1.state.gs.tl, ..e0.state.gs }),
             e1.state.io_state.apply_progress.accepted == if adv { Some(g) } else { e0.state.io_state.apply_progress.accepted },
             // [O4-4 (d)] the cluster commit: the greater of the old one and the leader's quorum value at its vote
             e1.state.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(e0.state.io_state.cluster_committed.value,
@@ -511,7 +511,7 @@ impl Engine {
             e1.state.log_ok(),
             fully_closed(e1.state.glog()),
             e0.state.glog().is_prefix_of(e1.state.glog()),
-            replay(e1.state.glog()) == (LState { sent_len: e1.state.gs.sent_g@,
+            replay(e1.state.glog()) == (LState { sent_len: replay(e1.state.glog()).sent_len,
                 commit_index: if adv { g.index as int } else { replay(e0.state.glog()).commit_index },
                 conf_committed: e1.state.com_index(), ..replay(e0.state.glog()) }),   // [S9 §4f]
             crate::ports::openraft::coupling::sends::sends_ok(e1.state.glog(), e1.state.gc()),

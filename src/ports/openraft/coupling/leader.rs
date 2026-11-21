@@ -397,11 +397,11 @@ impl Engine {
             batch_ok(replay(self.state.glog()), self.state.gc(), es, jm),
             post.state.log_ok(),
             fully_closed(post.state.glog()),
-            replay(post.state.glog()) == (LState { sent_len: post.state.gs.sent_g@, ..cr_post(replay(self.state.glog()), es) }),
+            replay(post.state.glog()) == (LState { sent_len: replay(post.state.glog()).sent_len, ..cr_post(replay(self.state.glog()), es) }),
             self.state.glog().is_prefix_of(post.state.glog()),
             post.state.gs == (GhostState { tl: post.state.gs.tl, log_g: Ghost(self.state.gs.log_g@ + es),
                 accepted_g: Ghost(if es.len() == 0 { self.state.gs.accepted_g@ } else { (self.state.gs.log_g@.len() + es.len()) as int }),
-                sent_g: post.state.gs.sent_g, ..self.state.gs }),
+                ..self.state.gs }),
             // the eager sends after the batch (§2.7)
             crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
             out_frame(self.output, post.output),

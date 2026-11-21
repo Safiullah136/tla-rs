@@ -1062,14 +1062,14 @@ pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
         match_index: g.match_g@,
         next_index: replay(state.glog()).next_index,   // [replay]
         pending_reads: g.reads_g@,
-        served_ctxs: g.served_g@,
+        served_ctxs: replay(state.glog()).served_ctxs,   // [replay]
         config: state.active_conf().0,   // [O8-3] the effective membership (coupling.md §2.13)
         outgoing: state.active_conf().1,
         conf_index: state.eff_index(),
         conf_committed: state.com_index(),   // [S9 §4f] openraft's committed membership
         accepted: g.accepted_g@,
         durable_len: g.durable_g@,
-        sent_len: g.sent_g@,
+        sent_len: replay(state.glog()).sent_len,   // [replay]
     }
 }
 

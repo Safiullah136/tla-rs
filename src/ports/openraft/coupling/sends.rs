@@ -908,10 +908,10 @@ impl RaftState {
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
-            replay(self.glog()) == (LState { sent_len: self.gs.sent_g@, ..replay(old(self).glog()) }),
+            replay(self.glog()) == (LState { sent_len: replay(self.glog()).sent_len, ..replay(old(self).glog()) }),
             sends_ok(self.glog(), self.gc()),
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
-            *self == (RaftState { gs: GhostState { tl: self.gs.tl, sent_g: self.gs.sent_g, ..old(self).gs }, ..*old(self) }),
+            *self == (RaftState { gs: GhostState { tl: self.gs.tl, ..old(self).gs }, ..*old(self) }),
     {
         let ghost l = self.glog();
         let ghost c = self.gs.c@;
@@ -920,7 +920,6 @@ impl RaftState {
         let ghost l2 = all_log(l, c, nsrv);
         self.ghost_extend(Ghost(l2), Ghost(None));   // [O10-13] the streams send at the step: the sends are recorded now
         proof { reveal(RaftState::tick_post); }
-        self.gs.sent_g = Ghost(replay(l2).sent_len);
     }
 }
 
