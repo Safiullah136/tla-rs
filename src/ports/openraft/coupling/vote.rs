@@ -105,7 +105,6 @@ impl Engine {
             fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl,
-                voted_g: Ghost(true), voted_for_g: Ghost(self.state.gc().my_id), votes_g: Ghost(Set::<int>::empty().insert(self.state.gc().my_id)),
                 reads_g: Ghost(Seq::<LReadReq>::empty()), accepted_g: Ghost(0int),
                 durable_g: Ghost(self.state.gs.log_g@.len() as int),
                 ..self.state.gs
@@ -422,9 +421,6 @@ impl Engine {
         }
         // the spec's records
         let ghost g0 = self.state.gs;
-        self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
-        self.state.gs.voted_g = Ghost(if granted { true } else { g0.voted_g@ });
-        self.state.gs.voted_for_g = Ghost(if granted { cand } else { g0.voted_for_g@ });
         self.state.gs.reads_g = Ghost(if granted { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if granted { acc } else { g0.accepted_g@ });
         proof {
@@ -640,12 +636,11 @@ impl Engine {
         self.state.record_segment_if(Ghost(!own), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         proof { crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(!own, opener, set![(src, m)]); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(!own, opener), set![(src, m)]); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
-        self.state.gs.votes_g = Ghost(if own { s.votes_granted } else { votes });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13] the reply binding's transport
             assert forall|n: u64| #[trigger] self.candidate.unwrap().progress.at_least(true).contains(n)
-                implies self.state.universe().contains(n) && self.state.gs.votes_g@.contains(rank(self.state.universe(), n)) by {
+                implies self.state.universe().contains(n) && replay(self.state.glog()).votes_granted.contains(rank(self.state.universe(), n)) by {
                 if n != target { assert(pre.candidate.unwrap().progress.at_least(true).contains(n)); }
             }
             let a = self.alpha();
@@ -749,9 +744,6 @@ impl Engine {
         let ghost st_r = self.state;   // [O11]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
-        self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
-        self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
         self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
@@ -954,9 +946,6 @@ impl Engine {
         proof { crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(down, opener, set![(src, m)]); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(down, opener), set![(src, m)]); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
-        self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
-        self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
         self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
@@ -1114,9 +1103,6 @@ impl Engine {
         proof { crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, set![(src, m)]); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), set![(src, m)]); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.voted_g = Ghost(false);
-        self.state.gs.voted_for_g = Ghost(0int);
-        self.state.gs.votes_g = Ghost(Set::<int>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         self.state.gs.accepted_g = Ghost(0int);
         proof {
@@ -1172,7 +1158,7 @@ impl Engine {
         let c = self.candidate.unwrap();
         let vp = c.progress;
         let u = self.state.universe();
-        let votes = self.state.gs.votes_g@;
+        let votes = replay(self.state.glog()).votes_granted;
         let servers = self.state.gc().servers;
         let a = vp.at_least(true);
         assert(c.wf());

@@ -249,9 +249,6 @@ impl Engine {
         }
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
-        self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
-        self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
         self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
@@ -1570,6 +1567,7 @@ impl Engine {
     /// [O4-4] What an accepted request needs of the spec (`comps_ok`), read off the code's checks: the prev matched
     /// (`ensure_log_consecutive`), the entries before the first conflict are present, the conflicting one is not.
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(15)] // [StateMatch 1b] over the default once the vote's fields were read from the replay; it needs `coupled`, so hiding it is no option
     pub(crate) proof fn lemma_accept_comps(mid: Engine, v: VoteOf, seg: LogSegment)
         requires
             mid.inv(),

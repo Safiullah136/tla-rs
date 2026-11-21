@@ -822,6 +822,7 @@ pub(crate) proof fn lemma_or_reach(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<
         sends_wire(st[d].state.glog(), p, w),
     decreases d,
 {
+    hide(Engine::coupled);   // [StateMatch 1b] not needed here
     let x = or_crun(i, st, ks, ins, outs, ts, te);
     if d == c1 {
         p0

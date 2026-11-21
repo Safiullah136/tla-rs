@@ -47,10 +47,7 @@ pub struct GhostState {
     pub log_g: Ghost<Seq<LLogEntry>>,
     /// the spec's grant record: whether a vote was granted (or cast for itself) at the current term,
     /// and to whom (§2.3; the spec keeps `voted_for` when `has_voted` drops, so both are ghost)
-    pub voted_g: Ghost<bool>,
-    pub voted_for_g: Ghost<int>,
     /// the spec's per-role records, kept across role changes as the spec keeps them
-    pub votes_g: Ghost<Set<int>>,
     pub match_g: Ghost<Map<u64, u64>>,
     /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
     /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
@@ -77,9 +74,6 @@ impl GhostState {
             c: Ghost(arbitrary()),
             universe: Ghost(arbitrary()),
             log_g: Ghost(Seq::empty()),
-            voted_g: Ghost(false),
-            voted_for_g: Ghost(0),
-            votes_g: Ghost(Set::empty()),
             match_g: Ghost(Map::empty()),
             durable_g: Ghost(0),
             accepted_g: Ghost(0),
@@ -92,9 +86,6 @@ impl GhostState {
     pub open spec fn fresh(&self) -> bool {
         &&& self.tl@@ == empty_tlog()
         &&& self.log_g@ == Seq::<LLogEntry>::empty()
-        &&& self.voted_g@ == false
-        &&& self.voted_for_g@ == 0
-        &&& self.votes_g@ == Set::<int>::empty()
         &&& self.match_g@ == Map::<u64, u64>::empty()
         &&& self.durable_g@ == 0
         &&& self.accepted_g@ == 0
@@ -114,8 +105,8 @@ impl RaftState {
     /// Phase 1b takes the eleven from the replay too, a field at a time; then this is `replay(self.glog())`.
     pub open spec fn gview(&self) -> LState {
         LState {
-            has_voted: self.gs.voted_g@, voted_for: self.gs.voted_for_g@, log: self.gs.log_g@,
-            votes_granted: self.gs.votes_g@, match_index: self.gs.match_g@,
+            log: self.gs.log_g@,
+            match_index: self.gs.match_g@,
             pending_reads: self.gs.reads_g@,
             accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@,
             ..replay(self.glog())
@@ -550,7 +541,6 @@ impl RaftState {
             fully_closed(self.glog()),
             replay(self.glog()) == timeout_post(replay(old(self).glog()), old(self).gc(), t),
             self.gs_frame(old(self), GhostState {
-                voted_g: Ghost(true), voted_for_g: Ghost(old(self).gc().my_id), votes_g: Ghost(Set::<int>::empty().insert(old(self).gc().my_id)),
                 reads_g: Ghost(Seq::<LReadReq>::empty()), accepted_g: Ghost(0int),
                 ..old(self).gs
             }),
@@ -584,9 +574,6 @@ impl RaftState {
         }
         self.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
         proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); assert(sends[0] == (0int, rv)); }
-        self.gs.voted_g = Ghost(true);
-        self.gs.voted_for_g = Ghost(me);
-        self.gs.votes_g = Ghost(Set::<int>::empty().insert(me));
         self.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         self.gs.accepted_g = Ghost(0int);
     }
@@ -1036,12 +1023,11 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
 /// mirrors' terms. Here, not in `view.rs`, so that the modules that use it can broadcast it without a cycle.
 pub broadcast proof fn lemma_gview(st: RaftState)
     ensures
-        (#[trigger] st.gview()).log == st.gs.log_g@ && st.gview().has_voted == st.gs.voted_g@
-            && st.gview().voted_for == st.gs.voted_for_g@ && st.gview().votes_granted == st.gs.votes_g@
+        (#[trigger] st.gview()).log == st.gs.log_g@
             && st.gview().match_index == st.gs.match_g@
             && st.gview().pending_reads == st.gs.reads_g@
-            && st.gview().accepted == st.gs.accepted_g@ && st.gview().durable_len == st.gs.durable_g@
-           ,
+            && st.gview().accepted == st.gs.accepted_g@
+            && st.gview().durable_len == st.gs.durable_g@,
 {
 }
 
@@ -1060,7 +1046,7 @@ impl Clone for GhostState {
     fn clone(&self) -> Self {
         GhostState {
             tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
-            voted_g: Ghost::assume_new(), voted_for_g: Ghost::assume_new(), votes_g: Ghost::assume_new(), match_g: Ghost::assume_new(),
+            match_g: Ghost::assume_new(),
             durable_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
             reads_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }

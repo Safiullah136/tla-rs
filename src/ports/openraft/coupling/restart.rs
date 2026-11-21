@@ -179,8 +179,8 @@ impl Engine {
     /// the node's constants and read bookkeeping; the ghost log is set by `ghost_restart`.
     pub open spec fn gs_of_view(g: GhostState, v: LState) -> GhostState {
         GhostState {
-            log_g: Ghost(v.log), voted_g: Ghost(v.has_voted), voted_for_g: Ghost(v.voted_for),
-            votes_g: Ghost(v.votes_granted), match_g: Ghost(v.match_index),
+            log_g: Ghost(v.log),
+            match_g: Ghost(v.match_index),
             durable_g: Ghost(v.durable_len), accepted_g: Ghost(v.accepted),
             reads_g: Ghost(v.pending_reads),
             ..g
@@ -221,8 +221,8 @@ impl Engine {
         &&& st.gs == Self::gs_of_view(st.gs, v)
         &&& st.wf() && st.has_room()
         &&& st.term_view() == v.current_term
-        &&& st.grant_ok(st.gview())
-        &&& st.ctx_ok(st.gview())
+        &&& st.grant_ok(v)   // [StateMatch 1b] the certificate's view: the ghost log is set by `ghost_restart`
+        &&& st.ctx_ok(v)
         &&& dv.log_ids_agree(dv.gview()) && dv.gate_log(dv.gview()) && dv.log_mono(dv.gview()) && dv.commit_in() && dv.snap_in()
         &&& st.commit_view() <= v.commit_index
         &&& st.io_state.log_progress.accepted == Some(IOId::of_vote_spec(st.vote.data))
@@ -423,7 +423,6 @@ impl Engine {
         self.state.gs.log_g = Ghost(dlog);
         self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.accepted_g = Ghost(0int);
-        self.state.gs.votes_g = Ghost(Set::<int>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         proof {
             let lf = self.state.glog();
@@ -515,7 +514,7 @@ impl Engine {
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
                 match_g: Ghost(Map::<u64, u64>::empty()),
-                accepted_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
+                accepted_g: Ghost(0int),
                 reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
@@ -561,7 +560,7 @@ impl Engine {
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
                 match_g: Ghost(Map::<u64, u64>::empty()),
-                accepted_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
+                accepted_g: Ghost(0int),
                 reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),

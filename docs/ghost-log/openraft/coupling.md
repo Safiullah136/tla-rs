@@ -862,7 +862,16 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
   - `sent_g`, `served_g` (2026-11-21). 22 ghost assignments, 19 items. The frames that said the replay changed only
     in `sent_len`, to the mirror's value, now leave `sent_len` free: `LState { sent_len: replay(..).sent_len, ..old
     replay }`. `ghost_read_answer` reads the served set before the step from the replay it started from. 1,300
-    verified, no other change. Order, from
+    verified, no other change.
+  - `voted_g`, `voted_for_g`, `votes_g` (2026-11-21). 20 ghost assignments, 17 items. 1,300 verified, after three
+    fixes:
+    - *`restart_ok`, a premise, changes form.* It said that the restarted state's mirrors are the certificate's view
+      `v` (`gs_of_view`) and that `grant_ok` and `ctx_ok` hold of the mirrors. It now says `st.grant_ok(v)` and
+      `st.ctx_ok(v)`. When `restart_ok` is stated, the ghost log is not yet the certificate's (`ghost_restart` sets
+      it), so the replay is not `v`. Same meaning: with the mirrors equal to `v`, the old clauses are these.
+    - *`lemma_or_reach`* (`exec_bridge.rs`) hides `Engine::coupled`, which it does not use.
+    - *`lemma_accept_comps`* (`follow.rs`) uses `coupled`. It gets `rlimit(15)`: it passes at 15, and fails at the
+      default 10. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.
