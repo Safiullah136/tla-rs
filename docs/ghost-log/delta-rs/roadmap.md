@@ -420,3 +420,6 @@ The user chose (A) (2026-11-21).
   | `dl8-noentry` | the entry runs without the snapshot's answer | `lemma_wl_fresh` (`rx_known`) |
   | `dl8-reading` | an answer read as the empty history | `lemma_answered_learn` (the learned view is no answer's reading) |
   | `dl8-lint` | a crossing in `committer.commit` | `io_boundary_lint.py` (`commit` is not a listed wrapper) |
+
+- **Gate** on `e92bf816` (the six jobs, clean pushed tree): green, 10,433 verified / 0 errors, 0 trigger notes;
+  logs in `~/gate-logs/deltars-io-dl8-e92bf816`. Not merged into main (waits for the user).
