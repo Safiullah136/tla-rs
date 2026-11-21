@@ -482,3 +482,65 @@ weakened so that a reading is dropped; a crossing outside the wrappers (the lint
 2. Receive: `recvd`, `QIo`, the crossings in `apply_normal_entry`, `apply_entries`' loop invariant.
 3. `rx_inv`, the run model on the records, the checker and the lints.
 4. Docs (this section as built, contract-framework §8.5) and the controls.
+
+### 8.4 As built (QD14-1 to QD14-3)
+
+**The records.** `ConsensusManager::responses` (`IoRec<(ConsensusOperations, StorageResult<bool>)>`, was a `GHist`)
+and `ConsensusManager::recvd` (`IoRec<QIo>`, new). The host builds the manager, so no constructor of the port makes a
+record; the run model's first boundary has both empty as far as it reads them (`io_inv` over an empty history,
+`rx_inv` over an empty agreement log).
+
+**The host contract on the notifier, before and after.** Before, `notify_operation` was the trusted function, and
+its contract assumed the equation `responses' == responses.push((operation, result))` with the frames. After, it is
+verified, and the trusted part is `host_notify(operation, result)`: no contract, no ghost state, a forwarding call.
+
+**The wrappers.**
+- `notify_operation` (send):
+
+  ```
+  requires <the log's last record is this application's close, with this operation and this result>
+  ensures  sent_gains(old(self).responses@@, final(self).responses@@, seq![(*operation, result)]), <frames>
+  body     host_notify(operation, result); proof { self.responses.cross(seq![(*operation, result)]) }
+  ```
+
+- `apply_normal_entry` (receive), at its three returns:
+
+  ```
+  ensures recvd_gains(old(self).recvd@@, final(self).recvd@@, seq![QIo { entry: *entry, msg: rx_reading(*old(self), *final(self)) }])
+  ```
+
+  `rx_reading` is the agreement log's new operation as the apply layer's `Entry` message, if it took one. The decode
+  failure's `?` is spelled out (port-audit QT-H8 (QD14)).
+
+**Every step, both directions** (`step_contracts.py`, strict):
+
+| Step | sent | recvd |
+|---|---|---|
+| `apply_normal_entry` | `sent_gains(.., seq![(o, r)])`, or `sent_same` for an entry with no operation or a peer change | `recvd_gains(.., seq![QIo { entry, rx_reading }])` |
+| `apply_entries` | with no configuration change in range: `sent_gains(.., answers_since(old history, new history))` | with no configuration change in range: `recvd_gains(.., the record's new part)`; after a full pass that part's entries are `wal_handed(wal, first, last + 1)` (the range's non-empty normal entries) |
+
+**The invariants.** `io_inv` (inside `node_inv`) is unchanged. `rx_inv`: `rx_msgs(recvd) == op_entries(me,
+aread().node.ops)`; both steps keep it unconditionally (`lemma_rx_push`; the trusted configuration change keeps the
+node's log and the receive record).
+
+**The run model.** `p_run`'s `recvd` is `rx_msgs(recvd)`; `p_bound` gains `rx_inv`; `lemma_rx_recv` (from
+`aread_cert`) makes it the agreement log's receipts at every boundary, so `lemma_p_node_ok` reads them as before.
+`theorem_exec_qdrant`'s text is unchanged.
+
+**Changed from §8.2, or found on the way.**
+- *`apply_entries`' I/O statements hold with no configuration change in range.* `apply_conf_change_entry` is
+  trusted and outside the scope (R1). Its contract now keeps `recvd` (a configuration change is the consensus
+  layer's, no message of the apply layer), but it says nothing of `responses`: upstream's configuration change
+  answers an `AddPeer`'s submitter itself (`on_consensus_op_apply.remove(..).send(Ok(true))` in
+  `consensus_manager.rs`), not through `notify_operation`. That is a path past the send wrapper, outside the scope;
+  in scope the statements hold.
+- *A record that kept its start gained what follows it* (`lemma_prefix_gains`, a broadcast lemma): without it the
+  growth clause failed at `apply_entries_impl`'s returns, where only the prefix was known.
+
+**What stays trusted, and the host contracts.**
+- `host_notify`: forwards to the host's notifier (no contract).
+- The host calls `notify_operation` only as the driver does. It is `pub` (QT-H5); called again right after a close,
+  its precondition still holds and the answer would be given twice.
+- The host builds the manager with `responses` matching its history and `recvd` matching its agreement log, as the
+  run model's first boundary states (`p_bound`).
+- The configuration change's own answer (above), outside R1's scope.

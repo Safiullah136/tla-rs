@@ -707,3 +707,6 @@ forwarding call (the assumed equation on `responses` becomes a proved one), `app
 wrapper, every step stating both directions in the library's words, and the run model reading both records.
 Design: `host.md` §8. Steps QD14-1 (send), QD14-2 (receive), QD14-3 (`rx_inv`, run model, checker, lints), QD14-4
 (docs, controls). Branch `qdrant-io` from origin/main `4a6f53fe`.
+
+Status (2026-11-21): QD14-1 `da69a7b3` (gate green, 10,418/0, 0 notes), QD14-2 `f346f083`, QD14-3 `445b57c7`, the
+controls `16d56c49`; host.md §8.4 is the record as built.
