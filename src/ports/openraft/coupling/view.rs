@@ -1839,9 +1839,9 @@ impl Engine {
     }
 
     /// A step that handed nothing out.
-    pub(crate) proof fn lemma_sent_step_same(pre: Engine, post: Engine)
+    pub(crate) broadcast proof fn lemma_sent_step_same(pre: Engine, post: Engine)
         requires post.output.gsent@@ == pre.output.gsent@@,
-        ensures Engine::sent_step(pre, post),
+        ensures #[trigger] Engine::sent_step(pre, post),
     {
         let ws = Seq::<(int, LRaftMessage)>::empty();
         crate::protocol::ghost_log_io::lemma_crossed_none(pre.output.gsent@@, post.output.gsent@@);
