@@ -358,6 +358,7 @@ impl Engine {
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
+        hide(crate::protocol::ghost_log_core::replay);   // [StateMatch 1b] the step lemmas carry what the body needs of it
         let ghost e1 = *self;
         let ghost st0 = pre.state;
         let ghost u = st0.universe();

@@ -1567,7 +1567,6 @@ impl Engine {
     /// [O4-4] What an accepted request needs of the spec (`comps_ok`), read off the code's checks: the prev matched
     /// (`ensure_log_consecutive`), the entries before the first conflict are present, the conflicting one is not.
     #[verifier::spinoff_prover]
-    #[verifier::rlimit(15)] // [StateMatch 1b] over the default once the vote's fields were read from the replay; it needs `coupled`, so hiding it is no option
     pub(crate) proof fn lemma_accept_comps(mid: Engine, v: VoteOf, seg: LogSegment)
         requires
             mid.inv(),
@@ -1593,6 +1592,7 @@ impl Engine {
             &&& forall|i: int| #![trigger es[i]] t0 <= i < k ==> es[i].log_id.index >= 1
         }),
     {
+        hide(crate::protocol::ghost_log_core::replay);   // [StateMatch 1b] the body needs no unfolding of it
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         let st = mid.state;
         let u = st.universe();

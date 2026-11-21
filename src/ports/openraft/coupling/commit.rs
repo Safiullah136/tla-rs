@@ -169,7 +169,6 @@ impl RaftState {
             replay(self.glog()) == if cond { ack_post(replay(old(self).glog()), f, mi) } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
-                match_g: Ghost(if cond { old(self).gs.match_g@.insert(f as u64, mi as u64) } else { old(self).gs.match_g@ }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
@@ -194,7 +193,6 @@ impl RaftState {
         proof { let ghost xs = set![(opener->Recv_0, opener->Recv_1)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(cond, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(*old(self), *self, crate::ports::openraft::coupling::segment::opener_reads(cond, opener), xs); }   // [A20-7]
         proof { reveal(RaftState::tick_post); }   // [O10-13]
         let ghost g0 = self.gs;
-        self.gs.match_g = Ghost(if cond { g0.match_g@.insert(f as u64, mi as u64) } else { g0.match_g@ });
     }
 
     /// [O4-3] The leader commits up to `n`, if `cond`: `LAdvanceCommitIndex` (the caller shows the guard).
@@ -369,7 +367,7 @@ impl Engine {
                 if v == self.config.id {
                     assert(x == c.my_id);
                 } else {
-                    assert(st.gs.match_g@.contains_key(rank(u, v) as u64));
+                    assert(replay(st.glog()).match_index.contains_key(rank(u, v) as u64));
                 }
             }
         }
@@ -418,12 +416,11 @@ impl Engine {
             node != e0.config.id ==> e0.state.universe().contains(node),
             // the spec's match index, raised where it was below
             rec == (mid.progress.entries@[index].matching != e0.leader.unwrap().progress.entries@[index].matching && node != e0.config.id
-                && (!e0.state.gs.match_g@.contains_key(rank(e0.state.universe(), node) as u64)
-                    || (e0.state.gs.match_g@[rank(e0.state.universe(), node) as u64] as int) < (log_id.unwrap().index as int))),
+                && (!replay(e0.state.glog()).match_index.contains_key(rank(e0.state.universe(), node) as u64)
+                    || (replay(e0.state.glog()).match_index[rank(e0.state.universe(), node) as u64] as int) < (log_id.unwrap().index as int))),
             RaftState::raw_grows(&e0.state, &e1.state), RaftState::bounds_kept(&e0.state, &e1.state),   // [O10-13] the reply binding's transport
             e1.state == (RaftState { gs: GhostState {
                 tl: e1.state.gs.tl,
-                match_g: Ghost(if rec { e0.state.gs.match_g@.insert(rank(e0.state.universe(), node) as u64, log_id.unwrap().index) } else { e0.state.gs.match_g@ }),
                 ..e0.state.gs }, ..e0.state }),
             e1.state.log_ok(),
             fully_closed(e1.state.glog()),
@@ -454,7 +451,7 @@ impl Engine {
             let m = e.matching.unwrap();
             &&& e1.state.lid_in(m)
             &&& e.id == me ==> m.index as int <= g1.durable_g@
-            &&& (e.id != me && u.contains(e.id)) ==> g1.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= g1.match_g@[rank(u, e.id) as u64]
+            &&& (e.id != me && u.contains(e.id)) ==> replay(e1.state.glog()).match_index.contains_key(rank(u, e.id) as u64) && m.index <= replay(e1.state.glog()).match_index[rank(u, e.id) as u64]
             &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m), e1.state.gview())   // [O10-15]
         } by {
             let e = p1.entries@[j];
@@ -659,8 +656,8 @@ impl Engine {
             let m = e.matching.unwrap();
             &&& e1.state.lid_in(m)
             &&& e.id == e1.config.id ==> m.index as int <= e1.state.gs.durable_g@
-            &&& (e.id != e1.config.id && e1.state.universe().contains(e.id)) ==> e1.state.gs.match_g@.contains_key(rank(e1.state.universe(), e.id) as u64)
-                    && m.index <= e1.state.gs.match_g@[rank(e1.state.universe(), e.id) as u64]
+            &&& (e.id != e1.config.id && e1.state.universe().contains(e.id)) ==> replay(e1.state.glog()).match_index.contains_key(rank(e1.state.universe(), e.id) as u64)
+                    && m.index <= replay(e1.state.glog()).match_index[rank(e1.state.universe(), e.id) as u64]
             &&& e.id != e1.config.id ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m), e1.state.gview())   // [O10-15]
         } by {
             assert(p1.entries@[j].id_spec() == p0.entries@[j].id_spec());

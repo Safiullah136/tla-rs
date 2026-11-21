@@ -319,7 +319,7 @@ impl<'x> ReplicationHandler<'x>
         let ghost mid_l = *leader;   // [O4-3]
         // [O4-3] (ghost) the acknowledgement: LHandleAppendResponse, where the spec's match index is below it
         let ghost u = state.universe();
-        let ghost rec = leader.progress.entries@[index as int].matching != prev_progress && node_id != config.id && (!state.gs.match_g@.contains_key(crate::ports::openraft::coupling::rank::rank(u, node_id) as u64) || (state.gs.match_g@[crate::ports::openraft::coupling::rank::rank(u, node_id) as u64] as int) < (log_id.unwrap().index as int));
+        let ghost rec = leader.progress.entries@[index as int].matching != prev_progress && node_id != config.id && (!crate::protocol::RaftOR::ghost_log::replay(state.glog()).match_index.contains_key(crate::ports::openraft::coupling::rank::rank(u, node_id) as u64) || (crate::protocol::RaftOR::ghost_log::replay(state.glog()).match_index[crate::ports::openraft::coupling::rank::rank(u, node_id) as u64] as int) < (log_id.unwrap().index as int));
         proof { if rec { crate::ports::openraft::coupling::rank::lemma_rank_bounds(u, node_id); assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); } }
         let ghost st_r = *state;   // [A20-7]
         state.ghost_append_resp(Ghost(rec), Ghost(crate::ports::openraft::coupling::rank::rank(u, node_id)), Ghost(if log_id is Some { log_id.unwrap().index as int } else { 0 }));

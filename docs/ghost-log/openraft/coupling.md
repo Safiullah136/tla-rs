@@ -870,8 +870,16 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
       `st.ctx_ok(v)`. When `restart_ok` is stated, the ghost log is not yet the certificate's (`ghost_restart` sets
       it), so the replay is not `v`. Same meaning: with the mirrors equal to `v`, the old clauses are these.
     - *`lemma_or_reach`* (`exec_bridge.rs`) hides `Engine::coupled`, which it does not use.
-    - *`lemma_accept_comps`* (`follow.rs`) uses `coupled`. It gets `rlimit(15)`: it passes at 15, and fails at the
-      default 10. Order, from
+    - *`lemma_accept_comps`* (`follow.rs`) uses `coupled`. It first got `rlimit(15)`; the `match_g` step replaced
+      that by hiding `replay` (below).
+  - `match_g` (2026-11-21). 3 ghost assignments, 7 items, 9 reads moved to the replay (one through a snapshot of the
+    ghost state, `g1` in `commit.rs`, by hand). 1,300 verified, after one fix. `ghost_learn_commit` (`fcommit.rs`,
+    already at `rlimit(120)`) went over.
+    - *The cause.* Every field read from the replay adds, for each state a proof names, a term
+      `replay(X.glog())`. `replay` is recursive, and each new term is unfolded once into the core's fold.
+    - *The remedy, local.* `hide(crate::protocol::ghost_log_core::replay)` in the function. Its body uses only what
+      the step lemmas state of the replay, never the definition. With it, `ghost_learn_commit` passes at its
+      `rlimit(120)`, and `lemma_accept_comps` at the default, so its `rlimit(15)` is gone. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.

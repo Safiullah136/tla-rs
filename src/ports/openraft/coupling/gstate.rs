@@ -48,7 +48,6 @@ pub struct GhostState {
     /// the spec's grant record: whether a vote was granted (or cast for itself) at the current term,
     /// and to whom (§2.3; the spec keeps `voted_for` when `has_voted` drops, so both are ghost)
     /// the spec's per-role records, kept across role changes as the spec keeps them
-    pub match_g: Ghost<Map<u64, u64>>,
     /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
     /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
     pub durable_g: Ghost<int>,
@@ -74,7 +73,6 @@ impl GhostState {
             c: Ghost(arbitrary()),
             universe: Ghost(arbitrary()),
             log_g: Ghost(Seq::empty()),
-            match_g: Ghost(Map::empty()),
             durable_g: Ghost(0),
             accepted_g: Ghost(0),
             reads_g: Ghost(Seq::empty()),
@@ -86,7 +84,6 @@ impl GhostState {
     pub open spec fn fresh(&self) -> bool {
         &&& self.tl@@ == empty_tlog()
         &&& self.log_g@ == Seq::<LLogEntry>::empty()
-        &&& self.match_g@ == Map::<u64, u64>::empty()
         &&& self.durable_g@ == 0
         &&& self.accepted_g@ == 0
         &&& self.reads_g@ == Seq::<LReadReq>::empty()
@@ -106,7 +103,6 @@ impl RaftState {
     pub open spec fn gview(&self) -> LState {
         LState {
             log: self.gs.log_g@,
-            match_index: self.gs.match_g@,
             pending_reads: self.gs.reads_g@,
             accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@,
             ..replay(self.glog())
@@ -1024,7 +1020,6 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
 pub broadcast proof fn lemma_gview(st: RaftState)
     ensures
         (#[trigger] st.gview()).log == st.gs.log_g@
-            && st.gview().match_index == st.gs.match_g@
             && st.gview().pending_reads == st.gs.reads_g@
             && st.gview().accepted == st.gs.accepted_g@
             && st.gview().durable_len == st.gs.durable_g@,
@@ -1046,7 +1041,6 @@ impl Clone for GhostState {
     fn clone(&self) -> Self {
         GhostState {
             tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
-            match_g: Ghost::assume_new(),
             durable_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
             reads_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }

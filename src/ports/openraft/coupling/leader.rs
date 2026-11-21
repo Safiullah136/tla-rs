@@ -463,7 +463,7 @@ impl Engine {
                 let m = e.matching.unwrap();
                 &&& post.state.lid_in(m)
                 &&& e.id == self.config.id ==> m.index as int <= post.state.gs.durable_g@
-                &&& (e.id != self.config.id && u.contains(e.id)) ==> post.state.gs.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= post.state.gs.match_g@[rank(u, e.id) as u64]
+                &&& (e.id != self.config.id && u.contains(e.id)) ==> replay(post.state.glog()).match_index.contains_key(rank(u, e.id) as u64) && m.index <= replay(post.state.glog()).match_index[rank(u, e.id) as u64]
                 &&& e.id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(post.state, Some(m), post.state.gview())   // [O10-15] the shadow log only grew
             }) by {
             let e = l2.progress.entries@[t];

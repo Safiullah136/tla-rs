@@ -180,7 +180,6 @@ impl Engine {
     pub open spec fn gs_of_view(g: GhostState, v: LState) -> GhostState {
         GhostState {
             log_g: Ghost(v.log),
-            match_g: Ghost(v.match_index),
             durable_g: Ghost(v.durable_len), accepted_g: Ghost(v.accepted),
             reads_g: Ghost(v.pending_reads),
             ..g
@@ -421,7 +420,6 @@ impl Engine {
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         self.state.gs.log_g = Ghost(dlog);
-        self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.accepted_g = Ghost(0int);
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         proof {
@@ -513,7 +511,6 @@ impl Engine {
             post.state.log_ok(), fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
-                match_g: Ghost(Map::<u64, u64>::empty()),
                 accepted_g: Ghost(0int),
                 reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),
@@ -559,7 +556,6 @@ impl Engine {
             crate::ports::openraft::coupling::cover::flat(post.state.gs.tl@@, st.io_state.log_progress.accepted),   // [O12-2] the restart's tickets: all on the stored vote's io, none changes the term
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
-                match_g: Ghost(Map::<u64, u64>::empty()),
                 accepted_g: Ghost(0int),
                 reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),

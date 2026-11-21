@@ -1059,7 +1059,7 @@ pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
         log: g.log_g@,
         commit_index: state.commit_view(),
         votes_granted: replay(state.glog()).votes_granted,   // [replay]
-        match_index: g.match_g@,
+        match_index: replay(state.glog()).match_index,   // [replay]
         next_index: replay(state.glog()).next_index,   // [replay]
         pending_reads: g.reads_g@,
         served_ctxs: replay(state.glog()).served_ctxs,   // [replay]

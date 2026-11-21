@@ -545,7 +545,6 @@ impl Engine {
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost s1 = self.state;   // [O10-13]
-        self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         self.state.gs.accepted_g = Ghost(n);
         proof {
