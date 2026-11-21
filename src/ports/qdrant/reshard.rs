@@ -508,7 +508,7 @@ pub proof fn lemma_touch_all(coll: m::Coll, shard: ShardId, peer: PeerId, keys: 
         if coll.resharding is Some {
             crate::protocol::Qdrant::p2::lemma_abort_resharding(coll, None);
         }
-        assert forall|mv: m::Move| b.moves.contains(mv) implies (named(keys, n, mv) <==> qm::touches(mv, shard, peer)) by {
+        assert forall|mv: m::Move| #![trigger named(keys, n, mv)] #![trigger qm::touches(mv, shard, peer)] b.moves.contains(mv) implies (named(keys, n, mv) <==> qm::touches(mv, shard, peer)) by {
             assert(coll.moves.contains(mv));
             if named(keys, n, mv) {
                 let j = choose|j: int| 0 <= j < n && (#[trigger] keys[j]).to_shard_id is Some && mkey_view(keys[j]) == mv;

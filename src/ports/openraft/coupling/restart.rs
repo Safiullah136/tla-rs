@@ -175,18 +175,6 @@ pub open spec fn restart_cert(k0: TLog, io: Option<IOId>) -> Seq<Entry> {
 pub open spec fn restart_view(k0: TLog, io: Option<IOId>) -> LState { replay(restart_cert(k0, io)) }
 
 impl Engine {
-    /// [O10-13] The ghost state a restart starts from: the spec-mirroring fields read off the certificate's view,
-    /// the node's constants and read bookkeeping; the ghost log is set by `ghost_restart`.
-    pub open spec fn gs_of_view(g: GhostState, v: LState) -> GhostState {
-        GhostState {
-            log_g: Ghost(v.log), voted_g: Ghost(v.has_voted), voted_for_g: Ghost(v.voted_for),
-            votes_g: Ghost(v.votes_granted), match_g: Ghost(v.match_index), next_g: Ghost(v.next_index),
-            durable_g: Ghost(v.durable_len), sent_g: Ghost(v.sent_len), accepted_g: Ghost(v.accepted),
-            reads_g: Ghost(v.pending_reads), served_g: Ghost(v.served_ctxs),
-            ..g
-        }
-    }
-
     /// [O4-6, O10-13; K row 41] The host's restart: this Engine is rebuilt from storage after a crash, from the
     /// crashed incarnation's ghost log `k0` and the io `io` its store holds flushed (`restart_cert`: the tickets
     /// that io released are closed, the rest discarded). The rows: every message the crashed incarnation sent is
@@ -196,14 +184,15 @@ impl Engine {
     /// length `n` between its durable prefix and its log (a later io may have reached the disk before its
     /// report), a committed id of that log at most its commit (K13), the membership of that log (K54); the
     /// accepted io is the vote's with no log id, nothing flushed yet and no cluster commit (`IOState::new`); no
-    /// role, nothing queued. The ghost state is read off the certificate's view (`gs_of_view`), and the rebuilt
+    /// role, nothing queued. The predicates read the certificate's view `v`, and the rebuilt
     /// code state couples to the certificate's durable log (`dv`: the port's own clauses, against that log).
     pub(crate) open spec fn restart_ok(&self, k0: TLog, io: Option<IOId>, n: int) -> bool {
         let st = self.state;
         let c = st.gc();
         let kl = restart_cert(k0, io);
         let v = restart_view(k0, io);
-        let dv = RaftState { gs: GhostState { log_g: Ghost(v.log.take(n)), durable_g: Ghost(n), ..st.gs }, ..st };
+        let dv = RaftState { gs: GhostState { ..st.gs }, ..st };
+        let dvs = LState { log: v.log.take(n), durable_len: n, ..dv.gview() };   // [StateMatch 1b] the durable view's spec state: the log cut to `n`, durable
         &&& self.universe_ok()
         &&& tl_ok(k0, c)
         // [O12-3] finding (i), "every message sent is certified", is a theorem (`lemma_restart_sends`) of: the crashed
@@ -218,12 +207,11 @@ impl Engine {
         &&& self.leader is None && self.candidate is None && self.pre_candidate is None
         &&& self.output.commands@ == Seq::<Command>::empty()
         &&& self.output.pending_responds.on_log_io@ == Seq::<crate::ports::openraft::engine::respond_command::PendingRespond<IOId>>::empty()   // [O10-13] no reply waits
-        &&& st.gs == Self::gs_of_view(st.gs, v)
         &&& st.wf() && st.has_room()
         &&& st.term_view() == v.current_term
-        &&& st.grant_ok()
-        &&& st.ctx_ok()
-        &&& dv.log_ids_agree() && dv.gate_log() && dv.log_mono() && dv.commit_in() && dv.snap_in()
+        &&& st.grant_ok(v)   // [StateMatch 1b] the certificate's view: the ghost log is set by `ghost_restart`
+        &&& st.ctx_ok(v)
+        &&& dv.log_ids_agree(dvs) && dv.gate_log(dvs) && dv.log_mono(dvs) && dv.commit_in() && dv.snap_in()
         &&& st.commit_view() <= v.commit_index
         &&& st.io_state.log_progress.accepted == Some(IOId::of_vote_spec(st.vote.data))
         &&& st.io_state.log_progress.flushed is None
@@ -420,14 +408,6 @@ impl Engine {
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
-        self.state.gs.log_g = Ghost(dlog);
-        self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
-        self.state.gs.next_g = Ghost(Map::<u64, u64>::empty());
-        self.state.gs.accepted_g = Ghost(0int);
-        self.state.gs.sent_g = Ghost(0int);
-        self.state.gs.votes_g = Ghost(Set::<int>::empty());
-        self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
-        self.state.gs.served_g = Ghost(Set::<int>::empty());
         proof {
             let lf = self.state.glog();
             lemma_prefix_trans(l0, l2, lf);
@@ -516,10 +496,7 @@ impl Engine {
             !(st.vote.data.committed && st.vote.data.leader_id.node_id == post.config.id && st.vote.data.leader_id.term > 0),   // [O4-6] no resume: no committed vote of this node above term 0
             post.state.log_ok(), fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
-                tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
-                match_g: Ghost(Map::<u64, u64>::empty()), next_g: Ghost(Map::<u64, u64>::empty()),
-                accepted_g: Ghost(0int), sent_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
-                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()),
+                tl: post.state.gs.tl,
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
@@ -536,14 +513,14 @@ impl Engine {
         let c = st.gc();
         let v = restart_view(k0, io);
         let dlog = v.log.take(n);
-        let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), durable_g: Ghost(n), ..st.gs }, ..st };
-        assert(q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in() && q.snap_in());   // the clauses against the durable log
-        assert(q.gs.log_g@ == dlog);   // [O8-3] the durable prefix
-        assert(q.mem_ok());
-        q.lemma_conf_of_log();   // [O8-3d] the durable log's last configuration entry
-        q.lemma_mem_ok_restart_committed(st.commit_view());   // [S9 §4f]
+        let dv = RaftState { gs: GhostState { ..st.gs }, ..st };
+        assert(q.log_ids_agree(q.gview()) && q.gate_log(q.gview()) && q.log_mono(q.gview()) && q.commit_in() && q.snap_in());   // the clauses against the durable log
+        assert(replay(q.glog()).log == dlog);   // [O8-3] the durable prefix
+        assert(q.mem_ok(q.gview()));
+        q.lemma_conf_of_log(q.gview());   // [O8-3d] the durable log's last configuration entry
+        q.lemma_mem_ok_restart_committed(st.commit_view(), q.gview());   // [S9 §4f]
         assert(post.alpha() == replay(q.glog()));
-        assert(q.acc_ok());
+        assert(q.acc_ok(q.gview()));
         Engine::lemma_out_frame_refl(post.output);
         Engine::lemma_wire_ok_frame(post, post);
         assert(post.inv_g0());
@@ -562,10 +539,7 @@ impl Engine {
             post.state.log_ok(), fully_closed(post.state.glog()),
             crate::ports::openraft::coupling::cover::flat(post.state.gs.tl@@, st.io_state.log_progress.accepted),   // [O12-2] the restart's tickets: all on the stored vote's io, none changes the term
             post.state.gs == (GhostState {
-                tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
-                match_g: Ghost(Map::<u64, u64>::empty()), next_g: Ghost(Map::<u64, u64>::empty()),
-                accepted_g: Ghost(0int), sent_g: Ghost(0int), votes_g: Ghost(Set::<int>::empty()),
-                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()),
+                tl: post.state.gs.tl,
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
@@ -583,12 +557,12 @@ impl Engine {
         let c = st.gc();
         let v = restart_view(k0, io);
         let dlog = v.log.take(n);
-        let dv = RaftState { gs: GhostState { log_g: Ghost(dlog), durable_g: Ghost(n), ..st.gs }, ..st };
-        assert(q.log_ids_agree() && q.gate_log() && q.log_mono() && q.commit_in() && q.snap_in());   // the clauses against the durable log
-        assert(q.gs.log_g@ == dlog);   // [O8-3] the durable prefix
-        assert(q.mem_ok());
-        q.lemma_conf_of_log();   // [O8-3d] the durable log's last configuration entry
-        q.lemma_mem_ok_restart_committed(st.commit_view());   // [S9 §4f]
+        let dv = RaftState { gs: GhostState { ..st.gs }, ..st };
+        assert(q.log_ids_agree(q.gview()) && q.gate_log(q.gview()) && q.log_mono(q.gview()) && q.commit_in() && q.snap_in());   // the clauses against the durable log
+        assert(replay(q.glog()).log == dlog);   // [O8-3] the durable prefix
+        assert(q.mem_ok(q.gview()));
+        q.lemma_conf_of_log(q.gview());   // [O8-3d] the durable log's last configuration entry
+        q.lemma_mem_ok_restart_committed(st.commit_view(), q.gview());   // [S9 §4f]
         // [fix, F-O2] the accepted io is the stored, committed vote's (`restart_ok`: the vote's io, no log id)
         assert(st.vote.data.committed);
         assert(st.io_state.log_progress.accepted == Some(IOId::of_vote_spec(st.vote.data)));
@@ -598,7 +572,7 @@ impl Engine {
         crate::ports::openraft::coupling::cover::lemma_cover_demote(post.state.gs.tl@@, st.vote.data, q.vote.data, st.io_state.log_progress.accepted);   // [O12-2] the coverage invariant at the demoted vote
         assert(q.log_ok());
         assert(e.alpha() == replay(q.glog()));
-        assert(q.acc_ok());
+        assert(q.acc_ok(q.gview()));
         Engine::lemma_out_frame_refl(e.output);
         Engine::lemma_wire_ok_frame(e, e);
         assert(e.inv_g0());

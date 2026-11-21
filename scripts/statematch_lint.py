@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""StateMatch in the one format (docs/ghost-log/theory/contract-framework.md §8.4): check a case's `view` and
+`replay_fields_inv`, and print its field table.
+
+For every field of the spec state the script checks that
+  - the view gives it one source, marked on its line: `[code]`, `[replay]` or `[mixed: ...]`;
+  - a `[replay]` field's expression is the replay's field of the same name (the case's accessor pattern), and no
+    field's expression reads a ghost field assigned on its own (the case's `forbid` pattern);
+  - a `[replay]` or `[mixed]` field has exactly one `tie_<field>`, a conjunct of `replay_fields_inv`, whose doc
+    comment states `when:` and `relation:`; a `[code]` field has none;
+  - `replay_fields_inv` has no conjunct but the ties, in the view's order.
+
+usage: statematch_lint.py [CASE ...] [--table]
+  --table   print each case's field table (markdown)
+A case is a row of CASES: where its spec state, its view and its ties are, and how its view names the replay.
+"""
+import os
+import re
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+
+CASES = {
+    'openraft': dict(
+        spec=('src/protocol/RaftOR/types.rs', 'LState'),
+        view=('src/ports/openraft/coupling/view.rs', 'view_with_role'),
+        ties='src/ports/openraft/coupling/view.rs',
+        # a [replay] field `f` reads exactly this
+        replay=r'replay\(state\.glog\(\)\)\.{f}',
+        # no field reads a mirror: a ghost field of the state other than the K constants
+        forbid=r'\bgs?\.\w+_g\b|\.gs\.(?!c\b|universe\b)',
+    ),
+}
+
+
+def strip_comment(line):
+    i = line.find('//')
+    return (line, '') if i < 0 else (line[:i], line[i:])
+
+
+def block(text, start):
+    """The brace block that opens at or after `start`: (index of `{`, index of its `}`)."""
+    i = text.index('{', start)
+    d = 0
+    for j in range(i, len(text)):
+        if text[j] == '{':
+            d += 1
+        elif text[j] == '}':
+            d -= 1
+            if d == 0:
+                return i, j
+    raise ValueError('unbalanced')
+
+
+def spec_fields(path, name):
+    text = open(os.path.join(ROOT, path)).read()
+    i, j = block(text, text.index('pub struct ' + name))
+    return re.findall(r'^\s*pub (\w+)\s*:', text[i:j], re.M)
+
+
+def view_fields(path, fn, struct):
+    """{field: (expression, mark)} of the struct literal the view function returns."""
+    text = open(os.path.join(ROOT, path)).read()
+    i, j = block(text, text.index('fn ' + fn + '('))
+    body = text[i:j]
+    k, e = block(body, body.index(struct + ' {'))
+    out = {}
+    for line in body[k + 1:e].split('\n'):
+        code, com = strip_comment(line)
+        m = re.match(r'\s*(\w+)\s*:\s*(.*?),?\s*$', code)
+        if not m:
+            continue
+        mark = re.search(r'\[(code|replay|mixed[^\]]*)\]', com)
+        out[m.group(1)] = (m.group(2), mark.group(1) if mark else None)
+    return out
+
+
+def strip_all(t):
+    return '\n'.join(strip_comment(l)[0] for l in t.split('\n'))
+
+
+def ties(path):
+    """({field: (doc, body)} of every `tie_<field>`, the conjuncts of `replay_fields_inv`)."""
+    text = open(os.path.join(ROOT, path)).read()
+    out = {}
+    for m in re.finditer(r'((?:[ \t]*///[^\n]*\n)*)[ \t]*pub(?:\([^)]*\))? open spec fn tie_(\w+)\(', text):
+        i, j = block(text, m.end())
+        doc = ' '.join(l.strip()[3:].strip() for l in m.group(1).strip().split('\n') if l.strip())
+        out[m.group(2)] = (doc, ' '.join(strip_all(text[i + 1:j]).split()))
+    m = re.search(r'open spec fn replay_fields_inv\(', text)
+    conj = []
+    if m:
+        i, j = block(text, m.end())
+        conj = [c.strip() for c in strip_all(text[i + 1:j]).split('&&&') if c.strip()]
+    return out, conj, bool(m)
+
+
+def check(case, cfg):
+    errs = []
+    fields = spec_fields(*cfg['spec'])
+    view = view_fields(cfg['view'][0], cfg['view'][1], cfg['spec'][1])
+    tie, conj, has_inv = ties(cfg['ties'])
+    rows = []
+    if not has_inv:
+        errs.append('no `replay_fields_inv`')
+    for f in fields:
+        if f not in view:
+            errs.append(f'{f}: not in the view')
+            continue
+        expr, mark = view[f]
+        if mark is None:
+            errs.append(f'{f}: no source mark ([code] / [replay] / [mixed: ..])')
+        if re.search(cfg['forbid'], expr):
+            errs.append(f'{f}: reads a ghost field assigned on its own: `{expr}`')
+        if mark == 'replay' and not re.fullmatch(cfg['replay'].format(f=f), expr):
+            errs.append(f'{f}: marked [replay] but is `{expr}`')
+        if mark == 'code' and re.search(r'\breplay\(', expr):
+            errs.append(f'{f}: marked [code] but reads the replay')
+        if mark == 'code':
+            if f in tie:
+                errs.append(f'{f}: a [code] field with a tie')
+        elif mark is not None:
+            if f not in tie:
+                errs.append(f'{f}: no `tie_{f}`')
+            else:
+                doc = tie[f][0]
+                if 'when:' not in doc or 'relation:' not in doc:
+                    errs.append(f'tie_{f}: its doc comment lacks `when:` or `relation:`')
+        rows.append((f, mark or '?', expr, tie.get(f)))
+    for t in tie:
+        if t not in fields:
+            errs.append(f'tie_{t}: no such field')
+    want = [f for f in view if f in fields and view[f][1] not in (None, 'code')]
+    got = [re.match(r'(?:self\.)?tie_(\w+)\(', c).group(1) if re.match(r'(?:self\.)?tie_(\w+)\(', c) else c for c in conj]
+    if has_inv and got != want:
+        errs.append(f'`replay_fields_inv` is {got}, expected the ties of {want} in the view\'s order')
+    return rows, errs
+
+
+def table(case, rows):
+    print(f'| `{CASES[case]["spec"][1]}` field | Source | View reads | Tie | Clauses, when, relation |')
+    print('|---|---|---|---|---|')
+    for f, mark, expr, t in rows:
+        if t is None:
+            print(f'| `{f}` | {mark} | `{expr}` | | |')
+        else:
+            print(f'| `{f}` | {mark} | `{expr}` | `tie_{f}`: `{t[1]}` | {t[0]} |')
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    bad = 0
+    for case in (args or list(CASES)):
+        rows, errs = check(case, CASES[case])
+        if '--table' in sys.argv:
+            table(case, rows)
+        for e in errs:
+            print(f'{case}: {e}', file=sys.stderr)
+        n = {k: sum(1 for r in rows if r[1].split(':')[0] == k) for k in ('code', 'replay', 'mixed')}
+        if not errs:
+            print(f'{case}: StateMatch format ok ({len(rows)} fields: {n["code"]} code, {n["replay"]} replay, {n["mixed"]} mixed)',
+                  file=sys.stderr if '--table' in sys.argv else sys.stdout)
+        bad += len(errs)
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == '__main__':
+    main()

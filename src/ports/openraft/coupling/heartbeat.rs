@@ -87,9 +87,9 @@ pub(crate) proof fn lemma_hb_sent(e: Engine, target: u64, ev: HeartbeatEvent)
     let s = replay(l);
     let vp = e.leader.unwrap().progress;
     let j = choose|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].id == target && vp.entries@[j].matching == ev.matching;
-    assert(e.leader_ok());
-    assert(held_prev(st, ev.matching));
-    assert(log_id_index(ev.matching) <= st.gs.log_g@.len());
+    assert(e.leader_ok(e.state.gview()));
+    assert(held_prev(st, ev.matching, st.gview()));
+    assert(log_id_index(ev.matching) <= replay(st.glog()).log.len());
     assert(snap_base(e, st.vote.data.leader_id, target)) by { reveal(snap_base); }
     lemma_comp_sent(e, st.vote.data, target, ev.matching, None);
     lemma_menu(e, target);

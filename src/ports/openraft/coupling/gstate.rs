@@ -43,25 +43,9 @@ pub struct GhostState {
     pub c: Ghost<LConstants>,
     /// the static node set (K1); `rank` over it is the index space
     pub universe: Ghost<Set<u64>>,
-    /// the shadow log: the spec entries of indices 1.. that the node holds (§2.1)
-    pub log_g: Ghost<Seq<LLogEntry>>,
-    /// the spec's grant record: whether a vote was granted (or cast for itself) at the current term,
-    /// and to whom (§2.3; the spec keeps `voted_for` when `has_voted` drops, so both are ghost)
-    pub voted_g: Ghost<bool>,
-    pub voted_for_g: Ghost<int>,
-    /// the spec's per-role records, kept across role changes as the spec keeps them
-    pub votes_g: Ghost<Set<int>>,
-    pub match_g: Ghost<Map<u64, u64>>,
-    pub next_g: Ghost<Map<u64, u64>>,
-    /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
-    /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
-    pub durable_g: Ghost<int>,
-    pub sent_g: Ghost<int>,
-    /// S6's accepted prefix (tied to the code's accepted log IO on the follower path, O4-4)
-    pub accepted_g: Ghost<int>,
-    /// S7's read queue and retired contexts
-    pub reads_g: Ghost<Seq<LReadReq>>,
-    pub served_g: Ghost<Set<int>>,
+    // [StateMatch 1b] The eleven spec fields the code does not determine (the log, the grant record, the per-role
+    // records, the accepted, durable and sent prefixes, the reads) are not kept here: the view reads them from the
+    // replay of `tl` (`view.rs`, `[replay]`; coupling.md §2.15).
     /// [O4-7] the next fresh read context (S7's contexts are the counter's values)
     pub next_ctx_g: Ghost<int>,
     /// [O4-7] each read context's key: the instant its read was queued at (`min_quorum_acked_at`)
@@ -79,17 +63,6 @@ impl GhostState {
             tl: Tracked(tl0),
             c: Ghost(arbitrary()),
             universe: Ghost(arbitrary()),
-            log_g: Ghost(Seq::empty()),
-            voted_g: Ghost(false),
-            voted_for_g: Ghost(0),
-            votes_g: Ghost(Set::empty()),
-            match_g: Ghost(Map::empty()),
-            next_g: Ghost(Map::empty()),
-            durable_g: Ghost(0),
-            sent_g: Ghost(0),
-            accepted_g: Ghost(0),
-            reads_g: Ghost(Seq::empty()),
-            served_g: Ghost(Set::empty()),
             next_ctx_g: Ghost(1),
             rkeys_g: Ghost(Map::empty()),
         }
@@ -97,17 +70,6 @@ impl GhostState {
 
     pub open spec fn fresh(&self) -> bool {
         &&& self.tl@@ == empty_tlog()
-        &&& self.log_g@ == Seq::<LLogEntry>::empty()
-        &&& self.voted_g@ == false
-        &&& self.voted_for_g@ == 0
-        &&& self.votes_g@ == Set::<int>::empty()
-        &&& self.match_g@ == Map::<u64, u64>::empty()
-        &&& self.next_g@ == Map::<u64, u64>::empty()
-        &&& self.durable_g@ == 0
-        &&& self.sent_g@ == 0
-        &&& self.accepted_g@ == 0
-        &&& self.reads_g@ == Seq::<LReadReq>::empty()
-        &&& self.served_g@ == Set::<int>::empty()
         &&& self.next_ctx_g@ >= 1   // [O4-7]
     }
 }
@@ -117,6 +79,10 @@ impl RaftState {
     /// [O10-13] The sequential view of the ghost log: the certified log, then every open ticket's group
     /// as if closed at once (`tickets.rs`). It replays to the raw state; the step lemmas compute it.
     pub open spec fn glog(&self) -> Seq<Entry> { view(self.gs.tl@@) }
+
+    /// [StateMatch 1b] The spec state the coupling's predicates read (`theory/contract-framework.md` §8.4, rule 5):
+    /// the replay of the ghost log. A proof about a state the log does not describe passes that state's own.
+    pub open spec fn gview(&self) -> LState { replay(self.glog()) }
 
     /// [O10-13] The certified log: what the refinement, the composition and a restart read.
     pub open spec fn gcert(&self) -> Seq<Entry> { cert(self.gs.tl@@) }
@@ -503,7 +469,7 @@ impl RaftState {
             self.log_ok(),
             fully_closed(self.glog()),
             replay(self.glog()) == (LState { durable_len: replay(old(self).glog()).log.len() as int, ..replay(old(self).glog()) }),
-            self.gs_frame(old(self), GhostState { durable_g: Ghost(replay(old(self).glog()).log.len() as int), ..old(self).gs }),
+            self.gs_frame(old(self), GhostState { ..old(self).gs }),
             old(self).glog().is_prefix_of(self.glog()),
             old(self).raised() ==> self.raised(),   // [O12-2]
     {
@@ -526,7 +492,6 @@ impl RaftState {
         }
         self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         proof { reveal(RaftState::tick_post); }   // [O10-13]
-        self.gs.durable_g = Ghost(n);
     }
 
     /// [LTimeout] The campaign at the spec term `t`: a closed segment `Tick, Set(..)×9, Send(RequestVote),
@@ -546,8 +511,6 @@ impl RaftState {
             fully_closed(self.glog()),
             replay(self.glog()) == timeout_post(replay(old(self).glog()), old(self).gc(), t),
             self.gs_frame(old(self), GhostState {
-                voted_g: Ghost(true), voted_for_g: Ghost(old(self).gc().my_id), votes_g: Ghost(Set::<int>::empty().insert(old(self).gc().my_id)),
-                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()), sent_g: Ghost(0int), accepted_g: Ghost(0int),
                 ..old(self).gs
             }),
             old(self).glog().is_prefix_of(self.glog()),
@@ -580,13 +543,6 @@ impl RaftState {
         }
         self.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
         proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); assert(sends[0] == (0int, rv)); }
-        self.gs.voted_g = Ghost(true);
-        self.gs.voted_for_g = Ghost(me);
-        self.gs.votes_g = Ghost(Set::<int>::empty().insert(me));
-        self.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
-        self.gs.served_g = Ghost(Set::<int>::empty());
-        self.gs.sent_g = Ghost(0int);
-        self.gs.accepted_g = Ghost(0int);
     }
 }
 
@@ -1028,6 +984,8 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
     }
 }
 
+
+
 } // verus!
 
 // Ghost state is invisible to the code: it prints as a marker and never makes two states differ.
@@ -1042,10 +1000,8 @@ impl std::fmt::Debug for GhostState {
 impl Clone for GhostState {
     fn clone(&self) -> Self {
         GhostState {
-            tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
-            voted_g: Ghost::assume_new(), voted_for_g: Ghost::assume_new(), votes_g: Ghost::assume_new(), match_g: Ghost::assume_new(),
-            next_g: Ghost::assume_new(), durable_g: Ghost::assume_new(), sent_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
-            reads_g: Ghost::assume_new(), served_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
+            tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(),
+            next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }
     }
 }

@@ -210,10 +210,10 @@ impl CoreProtocol
 
         if lh.leader.is_self_quorum() {
             tx.send(Ok(linearizer)).ok();
-            proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now)); }   // [O4-7, K row 48] no clock entry is past now
+            proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now, self.engine.state.gview())); }   // [O4-7, K row 48] no clock entry is past now
             self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(now));   // [O4-7] LReadRequest
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.self_conf()); self.engine.lemma_self_quorum(self.engine.state.gs.reads_g@.len() - 1); }   // [O4-7, B row 51, restated 2026-10-31] a single voter: the active configuration is this node
-            self.engine.ghost_read_answer(Ghost(self.engine.state.gs.reads_g@.len() - 1));   // [O4-7] LReadAnswer at once
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.self_conf()); self.engine.lemma_self_quorum(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1); }   // [O4-7, B row 51, restated 2026-10-31] a single voter: the active configuration is this node
+            self.engine.ghost_read_answer(Ghost(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1));   // [O4-7] LReadAnswer at once
             return;
         }
 
@@ -248,7 +248,7 @@ impl CoreProtocol
         let deadline = crate::ports::openraft::shims::verus_glue::instant_add(now, wait_timeout);
         let pending_read = PendingRead::new(deadline, linearizer, tx);
         self.pending_reads.push(min_quorum_acked_at, pending_read);
-        proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at)); }   // [O4-7, K row 48] no clock entry is past the key (`now - 0`)
+        proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at, self.engine.state.gview())); }   // [O4-7, K row 48] no clock entry is past the key (`now - 0`)
         self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(min_quorum_acked_at));   // [O4-7] LReadRequest
         self.reschedule_pending_read_check();
     }
@@ -529,8 +529,8 @@ impl CoreProtocol
                 reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
                 let x = pre.state.log_ids.last_spec().unwrap();
                 assert(log_ids.first == x.index + 1);
-                assert(log_ids.first == pre.state.gs.log_g@.len() + 1);
-                assert(self.engine.state.eff_index() == pre.state.gs.log_g@.len() + j + 1);
+                assert(log_ids.first == crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).log.len() + 1);
+                assert(self.engine.state.eff_index() == crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).log.len() + j + 1);
                 assert((*self.engine.state.membership_state.effective).log_id.unwrap().leader_id == pre.state.vote.data.leader_id);   // [contract audit] the leader's own id
             }
             pre.lemma_append_coupled(self.engine, es, jm);
@@ -711,7 +711,7 @@ impl CoreProtocol
 
                 self.pending_reads.drain_expired(now, make_error);
                 // [O4-7, K row 50] `drain_satisfied` answered exactly the queued reads keyed before the clock's quorum value: LReadAnswer up to the last of them
-                let ghost rs = self.engine.state.gs.reads_g@;
+                let ghost rs = crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads;
                 let ghost k = match qa { Some(qv) => crate::ports::openraft::coupling::read::last_below(rs, self.engine.state.gs.rkeys_g@, qv, rs.len() as int), None => -1int };
                 proof { if let Some(qv) = qa { crate::ports::openraft::coupling::read::lemma_last_below(rs, self.engine.state.gs.rkeys_g@, qv, rs.len() as int); if k >= 0 { self.engine.lemma_clock_quorum(qv, k); } } }
                 self.engine.ghost_read_answer(Ghost(k));

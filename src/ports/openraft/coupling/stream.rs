@@ -73,17 +73,17 @@ pub open spec fn seg_consecutive(prev: Option<LogIdOf>, es: Seq<EntryT>) -> bool
 
 /// [O10-14] A log id the state's shadow log holds with its term (index 0, the initialization entry, is outside the
 /// view and carries term 0 on the wire).
-pub open spec fn held_prev(st: RaftState, p: Option<LogIdOf>) -> bool {
+pub open spec fn held_prev(st: RaftState, p: Option<LogIdOf>, s: LState) -> bool {
     match p {
         None => true,
-        Some(x) => x.index == 0 || ((x.index as int) <= st.gs.log_g@.len()
-            && st.gs.log_g@[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id)),
+        Some(x) => x.index == 0 || ((x.index as int) <= s.log.len()
+            && s.log[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id)),
     }
 }
 
 /// [O10-14] An entry the state's shadow log holds: at its index, its view.
 pub open spec fn held_entry(st: RaftState, e: EntryT) -> bool {
-    e.log_id.index >= 1 ==> ((e.log_id.index as int) <= st.gs.log_g@.len() && st.gs.log_g@[e.log_id.index - 1] == ent_view(st.universe(), e))
+    e.log_id.index >= 1 ==> ((e.log_id.index as int) <= replay(st.glog()).log.len() && replay(st.glog()).log[e.log_id.index - 1] == ent_view(st.universe(), e))
 }
 
 /// [O10-14] The state a stream's request came from (K row 57): a step boundary of this node (the invariant holds) at
@@ -91,7 +91,7 @@ pub open spec fn held_entry(st: RaftState, e: EntryT) -> bool {
 /// store returned are the shadow log's at their indices), and whose universe holds the stream's target, another node.
 pub(crate) open spec fn stream_snapshot(e: Engine, v: LeaderIdOf, target: u64, prev: Option<LogIdOf>, es: Seq<EntryT>) -> bool {
     &&& snap_base(e, v, target)
-    &&& held_prev(e.state, prev)
+    &&& held_prev(e.state, prev, e.state.gview())
     &&& forall|t: int| #![trigger es[t]] 0 <= t < es.len() ==> held_entry(e.state, es[t])
 }
 
@@ -128,7 +128,7 @@ pub(crate) proof fn lemma_menu(e: Engine, target: u64)
         let c = st.gc();
         let s = replay(st.glog());
         &&& s.role is Leader
-        &&& s.log == st.gs.log_g@
+        &&& s.log == replay(st.glog()).log
         &&& s.current_term == enc(u, st.vote.data.leader_id.term, st.vote.data.leader_id.node_id)
         &&& c.my_id == rank(u, st.vote.data.leader_id.node_id)
         &&& c.servers.contains(rank(u, target)) && rank(u, target) != c.my_id
@@ -149,9 +149,9 @@ pub(crate) proof fn lemma_menu(e: Engine, target: u64)
 pub(crate) proof fn lemma_comp_sent(e: Engine, v: VoteOf, target: u64, p: Option<LogIdOf>, x: Option<EntryT>)
     requires
         snap_base(e, v.leader_id, target),
-        held_prev(e.state, p),
+        held_prev(e.state, p, e.state.gview()),
         match x {
-            None => log_id_index(p) <= e.state.gs.log_g@.len(),
+            None => log_id_index(p) <= replay(e.state.glog()).log.len(),
             Some(et) => et.log_id.index >= 1 && et.log_id.index as int == log_id_index(p) + 1 && held_entry(e.state, et),
         },
     ensures sent_to(e.state.glog(), rank(e.state.universe(), target), comp_msg(e.state.universe(), v, p, x)),
@@ -186,7 +186,7 @@ pub(crate) proof fn lemma_stream_sent(e: Engine, v: VoteOf, target: u64, seg: Lo
     let es = seg.entries@;
     let k = es.len();
     // the prev of component `t` is held
-    assert forall|t: int| 0 <= t < k && #[trigger] es[t].log_id.index >= 1 implies held_prev(st, comp_prev(seg, t))
+    assert forall|t: int| 0 <= t < k && #[trigger] es[t].log_id.index >= 1 implies held_prev(st, comp_prev(seg, t), st.gview())
         && es[t].log_id.index as int == log_id_index(comp_prev(seg, t)) + 1 by {
         if t > 0 {
             assert(held_entry(st, es[t - 1]));
