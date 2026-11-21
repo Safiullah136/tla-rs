@@ -56,6 +56,12 @@ CASES = {
     },
     # [A24, QD14] Qdrant: answers leave through `notify_operation` (it forwards to the host's notifier); the host
     # builds the manager, so no constructor of the port makes a record (qdrant/host.md §8)
+    # [A24, DL8] delta-rs: a commit's request leaves through the `put_opts` shim (it forwards to the host's object
+    # store, `host_put_opts`); the writer's view of the store is made by `StoreView::new` (delta-rs/roadmap.md §10)
+    'deltars': {
+        'src/ports/deltars/shims/object_store.rs': dict(wrappers=['put_opts']),
+        'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts']),
+    },
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
         # committed entries come in at `apply_normal_entry`, which records each with its reading at its returns
@@ -65,12 +71,13 @@ CASES = {
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'timely', 'tikv', 'deltars']
+PENDING = ['openraft', 'kad', 'timely', 'tikv']
 
 
 def enclosing_fn(lines, i):
     for k in range(i, -1, -1):
-        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
+        # [DL8] `async fn` too (delta-rs's store shims are async)
+        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:async\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
         if m:
             return m.group(1)
     return None

@@ -118,7 +118,10 @@ committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
   - snapshot: 14 (`kernel/snapshot.rs`);
   - log store: 7, including `get_actions`, `commit_uri_from_version`, and the `TmpCommit` rename and delete;
   - `put_opts`: 1 (since DL7 its precondition is `put_recorded`: the request is the last send of the writer's
-    log; before, `lands`);
+    log; before, `lands`). **Since DL8** the trusted function is `host_put_opts` (the object store's put: the
+    answer and the view's growth, `view_grows`; it does not touch the send record), and `put_opts` is verified: its
+    body, the stand-in `unimplemented!`, calls `host_put_opts` and crosses `StoreView::puts` (an `IoRec`), so the
+    record's growth is proved where it was assumed;
   - DataFusion: 3 (`delta_datafusion.rs`, `state.rs`);
   - `CommitData`'s methods: 3;
   - the checker's formatting and sort functions: 4.

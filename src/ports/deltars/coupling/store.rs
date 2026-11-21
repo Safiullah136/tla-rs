@@ -3,6 +3,7 @@
 //! not this transaction's, except where the call itself puts.
 use crate::ports::deltars::shims::bytes::Bytes;
 use crate::protocol::ghost_log_handle::GHist;
+use crate::protocol::ghost_log_io::IoRec; // [DL8]
 use vstd::prelude::*;
 
 verus! {
@@ -20,15 +21,16 @@ pub struct StoreView {
     /// [3c] The PUTs this writer issued, in order: the history it knew below the version it put (the version is that
     /// prefix's length), and the bytes. A PUT may still land after the call that issued it returned (a request
     /// delayed in the network); the record is what the composition reads (IOMatch, the output half).
-    /// [DL7-4] Behind its handle: only the store's put shim extends it.
-    pub puts: Tracked<GHist<(Seq<Bytes>, Bytes)>>,
+    /// [DL8, A24] An I/O record: extended by the `put_opts` shim only, as the request crosses
+    /// (`scripts/io_boundary_lint.py`).
+    pub puts: Tracked<IoRec<(Seq<Bytes>, Bytes)>>,
 }
 
 impl StoreView {
     /// A fresh view (the host glue's; in a verification build the caller's precondition fixes `h` and `me`).
     pub fn new() -> Self {
         let tracked h: GHist<Bytes> = GHist::new(Seq::empty());
-        let tracked puts: GHist<(Seq<Bytes>, Bytes)> = GHist::new(Seq::empty());
+        let tracked puts: IoRec<(Seq<Bytes>, Bytes)> = IoRec::new(); // [DL8]
         StoreView { h: Tracked(h), me: Ghost(0), puts: Tracked(puts) }
     }
 }
@@ -47,14 +49,20 @@ pub open spec fn mine_at(h: Seq<Bytes>, me: int, v: int) -> bool {
 
 /// `new` is `old` grown by other writers' entries, and by `me`'s only at `put`, with bytes `b`.
 pub open spec fn grows_except(old: StoreView, new: StoreView, put: Option<(int, Bytes)>) -> bool {
-    &&& new.me@ == old.me@
-    &&& old.h@@.is_prefix_of(new.h@@)
-    &&& forall|k: int| 0 <= k < old.h@@.len() ==> #[trigger] new.h@@[k] == old.h@@[k]
+    &&& view_grows(old, new, put)
     // [3c] a put is recorded with the history below its version
     &&& new.puts@@ == (match put {
         Some((v, b)) => old.puts@@.push((old.h@@.take(v), b)),
         None => old.puts@@,
     })
+}
+
+/// [DL8] The view part of `grows_except`: what the store's answer tells the writer (the trusted host calls' contract;
+/// the send record is the wrapper's).
+pub open spec fn view_grows(old: StoreView, new: StoreView, put: Option<(int, Bytes)>) -> bool {
+    &&& new.me@ == old.me@
+    &&& old.h@@.is_prefix_of(new.h@@)
+    &&& forall|k: int| 0 <= k < old.h@@.len() ==> #[trigger] new.h@@[k] == old.h@@[k]
     &&& forall|k: int| old.h@@.len() <= k < new.h@@.len() && owner(#[trigger] new.h@@[k]) == old.me@ ==>
             (put matches Some((v, b)) && k == v && new.h@@[k] == b)
 }
