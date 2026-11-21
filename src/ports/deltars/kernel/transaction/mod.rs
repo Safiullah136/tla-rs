@@ -74,6 +74,11 @@ impl TableReference for EagerSnapshot {
 
 verus! {
 
+// [DL8] The commit loop's `.await?` exits (`WinningCommitSummary::try_new`, `EagerSnapshot::update`) return the
+// callee's error with no proof block: the receipts the writer's log names stay answered as the receive record grows.
+// (A `broadcast use` inside `commit_with_retries`, a nested function, did not reach those exits.)
+broadcast use crate::ports::deltars::coupling::writer::lemma_answered_prefix;
+
 /// delta-rs `mod.rs:119-120`.
 const DELTA_LOG_FOLDER: &'static str = "_delta_log"; // `&str` (Verus needs the lifetime)
 pub(crate) const DEFAULT_RETRIES: usize = 15;

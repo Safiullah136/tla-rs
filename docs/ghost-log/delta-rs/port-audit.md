@@ -122,6 +122,11 @@ committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
     answer and the view's growth, `view_grows`; it does not touch the send record), and `put_opts` is verified: its
     body, the stand-in `unimplemented!`, calls `host_put_opts` and crosses `StoreView::puts` (an `IoRec`), so the
     record's growth is proved where it was assumed;
+  - [DL8-2] the three log reads the same way: `LogStoreHandle::read_commit_entry`, `EagerSnapshot::try_new` and
+    `update` are verified receive wrappers (the stand-in body calls the trusted `host_read_commit_entry`,
+    `host_snapshot_try_new`, `host_snapshot_update`, whose contracts are the old ones with the receive record
+    framed, then crosses `StoreView::recvd`). The count of host functions is unchanged: each wrapper's trust moved
+    to its forwarding call;
   - DataFusion: 3 (`delta_datafusion.rs`, `state.rs`);
   - `CommitData`'s methods: 3;
   - the checker's formatting and sort functions: 4.

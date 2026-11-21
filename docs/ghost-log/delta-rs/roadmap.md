@@ -346,3 +346,36 @@ answers, and its view also grows by what the store's contract entitles it to kno
 (A) is what "the reads against `recvd`" in §8.5's plan asks for. Neither changes the view's growth facts the
 commit loop's proofs use (making reads the only source of the view would be a rewrite of those proofs, not
 proposed).
+
+The user chose (A) (2026-11-21).
+
+### 10.4 As built
+
+- **DL8-1, the send side** (`e43afc3d`). `StoreView::puts` is an `IoRec<(Seq<Bytes>, Bytes)>`, made by
+  `IoRec::new()` in `StoreView::new` (listed as a fresh constructor in `scripts/io_boundary_lint.py`). The
+  `put_opts` shim is verified: it calls the new trusted `host_put_opts` (the store's answer and `view_grows`; the
+  record is framed) and crosses the request `(h.take(v), b)` on every answer; its contract states
+  `sent_gains(old.puts, new.puts, [(h.take(v), b)])`. `grows_except` is `view_grows` plus the old equation on
+  `puts`, now proved at the wrapper instead of assumed.
+- **DL8-2, the receive side (design A).** One deviation from §10.3: the record is on the store's view, not on the
+  writer's log, and it keeps the answers, not their readings.
+  - **The record.** `StoreView::recvd: IoRec<SAns>`. An `SAns` is the answer (`Read { v, got }`,
+    `Replay { v }`, `Put { v, landed, taken }`, and `Snapshot` for the entry, DL8-3) with `known`, the view the
+    answer left. `rx_known(sv)`: the record is not empty and its last answer's `known` is the view.
+    `rx_grows(a, n)`: the record grew (prefix) and `rx_known(n)`.
+  - **The wrappers.** Four functions that were trusted are verified wrappers around new trusted forwarding calls
+    (contract unchanged, plus `recvd` framed): `LogStoreHandle::read_commit_entry` (`host_read_commit_entry`),
+    `EagerSnapshot::try_new` and `update` (`host_snapshot_try_new`, `host_snapshot_update`; the snapshot's replay
+    reads the log too, a call site §10.3 did not count), and the `put_opts` shim (its answer). Each crosses one
+    `SAns` and states `recvd_gains(old.recvd, new.recvd, [x])` and `rx_grows(old, new)`. `get_latest_version`
+    (listing) still touches no ghost state: its answer is a number the loop reads back through the reads.
+  - **The log's side.** `WLog::recvd` is gone, and `wl_learn` (`protocol/Delta/dist_log.rs`) no longer extends a
+    record. IOMatch's receive half (`io_ok`): `rx_known(sv)`, and `recvs_answered(wl, sv)`: every receipt the
+    log names is `ans_msg(me, a) = Hist { to: me, h: dh(a.known) }` for some answer `a` of the record. The log
+    learns at `wl_put` / `wl_finish` the view the last answer left (`lemma_answered_learn`); growth keeps the
+    receipts answered (`lemma_answered_grow`, and the broadcast `lemma_answered_prefix` for the two `.await?`
+    exits of the commit loop, which return the callee's error with no proof block).
+  - **The run model** (`dist_bridge.rs`): `w_run.recvd` is `ans_msgs(me, sv.recvd)`, the answers' readings, so a
+    receipt of the log is one of the run's messages by `recvs_answered`; the run starts from an empty record.
+  - **Callers.** `committer.commit` and `WinningCommitSummary::try_new` state `rx_grows` (their callees cross);
+    the commit loop's proof blocks are unchanged except the lemma preconditions they already discharge.

@@ -60,7 +60,9 @@ CASES = {
     # store, `host_put_opts`); the writer's view of the store is made by `StoreView::new` (delta-rs/roadmap.md §10)
     'deltars': {
         'src/ports/deltars/shims/object_store.rs': dict(wrappers=['put_opts']),
-        'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts']),
+        'src/ports/deltars/logstore/mod.rs': dict(wrappers=['read_commit_entry']),
+        'src/ports/deltars/kernel/snapshot.rs': dict(wrappers=['try_new', 'update']),
+        'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts', 'StoreView.recvd']),
     },
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),

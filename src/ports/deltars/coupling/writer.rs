@@ -9,14 +9,14 @@
 use crate::ports::deltars::coupling::history::*;
 use crate::ports::deltars::coupling::landing::*;
 use crate::ports::deltars::coupling::views::{app_ids_of, protocols_of};
-use crate::ports::deltars::coupling::store::{absent, mine_at, owner, grows_except, StoreView};
+use crate::ports::deltars::coupling::store::{absent, mine_at, owner, grows_except, StoreView, SAns, rx_known, rx_grows}; // [DL8]
 use crate::ports::deltars::shims::bytes::Bytes;
 use crate::protocol::Delta::model;
 use crate::protocol::Delta::dist::*;
 use crate::protocol::Delta::dist_log::*;
 use crate::protocol::ghost_log_core::{Entry, log_inv_from};
 use crate::protocol::ghost_log_local::wf;
-use crate::protocol::ghost_log_handle::{GLog, GHist};
+use crate::protocol::ghost_log_handle::GLog;
 use vstd::prelude::*;
 
 verus! {
@@ -104,7 +104,7 @@ pub proof fn lemma_guar(i: int, K: TxnIn, hv: Seq<Bytes>, b: Bytes)
 /// The writer's log and its receive record, and the history of bytes it last learned.
 pub struct WLog {
     pub log: Tracked<GLog<DeltaD>>,
-    pub recvd: Tracked<GHist<DMsg>>,
+    // [DL8] the receive record moved to the view (`StoreView::recvd`): the store's shims, which take the view, cross it
     pub hk: Ghost<Seq<Bytes>>,
 }
 
@@ -112,15 +112,14 @@ impl WLog {
     /// A fresh writer's log: empty, bound to the writer's constants.
     pub fn new(Ghost(c): Ghost<DConsts>) -> (r: Self)
         requires !c.store,
-        ensures wcert(r), wlog_ok(r.log@, c), wnode(r.log@) == init_node(), r.log@@ == Seq::<Entry<DeltaD>>::empty(), r.recvd@@ == Seq::<DMsg>::empty(), r.hk@ == Seq::<Bytes>::empty(),
+        ensures wcert(r), wlog_ok(r.log@, c), wnode(r.log@) == init_node(), r.log@@ == Seq::<Entry<DeltaD>>::empty(), r.hk@ == Seq::<Bytes>::empty(),
     {
         let tracked g: GLog<DeltaD> = GLog::new(c);
-        let tracked h: GHist<DMsg> = GHist::new(Seq::empty());
         proof {
             GLog::<DeltaD>::lemma_spec_of(Seq::<Entry<DeltaD>>::empty(), c);
             g.lemma_ok();
         }
-        WLog { log: Tracked(g), recvd: Tracked(h), hk: Ghost(Seq::empty()) }
+        WLog { log: Tracked(g), hk: Ghost(Seq::empty()) }
     }
 }
 
@@ -142,11 +141,29 @@ pub open spec fn put_msg(i: int, p: (Seq<Bytes>, Bytes)) -> DMsg {
     DMsg::Put { from: i, v: p.0.len() as int, d: dc(p.1) }
 }
 
-/// IOMATCH, both halves, between the log and the host's records: the receive record is the receipts the log
-/// names, and the sends the log records are the puts the store was handed (`StoreView::puts`, which the store's
-/// shim extends at every put), in order.
+/// [DL8] A store's answer as the spec's message to writer `i`: the store handed it the prefix it then knew.
+pub open spec fn ans_msg(i: int, a: SAns) -> DMsg {
+    DMsg::Hist { to: i, h: dh(a.known) }
+}
+
+/// [DL8] Every receipt in `rs` is the reading, for writer `i`, of one of the store's answers the receive record holds.
+pub open spec fn answered(rs: Seq<DMsg>, i: int, sv: StoreView) -> bool {
+    forall|j: int| #![trigger rs[j]] 0 <= j < rs.len() ==>
+        exists|t: int| 0 <= t < sv.recvd@@.len() && rs[j] == #[trigger] ans_msg(i, sv.recvd@@[t])
+}
+
+/// [DL8] IOMatch's receive half: every receipt the log names is the reading of one of the store's answers the receive
+/// record holds.
+pub open spec fn recvs_answered(wl: WLog, sv: StoreView) -> bool {
+    answered(recv_rec(wl.log@@), widx(wl), sv)
+}
+
+/// IOMATCH, both halves, between the log and the host's records: [DL8] every receipt the log names is the reading of
+/// one of the store's answers (and the view is the last answer's), and the sends the log records are the puts the
+/// store was handed (`StoreView::puts`, which the store's shim extends at every put), in order.
 pub open spec fn io_ok(wl: WLog, sv: StoreView) -> bool {
-    &&& wl.recvd@@ == recv_rec(wl.log@@)
+    &&& rx_known(sv)
+    &&& recvs_answered(wl, sv)
     &&& sent_rec(wl.log@@).len() == sv.puts@@.len()
     &&& forall|j: int| #![trigger sv.puts@@[j]] 0 <= j < sv.puts@@.len() ==> sent_rec(wl.log@@)[j] == put_msg(widx(wl), sv.puts@@[j])
 }
@@ -178,17 +195,70 @@ pub proof fn lemma_wl_fresh(wl: WLog, K: TxnIn, sv: StoreView)
     requires
         wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K)), wnode(wl.log@) == init_node(),
         wl.hk@ == Seq::<Bytes>::empty(), sv.puts@@.len() == 0,
-        wl.log@@ == Seq::<Entry<DeltaD>>::empty(), wl.recvd@@ == Seq::<DMsg>::empty(), wcert(wl),
+        wl.log@@ == Seq::<Entry<DeltaD>>::empty(), rx_known(sv), wcert(wl),
     ensures wl_coupled(wl, K, sv),
 {
     assert(dh(wl.hk@) =~= init_node().hist);
+    assert(recv_rec(wl.log@@) =~= Seq::<DMsg>::empty());
+}
+
+/// [DL8] The receive record grew: every receipt is still an answer's.
+pub proof fn lemma_answered_grow(wl: WLog, a: StoreView, n: StoreView)
+    requires recvs_answered(wl, a), a.recvd@@.is_prefix_of(n.recvd@@),
+    ensures recvs_answered(wl, n),
+{
+    let rs = recv_rec(wl.log@@);
+    assert forall|j: int| #![trigger rs[j]] 0 <= j < rs.len() implies
+        exists|t: int| 0 <= t < n.recvd@@.len() && rs[j] == #[trigger] ans_msg(widx(wl), n.recvd@@[t]) by {
+        let t = choose|t: int| 0 <= t < a.recvd@@.len() && rs[j] == #[trigger] ans_msg(widx(wl), a.recvd@@[t]);
+        assert(n.recvd@@[t] == a.recvd@@[t]);
+    }
+}
+
+/// [DL8] The same, as a broadcast for exits with no proof block (an `.await?` that returns the callee's error): the
+/// receipts stay answered once the receive record grows.
+pub broadcast proof fn lemma_answered_prefix(rs: Seq<DMsg>, i: int, a: StoreView, n: StoreView)
+    requires answered(rs, i, a), rx_grows(a, n),
+    ensures #![trigger answered(rs, i, n), rx_grows(a, n)] answered(rs, i, n),
+{
+    let ra = a.recvd@@;
+    let rn = n.recvd@@;
+    assert(ra.is_prefix_of(rn));
+    assert(ra =~= rn.subrange(0, ra.len() as int));
+    assert forall|j: int| #![trigger rs[j]] 0 <= j < rs.len() implies
+        exists|t: int| 0 <= t < rn.len() && rs[j] == #[trigger] ans_msg(i, rn[t]) by {
+        assert(exists|t: int| 0 <= t < ra.len() && rs[j] == #[trigger] ans_msg(i, ra[t]));
+        let t = choose|t: int| 0 <= t < ra.len() && rs[j] == #[trigger] ans_msg(i, ra[t]);
+        assert(rn.subrange(0, ra.len() as int)[t] == rn[t]);
+        assert(rn[t] == ra[t]);
+    }
+}
+
+/// [DL8] The log learned the view: the receipt is the last answer's reading.
+pub proof fn lemma_answered_learn(wl0: WLog, wl1: WLog, sv: StoreView)
+    requires recvs_answered(wl0, sv), rx_known(sv), widx(wl1) == widx(wl0),
+        recv_rec(wl1.log@@) == recv_rec(wl0.log@@).push(DMsg::Hist { to: widx(wl0), h: dh(sv.h@@) }),
+    ensures recvs_answered(wl1, sv),
+{
+    let r0 = recv_rec(wl0.log@@);
+    let r1 = recv_rec(wl1.log@@);
+    assert forall|j: int| #![trigger r1[j]] 0 <= j < r1.len() implies
+        exists|t: int| 0 <= t < sv.recvd@@.len() && r1[j] == #[trigger] ans_msg(widx(wl1), sv.recvd@@[t]) by {
+        if j < r0.len() {
+            assert(r1[j] == r0[j]);
+        } else {
+            let t = sv.recvd@@.len() - 1;
+            assert(ans_msg(widx(wl1), sv.recvd@@[t]) == r1[j]);
+        }
+    }
 }
 
 /// The store's view grew by others' versions: the coupling holds.
 pub proof fn lemma_wl_grow(wl: WLog, K: TxnIn, a: StoreView, n: StoreView)
-    requires wl_coupled(wl, K, a), grows_except(a, n, None),
+    requires wl_coupled(wl, K, a), grows_except(a, n, None), rx_grows(a, n),
     ensures wl_coupled(wl, K, n),
 {
+    lemma_answered_grow(wl, a, n); // [DL8]
     assert forall|j: int| 0 <= j < wl.hk@.len() implies #[trigger] n.h@@[j] == wl.hk@[j] by {
         assert(n.h@@[j] == a.h@@[j]);
     }
@@ -197,7 +267,7 @@ pub proof fn lemma_wl_grow(wl: WLog, K: TxnIn, a: StoreView, n: StoreView)
 /// The request recorded by `wl_put` was handed to the store: the coupling holds over the grown view.
 pub proof fn lemma_wl_push(wl: WLog, wl0: WLog, K: TxnIn, a: StoreView, n: StoreView, v: int, b: Bytes)
     requires
-        wl_coupled(wl0, K, a), grows_except(a, n, Some((v, b))),
+        wl_coupled(wl0, K, a), grows_except(a, n, Some((v, b))), rx_grows(a, n),
         0 <= v <= a.h@@.len(),
         wl.log@.consts() == wl0.log@.consts(), wl.log@.start() == wl0.log@.start(),
         wlog_ok(wl.log@, wl0.log@.consts()),
@@ -207,10 +277,11 @@ pub proof fn lemma_wl_push(wl: WLog, wl0: WLog, K: TxnIn, a: StoreView, n: Store
         wnode(wl.log@).puts.len() == wnode(wl0.log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(wl0.log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(wl0.log@).puts[j],
         wnode(wl.log@).puts.last().hv == dh(a.h@@.take(v)),
-        wl.recvd@@ == recv_rec(wl.log@@), wcert(wl),
+        recvs_answered(wl, a), wcert(wl),
         sent_rec(wl.log@@) == sent_rec(wl0.log@@).push(DMsg::Put { from: widx(wl0), v, d: dc(b) }),
     ensures wl_coupled(wl, K, n),
 {
+    lemma_answered_grow(wl, a, n); // [DL8]
     assert forall|j: int| #![trigger n.puts@@[j]] 0 <= j < n.puts@@.len() implies sent_rec(wl.log@@)[j] == put_msg(widx(wl), n.puts@@[j]) by {
         if j < a.puts@@.len() {
             assert(n.puts@@[j] == a.puts@@[j]);
@@ -249,7 +320,7 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         wnode(wl.log@).puts.len() == wnode(old(wl).log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(old(wl).log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(old(wl).log@).puts[j],
         wnode(wl.log@).puts.last().hv == dh(sv.h@@.take(v)),
-        wl.recvd@@ == recv_rec(wl.log@@), wcert(*wl),
+        recvs_answered(*wl, sv), wcert(*wl), // [DL8]
         sent_rec(wl.log@@) == sent_rec(old(wl).log@@).push(DMsg::Put { from: widx(*old(wl)), v, d: dc(b) }),
 {
     let ghost c = wconsts(widx(*wl), sv.me@, K);
@@ -264,7 +335,10 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
                 assert(sv.h@@[j] == wl.hk@[j]);
             }
         }
-        wl_learn(wl.log.borrow_mut(), wl.recvd.borrow_mut(), hd);
+        let w0 = *wl;
+        wl_learn(wl.log.borrow_mut(), hd);
+        lemma_answered_learn(w0, *wl, sv); // [DL8] the receipt is the last answer's reading
+        let w1 = *wl;
         let n1 = wnode(wl.log@);
         // the writer is nowhere in the history, and every earlier request is lost
         assert(absent_s(hd, c.id)) by {
@@ -280,6 +354,7 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         lemma_dh_take(sv.h@@, v);
         wl_attempt(wl.log.borrow_mut(), v, t, wf);
         assert(wnode(wl.log@).puts.last() == PutRec { hv: hd.take(v), known: hd, t, wf });
+        assert(recv_rec(wl.log@@) == recv_rec(w1.log@@)); // [DL8] the attempt receives nothing
         assert forall|j: int| 0 <= j < n0.puts.len() implies wnode(wl.log@).puts[j] == #[trigger] n0.puts[j] by {}
         wl.log.borrow().lemma_ok();
     }
@@ -309,7 +384,10 @@ pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreVi
             }
         }
         let l0 = wl.log@@;
-        wl_learn(wl.log.borrow_mut(), wl.recvd.borrow_mut(), hd);
+        let w0 = *wl;
+        wl_learn(wl.log.borrow_mut(), hd);
+        lemma_answered_learn(w0, *wl, sv); // [DL8] the receipt is the last answer's reading
+        let w1 = *wl;
         let n1 = wnode(wl.log@);
         let l1 = wl.log@@;
         match o {
@@ -328,6 +406,7 @@ pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreVi
             model::Outcome::Unknown => {},
         }
         wl_tell(wl.log.borrow_mut(), o);
+        assert(recv_rec(wl.log@@) == recv_rec(w1.log@@)); // [DL8] the telling receives nothing
         wl.log.borrow().lemma_ok();
         assert(l0.is_prefix_of(wl.log@@)) by {
             assert forall|k: int| 0 <= k < l0.len() implies #[trigger] l0[k] == wl.log@@[k] by { assert(l0[k] == l1[k]); }

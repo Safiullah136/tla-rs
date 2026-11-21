@@ -24,6 +24,59 @@ pub struct StoreView {
     /// [DL8, A24] An I/O record: extended by the `put_opts` shim only, as the request crosses
     /// (`scripts/io_boundary_lint.py`).
     pub puts: Tracked<IoRec<(Seq<Bytes>, Bytes)>>,
+    /// [DL8, A24] The store's answers, as they crossed, each with the history the writer knows after it (the receive
+    /// record, delta-rs/roadmap.md §10.3 (A)): extended by the store's shims (`read_commit_entry`, the snapshot's
+    /// `try_new` and `update`, `put_opts`) and the entry (`into_future_entry`, the snapshot read before it) only.
+    pub recvd: Tracked<IoRec<SAns>>,
+}
+
+/// [DL8] What the store answered, as it crossed into the writer.
+pub enum SAnswer {
+    /// The history the transaction was prepared against: the host read it before the commit.
+    Snapshot,
+    /// `read_commit_entry(v)`: the version's bytes, or none (an absent version, or an error).
+    Read { v: int, got: Option<Bytes> },
+    /// The snapshot's `try_new` / `update` to version `v` (the latest if none): the store's versions replayed.
+    Replay { v: Option<int> },
+    /// A put's answer: it landed, or the version was taken, or neither (an error).
+    Put { v: int, landed: bool, taken: bool },
+}
+
+/// [DL8] One answer of the store, and the history the writer knows after it: its reading as the spec's message (the
+/// store handed the writer that prefix, `Hist`).
+pub struct SAns {
+    pub answer: SAnswer,
+    pub known: Seq<Bytes>,
+}
+
+/// [DL8] The view is what the last answer told.
+pub open spec fn rx_known(sv: StoreView) -> bool {
+    sv.recvd@@.len() > 0 && sv.recvd@@.last().known == sv.h@@
+}
+
+/// [DL8] From `old` to `new` the receive record only grew, and the view is the last answer's.
+pub open spec fn rx_grows(old: StoreView, new: StoreView) -> bool {
+    old.recvd@@.is_prefix_of(new.recvd@@) && rx_known(new)
+}
+
+/// [DL8] Growth of the receive record is transitive.
+pub proof fn lemma_rx_trans(a: StoreView, b: StoreView, c: StoreView)
+    requires rx_grows(a, b), rx_grows(b, c),
+    ensures rx_grows(a, c),
+{
+    assert forall|i: int| 0 <= i < a.recvd@@.len() implies a.recvd@@[i] == #[trigger] c.recvd@@[i] by {
+        assert(b.recvd@@[i] == a.recvd@@[i]);
+    }
+}
+
+/// [DL8] An answer adds one to the record and leaves the view the answer's.
+pub proof fn lemma_rx_cross(a: StoreView, b: StoreView, x: SAns)
+    requires b.recvd@@ == a.recvd@@.push(x), x.known == b.h@@,
+    ensures rx_grows(a, b),
+{
+    assert(a.recvd@@.is_prefix_of(b.recvd@@)) by {
+        assert forall|i: int| 0 <= i < a.recvd@@.len() implies a.recvd@@[i] == #[trigger] b.recvd@@[i] by {}
+    }
 }
 
 impl StoreView {
@@ -31,7 +84,8 @@ impl StoreView {
     pub fn new() -> Self {
         let tracked h: GHist<Bytes> = GHist::new(Seq::empty());
         let tracked puts: IoRec<(Seq<Bytes>, Bytes)> = IoRec::new(); // [DL8]
-        StoreView { h: Tracked(h), me: Ghost(0), puts: Tracked(puts) }
+        let tracked recvd: IoRec<SAns> = IoRec::new(); // [DL8]
+        StoreView { h: Tracked(h), me: Ghost(0), puts: Tracked(puts), recvd: Tracked(recvd) }
     }
 }
 

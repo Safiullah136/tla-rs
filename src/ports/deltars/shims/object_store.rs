@@ -158,6 +158,12 @@ impl DynObjectStore {
                 seq![(old(sv).h@@.take(uri_version(*location)->0), payload_bytes(payload))]),
             r is Ok ==> uri_version(*location)->0 < final(sv).h@@.len() && final(sv).h@@[uri_version(*location)->0] == payload_bytes(payload),
             r matches Err(Error::AlreadyExists { .. }) ==> uri_version(*location)->0 < final(sv).h@@.len(),
+            // [DL8] the receive wrapper's contract: the record gains the store's answer, with the history it then knows
+            crate::protocol::ghost_log_io::recvd_gains(old(sv).recvd@@, final(sv).recvd@@, seq![crate::ports::deltars::coupling::store::SAns {
+                answer: crate::ports::deltars::coupling::store::SAnswer::Put { v: uri_version(*location)->0, landed: r is Ok,
+                    taken: r matches Err(Error::AlreadyExists { .. }) },
+                known: final(sv).h@@ }]),
+            crate::ports::deltars::coupling::store::rx_grows(*old(sv), *final(sv)),
     {
         let ghost v = uri_version(*location)->0;
         let ghost b = payload_bytes(payload);
@@ -166,6 +172,14 @@ impl DynObjectStore {
         proof {
             sv.puts.borrow_mut().cross(seq![(h0.take(v), b)]); // [DL8, A24]
             crate::protocol::ghost_log_io::lemma_crossed_one(old(sv).puts@@, sv.puts@@, (h0.take(v), b));
+            let s1 = *sv;
+            let x = crate::ports::deltars::coupling::store::SAns {
+                answer: crate::ports::deltars::coupling::store::SAnswer::Put { v, landed: r is Ok, taken: r matches Err(Error::AlreadyExists { .. }) },
+                known: sv.h@@ };
+            sv.recvd.borrow_mut().cross(seq![x]); // [DL8] the answer crosses back
+            crate::protocol::ghost_log_io::lemma_crossed_one(s1.recvd@@, sv.recvd@@, x);
+            crate::ports::deltars::coupling::store::lemma_rx_cross(s1, *sv, x);
+            assert(old(sv).recvd@@ == s1.recvd@@);
         }
         r
     }
@@ -188,7 +202,7 @@ pub async fn host_put_opts(store: &DynObjectStore, location: &path::Path, payloa
         0 <= uri_version(*location)->0 <= old(sv).h@@.len(),
     ensures
         crate::ports::deltars::coupling::store::view_grows(*old(sv), *final(sv), Some((uri_version(*location)->0, payload_bytes(payload)))),
-        final(sv).puts == old(sv).puts,
+        final(sv).puts == old(sv).puts, final(sv).recvd == old(sv).recvd,
         r is Ok ==> uri_version(*location)->0 < final(sv).h@@.len() && final(sv).h@@[uri_version(*location)->0] == payload_bytes(payload),
         r matches Err(Error::AlreadyExists { .. }) ==> uri_version(*location)->0 < final(sv).h@@.len(),
 {
