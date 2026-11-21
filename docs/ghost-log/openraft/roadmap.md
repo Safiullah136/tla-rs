@@ -691,6 +691,62 @@ per predicate of the paper.
 - **Controls.** `scripts/ticket_predicates_negative_controls.sh`: LogLegal without `action_holds` fails at
   `lemma_path_ok_split`; GroupValid without `accounted` fails at `lemma_complete_accounting` and four other places.
 
+### 0.10 A24: the I/O records (2026-11-21, branch `openraft-io`; phase 0, the design)
+
+Why: `theory/contract-framework.md` §8.5. OpenRaft has no I/O record. The run theorems (`theorem_exec_openraft`,
+`theorem_exec_openraft_crash`, `exec_bridge.rs`) take what each call was handed and handed out as free parameters
+`ins` / `outs`, constrained per call by `or_call`: every `Recv` the call recorded reads one of `ins`, every one of
+`outs` is recorded in the log. That is sound for the theorem: a run whose `outs` hold a recorded message that never
+left only makes the network premise easier to meet, and the receiver reads a certified send either way. What it
+leaves outside the proof is the instance: that a real run's `outs` are what the code handed out and its `ins` what
+it was handed. That argument is in the step contracts (`recorded`, `sent_from`, `log_grows_in`), read by hand; the
+records make it a statement.
+
+**Where messages cross the verified code.** OpenRaft's Engine performs no I/O; it hands commands and return values
+to a runtime that is not ported, and two kinds of task (replication streams, heartbeat workers) build and send
+messages from the Engine's state.
+
+| Route | Built by | Handed out through | Recorded in the log before? |
+|---|---|---|---|
+| vote request, Pre-Vote request, replies (`SendVote`, `SendPreVote`, `Respond`) | the Engine | the command queue, `EngineOutput::hand_out` (`msg_cert`) | yes (O14); a Pre-Vote request is not a spec message |
+| replies as return values (`handle_vote_req`, `handle_pre_vote_req`, `append_entries`) | the Engine | the return value | yes (`recorded`, `sent_from`) |
+| AppendEntries requests | a stream task, `StreamProtocol::next_request` (verified) | the stream's return value, after the Engine queued `Replicate` | yes, at some Engine state (`stream_sent`, trusted row 57) |
+| snapshots | host code not in the port | after the Engine queued `ReplicateSnapshot` (`push_command`, not `hand_out`) | the spec's `LSendSnapshot`; to check |
+| heartbeats | the carrier, `CoreProtocol::broadcast_heartbeat` | `HeartbeatWorkersHandle::broadcast` (trusted, a premise only) | yes (`hb_sent`, rows 59) |
+
+Receive: the arguments of the Engine's handlers and of the carrier's `handle_notification` /
+`handle_append_entries_request`. Each states `log_grows_in(.., allowed)`: the receipts it recorded are among the
+readings of what it was handed (an upper bound); the append path states an equation on the log's receipts.
+
+**Decisions (proposed).**
+
+1. *The records are the Engine's output*: `EngineOutput::sent` and `EngineOutput::recvd`, `Tracked<IoRec<Io>>`,
+   `Io = (peer, LRaftMessage)` as the run model reads a component. The queue the host drains and what has crossed it
+   sit together; the host's draining (`pop_command`) does not touch them.
+2. *Send wrappers*: `EngineOutput::hand_out` crosses the command's message (one record per command; a broadcast
+   component, `RequestVote` / `CommitInfo`, is read by the run model as sent to every other node, which is what its
+   free recorded destination already says); a second wrapper on `EngineOutput` crosses a reply a handler returns.
+   `ReplicateSnapshot` becomes a command that carries a message (`net_cmd`), through `hand_out`, with the
+   `LSendSnapshot` its step records.
+3. *Streams and heartbeats are released, not sent, by the Engine.* Their messages are built by tasks that run beside
+   the Engine, so they are not calls of the node the run model sees (P1: one call at a time). Proposed: the record
+   gains a stream's or a heartbeat's components at the Engine call that releases them (the call that records their
+   `Send` and queues `Replicate` / the heartbeat), and the tasks keep their host contract (they send only what
+   `stream_sent` / `hb_sent` allow, rows 57 and 59). The record then says what the node made available; a task
+   that sends less leaves a recorded component that never left, which is harmless for the reason above. The
+   alternative, the tasks as components of the node with records of their own, changes the run model and is not
+   proposed.
+4. *Receive wrapper*: one on `EngineOutput`, called at each handler's entry with what it was handed (its readings),
+   as raft-rs's `step`; the handler then states `recvd_gains`.
+5. *The run model reads the records*: `or_run`'s `sent` / `recvd` are the Engine states' records, and `or_call`
+   states the I/O equations; `ins` / `outs` stop being parameters of the two theorems.
+6. *Fixed on the way*: the commented-out clause of `handle_install_full_snapshot` (`out_frame_but_last`, after a
+   `//` on its line).
+
+**Order.** (a) the records and the receive side; (b) the queue and the returned replies; (c) `ReplicateSnapshot`;
+(d) streams and heartbeats as releases; (e) the run model and both theorems; (f) the checker (strict), the lint,
+negative controls, the audit index, the gate.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
