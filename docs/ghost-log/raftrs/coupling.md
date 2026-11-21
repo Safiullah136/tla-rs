@@ -659,7 +659,11 @@ raft-rs allows the usage, and the certificate does not cover it. Examples are th
 8. **The group ids passed to `assign_commit_groups` are greater than 0 (B27)**, as the upstream docs require.
 9. **Compaction and snapshots (A10).** Compact the storage only up to the applied index (raft-rs's `compact`
    contract; the port's `compact` asks for at most the last index) and only through the storage's own `compact`;
-   the compacted entries are the replay's (A14 H3: the store models only what it holds). Apply a Ready's snapshot
+   the compacted entries are the replay's (A14 H3: the store models only what it holds). As a formula (A23,
+   `compact_host_ok`): the stored window's new start is at or below the applied index and at or below the commit
+   index of the persisted hard state; under it a compaction keeps the invariant and the view
+   (`theorem_compact_keeps_wf`), and no later call rewrites a compacted position
+   (`theorem_step_keeps_compacted`). Apply a Ready's snapshot
    to the storage (`apply_snapshot`) before its entries and hard state (raft-rs's order), passing the snapshot the
    Ready handed you (the storage contract records its position and term). Since fix F8 a `tick` or `campaign` may
    come before a persisted snapshot is applied (B39 deleted; raft-rs's `hup` aborted there, Finding 8). The hard
@@ -717,10 +721,12 @@ raft-rs allows the usage, and the certificate does not cover it. Examples are th
   audit had found `enter_joint_gated`'s `Add` clause wrong for an entry that removes and re-adds an old
   learner; the clause was corrected, tested against the real Changer (`scripts/bench/raftrs/conformance/`),
   and is now proved. (`confchange::restore` is verified since A11-2.)
-- **The storage's `compact`, `apply_snapshot` and `snapshot`** (A10, `MemStorage`): trusted bodies with contracts
-  (what the store holds afterwards: the window, the snapshot's position and term, the configuration; since A14 H3
-  nothing about a history, and the snapshot's ghost prefix is the sender's view, not the store's), and the
-  host's part of them (B41, B42).
+- ~~**The storage's `compact`, `apply_snapshot` and `snapshot`** (A10, `MemStorage`): trusted bodies with
+  contracts~~ Verified since 2026-10-17 (A16): the three bodies are checked against their contracts (what the
+  store holds afterwards: the window, the snapshot's position and term, the configuration; since A14 H3 nothing
+  about a history, and the snapshot's ghost prefix is the sender's view, not the store's). What stays trusted is
+  the host's part (B41, B42, and item 9 of 7.4: when and how far it compacts). Since A23 a compaction within
+  those bounds is proved to keep the node's invariant and its view (`theorem_compact_keeps_wf`, `compact.rs`).
 - ~~**Construction in `Raft::new`**: a trusted contract~~ Verified since A11-2 (2026-09-28): the constructor's
   body (the literal, the configuration restored through `restore_gated`, the hard state loaded, the applied index
   set, the closing reset) is verified, so no abort between a store and a running node is trusted; what stays

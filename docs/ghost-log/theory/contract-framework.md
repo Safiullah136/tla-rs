@@ -949,9 +949,9 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 
 | case | steps | invariant | growth | IOMatch send | IOMatch receive |
 |---|---|---|---|---|---|
-| raft-rs | 24 (`RawNode`) | `wf` | `log_grows` | `sent_ok` in `wf` (lifetime) | `recvd_ok` in `wf` (lifetime) |
+| raft-rs | 24 (`RawNode`) | `wf` | `log_grows` | `sent_ok` in `wf` (lifetime); the four steps that return a `Ready` / `LightReady` state that its messages are recorded (`comps_recorded_in`, `light_certified`) | `recvd_ok` in `wf` (lifetime); `step` and `step_checked` state that the message joins `recvd` |
 | Timely | 1 (`Subgraph::step`) | `wf`, `logs` | `is_prefix_of` inline | `outputs_ok` in `logs` | `received` |
-| smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `coupled` | `app_recs` / `grows_by` | per call (`rel_send`) | per call (`rel_recv`) |
+| smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `node_inv` (until 2026-11-20 `coupled`) | `app_recs` / `grows_by` | per call: `reply_sends` (`process`), `wire_ok` (`dispatch`), `app_recs` (the API calls). Until 2026-11-20 the column named `rel_send`, a StateMatch clause every step reached through its invariant (`smoltcp/coupling.md` §12.6) | per call: `consumes_seg` (`process`), `no_recv` (`dispatch`), `app_recs` (the API calls); until 2026-11-20 `rel_recv`, likewise |
 | Kademlia | 17 (`Behaviour`) | `inv` | `log_grows` | per call at `poll_k3`, the only place messages leave (accepted) | `recv_ok` in `inv` |
 | TiKV, sequential host | 4 (`Host`: `arrive`, `run_next`, `effect`, `deadline`) | `host_inv` | `extends` at `effect`; the store unchanged at the other three (accepted) | `io_out` in `host_inv` | a premise on arrival (`cmd_ready`, `cmd_ticketed`; accepted) |
 | TiKV, concurrent host | `CHost`: critical sections, not function boundaries | the atomic invariant (§9, §10) | — | `io_out` in the invariant | — |
@@ -961,6 +961,9 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 | Qdrant | 2 (the host: `apply_entries`, `apply_normal_entry`) | `node_inv`, `events_inv`, each kept as an implication (`old(self).inv() ==> final(self).inv()`) | `is_prefix_of` inline (the history, the event log) | `reads` in `node_inv` (lifetime: the responses and the history agree segment by segment) | `entry_ops` (the loop: the history gains the queued entries' operations), `spec_entry_op` (one entry) |
 
 Mako is a crate of its own and is not in the crate's VIR; its row is read by hand from `core/src/event.rs`.
+
+What each step asks of its caller beyond the invariant (the gate and the host contract) is listed from the code
+in `step-premises.md` (`scripts/locality/step_premises.py`; 177 premises over the eight cases, 2026-11-21).
 
 **Qdrant's implication form (2026-11-10).** Qdrant's steps keep the invariant as an implication instead of requiring
 it, so that they are total: a step called outside the invariant claims nothing and still returns. The checker reads
@@ -973,6 +976,34 @@ invariant holds, every step leaves it holding. Both steps carry all four columns
 `io_out`) states the paper's `IOMatch(io, H)` directly. A per-call clause (smoltcp, Mako, Kademlia's `poll_k3`)
 states it for what one call hands out or takes in; with `H ⪯ H'` at every step the lifetime statement follows by
 induction over the calls. Growth is therefore what the per-call form cannot do without.
+
+**IOMatch through the invariant is not IOMatch at the step (2026-11-21).** The checker looked for IOMatch's names
+in the closure of the whole postcondition, the invariant included. Where the lifetime form sits in the invariant,
+every step that restates the invariant reached them, so the two columns repeated the `inv` column and checked
+nothing of the step: raft-rs (24 of 24 steps, both halves), TiKV (send, 4 of 4), Qdrant (send, 2 of 2), OpenRaft
+(send, 24 of 28), Kademlia (receive, 17 of 17). smoltcp's row was worse, its names (`rel_send`, `rel_recv`) being
+StateMatch clauses (found while its StateMatch was restated, `smoltcp/coupling.md` §12.7 item 7). No proof was
+wrong. What the columns did not check is the other half of the lifetime form: that the I/O a step actually does
+is what the record gains. A new step that handed a message out without recording it would have kept the
+invariant and passed.
+
+The checker now reads the two columns off the postcondition's clauses other than the invariant (or a clause of
+the contract's text). A name reached through the invariant only is printed `(inv) name` and does not meet the
+column. What a step owes depends on whether it does I/O in that direction: a case lists the steps that hand
+messages out (`emit`) and take them in (`take`); those must state it themselves, and any other step, which does no
+I/O in that direction, is `no-io`. A step whose signature returns or takes the case's I/O types (`io_sig`) and is
+not listed is a new gap, so the lists cannot fall behind the code silently.
+
+- *raft-rs* is classified: `ready`, `advance`, `advance_append`, `advance_checked` hand out, `step` and
+  `step_checked` take in. One gap was found and closed: `step_checked`, the entry point the certificate covers,
+  did not say what its message does to `recvd` (`step` did). It now states that the record is unchanged (a refused
+  message) or gains the message. The other 18 steps are `no-io`.
+- *What is still not stated in raft-rs*: the steps that return a `Ready` state that its messages are recorded in
+  the log, but not that they are what `sent` gained (`hand_out` says so inside; the step's contract keeps only
+  `grows(sent)`). The run model reads a call's hand-outs off `sent`. Not changed here.
+- *TiKV, Qdrant, OpenRaft, Kademlia* are not classified yet: their `(inv)` cells are listed as open gaps
+  (`unclassified`, 46 cells), shown by the gate without stopping it. Each needs its `emit` / `take` lists and the
+  names of what those steps state.
 
 **The open gaps.**
 1. *openraft, growth.* Closed by O11-1 (`openraft/roadmap.md` §0.4): every step states `log_grows` over the
@@ -1127,12 +1158,12 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 - When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field
   added on a branch after this census fails the lint until it has a kind.
 
-### 8.4 StateMatch in one format (2026-11-20, phase 0)
+### 8.4 StateMatch in one format (2026-11-20)
 
 The ten cases write StateMatch in ten ways, so a reviewer cannot read them the same way. They are moving to one
-format, by changing the definitions themselves (no wrapper). OpenRaft is the first instance and the template
-(`openraft/coupling.md` §2.15), raft-rs the second (`raftrs/coupling.md` §1.2). This section is the format; the
-field tables follow when the instances are done.
+format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
+field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). raft-rs is next
+(`raftrs/coupling.md` §1.2, an inventory). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
@@ -1180,6 +1211,121 @@ A reviewer reads two definitions, `view` and `replay_fields_inv`.
 
 The name `replay_fields_inv` is kept. No existing name covers it: raft-rs's `role_inv` and OpenRaft's `inv_g1` hold
 other clauses as well.
+### 8.5 The I/O boundary across the cases (2026-11-21)
+
+The statements about messages (IOMatch, the run theorem's network premise) are over the log or over ghost I/O
+records, not over the real messages. The design meant one thing to connect them: an I/O wrapper. Every real send
+and receive goes through it (it forwards a call to a network interface, or it is the point where a queue or a
+return value crosses to the host), and its contract says the record gains exactly what crossed. This is an
+inventory of what each case has, read from the code of `208409e2` by three read-only surveys (not re-checked line
+by line; each survey's own "not determined" items are kept below). Nothing here is a wrong proof. It is a list of
+where the connection is proved, where it is a stated assumption, and where it is missing.
+
+| Case | Messages leave by | Send record | Send wrapper and its contract on the record | Paths past the wrapper | Receive record | Receive entries and what they say | Run model's `sent` / `recvd` |
+|---|---|---|---|---|---|---|---|
+| raft-rs | an internal queue, returned in `Ready` / `LightReady` | `sent` (`GHist`) | `hand_out`, verified, private: equation `sent' == sent + out`. Not exported: the steps state `grows(sent)` and "recorded in the log" | none in verified code; `raft` and `msgs` are `pub`, nothing forbids the host reading the queue | `recvd` (`GHist`) | `step`: equation. `step_checked`: nothing (closed 2026-11-21). `Raft::step` / `Raft::step_checked` (reachable through the `pub` field): no record | the records |
+| OpenRaft | a command queue the host drains; return values; stream requests; heartbeat events; snapshot by host code not in the port | none | `EngineOutput::hand_out`, verified: equation on the real queue only. `next_request`: "recorded", on a trusted row. `broadcast`: trusted, a premise only | the queue's exit is host code not in the port; the snapshot send has no interface | none | every handler states `log_grows_in` (the new receipts are within the given set, an upper bound); an equation on the log's receipts on the append path only | free parameters `ins` / `outs`, tied by the step contracts: every out is recorded, every new receipt reads an in. Not: every out left, every in was handed in |
+| Mako | the return value of `step` | none | none | the handlers are `pub` beside `step` | none | `step`: the receipts appended are among the event's (upper bound), under `ginv && coupled` | none (`run_ok` over the logs) |
+| Kademlia | a queue the host drains through `poll_k3` | none | `hand_out`, verified: requires the `Send` in the log; equation on the real queue. `poll_k3`: "recorded in the log" | `preload_new_handler` (outside the verified region) hands parked requests straight to a handler | `ginputs` (host events the log consumed) | `on_connection_handler_event_k3`: `inv` and growth only; three arms and one early return record nothing; the token is assumed by the shell | read off the log |
+| smoltcp | `dispatch` calls the host's closure; `process` returns a reply | `Context::wire` (`GHist`), the closure's path only | `emit_recorded`, verified: equation on `wire`, forwarded from an assumed contract of the host's closure | `process`'s reply never enters `wire`; `wire` is a `pub` field | none | `process`: on the log, the segment consumed is the argument | read off the log |
+| Timely | a call to the progress channel | `sent()` on the trusted channel | `push`, trusted: equation. `Progcaster::send`, verified: equation, conditional | none found for progress messages; data messages between operators have no record | `received()` on the trusted channel | `pull`, trusted: equation. `recv`, verified: equation | none (its run model has no `sent` / `recvd`); a lifetime equation record == log's sends inside `logs()`, guarded |
+| TiKV | the client's callback; a read's value by return | `outs` (replies the spec observes) | `execute_recorded`: no clause on the record; the record is pushed at separate proof sites | `read_get` returns the value recorded at `read_snap`; the `drive_*` helpers; four trusted functions with the callback | none (`CHost`: a token map of arrivals) | `arrive`: nothing (a premise, `cmd_ready`); `CHost::arrive` has no `ensures` | not instantiated |
+| Qdrant | a call to the trusted notifier | `responses` (`GHist`) | `notify_operation`, trusted: requires the close recorded last; equation, assumed | one site; `pub` function and field | none | `apply_normal_entry`: equation on the log; `apply_entries`: conditional | `responses` / read off the log |
+| quinn | bytes into the host's buffer | `gsent` (`GHist`) | six verified `send_*`: require the frame last in the log; equation with the bytes written | BLOCKED frames (outside the spec) and the STREAM payload are written to the buffer directly | `grecvd` (`GHist`) | the `received_*` handlers: equation on the log, under peer premises; the record follows through the invariant. Nothing when a premise fails | the records |
+| delta-rs | a call to the trusted `put_opts` | `StoreView.puts` (`GHist`) | `put_opts`, trusted: requires the put last in the log; equation, assumed; re-exported by `commit` | `write_commit_entry`, `abort_commit_entry`, `object_store()` carry no record; the real entry (`into_future`) is unverified glue that makes the ghost arguments | `WLog.recvd`, extended by a ghost "learn" at two points, not at the reads | the read shims: growth and membership of the store view, nothing on `recvd` | the records |
+
+What the table says:
+
+1. **No case has the wrapper as designed.** Every case wrote its own; the library supplies the container (`GHist`)
+   and `picks`, not a wrapper or its contract. `sent_last` is defined three times (Delta, Qdrant, quinn).
+2. **Sends are in better shape than receives.** Eight cases have a send wrapper of some kind, six with an equation
+   (three of those assumed, in a trusted function). A receive wrapper exists in Timely only; elsewhere the entry
+   points record, and what they state ranges from an equation (raft-rs `step`, quinn and Qdrant on the log) to an
+   upper bound (OpenRaft, Mako) to nothing (Kademlia, TiKV).
+3. **"Only through the wrapper" is nowhere enforced by a check.** Where it holds, it holds by a single call site,
+   a private function or an invariant on the queue. Record fields are `pub` and `GHist::push` is public, so the
+   record itself is protected by convention.
+4. **The equation rarely reaches the step.** Where a wrapper has it, the public step usually keeps only growth or
+   membership (raft-rs, Kademlia, TiKV, Timely). smoltcp's `dispatch`, Qdrant's `apply_normal_entry` and delta-rs's
+   `commit` do export it.
+5. **Four cases' run models do not read an I/O record** (Kademlia, smoltcp read the log; Timely and Mako have
+   none), and OpenRaft's reads free parameters. Reading the log is sound when IOMatch holds at the boundary in
+   both directions; the step contracts give "what left is recorded" more often than "what is recorded left".
+
+Real paths past the wrapper, to decide case by case: Kademlia's `preload_new_handler`; smoltcp's reply from
+`process` (it is stated on the log, not in `wire`); quinn's STREAM payload; TiKV's `read_get`; delta-rs's
+store calls without the record; OpenRaft's snapshot send.
+
+Found on the way: in `src/ports/openraft/engine/engine_impl.rs`, `handle_install_full_snapshot`'s clause
+`out_frame_but_last(old(self).output, self.output)` stands after a `//` on its line, so it is a comment and not
+a postcondition. Not changed here.
+
+Not determined by the surveys: every `queued_events` push site of Kademlia one by one; whether smoltcp's host
+sends `rst_reply` outside `process`; Timely's data-channel pushers; what OpenRaft's host does when it drains the
+queue; whether anything restricts access to `raft.msgs` in raft-rs.
+
+**The plan to close it (2026-11-21, proposed; not started).** What "closed" means, per case and per direction:
+
+- *S (send).* The wrapper's contract is an equation, `sent' == sent + what left`, it requires what leaves to stand
+  in the log as a `Send`, and the public step that hands the messages out states the same equation in terms of
+  what it returns.
+- *R (receive).* The entry's contract is an equation, `recvd' == recvd + what was handed in`, and every `Recv` the
+  step records reads one of those.
+- *N (no way past).* A check, run by the gate, that the I/O types cross only through the wrapper: the record
+  cannot be extended elsewhere (the handle is private, as `guarded_resource!` makes the log), and an entry point
+  whose signature carries an I/O type is one of the listed ones.
+- *T (trusted).* What stays trusted is named and is a forwarding call only; an assumption on a host (a closure, a
+  shell, a channel) is written as a contract of that call.
+
+Steps:
+
+0. *The interface, once, in the library* (with raft-rs as the first instance). An I/O record handle with a private
+   extension: `out(msgs)` (requires each message recorded as a `Send`; ensures the equation) and `in(m)` (ensures
+   the equation); `sent_last` moved to the library; a macro clause for the step's export. The no-way-past check.
+1. *Cases where a clause or a visibility is missing* (about half a day to a day each): raft-rs (export the
+   equation; close the `pub` queue and record fields or state why not), quinn (the STREAM payload through the
+   wrapper; the branches where a peer premise fails), smoltcp (the reply of `process` into the record; `wire`
+   private), Qdrant (the record and the notifier's visibility; the entries that record nothing).
+2. *Cases where a record or an entry contract is missing* (one to two days each): Kademlia (a send record; the
+   receive entry's contract; `preload_new_handler` either verified or a named host contract), Timely (the records
+   into its run model; the data messages' scope stated), delta-rs (the real entry: `into_future`'s glue as a
+   contract instead of `assume_new`; the reads against `recvd`).
+3. *Cases where the boundary itself is not modeled* (two to three days each): OpenRaft (an I/O record at the
+   queue's exit, `ins` / `outs` read from it instead of free; an interface for the snapshot send; the commented
+   clause), TiKV (the callback wrapper's contract on `outs`; `arrive`'s record and postcondition; the read's
+   value; its run model).
+4. *The checker, strict*: every case with `emit` / `take` lists, no `unclassified` cell left, the no-way-past
+   check in the gate.
+5. *The trusted base, restated per case* from what steps 1 to 3 leave.
+
+**Step 0 as built (A24, 2026-11-21).**
+
+- *The library* (`src/protocol/ghost_log_io.rs`). `IoRec<M>` is the I/O record: a tracked handle with a private
+  sequence, made empty by `new()` and extended by `cross(ms)` only; it has no rollback (a message that left cannot
+  be unsent). The contract every case uses, as four predicates: `sent_gains(sent0, sent1, out)` and
+  `recvd_gains(recvd0, recvd1, inp)` (the record gained exactly these, in order), `sent_same` and `recvd_same` (it
+  is as it was).
+- *No way past* (`scripts/io_boundary_lint.py`, in the gate's lint job and the workflow). `.cross(` is called only
+  in the functions a case lists as its wrappers, `IoRec::new(` only in the constructors it lists, and a field of
+  type `IoRec` is declared only where listed. It was tried with a wrapper removed from the list, the constructors
+  removed, and a field removed: each is reported.
+- *raft-rs.* `RawNode::sent` and `RawNode::recvd` are `IoRec<Message>`. The wrappers are `hand_out` (send: the
+  queue leaves for the `Ready`; `sent_gains(.., out@)`) and `step` (receive: the message handed in). All 24 steps,
+  and the helpers `gen_light_ready`, `commit_ready`, `commit_apply`, now state each direction: `ready`, `advance`,
+  `advance_append` state `sent_gains` with the messages of the `Ready` / `LightReady` they return, `advance_checked`
+  the same on `Ok` and `sent_same` on `Err`; `step` states `recvd_gains(.., seq![m])`, `step_checked` that or
+  `recvd_same` (a refused message); every other step `sent_same` and `recvd_same`. This closes the two things
+  left open above: the equation now reaches the public steps, and `step_checked` says what its message does.
+  No executable line changed.
+- *The checker* (`step_contracts.py`, `strict_io`). For a case on the library's record every step must state each
+  direction, and a step that does I/O must state the gain; silence is no longer read as "no I/O".
+- *What stays a host contract in raft-rs*: `RawNode::raft` and `Raft::msgs` are `pub`, as upstream, so a host can
+  read the queue without `ready`; `Raft::step` is reachable the same way. The certificate covers hosts that use
+  `RawNode`'s entry points.
+
+Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
+case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
+(OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).
 
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 

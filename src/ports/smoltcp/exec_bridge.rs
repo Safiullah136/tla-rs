@@ -1,7 +1,7 @@
 //! [A20-8] smoltcp as an instance of the run model (`protocol/ghost_log_exec.rs`).
 //!
 //! A TCP segment of the log carries the wire segment it consumes in its `Close` label (`TcpLabel::recv`), and
-//! every entry point of the socket leaves the log closed (`coupled` has `log_inv`, which has `fully_closed`). So
+//! every entry point of the socket leaves the log closed (`node_inv` has `log_inv`, which has `fully_closed`). So
 //! the receipt is read at the `Close` (`at_close`).
 //!
 //! The wire is the model's packet: a sender (0 or 1) and a segment as the model reads it. The socket keeps no
@@ -111,16 +111,16 @@ impl ExecBridge<TcpP> for TcpWire {
 // Runs of sockets
 // ---------------------------------------------------------------
 
-/// One call of a socket: what every verified entry point ensures (the step contract: `coupled` kept, the log
+/// One call of a socket: what every verified entry point ensures (the step contract: `node_inv` kept, the log
 /// extended by whole records, as `grows_by` or, for an application call, `app_recs`).
 pub open spec fn tcp_call<'a>(a: Socket<'a>, b: Socket<'a>) -> bool {
-    &&& b.coupled()
+    &&& b.node_inv()
     &&& (app_recs(a.ghost_log(), b.ghost_log()) || exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs))
 }
 
 /// A fresh socket: what `Socket::new` ensures.
 pub open spec fn tcp_fresh<'a>(a: Socket<'a>) -> bool {
-    &&& a.coupled()
+    &&& a.node_inv()
     &&& a.ghost_log() == Seq::<Entry>::empty()
 }
 
@@ -160,7 +160,7 @@ pub proof fn lemma_tcp_grows<'a>(a: Socket<'a>, b: Socket<'a>)
 /// Every boundary keeps the coupling.
 pub proof fn lemma_tcp_kept<'a>(i: int, st: Seq<Socket<'a>>, ts: Seq<int>, te: Seq<int>, x: int)
     requires tcp_run_ok(i, st, ts, te), 0 <= x < st.len(),
-    ensures st[x].coupled(),
+    ensures st[x].node_inv(),
 {
     if x > 0 {
         let x1 = x - 1;
