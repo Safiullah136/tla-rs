@@ -1914,7 +1914,7 @@ impl Engine {
     {
         // [O10-15] parts of the invariant a follower's accept does not read: hidden, so the solver does not unfold them
         // (the function sat at its rlimit's edge and tipped when the leader invariant grew a clause)
-        hide(Engine::leader_ok);
+        hide(Engine::leader_ids_ok); hide(Engine::leader_durable_ok); hide(Engine::leader_match_ok); hide(Engine::leader_held_ok);   // [StateMatch 2] `leader_ok`'s four parts
         hide(Engine::tally_ok);
         hide(Engine::qs_inv);
         hide(Engine::wire_ok);

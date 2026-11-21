@@ -780,11 +780,16 @@ impl RaftState {
             }
     }
 
-    /// [O4-3] The shadow log's terms do not decrease, and stay at most the current term.
+    /// [O4-3] The log's terms do not decrease, and stay at most the current term: the shape clause and the tie,
+    /// together, as the lemmas state them.
     pub open spec fn log_mono(&self, s: LState) -> bool {
-        &&& forall|i: int, j: int| #![trigger s.log[i], s.log[j]]
-                0 <= i < j < s.log.len() ==> s.log[i].term <= s.log[j].term
-        &&& forall|i: int| #![trigger s.log[i]] 0 <= i < s.log.len() ==> s.log[i].term <= self.term_view()
+        &&& log_order(s)
+        &&& self.log_term_bound(s)
+    }
+
+    /// [O4-3; `tie_log`] The log's terms are at most the code's term. when: always; relation: le.
+    pub open spec fn log_term_bound(&self, s: LState) -> bool {
+        forall|i: int| #![trigger s.log[i]] 0 <= i < s.log.len() ==> s.log[i].term <= self.term_view()
     }
 
     /// [O4-3] The committed id is a log id of the log, and the purged prefix lies within it.
@@ -926,8 +931,13 @@ impl RaftState {
     /// reads as `NoChange`, §2.1), and the durable prefix lies within the log.
     pub open spec fn gate_log(&self, s: LState) -> bool {
         // [O8-3d] the static gate's no-change clause is gone: configuration entries are read by `mem_ok`
-        &&& 0 <= s.durable_len <= s.log.len()
-        &&& forall|p: int| #![trigger s.log[p]] 0 <= p < s.log.len() ==> s.log[p].term >= 1
+        &&& gate_shape(s)
+        &&& self.gate_ids()
+    }
+
+    /// [`gate_log`'s code part] The log ids at the ends are well formed, and an unpurged log that holds anything
+    /// holds the initialization entry. Reads no replay field.
+    pub open spec fn gate_ids(&self) -> bool {
         &&& log_id_wf(self.universe(), self.log_ids.last_spec())
         &&& log_id_wf(self.universe(), self.log_ids.at_view(0))   // [O4-4] the initialization entry is at term 0
         &&& (self.log_ids.purged is None && (self.log_ids.last_index_view() >= 1 || self.io_state.apply_progress.accepted is Some)) ==> self.log_ids.at_view(0) is Some   // [O4-4] an unpurged log that holds anything holds the initialization entry
@@ -1043,7 +1053,20 @@ pub open spec fn ilt(a: crate::ports::openraft::type_config::alias::InstantOf, b
     crate::ports::openraft::shims::verus_glue::instant_cmp(a, b) == core::cmp::Ordering::Less
 }
 
-/// α: the spec state read off the code's state and the ghost fields (§2).
+/// [replay's shape, `replay_shape_inv`] The log's terms do not decrease.
+pub open spec fn log_order(s: LState) -> bool {
+    forall|i: int, j: int| #![trigger s.log[i], s.log[j]] 0 <= i < j < s.log.len() ==> s.log[i].term <= s.log[j].term
+}
+
+/// [replay's shape, `replay_shape_inv`] The durable prefix lies within the log, and every entry's term is at least 1.
+pub open spec fn gate_shape(s: LState) -> bool {
+    &&& 0 <= s.durable_len <= s.log.len()
+    &&& forall|p: int| #![trigger s.log[p]] 0 <= p < s.log.len() ==> s.log[p].term >= 1
+}
+
+/// α: the spec state `LState`, field by field from the code (`[code]`: executable fields, read through the K
+/// constants, the universe and `gc`) or from the replay of the ghost log (`[replay]`: the fields the code does not
+/// determine; `Engine::replay_fields_inv` ties them to the code). `theory/contract-framework.md` §8.4.
 pub open spec fn state_view(state: RaftState, leader: LeaderState, candidate: CandidateState) -> LState {
     view_with_role(state, role_view(leader, candidate))
 }
@@ -1052,21 +1075,21 @@ pub open spec fn state_view(state: RaftState, leader: LeaderState, candidate: Ca
 pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
     let g = state.gs;
     LState {
-        current_term: state.term_view(),
-        role: role,
+        current_term: state.term_view(),   // [code]
+        role: role,   // [code]
         has_voted: replay(state.glog()).has_voted,   // [replay]
         voted_for: replay(state.glog()).voted_for,   // [replay]
         log: replay(state.glog()).log,   // [replay]
-        commit_index: state.commit_view(),
+        commit_index: state.commit_view(),   // [code]
         votes_granted: replay(state.glog()).votes_granted,   // [replay]
         match_index: replay(state.glog()).match_index,   // [replay]
         next_index: replay(state.glog()).next_index,   // [replay]
         pending_reads: replay(state.glog()).pending_reads,   // [replay]
         served_ctxs: replay(state.glog()).served_ctxs,   // [replay]
-        config: state.active_conf().0,   // [O8-3] the effective membership (coupling.md §2.13)
-        outgoing: state.active_conf().1,
-        conf_index: state.eff_index(),
-        conf_committed: state.com_index(),   // [S9 §4f] openraft's committed membership
+        config: state.active_conf().0,   // [code] [O8-3] the effective membership (coupling.md §2.13)
+        outgoing: state.active_conf().1,   // [code]
+        conf_index: state.eff_index(),   // [code]
+        conf_committed: state.com_index(),   // [code] [S9 §4f] openraft's committed membership
         accepted: replay(state.glog()).accepted,   // [replay]
         durable_len: replay(state.glog()).durable_len,   // [replay]
         sent_len: replay(state.glog()).sent_len,   // [replay]
@@ -1486,23 +1509,16 @@ impl Engine {
         &&& self.state.log_ok()
         &&& fully_closed(self.state.glog())
         &&& self.coupled()
-        &&& self.state.log_ids_agree(self.state.gview())
-        &&& self.state.gate_log(self.state.gview())
-        &&& self.state.mem_ok(self.state.gview())   // [O8-3] the membership state against the shadow log
+        &&& self.replay_fields_inv(self.state.gview())   // [StateMatch] the ties, here only
+        &&& self.replay_shape_inv(self.state.gview())
+        &&& self.state.gate_ids()
         &&& self.state.mem_ids_in()   // [contract audit] the memberships' log ids are this log's
-        &&& self.state.grant_ok(self.state.gview())
         &&& self.wire_ok()
         &&& self.roles_ok()
-        &&& self.tally_ok(self.state.gview())
         &&& self.qs_inv()   // [O8-3c]
-        &&& self.leader_ok(self.state.gview())
-        &&& self.state.log_mono(self.state.gview())
+        &&& self.leader_ids_ok()
         &&& self.state.commit_in()
         &&& self.state.snap_in()   // [O4-5] the snapshot and the purge target
-        &&& self.state.ctx_ok(self.state.gview())   // [O4-7] the read contexts
-        &&& self.noop_e(self.state.gview())   // [O4-7] the leader's blank entry
-        &&& self.clock_ok(self.state.gview())   // [O4-7] the read clock
-        &&& self.acc_ok_e(self.state.gview())   // [O4-4] the accepted io (S6)
         &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
         &&& self.lead_cc_e()   // [O4-4 (d)] a leader's own cluster commit is within its commit
         &&& self.resp_ok()   // [O10-13] every queued reply is bound
@@ -1547,21 +1563,130 @@ impl Engine {
     /// much: this node's own entry is durable that far, another node's `match_index` is at least that far. The value
     /// a quorum accepted is a log id of the log too.
     pub(crate) open spec fn leader_ok(&self, s: LState) -> bool {
+        &&& self.leader_ids_ok()
+        &&& self.leader_durable_ok(s)
+        &&& self.leader_match_ok(s)
+        &&& self.leader_held_ok(s)
+    }
+
+    /// [`leader_ok`'s code part] Every matching, and the value a quorum accepted, is a log id of the leader's log.
+    /// Reads no replay field.
+    pub(crate) open spec fn leader_ids_ok(&self) -> bool {
+        self.leader is Some ==> {
+            let vp = self.leader.unwrap().progress;
+            &&& forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==>
+                    self.state.lid_in(vp.entries@[j].matching.unwrap())
+            &&& vp.quorum_accepted is Some ==> self.state.lid_in(vp.quorum_accepted.unwrap())
+        }
+    }
+
+    /// [`tie_durable_len`] The leader's own matching is at most the durable prefix. when: Leader; relation: le.
+    pub(crate) open spec fn leader_durable_ok(&self, s: LState) -> bool {
+        self.leader is Some ==> {
+            let vp = self.leader.unwrap().progress;
+            forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==>
+                (vp.entries@[j].id == self.config.id ==> vp.entries@[j].matching.unwrap().index as int <= s.durable_len)
+        }
+    }
+
+    /// [`tie_match_index`] Another node's matching is at most its `match_index`. when: Leader; relation: le.
+    pub(crate) open spec fn leader_match_ok(&self, s: LState) -> bool {
         self.leader is Some ==> {
             let vp = self.leader.unwrap().progress;
             let u = self.state.universe();
-            let me = self.config.id;
-            &&& forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==> {
-                    let e = vp.entries@[j];
-                    let m = e.matching.unwrap();
-                    &&& self.state.lid_in(m)
-                    &&& e.id == me ==> m.index as int <= s.durable_len
-                    &&& (e.id != me && u.contains(e.id)) ==> s.match_index.contains_key(rank(u, e.id) as u64)
-                            && m.index <= s.match_index[rank(u, e.id) as u64]
-                    &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m), s)   // [O10-15] a follower's matching is in the shadow log, at its term (K row 34)
-                }
-            &&& vp.quorum_accepted is Some ==> self.state.lid_in(vp.quorum_accepted.unwrap())
+            forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==> {
+                let e = vp.entries@[j];
+                let m = e.matching.unwrap();
+                (e.id != self.config.id && u.contains(e.id)) ==> s.match_index.contains_key(rank(u, e.id) as u64)
+                    && m.index <= s.match_index[rank(u, e.id) as u64]
+            }
         }
+    }
+
+    /// [`tie_log`; O10-15, K row 34] A follower's matching is in the log, at its term. when: Leader; relation: eq
+    /// at one position.
+    pub(crate) open spec fn leader_held_ok(&self, s: LState) -> bool {
+        self.leader is Some ==> {
+            let vp = self.leader.unwrap().progress;
+            forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==>
+                (vp.entries@[j].id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(self.state, Some(vp.entries@[j].matching.unwrap()), s))
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // [StateMatch] The ties: what connects the fields `view_with_role` reads from the replay to the code
+    // (`theory/contract-framework.md` §8.4). One per `[replay]` field, in the view's order.
+    // ---------------------------------------------------------------
+
+    /// when: -; relation: true. reason: `has_voted` has no clause of its own; it is the condition of `tie_voted_for`.
+    pub(crate) open spec fn tie_has_voted(&self, s: LState) -> bool { true }
+
+    /// `grant_ok`: the grant names the vote's node. when: `has_voted`; relation: eq.
+    pub(crate) open spec fn tie_voted_for(&self, s: LState) -> bool { self.state.grant_ok(s) }
+
+    /// - `log_ids_agree`: the length is the last index; the term of every held position. when: always; relation: eq, window-eq.
+    /// - `log_term_bound`: terms at most the code's term. when: always; relation: le.
+    /// - `mem_ok`: the membership state is the log's configuration entries. when: always; relation: eq at two positions, window.
+    /// - `noop_e`: the leader's blank entry's term. when: Leader; relation: eq at one position.
+    /// - `leader_held_ok`: a follower's matching is in the log at its term. when: Leader; relation: eq at one position.
+    /// Named here, held elsewhere: `acc_ok`'s term clause (the term at the accepted index), under `tie_accepted`, from
+    /// which it cannot be split; `noop_in`, which holds between steps only, in `inv`. The entries' values and the
+    /// purged positions have no clause.
+    pub(crate) open spec fn tie_log(&self, s: LState) -> bool {
+        &&& self.state.log_ids_agree(s)
+        &&& self.state.log_term_bound(s)
+        &&& self.state.mem_ok(s)   // [O8-3] the membership state against the log
+        &&& self.noop_e(s)   // [O4-7] the leader's blank entry
+        &&& self.leader_held_ok(s)
+    }
+
+    /// `tally_ok`: this node's vote and every voter the candidate's progress marks granted. when: Candidate; relation: subset.
+    pub(crate) open spec fn tie_votes_granted(&self, s: LState) -> bool { self.tally_ok(s) }
+
+    /// `leader_match_ok`. when: Leader; relation: le.
+    pub(crate) open spec fn tie_match_index(&self, s: LState) -> bool { self.leader_match_ok(s) }
+
+    /// when: -; relation: true. reason: no clause connects `next_index` to the code (the leader's `Inflight` is not tied).
+    pub(crate) open spec fn tie_next_index(&self, s: LState) -> bool { true }
+
+    /// `clock_ok`: a node whose clock passed a read's key acknowledged it. when: Leader; relation: subset.
+    pub(crate) open spec fn tie_pending_reads(&self, s: LState) -> bool { self.clock_ok(s) }
+
+    /// when: -; relation: true. reason: the code keeps no record of the served contexts (`ctx_ok` bounds them by the
+    /// AUX counter only, a shape clause).
+    pub(crate) open spec fn tie_served_ctxs(&self, s: LState) -> bool { true }
+
+    /// `acc_ok_e`: at a leader the log's length, elsewhere the accepted io's index (`acc_ok`). when: by role; relation: eq.
+    /// It carries a code clause (`lead_io_ok`) and a clause about `log` (`acc_ok`'s term at the accepted index).
+    pub(crate) open spec fn tie_accepted(&self, s: LState) -> bool { self.acc_ok_e(s) }
+
+    /// `leader_durable_ok`. when: Leader; relation: le.
+    pub(crate) open spec fn tie_durable_len(&self, s: LState) -> bool { self.leader_durable_ok(s) }
+
+    /// when: -; relation: true. reason: no clause connects `sent_len` to the code.
+    pub(crate) open spec fn tie_sent_len(&self, s: LState) -> bool { true }
+
+    /// The ties, together: all the invariant says of the replay's fields against the code.
+    pub(crate) open spec fn replay_fields_inv(&self, s: LState) -> bool {
+        &&& self.tie_has_voted(s)
+        &&& self.tie_voted_for(s)
+        &&& self.tie_log(s)
+        &&& self.tie_votes_granted(s)
+        &&& self.tie_match_index(s)
+        &&& self.tie_next_index(s)
+        &&& self.tie_pending_reads(s)
+        &&& self.tie_served_ctxs(s)
+        &&& self.tie_accepted(s)
+        &&& self.tie_durable_len(s)
+        &&& self.tie_sent_len(s)
+    }
+
+    /// The replay's own shape (no executable field; rule 4): the log's order, the durable prefix inside the log and
+    /// terms from 1, the read contexts against the AUX counter and keys.
+    pub(crate) open spec fn replay_shape_inv(&self, s: LState) -> bool {
+        &&& log_order(s)
+        &&& gate_shape(s)
+        &&& self.state.ctx_ok(s)   // [O4-7] the read contexts
     }
 
     /// [O8-3c] The quorum sets (was the static voters of boundary row 30): the candidate's and the leader's are the

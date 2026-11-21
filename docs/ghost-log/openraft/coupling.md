@@ -915,6 +915,25 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
 Where the solver slows down once the replay is unfolded (the three functions above), the replay's accessor is made
 opaque and revealed locally. Each case is recorded here.
 
+**Phase 2, done 2026-11-21** (`view.rs`). `inv_g1` reaches the ties only through `Engine::replay_fields_inv(s)`,
+eleven `tie_<field>` in the view's order, each with its clauses, when and relation in its doc comment.
+- *Split by field.*
+  - `leader_ok` is `leader_ids_ok` (code), `leader_durable_ok`, `leader_match_ok` and `leader_held_ok`.
+  - `log_mono` is `log_order` (shape) and `log_term_bound` (tie).
+  - `gate_log` is `gate_shape` (shape) and `gate_ids` (code).
+
+  The three old names stay as the conjunction of their parts, for the lemmas' contracts; the invariant does not
+  go through them.
+- *Not split.* `acc_ok_e` is whole under `tie_accepted`: its `acc_ok` matches on the accepted io, and the clause
+  about the log's term sits inside the match. `tie_log` names it.
+- *`true` ties.* `tie_has_voted`, `tie_next_index`, `tie_served_ctxs`, `tie_sent_len`, each with its reason.
+- *Shape clauses.* `replay_shape_inv(s)`: `log_order`, `gate_shape`, `ctx_ok`. Kept as predicates, not turned into
+  lemmas of the replay's invariant: that would need new proofs over the spec, outside a change of form.
+- *The view.* Its seven code fields are marked `[code]`, the eleven others `[replay]`.
+
+All OpenRaft modules: 1,299 verified, 0 errors. One fix: `follow.rs` hid `Engine::leader_ok`, which the invariant
+no longer reaches there (Verus panics on hiding a definition the module does not use); it hides the four parts.
+
 **Open point, decided as the work reaches it.** `noop_in` holds between steps only (it is in `inv`, not `inv_g1`).
 It stays there, and `tie_log` names it (§8.4, rule 6).
 
