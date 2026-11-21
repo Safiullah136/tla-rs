@@ -119,6 +119,16 @@ and that each replay accessor (`votes_g()`, ...) is the replay's field of that n
 `handle_append_entries` asserts the ties one by one where it restores the invariant; it stays inside its
 `rlimit(500)`.
 
+**Negative controls** (2026-11-21, at `41bfad88`; the whole crate verified for each mutant, so the modules that use
+the mutated definition are among them; the unmutated tree has one error in these runs too, smoltcp's
+`lemma_merge_2_3` at its rlimit, which passes alone and in the gate):
+
+| Mutant | Result | Where it fails (raft-rs) |
+|---|---|---|
+| A `[code]` field of the view reads the wrong value: `commit_index: committed + 1` (`views_gen.rs`) | 19 errors | `raft.rs`, `coupling.rs`, `raw_node.rs` |
+| A tie's inequality reversed: `tie_conf_index` with `conf_index >= committed` | 9 errors | `raft.rs`, `raw_node.rs` |
+| A tie replaced by `true`: `tie_match_index` | 5 errors | `coupling.rs`, `raft.rs` |
+
 **Could be stronger** (not done: this was a change of form).
 - `next_index`: no clause; the spec reads it in no guard. It could leave the spec.
 - The compacted positions of `log`: no clause compares them with the code (A23 proves a compaction keeps the view).
