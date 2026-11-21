@@ -120,7 +120,7 @@ fn the_pipeline_mode_agrees_with_clean_tla() {
         "the case this guard is anchored to must exist"
     );
 
-    let out_dir = std::env::temp_dir().join("tla_rs_pipeline_guard");
+    let out_dir = std::env::temp_dir().join(format!("tla_rs_pipeline_guard_{}", std::process::id())) // this process's own: two runs at once removed each other's;
     let _ = fs::remove_dir_all(&out_dir);
     fs::create_dir_all(&out_dir).expect("temp dir must be creatable");
     let exec_out = out_dir.join("out.rs");
