@@ -1231,7 +1231,7 @@ where the connection is proved, where it is a stated assumption, and where it is
 | Timely | a call to the progress channel | `sent()` on the trusted channel | `push`, trusted: equation. `Progcaster::send`, verified: equation, conditional | none found for progress messages; data messages between operators have no record | `received()` on the trusted channel | `pull`, trusted: equation. `recv`, verified: equation | none (its run model has no `sent` / `recvd`); a lifetime equation record == log's sends inside `logs()`, guarded |
 | TiKV | the client's callback; a read's value by return | `outs` (replies the spec observes) | `execute_recorded`: no clause on the record; the record is pushed at separate proof sites | `read_get` returns the value recorded at `read_snap`; the `drive_*` helpers; four trusted functions with the callback | none (`CHost`: a token map of arrivals) | `arrive`: nothing (a premise, `cmd_ready`); `CHost::arrive` has no `ensures` | not instantiated |
 | Qdrant | a call to the trusted notifier | `responses` (`GHist`) | `notify_operation`, trusted: requires the close recorded last; equation, assumed | one site; `pub` function and field | none | `apply_normal_entry`: equation on the log; `apply_entries`: conditional | `responses` / read off the log |
-| quinn | bytes into the host's buffer | `gsent` (`GHist`) | six verified `send_*`: require the frame last in the log; equation with the bytes written | BLOCKED frames (outside the spec) and the STREAM payload are written to the buffer directly | `grecvd` (`GHist`) | the `received_*` handlers: equation on the log, under peer premises; the record follows through the invariant. Nothing when a premise fails | the records |
+| quinn (on the library since A24, 2026-11-21) | bytes into the host's buffer | `gsent` (`IoRec`) | six verified `send_*`: require the frame last in the log; `sent_gains` with the bytes written | the STREAM payload is copied after its header by the caller, its bytes proved the frame's (`wire_of`); BLOCKED frames (outside the spec) are not claimed (`is_prefix_of`) | `grecvd` (`IoRec`), extended by `glog_rec` only | the `received_*` handlers: `recvd_gains(.., seq![f])`, under the peer premises (the gate) | the records |
 | delta-rs | a call to the trusted `put_opts` | `StoreView.puts` (`GHist`) | `put_opts`, trusted: requires the put last in the log; equation, assumed; re-exported by `commit` | `write_commit_entry`, `abort_commit_entry`, `object_store()` carry no record; the real entry (`into_future`) is unverified glue that makes the ghost arguments | `WLog.recvd`, extended by a ghost "learn" at two points, not at the reads | the read shims: growth and membership of the store view, nothing on `recvd` | the records |
 
 What the table says:
@@ -1371,6 +1371,15 @@ Steps:
   per-call record equations and log growth to `call_ok` and `bound_ok`, would remove most of that from each case.
 - *The lint* keys on the record's names (`sent`, `recvd`, `rec`) or `IoRec` on the line of a `.cross(`; a case
   naming its record otherwise would pass unchecked. Matching any `.cross(` would be safer.
+
+**Step 1, quinn (2026-11-21, `quinn/roadmap.md` §10).** The library's interface was enough as it is. The records
+are `IoRec`; the send wrappers are the six `send_*`, the receive record's one writer is `glog_rec` (it records a
+segment with the frame it consumes). Every step states both directions through the growth predicate it already
+stated (`logged_recv`, `logged_emits_io`, `logged_app`, ..., `gsame`), so the change at the steps was eight
+predicate bodies, one lemma (`lemma_io_grows`) called by the two frame writers, and three contracts (`set_params`,
+the two 0-RTT steps). quinn is strict in the checker and listed in the lint. Two things the format met that raft-rs
+did not: a wrapper that is a proof function (the receive record is written where the log records the segment, at
+the handler), and a frame whose bytes are written in two parts (the STREAM payload after its header).
 
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`

@@ -43,10 +43,21 @@ CASES = {
             fields=['SocketGhost.sent', 'SocketGhost.recvd'],
         ),
     },
+    # [A24] quinn: frames leave through the six `send_*` wrappers (each writes one frame's encoding to the host's
+    # buffer; a STREAM frame's payload is copied after its header, `write_stream_frames`); frames come in at the
+    # `received_*` handlers, whose segment `couple::glog_rec` records together with the frame it consumes
+    'quinn': {
+        'src/ports/quinn/connection/streams/state.rs': dict(
+            wrappers=['send_max_data', 'send_reset', 'send_stop', 'send_max_stream_data', 'send_max_streams', 'send_stream_meta'],
+            fresh=['new', 'set_params'],   # a fresh state; the coupling (and its records) starts at `set_params`
+            fields=['StreamsState.gsent', 'StreamsState.grecvd'],
+        ),
+        'src/ports/quinn/connection/streams/couple.rs': dict(wrappers=['glog_rec']),
+    },
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'timely', 'tikv', 'qdrant', 'quinn', 'deltars']
+PENDING = ['openraft', 'kad', 'timely', 'tikv', 'qdrant', 'deltars']
 
 
 def enclosing_fn(lines, i):
@@ -79,7 +90,9 @@ def main():
             spec = allowed.get(path, {})
             for i, raw in enumerate(lines):
                 line = re.sub(r'//.*', '', raw)
-                if re.search(r'\.cross\(', line) and re.search(r'\b(sent|recvd|rec)\b|IoRec', line):
+                # every `.cross(` is the record's: no other type in the crate has a method of that name (a field's
+                # name is not looked at: quinn's records are `gsent` / `grecvd`, and a filter on the name missed them)
+                if re.search(r'\.cross\(', line):
                     seen['cross'] += 1
                     fn = enclosing_fn(lines, i)
                     if fn not in spec.get('wrappers', []):
@@ -95,6 +108,10 @@ def main():
                     st = enclosing_struct(lines, i)
                     if f'{st}.{m.group(1)}' not in spec.get('fields', []):
                         bad.append(f'{path}:{i + 1}: an I/O record field `{st}.{m.group(1)}` that is not listed')
+    others = [f'{r}/{n}' for r, _, ns in os.walk('src') for n in ns if n.endswith('.rs') and os.path.join(r, n) != LIB
+              and re.search(r'\bfn cross\b', open(os.path.join(r, n)).read())]
+    for o in others:
+        bad.append(f'{o}: defines a method `cross`; the lint reads every `.cross(` as the I/O record\'s (rename it)')
     for b in bad:
         print(b)
     print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records over "

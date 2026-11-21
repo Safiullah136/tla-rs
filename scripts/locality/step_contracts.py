@@ -94,7 +94,15 @@ STEPS = {
                   crate_visible=True,
                   inv=r'(streams::state::impl&%\d+::(wf|writing_ok)|streams::impl&%\d+::ok|streams::recv::impl&%\d+::inv)$',
                   growth=['logged_recv', 'logged_recv_free', 'logged_app', 'logged_stop', 'logged_emits_io', 'logged_read', 'gsame'],
-                  send=['wire_of'], recv=['recv_rec']),
+                  # [A24] IOMatch at the step in the library's words, inside the growth predicates: every step states
+                  # each direction (`sent_gains` / `sent_same`, `recvd_gains` / `recvd_same`)
+                  send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
+                  send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                  emit=['write_control_frames', 'write_stream_frames'],
+                  take=['received', 'received_max_data', 'received_max_stream_data', 'received_max_streams', 'received_stop_sending'],
+                  take_re=[r'streams::state::impl&%\d+::received_reset$'],   # not the handle's reset query (`RecvStream`)
+                  io_sig=dict(emit=r'\bbuf:\s*&mut Vec<u8>', take=r'\bframe:\s*frame::(Stream|ResetStream)\b'),
+                  io_sig_on=dict(emit='params', take='params')),
     # the host's apply loop and one committed entry (qdrant/host.md §3, §4): the history's invariant (StateMatch,
     # LogRefines, IOMatch) and the event log's, each kept as an implication; the responses out (`reads`, in
     # `node_inv`), the committed entries in (`entry_ops`, `spec_entry_op`)
@@ -143,14 +151,9 @@ QUINN_RECV = ['received', 'received_max_data', 'received_max_stream_data', 'rece
 QUINN_STEPS = ['accept', 'finish', 'open', 'read', 'received_reset', 'reset', 'set_priority', 'stop', 'write', 'write_chunks',
                'next', 'poll', 'received_ack_of', 'reset_acked', 'retransmit', 'retransmit_all_for_0rtt', 'set_max_concurrent',
                'set_params', 'set_receive_window', 'set_send_window', 'zero_rtt_rejected'] + QUINN_EMIT + QUINN_RECV
-for n in QUINN_STEPS:
-    if n not in QUINN_EMIT:
-        KNOWN_GAPS[('quinn', n, 'send')] = ('accepted', 'frames leave only through `write_control_frames` / `write_stream_frames`, '
-                                           'which state the bytes written (`logged_emits_io`, `wire_of`); this step\'s records send no frame')
-    if n not in QUINN_RECV:
-        KNOWN_GAPS[('quinn', n, 'recv')] = ('accepted', 'frames come in only through the `received_*` handlers, which state the frame '
-                                           'consumed (`recv_rec`; `received_reset` is also the handle\'s reset query, which consumes '
-                                           'none); an application call states its own data and results (`wrote`, `read_matches`)')
+# [A24] quinn's I/O columns are strict (every step states both directions in its growth predicate), so the send and
+# receive gaps accepted until 2026-11-21 (frames leave only through the writers, come in only through the handlers)
+# are no longer listed: a step that does no I/O says so (`sent_same`, `recvd_same`).
 KNOWN_GAPS[('quinn', 'set_params', 'growth')] = ('accepted', 'the coupling starts here: the log is created, empty, from the fresh '
                                                  'endpoint (`coupled_live` holds after, not before)')
 for n in ['zero_rtt_rejected', 'retransmit_all_for_0rtt']:
@@ -330,8 +333,9 @@ def audit(name, by):
             if step.get(col + '_text') and re.search(step[col + '_text'], text):
                 stated.append('(text)')
             via = sorted((names & reach) - own)
-            does_io = last(p) in step.get(lst, [])
-            sig_io = bool(step.get('io_sig')) and bool(re.search(step['io_sig'][lst], ret if lst == 'emit' else params))
+            does_io = last(p) in step.get(lst, []) or any(re.search(rx, p) for rx in step.get(lst + '_re', []))
+            on = step.get('io_sig_on', {}).get(lst, 'ret' if lst == 'emit' else 'params')
+            sig_io = bool(step.get('io_sig')) and bool(re.search(step['io_sig'][lst], ret if on == 'ret' else params))
             cols[col] = dict(stated=stated, via=via, does_io=does_io, sig_io=sig_io)
         io = sorted(n for n in reach if IO_HINT.search(n))
         rows.append(dict(name=last(p), path=p, file=rel(f['file']), line=f.get('line_lo'), inv=inv, growth=growth,

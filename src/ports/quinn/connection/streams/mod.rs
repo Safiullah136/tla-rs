@@ -69,12 +69,14 @@ impl<'a> Streams<'a> {
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
-        self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+        &&& self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
     }
 
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         &&& self.state.g == o.state.g && self.state.glog == o.state.glog
         &&& self.state.gon == o.state.gon && self.state.gsent == o.state.gsent && self.state.grecvd == o.state.grecvd
+        &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
     }
 
     pub closed spec fn spec_g(&self) -> qe::Endpoint {
@@ -227,10 +229,12 @@ impl RecvStream<'_> {
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         &&& self.state.g == o.state.g && self.state.glog == o.state.glog
         &&& self.state.gon == o.state.gon && self.state.gsent == o.state.gsent && self.state.grecvd == o.state.grecvd
+        &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
-        self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+        &&& self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
     }
 
     pub closed spec fn spec_id(&self) -> StreamId {
@@ -243,11 +247,14 @@ impl RecvStream<'_> {
 
     /// [port, Q3] The spec's `Stop`, then `Free` when the code disposed of the state at once.
     pub closed spec fn logged_stop(&self, o: &Self) -> bool {
-        let x = couple::sid(o.id);
-        let mid = qe::with_rx(o.state.g@, x, couple::stop_rx(qe::rx_of(o.state.g@, x)));
-        ||| self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, self.state.g@))
-        ||| self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, mid))
-            + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.state.g@))
+        &&& {
+            let x = couple::sid(o.id);
+            let mid = qe::with_rx(o.state.g@, x, couple::stop_rx(qe::rx_of(o.state.g@, x)));
+            ||| self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, self.state.g@))
+            ||| self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, mid))
+                + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.state.g@))
+        }
+        &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
     }
 
     /// Read from the given recv stream
@@ -504,12 +511,14 @@ impl<'a> SendStream<'a> {
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
-        self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+        &&& self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
     }
 
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         &&& self.state.g == o.state.g && self.state.glog == o.state.glog
         &&& self.state.gon == o.state.gon && self.state.gsent == o.state.gsent && self.state.grecvd == o.state.grecvd
+        &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
     }
 
     pub closed spec fn spec_id(&self) -> StreamId {

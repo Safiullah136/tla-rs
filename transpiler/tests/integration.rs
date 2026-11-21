@@ -3,6 +3,14 @@
 use verus_transpiler::ast::Pattern;
 use verus_transpiler::*;
 
+/// A temporary directory of this test process's own. The tests write fixed file names under it; under the shared
+/// system temporary directory two test runs at once (two gates) overwrote and removed each other's files.
+fn test_tmp() -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("tla_rs_test_{}", std::process::id()));
+    std::fs::create_dir_all(&d).expect("temp dir must be creatable");
+    d
+}
+
 #[test]
 fn test_transpiler_pipeline() {
     // Create a transpiler with default config
@@ -2886,9 +2894,9 @@ fn test_election_recursive_functions_generate_loop_code() {
     );
 
     // Run the transpiler with the updated config
-    let tmp_toml = std::env::temp_dir().join("test_election_recursive.toml");
+    let tmp_toml = test_tmp().join("test_election_recursive.toml");
     std::fs::write(&tmp_toml, &base_toml).expect("Failed to write temp TOML");
-    let tmp_out = std::env::temp_dir().join("test_election_recursive_out.rs");
+    let tmp_out = test_tmp().join("test_election_recursive_out.rs");
 
     let output = std::process::Command::new(transpiler_binary())
         .args([
@@ -3970,7 +3978,7 @@ fn test_tla_to_exec_pipeline_with_string_literals() {
     }
 
     // Step 1: TLA+ → Verus spec
-    let spec_output = std::env::temp_dir().join("test_twophase_spec.rs");
+    let spec_output = test_tmp().join("test_twophase_spec.rs");
     let result = Command::new(transpiler)
         .args([
             "translate-tla",
@@ -3997,7 +4005,7 @@ fn test_tla_to_exec_pipeline_with_string_literals() {
 
     // Step 2: Verus spec → Verus exec
     let automan_path = spec_output.with_extension("automan");
-    let exec_output = std::env::temp_dir().join("test_twophase_exec.rs");
+    let exec_output = test_tmp().join("test_twophase_exec.rs");
     let result = Command::new(transpiler)
         .args([
             "--input",
@@ -4046,7 +4054,7 @@ fn test_ewd840_initiate_probe_annotation() {
         return;
     }
 
-    let spec_output = std::env::temp_dir().join("test_ewd840_spec.rs");
+    let spec_output = test_tmp().join("test_ewd840_spec.rs");
     let result = Command::new(transpiler)
         .args([
             "translate-tla",
@@ -4079,7 +4087,7 @@ fn test_ewd840_initiate_probe_annotation() {
     );
 
     // Verify spec→exec succeeds
-    let exec_output = std::env::temp_dir().join("test_ewd840_exec.rs");
+    let exec_output = test_tmp().join("test_ewd840_exec.rs");
     let result = Command::new(transpiler)
         .args([
             "--input",
@@ -4129,7 +4137,7 @@ fn test_paxos_tla_to_exec_pipeline_with_record_literals() {
         return;
     }
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let spec_output = tmp_dir.join("paxos_record_test.rs");
     let automan_path = tmp_dir.join("paxos_record_test.automan");
     let exec_output = tmp_dir.join("paxos_record_test_exec.rs");
@@ -4203,7 +4211,7 @@ fn test_pbft_tla_to_exec_pipeline_with_record_literals() {
         return;
     }
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let spec_output = tmp_dir.join("pbft_record_test.rs");
     let automan_path = tmp_dir.join("pbft_record_test.automan");
     let exec_output = tmp_dir.join("pbft_record_test_exec.rs");
@@ -4279,7 +4287,7 @@ fn test_verus2tla_all_tla_generated_specs() {
         "PBFT",
     ];
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
 
     for name in &protocols {
         let tla_file = tla_dir.join(format!("{}.tla", name));
@@ -5432,7 +5440,7 @@ fn main() {{
     );
 
     // Write to temp file, compile, and run
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let src_path = tmp_dir.join(format!("roundtrip_test_{}.rs", enum_name.to_lowercase()));
     let bin_path = tmp_dir.join(format!("roundtrip_test_{}", enum_name.to_lowercase()));
 
@@ -6813,7 +6821,7 @@ pub mod crate_stub {{
     let program = format!("{}\n{}\nfn main() {{}}\n", stubs, adapted);
 
     // Write to temp file and compile
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let src_path = tmp_dir.join(format!("test_scaffold_{}.rs", protocol.to_lowercase()));
     let out_path = tmp_dir.join(format!("test_scaffold_{}", protocol.to_lowercase()));
     std::fs::write(&src_path, &program).expect("write temp source");
@@ -6946,7 +6954,7 @@ fn run_host_init_test(
 
     let test_program = verus_transpiler::generate_host_init_test_program(&params);
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let src_path = tmp_dir.join(format!("host_test_{}.rs", protocol.to_lowercase()));
     let bin_path = tmp_dir.join(format!("host_test_{}", protocol.to_lowercase()));
 
@@ -7698,7 +7706,7 @@ fn test_marshalable_cli_pipeline_produces_all_impls() {
         return;
     }
 
-    let output_file = std::env::temp_dir().join("test_marshalable_cli_output.rs");
+    let output_file = test_tmp().join("test_marshalable_cli_output.rs");
 
     let result = std::process::Command::new(&transpiler_bin)
         .args([
@@ -7784,8 +7792,7 @@ fn test_marshalable_cli_deterministic_output() {
 
     // Run twice
     let run = |label: &str| -> String {
-        let output_file =
-            std::env::temp_dir().join(format!("test_marshalable_deterministic_{}.rs", label));
+        let output_file = test_tmp().join(format!("test_marshalable_deterministic_{}.rs", label));
         let result = std::process::Command::new(&transpiler_bin)
             .args([
                 "generate-marshalable",
@@ -24186,7 +24193,7 @@ fn test_vec_element_ensures_emits_explicit_trigger() {
         .parent()
         .expect("repo root")
         .to_path_buf();
-    let out = std::env::temp_dir().join("phase54_7_broadcast_gen.rs");
+    let out = test_tmp().join("phase54_7_broadcast_gen.rs");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_verus-transpile"))
         .args([
             "--input",
@@ -24257,7 +24264,7 @@ fn test_types_gen_regeneration_is_byte_identical() {
         .parent()
         .expect("repo root")
         .to_path_buf();
-    let tmp = std::env::temp_dir().join("phase42_6_types_gen.rs");
+    let tmp = test_tmp().join("phase42_6_types_gen.rs");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_verus-transpile"))
         .args([
             "generate-types",
@@ -24336,7 +24343,7 @@ fn test_mut_self_method_drops_functional_output() {
         .parent()
         .expect("repo root")
         .to_path_buf();
-    let out = std::env::temp_dir().join("phase42_8_learner_gen.rs");
+    let out = test_tmp().join("phase42_8_learner_gen.rs");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_verus-transpile"))
         .args([
             "--input",

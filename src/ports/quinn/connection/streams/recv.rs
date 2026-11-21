@@ -550,7 +550,8 @@ impl<'a> Chunks<'a> {
 
     /// [port, Q3] The ghost fields are `o`'s.
     pub closed spec fn gsame(&self, o: &Self) -> bool {
-        self.streams.ghost_eq(*o.streams)
+        &&& self.streams.ghost_eq(*o.streams)
+        &&& crate::protocol::ghost_log_io::sent_same(o.streams.gsent@@, self.streams.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.streams.grecvd@@, self.streams.grecvd@@) // [A24] no I/O
     }
 
     /// [port, Q3] The ghost fields are the state `o`'s (the read started from it).
@@ -563,7 +564,8 @@ impl<'a> Chunks<'a> {
         let x = couple::sid(o.id);
         let step = if o.ordered { qe::Step::Read { id: x, n: c.bytes@.len() } } else {
             qe::Step::ReadAny { id: x, off: c.offset as nat, n: c.bytes@.len() } };
-        self.streams.glog@@ == o.streams.glog@@ + ql::rec_entries(couple::app_rec(step, self.streams.g@))
+        &&& self.streams.glog@@ == o.streams.glog@@ + ql::rec_entries(couple::app_rec(step, self.streams.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.streams.gsent@@, self.streams.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.streams.grecvd@@, self.streams.grecvd@@) // [A24] no I/O
     }
 
     /// [port, Q3] IOMatch for a read: the chunk's bytes are the bytes the spec received at its offsets.
@@ -574,8 +576,9 @@ impl<'a> Chunks<'a> {
 
     /// [port, Q3] The spec's `Free` (the code disposed of the stream's state: read to its end, or reset).
     pub closed spec fn logged_free(&self, o: &Self) -> bool {
-        self.streams.glog@@ == o.streams.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: couple::sid(o.id) },
+        &&& self.streams.glog@@ == o.streams.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: couple::sid(o.id) },
             self.streams.g@))
+        &&& crate::protocol::ghost_log_io::sent_same(o.streams.gsent@@, self.streams.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.streams.grecvd@@, self.streams.grecvd@@) // [A24] no I/O
     }
 
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
