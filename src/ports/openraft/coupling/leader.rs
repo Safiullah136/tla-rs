@@ -287,16 +287,12 @@ impl RaftState {
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
-                log_g: Ghost(old(self).gs.log_g@ + es),
-                accepted_g: Ghost(if es.len() == 0 { old(self).gs.accepted_g@ } else { (old(self).gs.log_g@.len() + es.len()) as int }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost l = self.glog();
         proof { lemma_batch(l, es, self.gc(), jm); lemma_cr_closed(replay(l), es, jm); lemma_cr_log_quiet(l, es); }   // [A20-7] no receipt
         self.ghost_extend(Ghost(cr_log(l, es)), Ghost(None));   // [O10-13] the batch sends nothing
         proof { reveal(RaftState::tick_post); }
-        self.gs.log_g = Ghost(self.gs.log_g@ + es);
-        self.gs.accepted_g = Ghost(if es.len() == 0 { self.gs.accepted_g@ } else { self.gs.log_g@.len() as int });
     }
 }
 
@@ -350,7 +346,7 @@ impl Engine {
             // every configuration entry is applied: the entries past the effective one change nothing (`mem_ok`)
             assert(s.conf_index == self.state.eff_index());
             assert forall|i: int| s.conf_index < i <= s.log.len() && i <= s.log.len() implies !#[trigger] conf_entry_at(s, i) by {
-                assert(self.state.gs.log_g@[i - 1].change is NoChange);
+                assert(replay(self.state.glog()).log[i - 1].change is NoChange);
             }
             // the parent is known committed (`ensure_committed`)
             assert(s.conf_committed == self.state.com_index());
@@ -397,11 +393,10 @@ impl Engine {
             batch_ok(replay(self.state.glog()), self.state.gc(), es, jm),
             post.state.log_ok(),
             fully_closed(post.state.glog()),
-            replay(post.state.glog()) == (LState { sent_len: post.state.gs.sent_g@, ..cr_post(replay(self.state.glog()), es) }),
+            replay(post.state.glog()) == (LState { sent_len: replay(post.state.glog()).sent_len, ..cr_post(replay(self.state.glog()), es) }),
             self.state.glog().is_prefix_of(post.state.glog()),
-            post.state.gs == (GhostState { tl: post.state.gs.tl, log_g: Ghost(self.state.gs.log_g@ + es),
-                accepted_g: Ghost(if es.len() == 0 { self.state.gs.accepted_g@ } else { (self.state.gs.log_g@.len() + es.len()) as int }),
-                sent_g: post.state.gs.sent_g, ..self.state.gs }),
+            post.state.gs == (GhostState { tl: post.state.gs.tl,
+                ..self.state.gs }),
             // the eager sends after the batch (§2.7)
             crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
             out_frame(self.output, post.output),
@@ -421,7 +416,7 @@ impl Engine {
                 &&& mem_wf(self.state.universe(), m)
                 &&& post.state.membership_state.committed == self.state.membership_state.effective
                 &&& (*post.state.membership_state.effective).log_id is Some
-                &&& post.state.eff_index() == self.state.gs.log_g@.len() + j + 1
+                &&& post.state.eff_index() == replay(self.state.glog()).log.len() + j + 1
                 &&& (*post.state.membership_state.effective).log_id.unwrap().leader_id == self.state.vote.data.leader_id   // [contract audit] the leader's own id
                 &&& mem_same(*l2.progress.quorum_set, m)
                 &&& mem_same(*l2.clock_progress.quorum_set, *l2.progress.quorum_set)
@@ -438,20 +433,20 @@ impl Engine {
         let l1 = *self.leader.unwrap();
         let l2 = *post.leader.unwrap();
         lemma_cr_closed(s0, es, jm);   // [O8-3d] the replayed state in closed form
-        assert forall|p: int| #![trigger post.state.gs.log_g@[p]] 0 <= p < self.state.gs.log_g@.len() implies post.state.gs.log_g@[p] == self.state.gs.log_g@[p] by {}
+        assert forall|p: int| #![trigger replay(post.state.glog()).log[p]] 0 <= p < replay(self.state.glog()).log.len() implies replay(post.state.glog()).log[p] == replay(self.state.glog()).log[p] by {}
         if let Some(j) = jm {
-            RaftState::lemma_mem_append(self.state, post.state, es, j);   // [O8-3d] the configuration entry appended
+            RaftState::lemma_mem_append(self.state, post.state, es, j, self.state.gview(), post.state.gview());   // [O8-3d] the configuration entry appended
         } else {
-            assert forall|p: int| #![trigger post.state.gs.log_g@[p]] self.state.gs.log_g@.len() <= p < post.state.gs.log_g@.len() implies post.state.gs.log_g@[p].change is NoChange by {
-                assert(post.state.gs.log_g@[p] == es[p - self.state.gs.log_g@.len()]);
+            assert forall|p: int| #![trigger replay(post.state.glog()).log[p]] replay(self.state.glog()).log.len() <= p < replay(post.state.glog()).log.len() implies replay(post.state.glog()).log[p].change is NoChange by {
+                assert(replay(post.state.glog()).log[p] == es[p - replay(self.state.glog()).log.len()]);
             }
-            RaftState::lemma_mem_keep(self.state, post.state);   // [O8-3d]
+            RaftState::lemma_mem_keep(self.state, post.state, self.state.gview(), post.state.gview());   // [O8-3d]
         }
         let ghost nn = self.leader.unwrap().noop_log_id.index as int;   // [O4-7] the blank entry is in the grown log
-        if nn <= self.state.gs.log_g@.len() {
-            assert((self.state.gs.log_g@ + es)[nn - 1] == self.state.gs.log_g@[nn - 1]);
+        if nn <= replay(self.state.glog()).log.len() {
+            assert((replay(self.state.glog()).log + es)[nn - 1] == replay(self.state.glog()).log[nn - 1]);
         } else {
-            assert((self.state.gs.log_g@ + es)[nn - 1] == es[0]);
+            assert((replay(self.state.glog()).log + es)[nn - 1] == es[0]);
         }
         assert(l2.progress.voter_count <= l2.progress.entries.len()) by { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // [O4-3] V2: every entry's matching is one this leader's progress held (the same entry, or [O8-3d] a kept one),
@@ -462,9 +457,9 @@ impl Engine {
                 let e = l2.progress.entries@[t];
                 let m = e.matching.unwrap();
                 &&& post.state.lid_in(m)
-                &&& e.id == self.config.id ==> m.index as int <= post.state.gs.durable_g@
-                &&& (e.id != self.config.id && u.contains(e.id)) ==> post.state.gs.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= post.state.gs.match_g@[rank(u, e.id) as u64]
-                &&& e.id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(post.state, Some(m))   // [O10-15] the shadow log only grew
+                &&& e.id == self.config.id ==> m.index as int <= replay(post.state.glog()).durable_len
+                &&& (e.id != self.config.id && u.contains(e.id)) ==> replay(post.state.glog()).match_index.contains_key(rank(u, e.id) as u64) && m.index <= replay(post.state.glog()).match_index[rank(u, e.id) as u64]
+                &&& e.id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(post.state, Some(m), post.state.gview())   // [O10-15] the shadow log only grew
             }) by {
             let e = l2.progress.entries@[t];
             let m = e.matching.unwrap();
@@ -478,8 +473,8 @@ impl Engine {
             assert(0 <= i < l1.progress.entries@.len() && l1.progress.entries@[i].matching == Some(m) && l1.progress.entries@[i].id == e.id);
             crate::ports::openraft::coupling::commit::lemma_lid_in_grow(self.state, post.state, m);
             if e.id != self.config.id && m.index >= 1 {   // [O10-15] the held position lies in the old shadow log
-                assert(crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m)));
-                assert(post.state.gs.log_g@[m.index - 1] == self.state.gs.log_g@[m.index - 1]);
+                assert(crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m), self.state.gview()));
+                assert(replay(post.state.glog()).log[m.index - 1] == replay(self.state.glog()).log[m.index - 1]);
             }
         }
         if l2.progress.quorum_accepted is Some {
@@ -495,7 +490,7 @@ impl Engine {
         }
         if jm is Some {   // [O4-7] the read clock ([O8-3d] rebuilt: a kept entry, or one at the bottom)
             crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant();
-            let rs = post.state.gs.reads_g@;
+            let rs = replay(post.state.glog()).pending_reads;
             let ks = post.state.gs.rkeys_g@;
             let cp = l2.clock_progress;
             assert forall|p: int, t: int| #![trigger rs[p], cp.entries@[t]]
@@ -514,8 +509,8 @@ impl Engine {
         let u = self.state.universe();
         let v = self.state.vote.data.leader_id;
         lemma_enc_order(u, v.term, v.node_id, v.term, v.node_id);
-        let g = self.state.gs.log_g@;
-        let g2 = post.state.gs.log_g@;
+        let g = replay(self.state.glog()).log;
+        let g2 = replay(post.state.glog()).log;
         let n = g.len() as int;
         assert(g2.len() == n + es.len());
         assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() && post.state.log_ids.holds_index(p + 1) implies
@@ -567,9 +562,9 @@ impl Engine {
         lemma_append_mem_ids(self.state, post.state, self.state.vote.data.leader_id, jm is Some);
         // [contract audit, B row 14] the invariant in three separate queries (one query over all of it runs out of
         // resources once `Leader::wf` grew a clause)
-        assert(post.universe_ok() && post.state.log_ok() && fully_closed(post.state.glog()) && post.coupled() && post.state.log_ids_agree() && post.state.gate_log() && post.state.mem_ok() && post.state.mem_ids_in()) by {}
-        assert(post.state.grant_ok() && post.wire_ok() && post.roles_ok() && post.tally_ok() && post.qs_inv() && post.leader_ok() && post.state.log_mono() && post.state.commit_in()) by {}
-        assert(post.state.snap_in() && post.state.ctx_ok() && post.noop_e() && post.clock_ok() && post.acc_ok_e() && post.cc_e() && post.lead_cc_e() && post.resp_ok() && post.cc_vote_e(None) && post.noop_in()) by {}
+        assert(post.universe_ok() && post.state.log_ok() && fully_closed(post.state.glog()) && post.coupled() && post.state.log_ids_agree(post.state.gview()) && post.state.gate_log(post.state.gview()) && post.state.mem_ok(post.state.gview()) && post.state.mem_ids_in()) by {}
+        assert(post.state.grant_ok(post.state.gview()) && post.wire_ok() && post.roles_ok() && post.tally_ok(post.state.gview()) && post.qs_inv() && post.leader_ok(post.state.gview()) && post.state.log_mono(post.state.gview()) && post.state.commit_in()) by {}
+        assert(post.state.snap_in() && post.state.ctx_ok(post.state.gview()) && post.noop_e(post.state.gview()) && post.clock_ok(post.state.gview()) && post.acc_ok_e(post.state.gview()) && post.cc_e() && post.lead_cc_e() && post.resp_ok() && post.cc_vote_e(None) && post.noop_in(post.state.gview())) by {}
     }
 }
 

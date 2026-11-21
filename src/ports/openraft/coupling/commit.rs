@@ -89,7 +89,7 @@ impl Engine {
             self.state.universe().contains(self.config.id),
             forall|j: int| 0 <= j < self.leader.unwrap().progress.entries@.len() ==> (#[trigger] self.leader.unwrap().progress.entries@[j]).matching is None,   // [O8-3d] the learners too
         ensures
-            self.leader_ok(),
+            self.leader_ok(self.state.gview()),
     {
         let vp = self.leader.unwrap().progress;
         let u = self.state.universe();
@@ -169,8 +169,6 @@ impl RaftState {
             replay(self.glog()) == if cond { ack_post(replay(old(self).glog()), f, mi) } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
-                match_g: Ghost(if cond { old(self).gs.match_g@.insert(f as u64, mi as u64) } else { old(self).gs.match_g@ }),
-                next_g: Ghost(if cond { old(self).gs.next_g@.insert(f as u64, u64_inc(mi as u64)) } else { old(self).gs.next_g@ }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
@@ -195,8 +193,6 @@ impl RaftState {
         proof { let ghost xs = set![(opener->Recv_0, opener->Recv_1)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(cond, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(*old(self), *self, crate::ports::openraft::coupling::segment::opener_reads(cond, opener), xs); }   // [A20-7]
         proof { reveal(RaftState::tick_post); }   // [O10-13]
         let ghost g0 = self.gs;
-        self.gs.match_g = Ghost(if cond { g0.match_g@.insert(f as u64, mi as u64) } else { g0.match_g@ });
-        self.gs.next_g = Ghost(if cond { g0.next_g@.insert(f as u64, u64_inc(mi as u64)) } else { g0.next_g@ });
     }
 
     /// [O4-3] The leader commits up to `n`, if `cond`: `LAdvanceCommitIndex` (the caller shows the guard).
@@ -290,7 +286,7 @@ impl Engine {
             // [contract audit, B row 12] `g` is a log id of this log, at its shadow log term, above the commit
             self.state.lid_in(g),
             (g.index as int) > self.state.commit_view(),
-            (g.index as int) <= self.state.gs.log_g@.len() && self.state.gs.log_g@[g.index - 1].term == enc(self.state.universe(), g.leader_id.term, g.leader_id.node_id),
+            (g.index as int) <= replay(self.state.glog()).log.len() && replay(self.state.glog()).log[g.index - 1].term == enc(self.state.universe(), g.leader_id.term, g.leader_id.node_id),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf);
         broadcast use vstd::laws_cmp::group_laws_cmp;
@@ -300,7 +296,7 @@ impl Engine {
         let s = replay(st.glog());
         let c = st.gc();
         let vp = self.leader.unwrap().progress;
-        let gl = st.gs.log_g@;
+        let gl = replay(st.glog()).log;
         let ids = st.log_ids;
         let n = g.index as int;
         assert(s == self.alpha());
@@ -349,7 +345,7 @@ impl Engine {
         assert(!p_ge(None::<LogIdOf>, q));
         let sv = vp.voters_ge_with(-1, q, q);
         assert(vp.quorum_set.is_quorum_spec(sv));
-        st.lemma_qs_conf(vp.quorum_set);
+        st.lemma_qs_conf(vp.quorum_set, st.gview());
         crate::ports::openraft::coupling::member::lemma_mem_quorum_any(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set), sv);
         crate::ports::openraft::coupling::member::lemma_mem_view_finite(u, crate::ports::openraft::coupling::member::qs_mem(vp.quorum_set));
         let su = sv.intersect(u);
@@ -371,7 +367,7 @@ impl Engine {
                 if v == self.config.id {
                     assert(x == c.my_id);
                 } else {
-                    assert(st.gs.match_g@.contains_key(rank(u, v) as u64));
+                    assert(replay(st.glog()).match_index.contains_key(rank(u, v) as u64));
                 }
             }
         }
@@ -415,18 +411,16 @@ impl Engine {
                 || e1.leader.unwrap().progress.qa_of_voter(),
             // what the acknowledgement says (K row 34)
             log_id matches Some(m) ==> e0.state.lid_in(m),
-            (node != e0.config.id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(e0.state, log_id),   // [O10-15]
-            (node == e0.config.id && log_id is Some) ==> log_id.unwrap().index as int <= e0.state.gs.durable_g@,
+            (node != e0.config.id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(e0.state, log_id, e0.state.gview()),   // [O10-15]
+            (node == e0.config.id && log_id is Some) ==> log_id.unwrap().index as int <= replay(e0.state.glog()).durable_len,
             node != e0.config.id ==> e0.state.universe().contains(node),
             // the spec's match index, raised where it was below
             rec == (mid.progress.entries@[index].matching != e0.leader.unwrap().progress.entries@[index].matching && node != e0.config.id
-                && (!e0.state.gs.match_g@.contains_key(rank(e0.state.universe(), node) as u64)
-                    || (e0.state.gs.match_g@[rank(e0.state.universe(), node) as u64] as int) < (log_id.unwrap().index as int))),
+                && (!replay(e0.state.glog()).match_index.contains_key(rank(e0.state.universe(), node) as u64)
+                    || (replay(e0.state.glog()).match_index[rank(e0.state.universe(), node) as u64] as int) < (log_id.unwrap().index as int))),
             RaftState::raw_grows(&e0.state, &e1.state), RaftState::bounds_kept(&e0.state, &e1.state),   // [O10-13] the reply binding's transport
             e1.state == (RaftState { gs: GhostState {
                 tl: e1.state.gs.tl,
-                match_g: Ghost(if rec { e0.state.gs.match_g@.insert(rank(e0.state.universe(), node) as u64, log_id.unwrap().index) } else { e0.state.gs.match_g@ }),
-                next_g: Ghost(if rec { e0.state.gs.next_g@.insert(rank(e0.state.universe(), node) as u64, u64_inc(log_id.unwrap().index)) } else { e0.state.gs.next_g@ }),
                 ..e0.state.gs }, ..e0.state }),
             e1.state.log_ok(),
             fully_closed(e1.state.glog()),
@@ -456,9 +450,9 @@ impl Engine {
             let e = p1.entries@[j];
             let m = e.matching.unwrap();
             &&& e1.state.lid_in(m)
-            &&& e.id == me ==> m.index as int <= g1.durable_g@
-            &&& (e.id != me && u.contains(e.id)) ==> g1.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= g1.match_g@[rank(u, e.id) as u64]
-            &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m))   // [O10-15]
+            &&& e.id == me ==> m.index as int <= replay(e1.state.glog()).durable_len
+            &&& (e.id != me && u.contains(e.id)) ==> replay(e1.state.glog()).match_index.contains_key(rank(u, e.id) as u64) && m.index <= replay(e1.state.glog()).match_index[rank(u, e.id) as u64]
+            &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m), e1.state.gview())   // [O10-15]
         } by {
             let e = p1.entries@[j];
             assert(mid.progress.entries@.contains(e));
@@ -482,7 +476,7 @@ impl Engine {
             let t = choose|t: int| 0 <= t < p1.voter_count && t < p1.entries.len() && #[trigger] p1.entries@[t].progress_spec() == p1.quorum_accepted;
             assert(p1.entries@[t].matching == p1.quorum_accepted);
         }
-        assert(e1.leader_ok());
+        assert(e1.leader_ok(e1.state.gview()));
         Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
         assert(e1.inv_g0());
     }
@@ -503,7 +497,7 @@ impl Engine {
             e1.state.log_ids == e0.state.log_ids, e1.state.vote == e0.state.vote,
             e1.state.snapshot_meta == e0.state.snapshot_meta, e1.state.purge_upto == e0.state.purge_upto,   // [O4-5]
             e1.state.io_state.log_progress == e0.state.io_state.log_progress,   // [O4-4 (d)]
-            e1.state.gs == (GhostState { tl: e1.state.gs.tl, sent_g: e1.state.gs.sent_g, ..e0.state.gs }),
+            e1.state.gs == (GhostState { tl: e1.state.gs.tl, ..e0.state.gs }),
             e1.state.io_state.apply_progress.accepted == if adv { Some(g) } else { e0.state.io_state.apply_progress.accepted },
             // [O4-4 (d)] the cluster commit: the greater of the old one and the leader's quorum value at its vote
             e1.state.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(e0.state.io_state.cluster_committed.value,
@@ -514,7 +508,7 @@ impl Engine {
             e1.state.log_ok(),
             fully_closed(e1.state.glog()),
             e0.state.glog().is_prefix_of(e1.state.glog()),
-            replay(e1.state.glog()) == (LState { sent_len: e1.state.gs.sent_g@,
+            replay(e1.state.glog()) == (LState { sent_len: replay(e1.state.glog()).sent_len,
                 commit_index: if adv { g.index as int } else { replay(e0.state.glog()).commit_index },
                 conf_committed: e1.state.com_index(), ..replay(e0.state.glog()) }),   // [S9 §4f]
             crate::ports::openraft::coupling::sends::sends_ok(e1.state.glog(), e1.state.gc()),
@@ -524,7 +518,7 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         assert(e1.wf());
-        RaftState::lemma_mem_keep(e0.state, e1.state);   // [O8-3]
+        RaftState::lemma_mem_keep(e0.state, e1.state, e0.state.gview(), e1.state.gview());   // [O8-3]
         assert(e1.alpha() == replay(e1.state.glog()));
         Engine::lemma_wire_ok_frame(e0, e1);
         if adv {
@@ -562,8 +556,8 @@ impl Engine {
         }
         assert(e1.lead_cc_e());
         assert(e1.cc_e());
-        assert(e1.acc_ok_e());
-        assert(e1.state.gate_log());
+        assert(e1.acc_ok_e(e1.state.gview()));
+        assert(e1.state.gate_log(e1.state.gview()));
         assert(e1.state.commit_in());
         lemma_snap_keep(e0.state, e1.state);   // [O4-5]
         Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
@@ -591,7 +585,6 @@ impl RaftState {
             replay(self.glog()) == if n > replay(old(self).glog()).durable_len { LState { durable_len: n, ..replay(old(self).glog()) } } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
-                durable_g: Ghost(if n > replay(old(self).glog()).durable_len { n } else { old(self).gs.durable_g@ }),
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
@@ -611,7 +604,6 @@ impl RaftState {
         self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         proof { reveal(RaftState::tick_post); }   // [O10-13]
         let ghost g0 = self.gs;
-        self.gs.durable_g = Ghost(if cond { n } else { g0.durable_g@ });
     }
 }
 
@@ -632,7 +624,6 @@ impl Engine {
             RaftState::raw_grows(&e0.state, &e1.state), RaftState::bounds_kept(&e0.state, &e1.state),   // [O10-13] the reply binding's transport
             e1.state == (RaftState { gs: GhostState {
                 tl: e1.state.gs.tl,
-                durable_g: Ghost(if n > replay(e0.state.glog()).durable_len { n } else { e0.state.gs.durable_g@ }),
                 ..e0.state.gs }, ..e0.state }),
             e1.state.log_ok(),
             fully_closed(e1.state.glog()),
@@ -661,15 +652,15 @@ impl Engine {
             let e = p1.entries@[j];
             let m = e.matching.unwrap();
             &&& e1.state.lid_in(m)
-            &&& e.id == e1.config.id ==> m.index as int <= e1.state.gs.durable_g@
-            &&& (e.id != e1.config.id && e1.state.universe().contains(e.id)) ==> e1.state.gs.match_g@.contains_key(rank(e1.state.universe(), e.id) as u64)
-                    && m.index <= e1.state.gs.match_g@[rank(e1.state.universe(), e.id) as u64]
-            &&& e.id != e1.config.id ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m))   // [O10-15]
+            &&& e.id == e1.config.id ==> m.index as int <= replay(e1.state.glog()).durable_len
+            &&& (e.id != e1.config.id && e1.state.universe().contains(e.id)) ==> replay(e1.state.glog()).match_index.contains_key(rank(e1.state.universe(), e.id) as u64)
+                    && m.index <= replay(e1.state.glog()).match_index[rank(e1.state.universe(), e.id) as u64]
+            &&& e.id != e1.config.id ==> crate::ports::openraft::coupling::stream::held_prev(e1.state, Some(m), e1.state.gview())   // [O10-15]
         } by {
             assert(p1.entries@[j].id_spec() == p0.entries@[j].id_spec());
             assert(p1.entries@[j].progress_spec() == p0.entries@[j].progress_spec());
         }
-        assert(e1.leader_ok());
+        assert(e1.leader_ok(e1.state.gview()));
         Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
         assert(e1.inv_g0());
     }
@@ -683,7 +674,7 @@ impl RaftState {
     pub(crate) open spec fn ack_ok(&self, me: u64, target: u64, res: Result<crate::ports::openraft::replication::response::ReplicationResult, String>) -> bool {
         &&& target != me
         &&& self.universe().contains(target)
-        &&& (res matches Ok(p) && p.0 matches Ok(Some(m)) ==> self.lid_in(m) && crate::ports::openraft::coupling::stream::held_prev(*self, Some(m)))   // [O10-15] stated in full: the leader sent it from its log, whose prefix does not change at one vote
+        &&& (res matches Ok(p) && p.0 matches Ok(Some(m)) ==> self.lid_in(m) && crate::ports::openraft::coupling::stream::held_prev(*self, Some(m), self.gview()))   // [O10-15] stated in full: the leader sent it from its log, whose prefix does not change at one vote
     }
 }
 

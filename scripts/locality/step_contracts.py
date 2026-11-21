@@ -66,13 +66,17 @@ STEPS = {
     # function boundaries: outside this table)
     'tikv': dict(entries=[('lib::ports::tikv::storage::txn::scheduler', 'src/ports/tikv/storage/txn/scheduler.rs', [])],
                  crate_visible=True, inv=r'scheduler::impl&%\d+::host_inv$', growth=['extends'], send=['io_out'], recv=['io_in']),
-    # smoltcp (smoltcp/coupling.md §12.4): IOMatch's halves are the I/O predicates the steps state, `process` the reply
-    # it returns (`reply_sends`) and the segment it consumes (`consumes_seg`), `dispatch` the packet it emits (`wire_ok`)
-    # and no receipt (`no_recv`), an application call no I/O (`app_recs`); until 2026-11-20 the columns named StateMatch's
-    # `rel_send` / `rel_recv`, which every step reached through its invariant
+    # smoltcp [A24] (smoltcp/coupling.md §13): IOMatch at the step in the library's words, on the socket's I/O records.
+    # `process` is handed a segment and returns a reply (`process_io`: `sent_gains` and `recvd_gains`), `dispatch`
+    # hands `emit` a packet (`emitted`: `sent_gains` or `sent_same`; `recvd_same`); the application calls state
+    # `sent_same` and `recvd_same`. Until A24 the columns named the log-level predicates (`reply_sends`, `wire_ok`,
+    # `consumes_seg`, ...), and until 2026-11-20 StateMatch's `rel_send` / `rel_recv`
     'smoltcp': dict(entries=[('lib::ports::smoltcp::socket::tcp', 'src/ports/smoltcp/socket/tcp.rs', [])], crate_visible=True,
-                    inv=r'tcp::impl&%\d+::node_inv$', growth=['app_recs', 'grows_by'], send=['reply_sends', 'wire_ok', 'app_recs'],
-                    recv=['consumes_seg', 'no_recv', 'app_recs']),
+                    inv=r'tcp::impl&%\d+::node_inv$', growth=['app_recs', 'grows_by'],
+                    send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
+                    send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                    emit=['process', 'dispatch'], take=['process'],
+                    io_sig=dict(emit=r'\bTcpRepr\b', take=r'\bTcpRepr\b')),
     # `inv_owed`: the append path ends owing its commit step (O10-13), settled by a later call
     # a step is an Engine entry point or a method of the carrier `CoreProtocol` (openraft/coupling.md §2.6, §3)
     'openraft': dict(entries=[('lib::ports::openraft::engine::engine_impl', 'src/ports/openraft/engine/engine_impl.rs', []),

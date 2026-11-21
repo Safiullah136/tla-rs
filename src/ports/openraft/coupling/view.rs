@@ -780,11 +780,16 @@ impl RaftState {
             }
     }
 
-    /// [O4-3] The shadow log's terms do not decrease, and stay at most the current term.
-    pub open spec fn log_mono(&self) -> bool {
-        &&& forall|i: int, j: int| #![trigger self.gs.log_g@[i], self.gs.log_g@[j]]
-                0 <= i < j < self.gs.log_g@.len() ==> self.gs.log_g@[i].term <= self.gs.log_g@[j].term
-        &&& forall|i: int| #![trigger self.gs.log_g@[i]] 0 <= i < self.gs.log_g@.len() ==> self.gs.log_g@[i].term <= self.term_view()
+    /// [O4-3] The log's terms do not decrease, and stay at most the current term: the shape clause and the tie,
+    /// together, as the lemmas state them.
+    pub open spec fn log_mono(&self, s: LState) -> bool {
+        &&& log_order(s)
+        &&& self.log_term_bound(s)
+    }
+
+    /// [O4-3; `tie_log`] The log's terms are at most the code's term. when: always; relation: le.
+    pub open spec fn log_term_bound(&self, s: LState) -> bool {
+        forall|i: int| #![trigger s.log[i]] 0 <= i < s.log.len() ==> s.log[i].term <= self.term_view()
     }
 
     /// [O4-3] The committed id is a log id of the log, and the purged prefix lies within it.
@@ -809,15 +814,15 @@ impl RaftState {
 
     /// [O4-7] S7's contexts: every pending and every served context lies in `1..next_ctx_g` (a request takes the
     /// counter, so its context is fresh).
-    pub open spec fn ctx_ok(&self) -> bool {
+    pub open spec fn ctx_ok(&self, s: LState) -> bool {
         let g = self.gs;
         &&& g.next_ctx_g@ >= 1
-        &&& forall|j: int| #![trigger g.reads_g@[j]] 0 <= j < g.reads_g@.len() ==> 1 <= g.reads_g@[j].ctx < g.next_ctx_g@
-                && g.reads_g@[j].acks.contains(self.gc().my_id) && g.rkeys_g@.contains_key(g.reads_g@[j].ctx)   // [O4-7] the leader's own acknowledgement, the key
-                && !g.reads_g@[j].has_origin   // [O4-7] a local read
-        &&& forall|a: int, b: int| #![trigger g.reads_g@[a], g.reads_g@[b]] 0 <= a < b < g.reads_g@.len() ==> g.reads_g@[a].ctx < g.reads_g@[b].ctx
-                && !ilt(g.rkeys_g@[g.reads_g@[b].ctx], g.rkeys_g@[g.reads_g@[a].ctx])   // [O4-7] queue order: contexts ascend, keys do not descend
-        &&& forall|x: int| #![trigger g.served_g@.contains(x)] g.served_g@.contains(x) ==> 1 <= x < g.next_ctx_g@
+        &&& forall|j: int| #![trigger s.pending_reads[j]] 0 <= j < s.pending_reads.len() ==> 1 <= s.pending_reads[j].ctx < g.next_ctx_g@
+                && s.pending_reads[j].acks.contains(self.gc().my_id) && g.rkeys_g@.contains_key(s.pending_reads[j].ctx)   // [O4-7] the leader's own acknowledgement, the key
+                && !s.pending_reads[j].has_origin   // [O4-7] a local read
+        &&& forall|a: int, b: int| #![trigger s.pending_reads[a], s.pending_reads[b]] 0 <= a < b < s.pending_reads.len() ==> s.pending_reads[a].ctx < s.pending_reads[b].ctx
+                && !ilt(g.rkeys_g@[s.pending_reads[b].ctx], g.rkeys_g@[s.pending_reads[a].ctx])   // [O4-7] queue order: contexts ascend, keys do not descend
+        &&& forall|x: int| #![trigger s.served_ctxs.contains(x)] s.served_ctxs.contains(x) ==> 1 <= x < g.next_ctx_g@
     }
 
     pub open spec fn commit_in(&self) -> bool {
@@ -828,17 +833,17 @@ impl RaftState {
     /// [O4-4] The accepted io is the spec's accepted prefix (S6): an io of the current vote (a vote change resets it),
     /// whose log id is a log id of this log, at the shadow log's term, at the spec's accepted position; 0 when it
     /// names no log id.
-    pub open spec fn acc_ok(&self) -> bool {
+    pub open spec fn acc_ok(&self, s: LState) -> bool {
         match self.io_state.log_progress.accepted {
-            None => self.gs.accepted_g@ == 0,
+            None => s.accepted == 0,
             Some(io) => {
                 &&& io.io_vote_parts() == (self.vote.data.leader_id, self.vote.data.committed) || crate::ports::openraft::shims::verus_glue::io_demoted(self.io_state.log_progress.accepted, self.vote.data)   // [fix, F-O2] or the stored vote's io above the demoted vote
                 &&& match io.last_log_id_spec() {
-                        None => self.gs.accepted_g@ == 0,
+                        None => s.accepted == 0,
                         Some(a) => {
                             &&& self.lid_in(a)
-                            &&& self.gs.accepted_g@ == a.index as int
-                            &&& a.index >= 1 ==> self.gs.log_g@[a.index - 1].term == enc(self.universe(), a.leader_id.term, a.leader_id.node_id)
+                            &&& s.accepted == a.index as int
+                            &&& a.index >= 1 ==> s.log[a.index - 1].term == enc(self.universe(), a.leader_id.term, a.leader_id.node_id)
                             &&& a.index == 0 ==> (self.log_ids.purged is Some || self.log_ids.at_view(0) is Some)   // [O4-4 (d)]
                         }
                     }
@@ -924,24 +929,29 @@ impl RaftState {
 
     /// The gate on the shadow log: no entry carries a membership change (static voters; a membership payload
     /// reads as `NoChange`, §2.1), and the durable prefix lies within the log.
-    pub open spec fn gate_log(&self) -> bool {
+    pub open spec fn gate_log(&self, s: LState) -> bool {
         // [O8-3d] the static gate's no-change clause is gone: configuration entries are read by `mem_ok`
-        &&& 0 <= self.gs.durable_g@ <= self.gs.log_g@.len()
-        &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].term >= 1
+        &&& gate_shape(s)
+        &&& self.gate_ids()
+    }
+
+    /// [`gate_log`'s code part] The log ids at the ends are well formed, and an unpurged log that holds anything
+    /// holds the initialization entry. Reads no replay field.
+    pub open spec fn gate_ids(&self) -> bool {
         &&& log_id_wf(self.universe(), self.log_ids.last_spec())
         &&& log_id_wf(self.universe(), self.log_ids.at_view(0))   // [O4-4] the initialization entry is at term 0
         &&& (self.log_ids.purged is None && (self.log_ids.last_index_view() >= 1 || self.io_state.apply_progress.accepted is Some)) ==> self.log_ids.at_view(0) is Some   // [O4-4] an unpurged log that holds anything holds the initialization entry
     }
 
     /// The grant record names the vote's node (§2.3): a grant, or a campaign, sets the vote to its candidate.
-    pub open spec fn grant_ok(&self) -> bool {
-        self.gs.voted_g@ ==> self.gs.voted_for_g@ == rank(self.universe(), self.vote.data.leader_id.node_id) && self.vote.data.leader_id.term > 0
+    pub open spec fn grant_ok(&self, s: LState) -> bool {
+        s.has_voted ==> s.voted_for == rank(self.universe(), self.vote.data.leader_id.node_id) && self.vote.data.leader_id.term > 0
     }
 
     /// The shadow log agrees with the log ids: as long as the held prefix, and the term of every held
     /// entry is its leader id, encoded (§2.1). The purged prefix is kept in the shadow log (A10).
-    pub open spec fn log_ids_agree(&self) -> bool {
-        let g = self.gs.log_g@;
+    pub open spec fn log_ids_agree(&self, s: LState) -> bool {
+        let g = s.log;
         let l = self.log_ids;
         &&& g.len() == l.last_index_view()
         &&& forall|p: int| #![trigger g[p]] 0 <= p < g.len() && l.holds_index(p + 1) ==>
@@ -997,14 +1007,14 @@ impl RaftState {
     /// and the shadow log's terms, which encode the leaders (`log_ids_agree`), do not decrease (`log_mono`).
     pub proof fn lemma_probe_ok(&self)
         requires
-            self.log_ids.wf(), self.log_ids_agree(), self.gate_log(), self.log_mono(), self.snap_in(), self.universe().finite(),
+            self.log_ids.wf(), self.log_ids_agree(self.gview()), self.gate_log(self.gview()), self.log_mono(self.gview()), self.snap_in(), self.universe().finite(),
         ensures self.probe_ok(),
     {
         reveal(LogIdList::wf);
         reveal(probe_ok_of);
         broadcast use vstd::laws_cmp::group_laws_cmp;
         let l = self.log_ids;
-        let g = self.gs.log_g@;
+        let g = replay(self.glog()).log;
         let u = self.universe();
         assert(keys_ascend(l.key_log_ids@));
         assert forall|a: int, b: int| #![trigger l.at_view(a), l.at_view(b)]
@@ -1043,7 +1053,20 @@ pub open spec fn ilt(a: crate::ports::openraft::type_config::alias::InstantOf, b
     crate::ports::openraft::shims::verus_glue::instant_cmp(a, b) == core::cmp::Ordering::Less
 }
 
-/// α: the spec state read off the code's state and the ghost fields (§2).
+/// [replay's shape, `replay_shape_inv`] The log's terms do not decrease.
+pub open spec fn log_order(s: LState) -> bool {
+    forall|i: int, j: int| #![trigger s.log[i], s.log[j]] 0 <= i < j < s.log.len() ==> s.log[i].term <= s.log[j].term
+}
+
+/// [replay's shape, `replay_shape_inv`] The durable prefix lies within the log, and every entry's term is at least 1.
+pub open spec fn gate_shape(s: LState) -> bool {
+    &&& 0 <= s.durable_len <= s.log.len()
+    &&& forall|p: int| #![trigger s.log[p]] 0 <= p < s.log.len() ==> s.log[p].term >= 1
+}
+
+/// α: the spec state `LState`, field by field from the code (`[code]`: executable fields, read through the K
+/// constants, the universe and `gc`) or from the replay of the ghost log (`[replay]`: the fields the code does not
+/// determine; `Engine::replay_fields_inv` ties them to the code). `theory/contract-framework.md` §8.4.
 pub open spec fn state_view(state: RaftState, leader: LeaderState, candidate: CandidateState) -> LState {
     view_with_role(state, role_view(leader, candidate))
 }
@@ -1052,24 +1075,24 @@ pub open spec fn state_view(state: RaftState, leader: LeaderState, candidate: Ca
 pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
     let g = state.gs;
     LState {
-        current_term: state.term_view(),
-        role: role,
-        has_voted: g.voted_g@,
-        voted_for: g.voted_for_g@,
-        log: g.log_g@,
-        commit_index: state.commit_view(),
-        votes_granted: g.votes_g@,
-        match_index: g.match_g@,
-        next_index: g.next_g@,
-        pending_reads: g.reads_g@,
-        served_ctxs: g.served_g@,
-        config: state.active_conf().0,   // [O8-3] the effective membership (coupling.md §2.13)
-        outgoing: state.active_conf().1,
-        conf_index: state.eff_index(),
-        conf_committed: state.com_index(),   // [S9 §4f] openraft's committed membership
-        accepted: g.accepted_g@,
-        durable_len: g.durable_g@,
-        sent_len: g.sent_g@,
+        current_term: state.term_view(),   // [code]
+        role: role,   // [code]
+        has_voted: replay(state.glog()).has_voted,   // [replay]
+        voted_for: replay(state.glog()).voted_for,   // [replay]
+        log: replay(state.glog()).log,   // [replay]
+        commit_index: state.commit_view(),   // [code]
+        votes_granted: replay(state.glog()).votes_granted,   // [replay]
+        match_index: replay(state.glog()).match_index,   // [replay]
+        next_index: replay(state.glog()).next_index,   // [replay]
+        pending_reads: replay(state.glog()).pending_reads,   // [replay]
+        served_ctxs: replay(state.glog()).served_ctxs,   // [replay]
+        config: state.active_conf().0,   // [code] [O8-3] the effective membership (coupling.md §2.13)
+        outgoing: state.active_conf().1,   // [code]
+        conf_index: state.eff_index(),   // [code]
+        conf_committed: state.com_index(),   // [code] [S9 §4f] openraft's committed membership
+        accepted: replay(state.glog()).accepted,   // [replay]
+        durable_len: replay(state.glog()).durable_len,   // [replay]
+        sent_len: replay(state.glog()).sent_len,   // [replay]
     }
 }
 
@@ -1409,7 +1432,7 @@ impl Engine {
     pub(crate) open spec fn inv(&self) -> bool {
         &&& self.wf()
         &&& self.inv_g()
-        &&& self.noop_in()   // [O4-7] the leader's blank entry is in its log
+        &&& self.noop_in(self.state.gview())   // [O4-7] the leader's blank entry is in its log
     }
 
     /// [contract audit, B row 15] The invariant gives `probe_ok` (`next_send`'s probe range).
@@ -1424,10 +1447,10 @@ impl Engine {
 
     /// [O4-7] The leader's blank entry (`noop_log_id`, the floor of its read index): an id of its vote's leader, in
     /// the shadow log at the current term, or (between the election and the blank's append) at the next index.
-    pub(crate) open spec fn noop_e(&self) -> bool {
+    pub(crate) open spec fn noop_e(&self, s: LState) -> bool {
         self.leader is Some ==> {
             let n = self.leader.unwrap().noop_log_id;
-            let g = self.state.gs.log_g@;
+            let g = s.log;
             &&& n.leader_id == self.state.vote.data.leader_id
             &&& 1 <= n.index as int <= g.len() + 1
             &&& (n.index as int) <= g.len() ==> g[n.index as int - 1].term == self.state.term_view()
@@ -1436,10 +1459,10 @@ impl Engine {
 
     /// [O4-7] The leader's read clock (§2.11): a node whose clock entry is past a pending read's key acknowledged that
     /// read ([O8-3d] per entry, a learner's too: a membership change may promote it, keeping its clock).
-    pub(crate) open spec fn clock_ok(&self) -> bool {
+    pub(crate) open spec fn clock_ok(&self, s: LState) -> bool {
         self.leader is Some ==> {
             let cp = self.leader.unwrap().clock_progress;
-            let rs = self.state.gs.reads_g@;
+            let rs = s.pending_reads;
             let ks = self.state.gs.rkeys_g@;
             forall|p: int, t: int| #![trigger rs[p], cp.entries@[t]]
                 0 <= p < rs.len() && 0 <= t < cp.entries@.len() && cp.entries@[t].val is Some && ilt(ks[rs[p].ctx], cp.entries@[t].val.unwrap())
@@ -1448,8 +1471,8 @@ impl Engine {
     }
 
     /// [O4-7] Outside a step, the leader's blank entry is in its log.
-    pub(crate) open spec fn noop_in(&self) -> bool {
-        self.leader is Some ==> (self.leader.unwrap().noop_log_id.index as int) <= self.state.gs.log_g@.len()
+    pub(crate) open spec fn noop_in(&self, s: LState) -> bool {
+        self.leader is Some ==> (self.leader.unwrap().noop_log_id.index as int) <= s.log.len()
     }
 
     /// The invariant's ghost part (it also holds in the middle of a step whose code has not restored `wf` yet).
@@ -1468,7 +1491,7 @@ impl Engine {
     pub(crate) open spec fn inv_owed(&self, v: VoteOf) -> bool {
         &&& self.wf()
         &&& self.inv_g1()
-        &&& self.noop_in()   // [O4-7]
+        &&& self.noop_in(self.state.gview())   // [O4-7]
         &&& self.cc_vote_e(Some(v))
         &&& crate::ports::openraft::coupling::sends::sends_ok(self.state.glog(), self.state.gc())
     }
@@ -1486,23 +1509,16 @@ impl Engine {
         &&& self.state.log_ok()
         &&& fully_closed(self.state.glog())
         &&& self.coupled()
-        &&& self.state.log_ids_agree()
-        &&& self.state.gate_log()
-        &&& self.state.mem_ok()   // [O8-3] the membership state against the shadow log
+        &&& self.replay_fields_inv(self.state.gview())   // [StateMatch] the ties, here only
+        &&& self.replay_shape_inv(self.state.gview())
+        &&& self.state.gate_ids()
         &&& self.state.mem_ids_in()   // [contract audit] the memberships' log ids are this log's
-        &&& self.state.grant_ok()
         &&& self.wire_ok()
         &&& self.roles_ok()
-        &&& self.tally_ok()
         &&& self.qs_inv()   // [O8-3c]
-        &&& self.leader_ok()
-        &&& self.state.log_mono()
+        &&& self.leader_ids_ok()
         &&& self.state.commit_in()
         &&& self.state.snap_in()   // [O4-5] the snapshot and the purge target
-        &&& self.state.ctx_ok()   // [O4-7] the read contexts
-        &&& self.noop_e()   // [O4-7] the leader's blank entry
-        &&& self.clock_ok()   // [O4-7] the read clock
-        &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
         &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
         &&& self.lead_cc_e()   // [O4-4 (d)] a leader's own cluster commit is within its commit
         &&& self.resp_ok()   // [O10-13] every queued reply is bound
@@ -1535,33 +1551,142 @@ impl Engine {
 
     /// [O4-4] A leader's accepted prefix is its log (`LBecomeLeader`, `LClientRequest`; its accepted io follows a step
     /// later, once its vote is committed); another node's is its accepted io (`acc_ok`).
-    pub(crate) open spec fn acc_ok_e(&self) -> bool {
+    pub(crate) open spec fn acc_ok_e(&self, s: LState) -> bool {
         if self.leader is Some {
-            &&& self.state.gs.accepted_g@ == self.state.gs.log_g@.len()
+            &&& s.accepted == s.log.len()
             &&& self.state.lead_io_ok()   // [O4-4 (d)] its accepted io is of its vote and names its last log id
-        } else { self.state.acc_ok() }
+        } else { self.state.acc_ok(s) }
     }
 
     /// [O4-3] V2: what the leader's progress says a node (a voter or, [O8-3d], a learner: a membership change may
     /// promote it, keeping its matching) matches is a log id of the leader's log, and the spec knows at least as
     /// much: this node's own entry is durable that far, another node's `match_index` is at least that far. The value
     /// a quorum accepted is a log id of the log too.
-    pub(crate) open spec fn leader_ok(&self) -> bool {
+    pub(crate) open spec fn leader_ok(&self, s: LState) -> bool {
+        &&& self.leader_ids_ok()
+        &&& self.leader_durable_ok(s)
+        &&& self.leader_match_ok(s)
+        &&& self.leader_held_ok(s)
+    }
+
+    /// [`leader_ok`'s code part] Every matching, and the value a quorum accepted, is a log id of the leader's log.
+    /// Reads no replay field.
+    pub(crate) open spec fn leader_ids_ok(&self) -> bool {
+        self.leader is Some ==> {
+            let vp = self.leader.unwrap().progress;
+            &&& forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==>
+                    self.state.lid_in(vp.entries@[j].matching.unwrap())
+            &&& vp.quorum_accepted is Some ==> self.state.lid_in(vp.quorum_accepted.unwrap())
+        }
+    }
+
+    /// [`tie_durable_len`] The leader's own matching is at most the durable prefix. when: Leader; relation: le.
+    pub(crate) open spec fn leader_durable_ok(&self, s: LState) -> bool {
+        self.leader is Some ==> {
+            let vp = self.leader.unwrap().progress;
+            forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==>
+                (vp.entries@[j].id == self.config.id ==> vp.entries@[j].matching.unwrap().index as int <= s.durable_len)
+        }
+    }
+
+    /// [`tie_match_index`] Another node's matching is at most its `match_index`. when: Leader; relation: le.
+    pub(crate) open spec fn leader_match_ok(&self, s: LState) -> bool {
         self.leader is Some ==> {
             let vp = self.leader.unwrap().progress;
             let u = self.state.universe();
-            let me = self.config.id;
-            &&& forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==> {
-                    let e = vp.entries@[j];
-                    let m = e.matching.unwrap();
-                    &&& self.state.lid_in(m)
-                    &&& e.id == me ==> m.index as int <= self.state.gs.durable_g@
-                    &&& (e.id != me && u.contains(e.id)) ==> self.state.gs.match_g@.contains_key(rank(u, e.id) as u64)
-                            && m.index <= self.state.gs.match_g@[rank(u, e.id) as u64]
-                    &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m))   // [O10-15] a follower's matching is in the shadow log, at its term (K row 34)
-                }
-            &&& vp.quorum_accepted is Some ==> self.state.lid_in(vp.quorum_accepted.unwrap())
+            forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==> {
+                let e = vp.entries@[j];
+                let m = e.matching.unwrap();
+                (e.id != self.config.id && u.contains(e.id)) ==> s.match_index.contains_key(rank(u, e.id) as u64)
+                    && m.index <= s.match_index[rank(u, e.id) as u64]
+            }
         }
+    }
+
+    /// [`tie_log`; O10-15, K row 34] A follower's matching is in the log, at its term. when: Leader; relation: eq
+    /// at one position.
+    pub(crate) open spec fn leader_held_ok(&self, s: LState) -> bool {
+        self.leader is Some ==> {
+            let vp = self.leader.unwrap().progress;
+            forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.entries@.len() && vp.entries@[j].matching is Some ==>
+                (vp.entries@[j].id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(self.state, Some(vp.entries@[j].matching.unwrap()), s))
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // [StateMatch] The ties: what connects the fields `view_with_role` reads from the replay to the code
+    // (`theory/contract-framework.md` §8.4). One per `[replay]` field, in the view's order.
+    // ---------------------------------------------------------------
+
+    /// when: -; relation: true. reason: `has_voted` has no clause of its own; it is the condition of `tie_voted_for`.
+    pub(crate) open spec fn tie_has_voted(&self, s: LState) -> bool { true }
+
+    /// `grant_ok`: the grant names the vote's node. when: `has_voted`; relation: eq.
+    pub(crate) open spec fn tie_voted_for(&self, s: LState) -> bool { self.state.grant_ok(s) }
+
+    /// - `log_ids_agree`: the length is the last index; the term of every held position. when: always; relation: eq, window-eq.
+    /// - `log_term_bound`: terms at most the code's term. when: always; relation: le.
+    /// - `mem_ok`: the membership state is the log's configuration entries. when: always; relation: eq at two positions, window.
+    /// - `noop_e`: the leader's blank entry's term. when: Leader; relation: eq at one position.
+    /// - `leader_held_ok`: a follower's matching is in the log at its term. when: Leader; relation: eq at one position.
+    /// Named here, held elsewhere: `acc_ok`'s term clause (the term at the accepted index), under `tie_accepted`, from
+    /// which it cannot be split; `noop_in`, which holds between steps only, in `inv`. The entries' values and the
+    /// purged positions have no clause.
+    pub(crate) open spec fn tie_log(&self, s: LState) -> bool {
+        &&& self.state.log_ids_agree(s)
+        &&& self.state.log_term_bound(s)
+        &&& self.state.mem_ok(s)   // [O8-3] the membership state against the log
+        &&& self.noop_e(s)   // [O4-7] the leader's blank entry
+        &&& self.leader_held_ok(s)
+    }
+
+    /// `tally_ok`: this node's vote and every voter the candidate's progress marks granted. when: Candidate; relation: subset.
+    pub(crate) open spec fn tie_votes_granted(&self, s: LState) -> bool { self.tally_ok(s) }
+
+    /// `leader_match_ok`. when: Leader; relation: le.
+    pub(crate) open spec fn tie_match_index(&self, s: LState) -> bool { self.leader_match_ok(s) }
+
+    /// when: -; relation: true. reason: no clause connects `next_index` to the code (the leader's `Inflight` is not tied).
+    pub(crate) open spec fn tie_next_index(&self, s: LState) -> bool { true }
+
+    /// `clock_ok`: a node whose clock passed a read's key acknowledged it. when: Leader; relation: subset.
+    pub(crate) open spec fn tie_pending_reads(&self, s: LState) -> bool { self.clock_ok(s) }
+
+    /// when: -; relation: true. reason: the code keeps no record of the served contexts (`ctx_ok` bounds them by the
+    /// AUX counter only, a shape clause).
+    pub(crate) open spec fn tie_served_ctxs(&self, s: LState) -> bool { true }
+
+    /// `acc_ok_e`: at a leader the log's length, elsewhere the accepted io's index (`acc_ok`). when: by role; relation: eq.
+    /// It carries a code clause (`lead_io_ok`) and a clause about `log` (`acc_ok`'s term at the accepted index).
+    pub(crate) open spec fn tie_accepted(&self, s: LState) -> bool { self.acc_ok_e(s) }
+
+    /// `leader_durable_ok`. when: Leader; relation: le.
+    pub(crate) open spec fn tie_durable_len(&self, s: LState) -> bool { self.leader_durable_ok(s) }
+
+    /// when: -; relation: true. reason: no clause connects `sent_len` to the code.
+    pub(crate) open spec fn tie_sent_len(&self, s: LState) -> bool { true }
+
+    /// The ties, together: all the invariant says of the replay's fields against the code.
+    pub(crate) open spec fn replay_fields_inv(&self, s: LState) -> bool {
+        &&& self.tie_has_voted(s)
+        &&& self.tie_voted_for(s)
+        &&& self.tie_log(s)
+        &&& self.tie_votes_granted(s)
+        &&& self.tie_match_index(s)
+        &&& self.tie_next_index(s)
+        &&& self.tie_pending_reads(s)
+        &&& self.tie_served_ctxs(s)
+        &&& self.tie_accepted(s)
+        &&& self.tie_durable_len(s)
+        &&& self.tie_sent_len(s)
+    }
+
+    /// The replay's own shape (no executable field; rule 4): the log's order, the durable prefix inside the log and
+    /// terms from 1, the read contexts against the AUX counter and keys.
+    pub(crate) open spec fn replay_shape_inv(&self, s: LState) -> bool {
+        &&& log_order(s)
+        &&& gate_shape(s)
+        &&& self.state.ctx_ok(s)   // [O4-7] the read contexts
     }
 
     /// [O8-3c] The quorum sets (was the static voters of boundary row 30): the candidate's and the leader's are the
@@ -1575,11 +1700,11 @@ impl Engine {
 
     /// [O4-Q] V1: the candidate's tally is in the spec's: its own vote, and every voter its progress marks granted
     /// (a node of the universe) at its rank.
-    pub(crate) open spec fn tally_ok(&self) -> bool {
+    pub(crate) open spec fn tally_ok(&self, s: LState) -> bool {
         self.candidate is Some ==> {
-            &&& self.state.gs.votes_g@.contains(rank(self.state.universe(), self.config.id))
+            &&& s.votes_granted.contains(rank(self.state.universe(), self.config.id))
             &&& forall|n: u64| #[trigger] self.candidate.unwrap().progress.at_least(true).contains(n)
-                    ==> self.state.universe().contains(n) && self.state.gs.votes_g@.contains(rank(self.state.universe(), n))
+                    ==> self.state.universe().contains(n) && s.votes_granted.contains(rank(self.state.universe(), n))
         }
     }
 
@@ -1829,7 +1954,7 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf);
-        RaftState::lemma_mem_keep(pre.state, post.state);   // [O8-3d]
+        RaftState::lemma_mem_keep(pre.state, post.state, pre.state.gview(), post.state.gview());   // [O8-3d]
         assert(post.alpha() == pre.alpha());
         if let Some(l2) = post.leader {
             let l1 = *pre.leader.unwrap();
@@ -1879,7 +2004,7 @@ impl Engine {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf);
         assert(post.state.eff_index() == 0 && post.state.com_index() == 0);   // [O8-3] the initialization entry
-        assert(post.state.mem_ok());
+        assert(post.state.mem_ok(post.state.gview()));
         assert(post.state.term_view() == 0 && pre.state.term_view() == 0);
         RaftState::lemma_log_ok_revote(pre.state, post.state);   // [O12-2] nothing accepted yet: the coverage invariant at the new vote
         assert(post.alpha() == pre.alpha());

@@ -42,6 +42,7 @@ use crate::ports::openraft::coupling::segment::recvs_in;
 
 verus! {
 
+
 /// [A20-7] One spec component on the wire, with its two ends.
 pub struct OrWire {
     pub src: int,
@@ -436,6 +437,7 @@ pub(crate) proof fn lemma_or_kept(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<E
         outs_recorded(st[c].state.glog(), cat(outs, c)),
     decreases c,
 {
+    hide(Engine::coupled);   // [StateMatch 1b] not needed here
     if c > 0 {
         lemma_or_kept(u, cfg0, i, st, ins, outs, ts, te, c - 1);
         let c1 = c - 1;
@@ -819,6 +821,7 @@ pub(crate) proof fn lemma_or_reach(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<
         sends_wire(st[d].state.glog(), p, w),
     decreases d,
 {
+    hide(Engine::coupled);   // [StateMatch 1b] not needed here
     let x = or_crun(i, st, ks, ins, outs, ts, te);
     if d == c1 {
         p0

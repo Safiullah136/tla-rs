@@ -290,8 +290,8 @@ impl<'x> ReplicationHandler<'x>
         requires
             crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(),   // [O4-3]
             log_id matches Some(m) ==> old(state).lid_in(m),   // [K row 34] the acknowledged id is one this leader sent
-            (node_id != old(config).id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(*old(state), log_id),   // [O10-15, K row 34] in its shadow log, at its term
-            (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= old(state).gs.durable_g@,   // this node's own: flushed (LFlush)
+            (node_id != old(config).id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(*old(state), log_id, old(state).gview()),   // [O10-15, K row 34] in its shadow log, at its term
+            (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= crate::protocol::RaftOR::ghost_log::replay(old(state).glog()).durable_len,   // this node's own: flushed (LFlush)
             node_id != old(config).id ==> old(state).universe().contains(node_id),   // [K row 34]
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(old(state), state, crate::ports::openraft::coupling::commit::ack_reads(*old(state), node_id, log_id)), node_id == old(config).id ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state),   // [A20-7] a follower's report is read as its acknowledgement
             crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
@@ -319,7 +319,7 @@ impl<'x> ReplicationHandler<'x>
         let ghost mid_l = *leader;   // [O4-3]
         // [O4-3] (ghost) the acknowledgement: LHandleAppendResponse, where the spec's match index is below it
         let ghost u = state.universe();
-        let ghost rec = leader.progress.entries@[index as int].matching != prev_progress && node_id != config.id && (!state.gs.match_g@.contains_key(crate::ports::openraft::coupling::rank::rank(u, node_id) as u64) || (state.gs.match_g@[crate::ports::openraft::coupling::rank::rank(u, node_id) as u64] as int) < (log_id.unwrap().index as int));
+        let ghost rec = leader.progress.entries@[index as int].matching != prev_progress && node_id != config.id && (!crate::protocol::RaftOR::ghost_log::replay(state.glog()).match_index.contains_key(crate::ports::openraft::coupling::rank::rank(u, node_id) as u64) || (crate::protocol::RaftOR::ghost_log::replay(state.glog()).match_index[crate::ports::openraft::coupling::rank::rank(u, node_id) as u64] as int) < (log_id.unwrap().index as int));
         proof { if rec { crate::ports::openraft::coupling::rank::lemma_rank_bounds(u, node_id); assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); } }
         let ghost st_r = *state;   // [A20-7]
         state.ghost_append_resp(Ghost(rec), Ghost(crate::ports::openraft::coupling::rank::rank(u, node_id)), Ghost(if log_id is Some { log_id.unwrap().index as int } else { 0 }));
@@ -332,7 +332,7 @@ impl<'x> ReplicationHandler<'x>
         proof {   // [contract audit, B row 14] the acknowledged id is a log id of the leader's (non-empty) log: the entry's window ends at most one past its last
             reveal(crate::ports::openraft::proposer::leader::ends_le);
             let nl = <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id);
-            if let Some(m) = log_id { if m.index == 0 { assert(e0.noop_in() && e0.noop_e() && e0.state.log_ids_agree()); } }
+            if let Some(m) = log_id { if m.index == 0 { assert(e0.noop_in(e0.state.gview()) && e0.noop_e(e0.state.gview()) && e0.state.log_ids_agree(e0.state.gview())); } }
             assert(mid_l.progress.entries@[index as int].data.searching_end <= nl);
             assert forall|t: int| #![trigger leader.progress.entries@[t]] 0 <= t < leader.progress.entries@.len() implies leader.progress.entries@[t].data.searching_end <= nl by {
                 let k = choose|k: int| 0 <= k < mid_l.progress.entries@.len() && mid_l.progress.entries@[k] == leader.progress.entries@[t];
@@ -838,7 +838,7 @@ impl<'x> ReplicationHandler<'x>
         if let Some(index) = leader.progress.index(&id) {
             // TODO: It should be state.last_log_id() but None is ok.
             let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-3]
-            proof { assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); assert(state.log_ids_agree()); }
+            proof { assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); assert(state.log_ids_agree(state.gview())); }
             state.ghost_flush_to(Ghost(upto.unwrap().index as int));   // [O4-3] LFlush: this node's log is durable up to `upto`
             let ghost st_f = *state;   // [A20-7]
             leader.progress.entries[index].data.inflight = Inflight::probe(None, upto.clone(), inflight_id);

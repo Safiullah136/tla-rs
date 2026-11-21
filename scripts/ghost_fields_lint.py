@@ -55,21 +55,10 @@ TABLE = {
     ('raftrs', 'raw_node.rs', 'RawNode.recv_base'): ('IO', "where this incarnation's log began"),
     # Mako
     ('mako', 'core/src/node.rs', 'RaftCore.g_log_'): ('H', "the core's ghost log; V1-V3 are read from its replay"),
-    # OpenRaft: `alpha` reads the eleven mirrors, and `coupled` is replay(glog) == alpha
+    # OpenRaft: `coupled` is replay(glog) == alpha, and alpha reads the eleven fields the code does not determine from the replay (StateMatch 1b, no mirror left)
     ('openraft', 'coupling/gstate.rs', 'GhostState.tl'): ('H', 'the ticket log: history, ledger, open tickets'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.c'): ('K', 'the spec constants'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.universe'): ('K', 'the static node set'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.log_g'): ('MIRROR', "LState.log"),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.voted_g'): ('MIRROR', 'LState.has_voted'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.voted_for_g'): ('MIRROR', 'LState.voted_for'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.votes_g'): ('MIRROR', 'LState.votes_granted'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.match_g'): ('MIRROR', 'LState.match_index'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.next_g'): ('MIRROR', 'LState.next_index'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.durable_g'): ('MIRROR', 'LState.durable_len (S8)'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.sent_g'): ('MIRROR', 'LState.sent_len (S8)'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.accepted_g'): ('MIRROR', 'LState.accepted (S6)'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.reads_g'): ('MIRROR', 'LState.pending_reads (S7)'),
-    ('openraft', 'coupling/gstate.rs', 'GhostState.served_g'): ('MIRROR', 'LState.served_ctxs (S7)'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.next_ctx_g'):
         ('AUX', 'the next fresh read context: a counter over the history, not tied to it by the invariant'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.rkeys_g'):
@@ -106,7 +95,8 @@ TABLE = {
     ('smoltcp', 'socket/tcp.rs', 'SocketGhost.log'): ('H', "the endpoint spec's ghost log"),
     ('smoltcp', 'socket/tcp.rs', 'SocketGhost.iss'): ('K', 'the initial send sequence number (offset base)'),
     ('smoltcp', 'socket/tcp.rs', 'SocketGhost.irs'): ('K', 'the initial receive sequence number (offset base)'),
-    ('smoltcp', 'socket/mod.rs', 'Context.wire'): ('IO', "the packets `emit` put on the wire for the socket"),
+    ('smoltcp', 'socket/tcp.rs', 'SocketGhost.sent'): ('IO', 'the packets the socket handed out, as they crossed (A24)'),
+    ('smoltcp', 'socket/tcp.rs', 'SocketGhost.recvd'): ('IO', 'the segments the socket was handed, as they crossed (A24)'),
     # Kademlia: `inv` has replay(glog) == node_view, and node_view reads grec, gqueries, glearned
     ('kad', 'behaviour.rs', 'Behaviour.glog'): ('H', 'the ghost log'),
     ('kad', 'behaviour.rs', 'Behaviour.gcfg'): ('K', 'the model constants'),

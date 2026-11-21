@@ -33,6 +33,16 @@ CASES = {
             fields=['RawNode.sent', 'RawNode.recvd'],
         ),
     },
+    'smoltcp': {
+        'src/ports/smoltcp/socket/tcp.rs': dict(
+            # the send wrappers: `emit_recorded` (what `dispatch`'s `emit` took) and `process` (the reply it returns);
+            # the receive wrapper: `process` (the segment it is handed)
+            wrappers=['emit_recorded', 'process'],
+            # a fresh socket
+            fresh=['new'],
+            fields=['SocketGhost.sent', 'SocketGhost.recvd'],
+        ),
+    },
     # [A24] quinn: frames leave through the six `send_*` wrappers (each writes one frame's encoding to the host's
     # buffer; a STREAM frame's payload is copied after its header, `write_stream_frames`); frames come in at the
     # `received_*` handlers, whose segment `couple::glog_rec` records together with the frame it consumes
@@ -47,7 +57,7 @@ CASES = {
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'smoltcp', 'timely', 'tikv', 'qdrant', 'deltars']
+PENDING = ['openraft', 'kad', 'timely', 'tikv', 'qdrant', 'deltars']
 
 
 def enclosing_fn(lines, i):

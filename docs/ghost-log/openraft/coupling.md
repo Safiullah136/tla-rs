@@ -53,22 +53,41 @@ the view. A restarted node enters through `startup` (LRestart from a certificate
 
 ## 2. The state view α
 
-`α(eng)`: the spec state `LState` read off the Engine and the ghost fields.
+`α(eng)`: the spec state `LState`, in the one format of `theory/contract-framework.md` §8.4. StateMatch is
+`Engine::coupled`: `replay(glog) == alpha()`. Each field of the view has one source: the code (`[code]`: executable
+fields, read through the K constants) or the replay of the ghost log (`[replay]`: the fields the code does not
+determine). `Engine::replay_fields_inv` ties the replay's fields to the code, one `tie_<field>` each.
 
-| `LState` field | openraft | Note |
-|---|---|---|
-| `current_term` | `enc(state.vote.leader_id)`, `enc(T, N) = T·|U| + rank(N)` | adv mode (gate); an order embedding of the leader-id order (`roadmap.md` §2), so every vote and log-id comparison is an integer comparison |
-| `role` | `Leader` iff `leader is Some`; `Candidate` iff `candidate is Some`; else `Follower` | a pre-candidate is a follower (Pre-Vote is invisible, S1) |
-| `has_voted`, `voted_for` | `voted_g`, `voted_for_g` | §2.3 |
-| `log` | `log_g` | §2.1 |
-| `commit_index` | the index of `io_state.apply_progress.accepted` (the local committed id) | §2.4 |
-| `votes_granted` | `votes_g` | while a candidate, `role_ok`: the ranks of the ids whose candidate progress is `true` (V1) |
-| `match_index` | `match_g` | while leading, `role_ok` ties it to `Leader.progress`'s `matching` (V2) |
-| `next_index` | `next_g` | V3 |
-| `config`, `outgoing`, `conf_index` | the initial voters' ranks, `∅`, 0 | static voters (gate, S9 outside) |
-| `accepted` | the index of `io_state.log_progress.accepted`'s log id when it is a log IO of the current vote, else 0 | S6 |
-| `durable_len`, `sent_len` | the index of `io_state.log_progress.flushed`; `sent_g` | S8 |
-| `pending_reads`, `served_ctxs` | `reads_g`, `served_g` | S7 |
+The table is generated: `python3 scripts/statematch_lint.py openraft --table`. The script checks the format too.
+
+| `LState` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `current_term` | code | `state.term_view()` | | |
+| `role` | code | `role` | | |
+| `has_voted` | replay | `replay(state.glog()).has_voted` | `tie_has_voted`: `true` | when: -; relation: true. reason: `has_voted` has no clause of its own; it is the condition of `tie_voted_for`. |
+| `voted_for` | replay | `replay(state.glog()).voted_for` | `tie_voted_for`: `self.state.grant_ok(s)` | `grant_ok`: the grant names the vote's node. when: `has_voted`; relation: eq. |
+| `log` | replay | `replay(state.glog()).log` | `tie_log`: `&&& self.state.log_ids_agree(s) &&& self.state.log_term_bound(s) &&& self.state.mem_ok(s) &&& self.noop_e(s) &&& self.leader_held_ok(s)` | - `log_ids_agree`: the length is the last index; the term of every held position. when: always; relation: eq, window-eq. - `log_term_bound`: terms at most the code's term. when: always; relation: le. - `mem_ok`: the membership state is the log's configuration entries. when: always; relation: eq at two positions, window. - `noop_e`: the leader's blank entry's term. when: Leader; relation: eq at one position. - `leader_held_ok`: a follower's matching is in the log at its term. when: Leader; relation: eq at one position. Named here, held elsewhere: `acc_ok`'s term clause (the term at the accepted index), under `tie_accepted`, from which it cannot be split; `noop_in`, which holds between steps only, in `inv`. The entries' values and the purged positions have no clause. |
+| `commit_index` | code | `state.commit_view()` | | |
+| `votes_granted` | replay | `replay(state.glog()).votes_granted` | `tie_votes_granted`: `self.tally_ok(s)` | `tally_ok`: this node's vote and every voter the candidate's progress marks granted. when: Candidate; relation: subset. |
+| `match_index` | replay | `replay(state.glog()).match_index` | `tie_match_index`: `self.leader_match_ok(s)` | `leader_match_ok`. when: Leader; relation: le. |
+| `next_index` | replay | `replay(state.glog()).next_index` | `tie_next_index`: `true` | when: -; relation: true. reason: no clause connects `next_index` to the code (the leader's `Inflight` is not tied). |
+| `config` | code | `state.active_conf().0` | | |
+| `outgoing` | code | `state.active_conf().1` | | |
+| `conf_index` | code | `state.eff_index()` | | |
+| `conf_committed` | code | `state.com_index()` | | |
+| `accepted` | replay | `replay(state.glog()).accepted` | `tie_accepted`: `self.acc_ok_e(s)` | `acc_ok_e`: at a leader the log's length, elsewhere the accepted io's index (`acc_ok`). when: by role; relation: eq. It carries a code clause (`lead_io_ok`) and a clause about `log` (`acc_ok`'s term at the accepted index). |
+| `durable_len` | replay | `replay(state.glog()).durable_len` | `tie_durable_len`: `self.leader_durable_ok(s)` | `leader_durable_ok`. when: Leader; relation: le. |
+| `sent_len` | replay | `replay(state.glog()).sent_len` | `tie_sent_len`: `true` | when: -; relation: true. reason: no clause connects `sent_len` to the code. |
+| `pending_reads` | replay | `replay(state.glog()).pending_reads` | `tie_pending_reads`: `self.clock_ok(s)` | `clock_ok`: a node whose clock passed a read's key acknowledged it. when: Leader; relation: subset. |
+| `served_ctxs` | replay | `replay(state.glog()).served_ctxs` | `tie_served_ctxs`: `true` | when: -; relation: true. reason: the code keeps no record of the served contexts (`ctx_ok` bounds them by the AUX counter only, a shape clause). |
+
+How the code fields read (§2.2 to §2.4, §2.13): `term_view` is `enc` of the vote's leader id; the role is whether
+`leader` or `candidate` is `Some`; the commit, the effective and the committed membership are their log ids' indexes;
+the configuration is the effective membership through the universe, or the initial one (K) before any.
+
+The replay's own shape is `replay_shape_inv` (terms in order, the durable prefix inside the log, the read contexts);
+it names no executable field. How the format was reached: §2.15. The sections below predate it: where they say
+`log_g`, `voted_g` and the other mirrors, read the replay's field.
 
 ### 2.1 The shadow log
 
@@ -741,6 +760,267 @@ committed entry by Raft's election restriction, a cluster-level fact a single no
 part is **K row 58**: a worker sends, for the event it read, the request above under its leader's vote, and reads only
 its own leadership's events. With §2.12 this retires K5: what a stream or a heartbeat worker sends is proved up to
 K rows 53/57/58, boundary row 59 and finding row 3 (F-O1, the stream's commit).
+
+### 2.15 StateMatch in the one format: inventory and plan (phase 0, 2026-11-20)
+
+The format is `theory/contract-framework.md` §8.4. Today `coupled` is already `replay(glog) == alpha()` (`view.rs`),
+but `view_with_role` reads eleven of `LState`'s eighteen fields from the mirrors of `GhostState` (`gstate.rs`), and the
+clauses that tie the mirrors to the code are conjuncts of `inv_g1`. The table in §2 above is out of date: it reads
+`accepted`, `durable_len` and the configuration fields from the code, and the configuration as static. Phase 3
+replaces it with the generated table.
+
+Measured at `main` `208409e2`.
+
+| Field | `view` today | Target | Clauses that tie it to the code today | When | Relation |
+|---|---|---|---|---|---|
+| `current_term` | code: `term_view` (the vote's leader id through `enc` over the universe) | code | — | — | — |
+| `role` | code: `leader` / `candidate` | code | — | — | — |
+| `has_voted` | `voted_g` | replay | none of its own: the condition of `grant_ok` | — | — |
+| `voted_for` | `voted_for_g` | replay | `grant_ok` (it names the vote's node) | `has_voted` | eq |
+| `log` | `log_g` | replay | `log_ids_agree` (length; the term of every held position); `log_mono`'s second clause (terms at most the code's term); `mem_ok` (the membership state against the log's configuration entries); `acc_ok`'s term clause (the term at the accepted index); `noop_e` (the blank entry's term); `leader_ok`'s `held_prev` (a follower's matching is in the log at its term); between steps, `noop_in` | always; `acc_ok` off a leader; `noop_e`, `held_prev`, `noop_in` at a leader | eq (length); window-eq (held terms); le (terms); eq at one position |
+| `commit_index` | code | code | — | — | — |
+| `votes_granted` | `votes_g` | replay | `tally_ok` (own vote, and every voter the candidate's progress marks granted) | Candidate | subset |
+| `match_index` | `match_g` | replay | `leader_ok` (another node's matching is at most its `match_index`) | Leader | le |
+| `next_index` | `next_g` | replay | none | — | `true` (no clause today) |
+| `pending_reads` | `reads_g` | replay | `clock_ok` (a node whose clock passed a read's key acknowledged it) | Leader | subset |
+| `served_ctxs` | `served_g` | replay | none (only `ctx_ok`: below the AUX counter `next_ctx_g`, a shape clause) | — | `true` |
+| `config`, `outgoing` | code: the effective membership through the universe; the initial configuration (K) when none is effective | code | — | — | — |
+| `conf_index`, `conf_committed` | code: `eff_index`, `com_index` | code | — | — | — |
+| `accepted` | `accepted_g` | replay | `acc_ok_e`: at a leader, the log's length; elsewhere `acc_ok`, the accepted io's index | by role | eq |
+| `durable_len` | `durable_g` | replay | `leader_ok` (the leader's own matching is at most `durable_len`) | Leader | le |
+| `sent_len` | `sent_g` | replay | none | — | `true` (no clause today) |
+
+**Shape clauses, not ties** (rule 4: no executable field):
+- `gate_log`'s `0 <= durable_len <= |log|` and `log[p].term >= 1`;
+- `log_mono`'s first clause (terms do not decrease);
+- `ctx_ok` (contexts below the AUX counter `next_ctx_g`, ascending, keyed by `rkeys_g`, acknowledged by the node
+  itself).
+
+Each is judged once the mirrors are gone: a predicate of its own, or a lemma of the replay's invariant.
+
+**Clauses that mix fields, split by field.**
+- `leader_ok`: `match_index` (another node), `durable_len` (the node itself) and `log` (`held_prev`). Its `lid_in`
+  clauses read only the code and stay a code invariant.
+- `acc_ok_e`: `accepted`. Its leader branch's `lead_io_ok` reads only the code and stays out.
+- `acc_ok`'s term clause is about `log`. It cannot be split from the `match` over the accepted io: it stays under
+  `accepted`, and `tie_log` names it.
+
+**The mirrors' footprint.** 483 references in 17 files:
+
+| Mirror | References | Writes |
+|---|---:|---:|
+| `log_g` | 213 | 17 |
+| `voted_g`, `voted_for_g` | 15, 15 | 4, 4 |
+| `votes_g` | 22 | 6 |
+| `match_g` | 23 | 6 |
+| `next_g` | 13 | 6 |
+| `durable_g` | 34 | 17 |
+| `sent_g` | 28 | 7 |
+| `accepted_g` | 35 | 11 |
+| `reads_g` | 59 | 7 |
+| `served_g` | 26 | 7 |
+
+The writes are counted as field initializers. 29 spec functions read the mirrors directly; 70 proof and 27 exec
+functions name them in contracts, frames and asserts. The spec functions:
+- the view: `view_with_role`;
+- construction: `fresh`, `gs_of_view`;
+- the ties of the table;
+- the shape clauses;
+- the entry-point premises `snap_agree_ok` (`engine_impl.rs`), `k48` and `ack_recv` (`core/protocol.rs`), and
+  `restart_ok`;
+- proof helpers: `id_here`, `acc_b1`, `acc_cut`, `acc_state`, `acc_cc_facts`, `lid_here` (`follow.rs`),
+  `committed_at_current_term` (`member.rs`), `held_prev`, `held_entry` (`stream.rs`).
+
+`next_ctx_g` and `rkeys_g` are AUX (§8.3: a fresh-name counter and the instants of the reads' keys), not view fields,
+and stay.
+
+**Why the mechanical removal failed** (branch `ghost-mirrors-or-wip`, 2026-11-09: 1,134 of 1,142). Six places build
+a state the log does not describe by setting mirrors and keeping the ticket log, then apply the predicates to it:
+- `restart_ok`'s durable view `dv` (`restart.rs`, three sites: the log cut to `n`, `durable_len = n`);
+- `gs_of_view` (a restart's ghost state read off the certificate's view);
+- the follower's cut `acc_b1` (`follow.rs`);
+- the snapshot install's `q` (`snap.rs`).
+
+With the mirrors read from the replay, these states read the uncut log. The remaining failures were three rlimit
+overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
+
+**Plan** (the format's rule 5 first, then the mirrors):
+- *1a, the interface; no mirror removed yet.* The predicates that are invariant clauses, premises, or applied to a
+  state the log does not describe take the spec state `s: LState` as their last argument, and read `s.f` where they
+  read `gs.f_g@`. There are sixteen:
+  - on `RaftState`: `log_mono`, `ctx_ok`, `acc_ok`, `gate_log`, `grant_ok`, `log_ids_agree`, `mem_ok`;
+  - on `Engine`: `noop_e`, `clock_ok`, `noop_in`, `acc_ok_e`, `leader_ok`, `tally_ok`, and the premises `k48` and
+    `snap_agree_ok`;
+  - the free `held_prev`.
+
+  Every call passes the state's `gview()` (`gstate.rs`): the eleven mirrored fields from the mirrors, the rest from
+  the replay, which these predicates do not read. So each predicate means what it meant, the six places above included,
+  which pass their own state's `gview()` for now. Between converted predicates the argument is passed on. The proof
+  helpers that read mirrors of real states only (`acc_cut`, `id_here`, `lid_here`, `held_entry`, ...) are left for
+  1b, where they read the replay.
+
+  **Done 2026-11-20.** 16 definitions and 162 calls. All OpenRaft modules: 1,300 verified, 0 errors, against
+  1,299 before; the one more is `lemma_gview`. 8 min 22 s, against 8 min 15 s. Two things it took:
+  - *`lemma_gview` (`gstate.rs`).* A broadcast lemma stating `gview()`'s eleven fields as the mirrors. Without it,
+    a predicate's quantifier, now triggered on `s.pending_reads[j]` with `s` a state's `gview()`, did not fire on a
+    proof's terms over the mirrors (three asserts in `read.rs`), and four functions ran out of rlimit
+    (`ghost_read_ack`, `ghost_snap_stale`, `ghost_vote_req`, `lemma_or_kept`).
+  - *Only where it is needed.* Broadcast in every module that names `gview()`, it pushed `follow.rs`'s and
+    `commit.rs`'s largest functions over rlimit. It is broadcast in `read.rs`, `snap.rs`, `vote.rs` and
+    `exec_bridge.rs` only. `gview` itself moved from `view.rs` to `gstate.rs`: a module cannot broadcast a lemma
+    about a function it defines (Verus reports the module-level reveal as a cycle).
+- *1b, the mirrors, one field or a small group at a time.* `view_with_role` and `gview` read `replay(glog).f`
+  (marked `[replay]`); the field, its writes and its frame clauses go. The six places above then pass an explicit
+  `LState` for the fields they cut, for example `LState { log: v.log.take(n), durable_len: n, ..st.gview() }`. Once
+  the eleven are done, `gview()` is `replay(self.glog())`.
+
+  Progress, each step with all OpenRaft modules verified:
+  - `next_g` (2026-11-20). Gone: 3 ghost assignments, 7 struct-literal items, the declaration. 1,300 verified.
+    `lemma_acc_mono_order` (`follow.rs`, already at `rlimit(20)`) went over: it hides `Engine::coupled`, which it
+    does not use, rather than raise its limit.
+  - `sent_g`, `served_g` (2026-11-21). 22 ghost assignments, 19 items. The frames that said the replay changed only
+    in `sent_len`, to the mirror's value, now leave `sent_len` free: `LState { sent_len: replay(..).sent_len, ..old
+    replay }`. `ghost_read_answer` reads the served set before the step from the replay it started from. 1,300
+    verified, no other change.
+  - `voted_g`, `voted_for_g`, `votes_g` (2026-11-21). 20 ghost assignments, 17 items. 1,300 verified, after three
+    fixes:
+    - *`restart_ok`, a premise, changes form.* It said that the restarted state's mirrors are the certificate's view
+      `v` (`gs_of_view`) and that `grant_ok` and `ctx_ok` hold of the mirrors. It now says `st.grant_ok(v)` and
+      `st.ctx_ok(v)`. When `restart_ok` is stated, the ghost log is not yet the certificate's (`ghost_restart` sets
+      it), so the replay is not `v`. Same meaning: with the mirrors equal to `v`, the old clauses are these.
+    - *`lemma_or_reach`* (`exec_bridge.rs`) hides `Engine::coupled`, which it does not use.
+    - *`lemma_accept_comps`* (`follow.rs`) uses `coupled`. It first got `rlimit(15)`; the `match_g` step replaced
+      that by hiding `replay` (below).
+  - `match_g` (2026-11-21). 3 ghost assignments, 7 items, 9 reads moved to the replay (one through a snapshot of the
+    ghost state, `g1` in `commit.rs`, by hand). 1,300 verified, after one fix. `ghost_learn_commit` (`fcommit.rs`,
+    already at `rlimit(120)`) went over.
+    - *The cause.* Every field read from the replay adds, for each state a proof names, a term
+      `replay(X.glog())`. `replay` is recursive, and each new term is unfolded once into the core's fold.
+    - *The remedy, local.* `hide(crate::protocol::ghost_log_core::replay)` in the function. Its body uses only what
+      the step lemmas state of the replay, never the definition. With it, `ghost_learn_commit` passes at its
+      `rlimit(120)`, and `lemma_accept_comps` at the default, so its `rlimit(15)` is gone.
+  - `reads_g` (2026-11-21). 13 ghost assignments, 8 items, 31 reads moved to the replay (three in `core/protocol.rs`,
+    which names the replay with its full path). 1,300 verified, no other change.
+  - `accepted_g`, `durable_g` (2026-11-21). 16 ghost assignments, 30 items, 11 reads. 1,300 verified, after:
+    - *`restart_ok`'s durable view.* It passes `dvs = LState { durable_len: n, ..dv.gview() }` to `log_ids_agree`,
+      `gate_log` and `log_mono`. The durable prefix `n` was the mirror `durable_g` of `dv`.
+    - *Two lemmas' frames by hand.* `post.gs.accepted_g == mid.state.gs.accepted_g` (`follow.rs`) is the replays'
+      `accepted`; `g1.durable_g@` (`commit.rs`) is `e1`'s replay's.
+    - *`lemma_or_kept`* (`exec_bridge.rs`) hides `Engine::coupled`. Hiding `replay` did not bring it under the limit.
+  - `log_g` (2026-11-21), the last. 5 ghost assignments, 18 items, 218 reads. `gview()` is now `replay(self.glog())`,
+    and `lemma_gview` is gone. The states the log does not describe pass their own spec state:
+    - `restart_ok`: `dvs = LState { log: v.log.take(n), durable_len: n, ..dv.gview() }`. `gs_of_view` and the clause
+      `st.gs == gs_of_view(st.gs, v)` are gone; with no mirror left, the clause said nothing.
+    - The follower's cut: `acc_b1_s(mid, seg)`, the kept prefix with the rest of the replay (`follow.rs`).
+      `lemma_appended_cc` takes it as `b1s`.
+    - The snapshot install: `lemma_snap_mem` takes `qs`, the install's spec state.
+    - Thirteen membership lemmas (`member.rs`) take the spec state of each state they read, appended last:
+      `lemma_mem_keep_commit`, `lemma_mem_append`, `lemma_mem_keep`, `lemma_append_mem`, `lemma_conf_after_cut_log`,
+      `lemma_mem_snap_content`, `lemma_mem_snap_held`, `lemma_cut_mem`, and, on `self`, `lemma_mem_ok_second_last`,
+      `lemma_mem_ok_restart_committed`, `lemma_conf_of_log`, `lemma_member_eff_some`, `lemma_qs_conf`. Rule 5 for
+      lemmas: the cut and the install apply them to a state the log does not describe.
+
+    1,299 verified, 0 errors (one fewer: `lemma_gview`). Time: 17 min 41 s, against 8 min 15 s before 1a.
+  - *The time, closed* (2026-11-21). Per-function timing (`--output-json --time-expanded`) put the increase in two
+    functions that stayed under their limits: `Engine::append_entries` (51 s to 531 s, at `rlimit(80)`) and
+    `ghost_become_leader` (22 s to 84 s). Both hide the core's `replay` now: 27 s and 8 s. All OpenRaft modules:
+    1,299 verified; wall time 461 s against 620 s for the tree before 1a in the same timed run, CPU time 2,173 s
+    against 2,902 s. The largest increase left is `lemma_orc_kept` (`exec_bridge.rs`), 2 s to 18 s. Order, from
+  the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
+  `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
+- *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.
+  `inv_g1` calls it; the shape clauses are decided one by one.
+
+Where the solver slows down once the replay is unfolded (the three functions above), the replay's accessor is made
+opaque and revealed locally. Each case is recorded here.
+
+**Phase 2, done 2026-11-21** (`view.rs`). `inv_g1` reaches the ties only through `Engine::replay_fields_inv(s)`,
+eleven `tie_<field>` in the view's order, each with its clauses, when and relation in its doc comment.
+- *Split by field.*
+  - `leader_ok` is `leader_ids_ok` (code), `leader_durable_ok`, `leader_match_ok` and `leader_held_ok`.
+  - `log_mono` is `log_order` (shape) and `log_term_bound` (tie).
+  - `gate_log` is `gate_shape` (shape) and `gate_ids` (code).
+
+  The three old names stay as the conjunction of their parts, for the lemmas' contracts; the invariant does not
+  go through them.
+- *Not split.* `acc_ok_e` is whole under `tie_accepted`: its `acc_ok` matches on the accepted io, and the clause
+  about the log's term sits inside the match. `tie_log` names it.
+- *`true` ties.* `tie_has_voted`, `tie_next_index`, `tie_served_ctxs`, `tie_sent_len`, each with its reason.
+- *Shape clauses.* `replay_shape_inv(s)`: `log_order`, `gate_shape`, `ctx_ok`. Kept as predicates, not turned into
+  lemmas of the replay's invariant: that would need new proofs over the spec, outside a change of form.
+- *The view.* Its seven code fields are marked `[code]`, the eleven others `[replay]`.
+
+All OpenRaft modules: 1,299 verified, 0 errors. One fix: `follow.rs` hid `Engine::leader_ok`, which the invariant
+no longer reaches there (Verus panics on hiding a definition the module does not use); it hides the four parts.
+
+**Negative controls** (2026-11-21, at `1a1b51ab`; each mutant in `view.rs`, all OpenRaft modules verified, so the
+modules that use the mutated definition are among them):
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| A `[code]` field of the view reads the wrong value: `commit_index: state.commit_view() + 1` | 17 errors | `commit`, `fcommit`, `follow`, `heartbeat`, `leader`, `read`, `restart`, `snap`, `view`, `vote`, a handler |
+| A tie's inequality reversed: `leader_match_ok` with `m.index >= s.match_index[..]` | 4 errors | `commit`, `leader` |
+| A tie replaced by `true`: `tie_voted_for` | 3 errors | `fcommit`, `leader`, `vote` |
+
+The unmutated tree: 1,299 verified, 0 errors.
+
+**Open point, decided as the work reaches it.** `noop_in` holds between steps only (it is in `inv`, not `inv_g1`).
+It stays there, and `tie_log` names it (§8.4, rule 6).
+
+### 2.16 Audit of two replay fields: the reads and the durable prefix (2026-11-21)
+
+The field table of §2 shows `pending_reads`, `served_ctxs` and `durable_len` with weak ties or none. This audit
+follows each from the code to the spec, to see whether a step holds only because ghost state agrees with ghost state.
+It read the code and the pinned upstream (`third_party/openraft`); it ran no new proof. No defect found; three
+unstated host assumptions found, listed at the end.
+
+**The reads.**
+- *Where the code keeps them.* The carrier's `PendingReadQueue` (`core/linearizable_read`), keyed by the instant
+  each read needs a quorum to pass. It is host code outside `verus!`. The spec's `pending_reads` and the AUX map
+  `rkeys_g` (context to instant) are its ghost image.
+- *What is verified.* Each push is followed by `ghost_read_request` at the same key (`LReadRequest`). Each
+  `process_pending_reads` computes, over the spec's reads and `rkeys_g`, the last read keyed below the clock's quorum
+  value, and records `LReadAnswer` up to it (`lemma_clock_quorum` gives the quorum). The single-voter path records
+  its answer at once.
+- *What is trusted.* K row 50: `drain_satisfied(q)` answers exactly the queued reads keyed below `q`.
+- *What no invariant states.* That the code's queue is a part of the spec's queue, read for read, with the same key
+  and read log id. The proof needs it for "a read the code answers is one the spec answers", and K row 50 does not
+  say it. It holds for these reasons:
+  - a push adds the same read to both;
+  - `drain_expired` and `drain_all_with_error` remove from the code's queue only (answered with an error);
+  - the spec empties its queue when the node stops leading, and so does the code. The only place the Engine drops
+    its leader is `become_following`, which prepends `Command::FailPendingReads`; the executor (host,
+    `raft_core.rs`) runs it by calling `fail_pending_reads`. A leader does not campaign (`do_elect` returns at
+    once), so no other path leaves a leadership;
+  - a restart loses the queue.
+- *Assumption 1 (new, to add to the host rows).* The executor runs `FailPendingReads` before the next
+  `process_pending_reads`. Without it a read queued under one leadership could be answered under a later one, from
+  a queue the spec no longer has. The port has `fail_pending_reads` but no caller: the executor is not ported.
+- *The contexts.* `served_ctxs` and the counter `next_ctx_g` name the spec's reads; the code names a read by its key
+  and sequence number. Nothing is lost for safety: the spec only asks that a new context is fresh.
+
+**The durable prefix.**
+- *Where the code keeps it.* `io_state.log_progress`: `accepted` (the io handed to storage) and `flushed` (the io
+  storage reported). No clause compares `durable_len` with `flushed`.
+- *Why none is needed.* The spec's `durable_len` moves with the step (a follower's log change is durable when its
+  reply is sent; a campaign flushes the whole log), while the code flushes later. The gap is carried by the tickets
+  (§4): every segment is a ticket whose dependency is the accepted io, certified when a flush report covers that
+  io. A crash keeps the certified log and the released tickets only (`restart_cert`). So a `durable_len` the spec
+  claimed early is in the certified log only once the io behind it flushed. `cover_ok` ties the open tickets'
+  dependencies to the code's vote and accepted io; it is in `log_ok`, proved.
+- *The one tie.* `leader_durable_ok`: the leader's own matching is at most `durable_len`. The leader counts itself
+  toward a commit by that matching, and the spec's commit rule counts the leader up to `durable_len`.
+- *What is trusted at a restart* (`restart_ok`, K row 41): the store holds the certificate's log to a length `n`
+  with `durable_len <= n <= |log|`; and R1 (`out_claims_durable`): a ticket that claims durability and whose sends
+  are out is covered by the durable io.
+- *Assumption 2 (R1, already a row; restated).* R1 is the executor's order: a campaign's request leaves after
+  `SaveVote`. It is the one place where "sent" and "durable" meet, and it is host code.
+- *Assumption 3 (already K row 41).* `durable_len <= n`: the store really holds what a covered flush report said.
+  This is the storage's contract, with K3 (the stored values are the log's).
+
+**Reading.** Neither field hides a step that only compares ghost with ghost in the verified part. Both end at the
+unported executor and storage: the order of commands (`FailPendingReads`, `SaveVote` before the send) and what a
+flush report means. A port of the executor's command loop would turn assumptions 1 and 2 into proofs.
 
 ## 3. The invariant
 
