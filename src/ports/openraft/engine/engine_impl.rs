@@ -998,9 +998,10 @@ impl Engine
                 assert(crate::ports::openraft::coupling::gstate::recorded(l, rm0));
             }
         }
+        let ghost rd0 = crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id);   // [A24] the refusal goes to the snapshot's leader
         let vote_res = VoteHandler::accept_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote, tx, |state, _rejected| {
             SnapshotResponse::new(state.vote_ref().clone())
-        }, Ghost(rm0), Ghost(crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)));   // [A24] the refusal goes to the snapshot's leader
+        }, Ghost(rm0), Ghost(rd0));
 
         let Some(tx) = vote_res else {
             proof {
