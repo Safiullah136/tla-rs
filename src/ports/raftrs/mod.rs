@@ -103,6 +103,7 @@ pub mod coupling; // [port, A3] ghost-log coupling (port-owned)
 pub mod ghost_fields_gen; // [A14 T2] generated from protocol/Raft/ghost_log_schema.json
 pub mod certs; // [A11] the persistence certificates (port-owned)
 pub mod outputs; // [A13] the read outputs, witnessed (port-owned)
+pub mod compact; // [A23] a host compaction keeps the coupling (port-owned)
 #[macro_use] // [A19] `step_contract!` (`surface/step.rs`), used by `raw_node`
 pub mod surface; // [A16] the audit surface: views, scope, coupling, bindings (port-owned)
 pub mod eraftpb;
