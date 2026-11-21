@@ -951,7 +951,7 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 |---|---|---|---|---|---|
 | raft-rs | 24 (`RawNode`) | `wf` | `log_grows` | `sent_ok` in `wf` (lifetime); the four steps that return a `Ready` / `LightReady` state that its messages are recorded (`comps_recorded_in`, `light_certified`) | `recvd_ok` in `wf` (lifetime); `step` and `step_checked` state that the message joins `recvd` |
 | Timely | 1 (`Subgraph::step`) | `wf`, `logs` | `is_prefix_of` inline | `outputs_ok` in `logs` | `received` |
-| smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `node_inv` (until 2026-11-20 `coupled`) | `app_recs` / `grows_by` | per call: `reply_sends` (`process`), `wire_ok` (`dispatch`), `app_recs` (the API calls). Until 2026-11-20 the column named `rel_send`, a StateMatch clause every step reached through its invariant (`smoltcp/coupling.md` §12.6) | per call: `consumes_seg` (`process`), `no_recv` (`dispatch`), `app_recs` (the API calls); until 2026-11-20 `rel_recv`, likewise |
+| smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `node_inv` (until 2026-11-20 `coupled`) | `app_recs` / `grows_by` | strict since A24 (`smoltcp/coupling.md` §13): `sent_gains` (`process`, its reply; `dispatch`, what `emit` took), `sent_same` (the API calls). Before: the log-level `reply_sends`, `wire_ok`, `app_recs`; until 2026-11-20 `rel_send`, a StateMatch clause every step reached through its invariant (§12.6) | strict since A24: `recvd_gains` (`process`, its segment), `recvd_same` (`dispatch`, the API calls). Before: `consumes_seg`, `no_recv`, `app_recs`; until 2026-11-20 `rel_recv` |
 | Kademlia | 17 (`Behaviour`) | `inv` | `log_grows` | per call at `poll_k3`, the only place messages leave (accepted) | `recv_ok` in `inv` |
 | TiKV, sequential host | 4 (`Host`: `arrive`, `run_next`, `effect`, `deadline`) | `host_inv` | `extends` at `effect`; the store unchanged at the other three (accepted) | `io_out` in `host_inv` | a premise on arrival (`cmd_ready`, `cmd_ticketed`; accepted) |
 | TiKV, concurrent host | `CHost`: critical sections, not function boundaries | the atomic invariant (§9, §10) | — | `io_out` in the invariant | — |
@@ -1174,7 +1174,7 @@ where the connection is proved, where it is a stated assumption, and where it is
 | OpenRaft | a command queue the host drains; return values; stream requests; heartbeat events; snapshot by host code not in the port | none | `EngineOutput::hand_out`, verified: equation on the real queue only. `next_request`: "recorded", on a trusted row. `broadcast`: trusted, a premise only | the queue's exit is host code not in the port; the snapshot send has no interface | none | every handler states `log_grows_in` (the new receipts are within the given set, an upper bound); an equation on the log's receipts on the append path only | free parameters `ins` / `outs`, tied by the step contracts: every out is recorded, every new receipt reads an in. Not: every out left, every in was handed in |
 | Mako | the return value of `step` | none | none | the handlers are `pub` beside `step` | none | `step`: the receipts appended are among the event's (upper bound), under `ginv && coupled` | none (`run_ok` over the logs) |
 | Kademlia | a queue the host drains through `poll_k3` | none | `hand_out`, verified: requires the `Send` in the log; equation on the real queue. `poll_k3`: "recorded in the log" | `preload_new_handler` (outside the verified region) hands parked requests straight to a handler | `ginputs` (host events the log consumed) | `on_connection_handler_event_k3`: `inv` and growth only; three arms and one early return record nothing; the token is assumed by the shell | read off the log |
-| smoltcp | `dispatch` calls the host's closure; `process` returns a reply | `Context::wire` (`GHist`), the closure's path only | `emit_recorded`, verified: equation on `wire`, forwarded from an assumed contract of the host's closure | `process`'s reply never enters `wire`; `wire` is a `pub` field | none | `process`: on the log, the segment consumed is the argument | read off the log |
+| smoltcp | `dispatch` calls the host's closure; `process` returns a reply | `Context::wire` (`GHist`), the closure's path only. **Since A24 step 1:** `SocketGhost::sent` (`IoRec<TcpIo>`) | `emit_recorded`, verified: equation on `wire`, forwarded from an assumed contract of the host's closure. **Since step 1:** `emit_recorded` (`sent_gains` on `Ok`) and `process` (its reply), no closure premise | `process`'s reply never enters `wire`; `wire` is a `pub` field. **Since step 1:** none | none. **Since step 1:** `SocketGhost::recvd` | `process`: on the log, the segment consumed is the argument. **Since step 1:** `recvd_gains` with the segment, beside the log clause | read off the log. **Since step 1:** the records |
 | Timely | a call to the progress channel | `sent()` on the trusted channel | `push`, trusted: equation. `Progcaster::send`, verified: equation, conditional | none found for progress messages; data messages between operators have no record | `received()` on the trusted channel | `pull`, trusted: equation. `recv`, verified: equation | none (its run model has no `sent` / `recvd`); a lifetime equation record == log's sends inside `logs()`, guarded |
 | TiKV | the client's callback; a read's value by return | `outs` (replies the spec observes) | `execute_recorded`: no clause on the record; the record is pushed at separate proof sites | `read_get` returns the value recorded at `read_snap`; the `drive_*` helpers; four trusted functions with the callback | none (`CHost`: a token map of arrivals) | `arrive`: nothing (a premise, `cmd_ready`); `CHost::arrive` has no `ensures` | not instantiated |
 | Qdrant | a call to the trusted notifier | `responses` (`GHist`) | `notify_operation`, trusted: requires the close recorded last; equation, assumed | one site; `pub` function and field | none | `apply_normal_entry`: equation on the log; `apply_entries`: conditional | `responses` / read off the log |
@@ -1269,6 +1269,55 @@ Steps:
 - *What stays a host contract in raft-rs*: `RawNode::raft` and `Raft::msgs` are `pub`, as upstream, so a host can
   read the queue without `ready`; `Raft::step` is reachable the same way. The certificate covers hosts that use
   `RawNode`'s entry points.
+
+**smoltcp as built (A24 step 1, 2026-11-21; `smoltcp/coupling.md` §13).**
+
+- *The records* are on the socket, `SocketGhost::sent` and `::recvd`, `IoRec<TcpIo>`: the packet as it crossed
+  (`WireSeg`) and the segment the socket read it as then (the reading depends on SND.UNA, RCV.NXT and the ISNs at that
+  moment, and the run model's packets are segments). `Context::wire` is gone: a `Context` belongs to the interface
+  and is shared by its sockets, while the run model reads one socket's states.
+- *The wrappers.* `emit_recorded` (send, `dispatch`'s one call of the host's `emit`): `sent_gains(.., [the packet])`
+  when `emit` returns `Ok`, the record as it was on `Err` (the log's record is taken back there, A18-2b; the
+  record has nothing to take back). `process` (send for its reply, receive for its segment): `process_io`, i.e.
+  `sent_gains(.., reply_io(r))` and `recvd_gains(.., seg_io(ip_repr, repr))`, both crossed at each of its four
+  returns.
+- *The host contract* lost its clause "the closure records on `wire` what it sends": the closure gets
+  `&mut Context` only and cannot reach the socket's records.
+- *Every step, both directions* (strict): `process` both gains, `dispatch` `sent_gains` or `sent_same` and
+  `recvd_same`, the six API calls `sent_same` and `recvd_same`; the setters and the closure forms `send` / `recv`
+  (not steps) state both "as it was".
+- *Records against the log* (`io_inv`, beside `node_inv`): the send record's segments are the log's `Send`s in order;
+  the receive record and the log's consumed segments are the same set. Proved at every boundary of a run from the
+  calls' own equations (`Socket::io_step`), not restated by each step.
+- *The run model* reads `sent` and `recvd` off the records; `theorem_exec_smoltcp`'s text is unchanged, its `net_ok`
+  premise is now over what crossed. `theorem_port_run` and `theorem_port_compose` are unchanged.
+- *What it cost.* `process` and `dispatch_decide` (rlimit 60) went over their limits in whole-crate runs and now run
+  in their own solvers; `process`'s I/O statement is one hidden predicate given at each return by a lemma. One exec
+  change, in port scaffolding: `emit_recorded` takes the record as a tracked argument instead of `&self` (the
+  packet borrows the transmit buffer across the call; `smoltcp/port-audit.md` §5.22).
+- *Controls* (`scripts/smoltcp_negative_controls.sh`, 8 of 8 rejected): the crossing in `emit_recorded` removed;
+  `process_io` with `sent_same` for `sent_gains`, and with `recvd_same` for `recvd_gains` (each fails where it is
+  proved); a crossing outside the wrappers (it verifies; the lint reports it); and last round's four StateMatch
+  controls. Gate on `1dd4763c` green, 10,414/0.
+
+**Is the library's interface enough? (smoltcp's answer.)** Yes; nothing in it had to change for this case.
+- *`IoRec` on the node, not in a passed-in context.* The library does not say where a record lives. smoltcp's was
+  in the host's `Context`; it moved to the node, because the run model reads node states. The only friction was
+  Rust's: the wrapper needs the record mutably while the packet borrows another field of the node, so the record
+  is passed as `Tracked<&mut IoRec<_>>` from a field borrow. A case whose record sits in a host-owned context
+  should expect the same move.
+- *No rollback.* No difficulty for a synchronous send: the record crosses after the interface's result is known, and
+  only the log, which records before the hand-out, is taken back. A case that hands a queue out (raft-rs) crosses at
+  the hand-out. The window left is the one while the send is in flight, which the run model's P2 (the sending call
+  returned first) keeps outside its runs.
+- *The four predicates* sufficed. `dispatch` needed "nothing or one packet", a case-level disjunction of `sent_same`
+  and `sent_gains(.., seq![io])` (`emitted`); a library form for an optional gain would save it. A step's I/O
+  statement can be a named predicate whose body uses the library's names (the checker reaches them).
+- *What each case writes by hand* is `io_inv` and the run-model lemmas that read it (here `lemma_io_inv_step`,
+  `lemma_tcp_io`, `lemma_tcp_node_ok`): the library relates the records to nothing. A generic lemma, from
+  per-call record equations and log growth to `call_ok` and `bound_ok`, would remove most of that from each case.
+- *The lint* keys on the record's names (`sent`, `recvd`, `rec`) or `IoRec` on the line of a `.cross(`; a case
+  naming its record otherwise would pass unchecked. Matching any `.cross(` would be safer.
 
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
