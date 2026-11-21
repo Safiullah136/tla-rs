@@ -385,6 +385,294 @@ pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> 
     rel_v(s, s.recv@, s.local_max_data as nat, g, c)
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// [StateMatch] The one format (theory/contract-framework.md §8.4; coupling.md §9): StateMatch is
+// `ep_view(s, recv, g) == g`, where every field of the view is read off the code (`[code]`) or is the replay's
+// (`[replay]`); `replay_fields_inv` ties the replay's fields to the code; `code_inv` is what the code keeps of itself.
+// `lemma_rel_format`: together they are `rel_v`, the relation the proofs below work with.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A receive part as the spec's, from its slot of the code's map and the replay's part `r`.
+pub(super) open spec fn rx_view(slot: Option<Option<StreamRecv>>, r: qe::Rx, w: u64) -> qe::Rx {
+    match slot {
+        // freed: the code keeps nothing of the part
+        None => qe::Rx {
+            freed: true,   // [code]
+            ..r            // [replay] every other field
+        },
+        // opened, nothing received yet: all [code]
+        Some(None) => qe::fresh_rx(w as nat),
+        Some(Some(sr)) => {
+            let rs = sr.inner();
+            qe::Rx {
+                data: r.data,   // [replay]
+                hw: if rs.state is ResetRecvd { r.hw } else { rs.end as nat },   // [mixed: code until a reset; replay after]
+                final_size: (match rs.spec_final() { Some(f) => Some(f as nat), None => None }),   // [code]
+                reset: rs.state is ResetRecvd,   // [code]
+                stopped: rs.stopped,   // [code]
+                read: if rs.state is Recv && !rs.stopped && asm_ordered(&rs.assembler) { asm_read(&rs.assembler) as nat } else { r.read },   // [mixed: code for a live ordered part; replay otherwise]
+                delivered: r.delivered,   // [replay]
+                consumed: (match rs.state {
+                    RecvState::ResetRecvd { size, .. } => size as nat,
+                    RecvState::Recv { .. } => if rs.stopped { rs.end as nat } else { asm_read(&rs.assembler) as nat },
+                }),   // [code]
+                credit: rs.sent_max_stream_data as nat,   // [code]
+                freed: false,   // [code]
+            }
+        },
+    }
+}
+
+/// The ties of a receive part's replay fields.
+/// - `hw` after a reset: within the final size. when: ResetRecvd; relation: bound.
+/// - `data`, `delivered`: the assembler holds the received bytes apart from the delivered ones (`asm_dview`).
+///   when: a live, unstopped part; relation: window-eq.
+/// A freed part: none. reason: the code keeps nothing of it.
+pub(super) open spec fn tie_rx(slot: Option<Option<StreamRecv>>, r: qe::Rx) -> bool {
+    match slot {
+        Some(Some(sr)) => {
+            let rs = sr.inner();
+            &&& rs.state is ResetRecvd ==> (r.final_size matches Some(f) && r.hw <= f)
+            &&& (rs.state is Recv && !rs.stopped) ==> asm_dview(&rs.assembler, r.data, r.delivered)
+        },
+        _ => true,
+    }
+}
+
+/// A send part as the spec's, from its slot of the code's map and the replay's part `t`.
+pub(super) open spec fn tx_view(slot: Option<Option<Box<Send>>>, t: qe::Tx, c: u64) -> qe::Tx {
+    match slot {
+        // freed (everything acknowledged, or the reset): all [replay]
+        None => t,
+        // opened, nothing written yet: all [code]
+        Some(None) => qe::fresh_tx(c as nat),
+        Some(Some(s)) => qe::Tx {
+            out: t.out,   // [replay]
+            fin: if s.state == SendState::ResetSent { t.fin } else { s.state is DataSent },   // [mixed: code before a reset; replay after]
+            sent_hw: if s.state == SendState::ResetSent { t.out.len() } else { s.pending.spec_unsent() as nat },   // [mixed: code before a reset; the replay's `out` after]
+            peer_credit: t.peer_credit,   // [replay]
+            reset: if s.state == SendState::ResetSent { Some(t.out.len()) } else { None },   // [mixed: the code's state, and the replay's `out` for the final size]
+            stop_rcvd: s.stop_reason is Some,   // [code]
+        },
+    }
+}
+
+/// The ties of a send part's replay fields.
+/// - `out`: its length is the buffer's offset; from the first unacknowledged offset on it is the buffer's data.
+///   when: a live part; relation: eq (length), window-eq.
+/// - `peer_credit`: the code's limit is at most it (the code raises its own only while `Ready`). when: a live part;
+///   relation: le.
+/// - a freed part: nothing past the bytes written was sent. when: freed; relation: le (replay against replay).
+pub(super) open spec fn tie_tx(slot: Option<Option<Box<Send>>>, t: qe::Tx) -> bool {
+    match slot {
+        None => t.sent_hw <= t.out.len(),
+        Some(None) => true,
+        Some(Some(s)) => {
+            &&& t.out.len() == s.pending.spec_offset() as nat
+            &&& s.max_data as nat <= t.peer_credit
+            &&& t.out.subrange(s.pending.spec_base(), t.out.len() as int) == s.pending.spec_data()
+        },
+    }
+}
+
+/// What a live send part keeps of itself: what is queued for retransmission was sent (the host's contract on
+/// `retransmit`), so a retransmission does not move the largest offset sent.
+pub(super) open spec fn code_tx(slot: Option<Option<Box<Send>>>) -> bool {
+    match slot {
+        Some(Some(s)) => forall|y: u64| #[trigger] s.pending.spec_lost(y) ==> y < s.pending.spec_unsent(),
+        _ => true,
+    }
+}
+
+/// The endpoint as the spec's (`Endpoint`), from the code's state `s`, the receive map `recv` (the state's own, or
+/// a read's: its part is out of the map) and the replay `r`.
+pub(super) open spec fn ep_view(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, r: qe::Endpoint) -> qe::Endpoint {
+    let me = s.side;
+    let peer = peer_of(s.side);
+    qe::Endpoint {
+        me: side_v(me),   // [code]
+        rx_lb: Seq::new(s.next[0] as nat, |i: int| rx_view(recv.get(StreamId::spec_new(me, Dir::Bi, i as u64)), r.rx_lb[i], s.stream_receive_window)),   // [mixed: by sub-field and slot, `rx_view`]
+        rx_rb: Seq::new(s.next_remote[0] as nat, |i: int| rx_view(recv.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), r.rx_rb[i], s.stream_receive_window)),   // [mixed: by sub-field and slot, `rx_view`]
+        rx_ru: Seq::new(s.next_remote[1] as nat, |i: int| rx_view(recv.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), r.rx_ru[i], s.stream_receive_window)),   // [mixed: by sub-field and slot, `rx_view`]
+        tx_lb: Seq::new(s.next[0] as nat, |i: int| tx_view(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), r.tx_lb[i], vi(s.initial_max_stream_data_bidi_remote))),   // [mixed: by sub-field and slot, `tx_view`]
+        tx_lu: Seq::new(s.next[1] as nat, |i: int| tx_view(s.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), r.tx_lu[i], vi(s.initial_max_stream_data_uni))),   // [mixed: by sub-field and slot, `tx_view`]
+        tx_rb: Seq::new(s.next_remote[0] as nat, |i: int| tx_view(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), r.tx_rb[i], vi(s.initial_max_stream_data_bidi_local))),   // [mixed: by sub-field and slot, `tx_view`]
+        local_limit: qt::DirPair { bi: s.max[0] as nat, uni: s.max[1] as nat },   // [code]
+        remote_limit: qt::DirPair { bi: s.sent_max_remote[0] as nat, uni: s.sent_max_remote[1] as nat },   // [code]
+        max_data: vi(s.sent_max_data) as nat,   // [code]
+        peer_max_data: s.max_data as nat,   // [code]
+        window: s.receive_window as nat,   // [code]
+        window_hi: r.window_hi,   // [replay]
+        closed: r.closed,   // [replay]
+    }
+}
+
+/// - each part's ties (`tie_rx`). when: always; relation: by sub-field.
+/// - the bytes received on all receive parts are the code's counter (the three sequences together; `tie_rx_rb` and
+///   `tie_rx_ru` name it). when: always; relation: eq (a sum).
+/// - the code's internal limit is at most the window beyond what was consumed, plus the shrink debt (the three
+///   sequences together). when: always; relation: le (a sum).
+pub(super) open spec fn tie_rx_lb(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, r: qe::Endpoint) -> bool {
+    &&& forall|i: int| 0 <= i < r.rx_lb.len() ==> tie_rx(recv.get(StreamId::spec_new(s.side, Dir::Bi, i as u64)), #[trigger] r.rx_lb[i])
+    &&& s.data_recvd == qe::recv_total(r)
+    &&& local <= s.receive_window + qe::consumed_total(r) + s.receive_window_shrink_debt
+}
+
+/// Each part's ties (`tie_rx`). when: always; relation: by sub-field. The two sums over the receive parts are
+/// under `tie_rx_lb`.
+pub(super) open spec fn tie_rx_rb(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, r: qe::Endpoint) -> bool {
+    forall|i: int| 0 <= i < r.rx_rb.len() ==> tie_rx(recv.get(StreamId::spec_new(peer_of(s.side), Dir::Bi, i as u64)), #[trigger] r.rx_rb[i])
+}
+
+/// Each part's ties (`tie_rx`). when: always; relation: by sub-field. The two sums over the receive parts are
+/// under `tie_rx_lb`.
+pub(super) open spec fn tie_rx_ru(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, r: qe::Endpoint) -> bool {
+    forall|i: int| 0 <= i < r.rx_ru.len() ==> tie_rx(recv.get(StreamId::spec_new(peer_of(s.side), Dir::Uni, i as u64)), #[trigger] r.rx_ru[i])
+}
+
+/// - each part's ties (`tie_tx`). when: always; relation: by sub-field.
+/// - the bytes written on all send parts are the code's counter (the three sequences together; `tie_tx_lu` and
+///   `tie_tx_rb` name it). when: always; relation: eq (a sum).
+pub(super) open spec fn tie_tx_lb(s: StreamsState, r: qe::Endpoint) -> bool {
+    &&& forall|i: int| 0 <= i < r.tx_lb.len() ==> tie_tx(s.send@.get(StreamId::spec_new(s.side, Dir::Bi, i as u64)), #[trigger] r.tx_lb[i])
+    &&& s.data_sent == out_total(r)
+}
+
+/// Each part's ties (`tie_tx`). when: always; relation: by sub-field. The sum over the send parts is under `tie_tx_lb`.
+pub(super) open spec fn tie_tx_lu(s: StreamsState, r: qe::Endpoint) -> bool {
+    forall|i: int| 0 <= i < r.tx_lu.len() ==> tie_tx(s.send@.get(StreamId::spec_new(s.side, Dir::Uni, i as u64)), #[trigger] r.tx_lu[i])
+}
+
+/// Each part's ties (`tie_tx`). when: always; relation: by sub-field. The sum over the send parts is under `tie_tx_lb`.
+pub(super) open spec fn tie_tx_rb(s: StreamsState, r: qe::Endpoint) -> bool {
+    forall|i: int| 0 <= i < r.tx_rb.len() ==> tie_tx(s.send@.get(StreamId::spec_new(peer_of(s.side), Dir::Bi, i as u64)), #[trigger] r.tx_rb[i])
+}
+
+/// The window and its shrink debt stay within the largest window ever configured (D8). when: always; relation: le.
+pub(super) open spec fn tie_window_hi(s: StreamsState, r: qe::Endpoint) -> bool {
+    s.receive_window + s.receive_window_shrink_debt <= r.window_hi
+}
+
+/// when: -; relation: true. reason: `closed` is the condition StateMatch holds under (`coupled`: while the connection
+/// is open); the code's own error is tied to it where it is raised (`conn_err`, IOMatch).
+pub(super) open spec fn tie_closed(s: StreamsState, r: qe::Endpoint) -> bool { true }
+
+/// The ties, together: all the coupling says of the replay's fields against the code.
+pub(super) open spec fn replay_fields_inv(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, r: qe::Endpoint) -> bool {
+    &&& tie_rx_lb(s, recv, local, r)
+    &&& tie_rx_rb(s, recv, r)
+    &&& tie_rx_ru(s, recv, r)
+    &&& tie_tx_lb(s, r)
+    &&& tie_tx_lu(s, r)
+    &&& tie_tx_rb(s, r)
+    &&& tie_window_hi(s, r)
+    &&& tie_closed(s, r)
+}
+
+/// What the code keeps of itself (no replay field): the spec constants are the configuration's, the recycled receive
+/// parts are fresh, and every live send part's retransmission queue is within what was sent.
+pub(super) open spec fn code_inv(s: StreamsState, c: qe::Config) -> bool {
+    &&& config_ok(s, c)
+    &&& free_ok(s)
+    &&& forall|i: int| 0 <= i < s.next[0] ==> code_tx(#[trigger] s.send@.get(StreamId::spec_new(s.side, Dir::Bi, i as u64)))
+    &&& forall|i: int| 0 <= i < s.next[1] ==> code_tx(#[trigger] s.send@.get(StreamId::spec_new(s.side, Dir::Uni, i as u64)))
+    &&& forall|i: int| 0 <= i < s.next_remote[0] ==> code_tx(#[trigger] s.send@.get(StreamId::spec_new(peer_of(s.side), Dir::Bi, i as u64)))
+}
+
+/// StateMatch in the format, at a receive map and a credit: the view is the replay, with the ties and the code's
+/// own invariant.
+pub(super) open spec fn state_match(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, g: qe::Endpoint, c: qe::Config) -> bool {
+    &&& ep_view(s, recv, g) == g
+    &&& replay_fields_inv(s, recv, local, g)
+    &&& code_inv(s, c)
+}
+
+/// A receive slot's relation is its view and its ties.
+pub(super) proof fn lemma_rx_format(slot: Option<Option<StreamRecv>>, r: qe::Rx, w: u64)
+    ensures rx_view_ok(slot, r, w) <==> (rx_view(slot, r, w) == r && tie_rx(slot, r)),
+{
+}
+
+/// A send slot's relation is its view, its ties and the code's own clause.
+pub(super) proof fn lemma_tx_format(slot: Option<Option<Box<Send>>>, t: qe::Tx, c: u64)
+    ensures tx_view_ok(slot, t, c) <==> (tx_view(slot, t, c) == t && tie_tx(slot, t) && code_tx(slot)),
+{
+}
+
+/// The relation the proofs work with is StateMatch in the format.
+pub(super) proof fn lemma_rel_format(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, g: qe::Endpoint, c: qe::Config)
+    ensures rel_v(s, recv, local, g, c) <==> state_match(s, recv, local, g, c),
+{
+    reveal(rel_v);
+    let me = s.side;
+    let peer = peer_of(s.side);
+    let w = s.stream_receive_window;
+    let v = ep_view(s, recv, g);
+    assert forall|i: int| 0 <= i < g.rx_lb.len() implies (rx_view_ok(recv.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g.rx_lb[i], w)
+        <==> (rx_view(recv.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.rx_lb[i], w) == g.rx_lb[i] && tie_rx(recv.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.rx_lb[i]))) by {
+        lemma_rx_format(recv.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.rx_lb[i], w);
+    }
+    assert forall|i: int| 0 <= i < g.rx_rb.len() implies (rx_view_ok(recv.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g.rx_rb[i], w)
+        <==> (rx_view(recv.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.rx_rb[i], w) == g.rx_rb[i] && tie_rx(recv.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.rx_rb[i]))) by {
+        lemma_rx_format(recv.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.rx_rb[i], w);
+    }
+    assert forall|i: int| 0 <= i < g.rx_ru.len() implies (rx_view_ok(recv.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g.rx_ru[i], w)
+        <==> (rx_view(recv.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), g.rx_ru[i], w) == g.rx_ru[i] && tie_rx(recv.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), g.rx_ru[i]))) by {
+        lemma_rx_format(recv.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), g.rx_ru[i], w);
+    }
+    let c1 = vi(s.initial_max_stream_data_bidi_remote);
+    let c2 = vi(s.initial_max_stream_data_uni);
+    let c3 = vi(s.initial_max_stream_data_bidi_local);
+    assert forall|i: int| 0 <= i < g.tx_lb.len() implies (tx_view_ok(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g.tx_lb[i], c1)
+        <==> (tx_view(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.tx_lb[i], c1) == g.tx_lb[i] && tie_tx(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.tx_lb[i])
+            && code_tx(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64))))) by {
+        lemma_tx_format(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.tx_lb[i], c1);
+    }
+    assert forall|i: int| 0 <= i < g.tx_lu.len() implies (tx_view_ok(s.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), #[trigger] g.tx_lu[i], c2)
+        <==> (tx_view(s.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), g.tx_lu[i], c2) == g.tx_lu[i] && tie_tx(s.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), g.tx_lu[i])
+            && code_tx(s.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64))))) by {
+        lemma_tx_format(s.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), g.tx_lu[i], c2);
+    }
+    assert forall|i: int| 0 <= i < g.tx_rb.len() implies (tx_view_ok(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g.tx_rb[i], c3)
+        <==> (tx_view(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.tx_rb[i], c3) == g.tx_rb[i] && tie_tx(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.tx_rb[i])
+            && code_tx(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64))))) by {
+        lemma_tx_format(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.tx_rb[i], c3);
+    }
+    if rel_v(s, recv, local, g, c) {
+        assert(v.rx_lb =~= g.rx_lb);
+        assert(v.rx_rb =~= g.rx_rb);
+        assert(v.rx_ru =~= g.rx_ru);
+        assert(v.tx_lb =~= g.tx_lb);
+        assert(v.tx_lu =~= g.tx_lu);
+        assert(v.tx_rb =~= g.tx_rb);
+        assert(v == g);
+        assert forall|i: int| 0 <= i < s.next[0] implies code_tx(#[trigger] s.send@.get(StreamId::spec_new(s.side, Dir::Bi, i as u64))) by { let _ = g.tx_lb[i]; }
+        assert forall|i: int| 0 <= i < s.next[1] implies code_tx(#[trigger] s.send@.get(StreamId::spec_new(s.side, Dir::Uni, i as u64))) by { let _ = g.tx_lu[i]; }
+        assert forall|i: int| 0 <= i < s.next_remote[0] implies code_tx(#[trigger] s.send@.get(StreamId::spec_new(peer_of(s.side), Dir::Bi, i as u64))) by { let _ = g.tx_rb[i]; }
+        assert(code_inv(s, c));
+        assert(tie_rx_lb(s, recv, local, g));
+        assert(tie_rx_rb(s, recv, g));
+        assert(tie_rx_ru(s, recv, g));
+        assert(tie_tx_lb(s, g));
+        assert(tie_tx_lu(s, g));
+        assert(tie_tx_rb(s, g));
+        assert(tie_window_hi(s, g));
+        assert(replay_fields_inv(s, recv, local, g));
+        assert(state_match(s, recv, local, g, c));
+    }
+    if state_match(s, recv, local, g, c) {
+        assert(g.rx_lb.len() == s.next[0] && g.tx_lb.len() == s.next[0] && g.tx_lu.len() == s.next[1]);
+        assert(g.rx_rb.len() == s.next_remote[0] && g.tx_rb.len() == s.next_remote[0] && g.rx_ru.len() == s.next_remote[1]);
+        assert forall|i: int| 0 <= i < g.rx_lb.len() implies rx_view(recv.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.rx_lb[i], w) == #[trigger] g.rx_lb[i] by { assert(v.rx_lb[i] == g.rx_lb[i]); }
+        assert forall|i: int| 0 <= i < g.rx_rb.len() implies rx_view(recv.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.rx_rb[i], w) == #[trigger] g.rx_rb[i] by { assert(v.rx_rb[i] == g.rx_rb[i]); }
+        assert forall|i: int| 0 <= i < g.rx_ru.len() implies rx_view(recv.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), g.rx_ru[i], w) == #[trigger] g.rx_ru[i] by { assert(v.rx_ru[i] == g.rx_ru[i]); }
+        assert forall|i: int| 0 <= i < g.tx_lb.len() implies tx_view(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), g.tx_lb[i], c1) == #[trigger] g.tx_lb[i] by { assert(v.tx_lb[i] == g.tx_lb[i]); }
+        assert forall|i: int| 0 <= i < g.tx_lu.len() implies tx_view(s.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), g.tx_lu[i], c2) == #[trigger] g.tx_lu[i] by { assert(v.tx_lu[i] == g.tx_lu[i]); }
+        assert forall|i: int| 0 <= i < g.tx_rb.len() implies tx_view(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), g.tx_rb[i], c3) == #[trigger] g.tx_rb[i] by { assert(v.tx_rb[i] == g.tx_rb[i]); }
+        assert(rel_v(s, recv, local, g, c));
+    }
+}
+
 /// The state `new` leaves and `set_params` starts the coupling from (coupling.md §5: no 0-RTT): no stream, nothing
 /// received or sent, the advertised MAX_DATA the receive window, and the peer's MAX_STREAMS and MAX_DATA not yet known.
 pub(super) open spec fn pristine(s: StreamsState) -> bool {
