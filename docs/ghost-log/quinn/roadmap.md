@@ -405,3 +405,13 @@ own checks:
   any other method of that name in the crate, which would make that reading wrong); by hand, the control is then
   reported (`reset_acked`). This is what the control is for: without it the lint would have passed on quinn while
   checking nothing.
+
+The second run (`4acc7924`) rejected all five: `send_max_data`, `glog_rec`, `received_max_data` and
+`write_control_frames` fail, and the lint reports `reset_acked` (log `~/gate-logs/quinn-io-4acc7924/negative-controls.log`).
+
+**Gate.** Green at `4acc7924`: format, lint, rolling (10,403 verified / 0 errors), drift and mako in the full run; the
+test job failed there once in the transpiler's `test_election_recursive_functions_generate_loop_code`, which writes
+a fixed path in the system temporary directory and so collides with another gate running at the same time, and
+passed when rerun alone on the same tree (353 / 0). One trigger note, `src/ports/qdrant/reshard.rs:511`, on main
+before this branch. Logs `~/gate-logs/quinn-io-4acc7924`. Not merged into main.
+
