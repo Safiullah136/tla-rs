@@ -618,6 +618,23 @@ passed in as a `Ghost<nat>` and with `spinoff_prover`. Its profile shows the cos
 also tipped it over: the function sits at the solver's limit. The change is reverted; the bound stays
 (`coupling.md` §11, held with `std`).
 
+## 5.22 Ledger, A24 (2026-11-21): the send wrapper takes its record
+
+The socket's I/O records (`SocketGhost::sent`, `SocketGhost::recvd`, `coupling.md` §13) are extended where the
+packet crosses. `emit_recorded`, the port's one call of the interface's `emit` (`[port, SR]`), crosses the send
+record when `emit` returns `Ok`. It cannot take `&mut self` for that: the packet's payload borrows the transmit
+buffer across the call. So the record is passed to it as a tracked argument, a borrow of a field disjoint from
+the buffer.
+
+| Site | Change | Category |
+|---|---|---|
+| `emit_recorded`'s signature | `fn emit_recorded(&self, emit, cx, meta, pkt, Ghost(lb), Ghost(r))` → `fn emit_recorded(Tracked(sent), emit, cx, meta, pkt, Ghost(s), Ghost(lb), Ghost(r))`: an associated function; the receiver, which the body never read, goes; `s` is the socket's ghost view for the premise. The exec arguments are the same | port scaffolding (the function is the port's) |
+| `emit_recorded`'s body | `emit(cx, meta, pkt)` → `let x = emit(cx, meta, pkt); <ghost>; x`: the result named, so that the record crosses after the call | T3-like (a name for a value) |
+| `dispatch_send`, the call | `self.emit_recorded(..)` → `Self::emit_recorded(Tracked(self.gh.sent.borrow_mut()), .., Ghost(s_x), ..)` | port scaffolding |
+| `Context::wire` | the ghost field, its initializer in `Context::new` and the clauses about it are gone (the record moved to the socket) | ghost only |
+
+No statement of upstream smoltcp changed. The compiled code differs by the receiver of a private function.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:

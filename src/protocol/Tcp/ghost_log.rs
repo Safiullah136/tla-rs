@@ -372,6 +372,105 @@ pub proof fn lemma_sends_entries(log: Seq<Entry>, rs: Seq<Rec>, lo: int)
     }
 }
 
+/// [A24] Every segment `sends_between` lists is sent at a position of the range.
+pub proof fn lemma_sends_between_from(log: Seq<Entry>, lo: int, hi: int, u: int)
+    requires 0 <= lo, hi <= log.len(), 0 <= u < sends_between::<TcpP>(log, lo, hi).len(),
+    ensures exists|t: int| lo <= t < hi && #[trigger] log[t] is Send && log[t]->Send_1 == sends_between::<TcpP>(log, lo, hi)[u],
+    decreases hi - lo,
+{
+    let rest = sends_between::<TcpP>(log, lo, hi - 1);
+    match log[hi - 1] {
+        CEntry::Send(_, m) => {
+            assert(sends_between::<TcpP>(log, lo, hi) == rest.push(m));
+            if u < rest.len() {
+                lemma_sends_between_from(log, lo, hi - 1, u);
+                assert(rest.push(m)[u] == rest[u]);
+            } else {
+                assert(log[hi - 1] is Send && log[hi - 1]->Send_1 == rest.push(m)[u]);
+            }
+        },
+        _ => {
+            assert(sends_between::<TcpP>(log, lo, hi) == rest);
+            lemma_sends_between_from(log, lo, hi - 1, u);
+        },
+    }
+}
+
+/// [A24] The segment the log's entry at `q` consumed: the `Close` of a record that received one.
+pub open spec fn consumed_at(l: Seq<Entry>, q: int) -> Option<Segment> {
+    if 0 <= q < l.len() { match l[q] { CEntry::Close(lab) => lab.recv, _ => Option::None } } else { Option::None }
+}
+
+/// [A24] A record's entries consume what it received, at its `Close`, and nothing before.
+proof fn lemma_consumed_rec(l: Seq<Entry>, r: Rec)
+    ensures
+        forall|q: int| 0 <= q < l.len() ==> #[trigger] consumed_at(l + rec_entries(r), q) == consumed_at(l, q),
+        forall|q: int| l.len() <= q < (l + rec_entries(r)).len() - 1 ==> #[trigger] consumed_at(l + rec_entries(r), q) is None,
+        consumed_at(l + rec_entries(r), (l + rec_entries(r)).len() - 1) == r.recv,
+        (l + rec_entries(r)).len() > l.len(),
+{
+    let e = rec_entries(r);
+    let le = l + e;
+    assert forall|q: int| 0 <= q < l.len() implies #[trigger] consumed_at(le, q) == consumed_at(l, q) by {
+        assert(le[q] == l[q]);
+    }
+    assert forall|q: int| l.len() <= q < le.len() - 1 implies #[trigger] consumed_at(le, q) is None by {
+        assert(le[q] == e[q - l.len()]);
+    }
+    assert(le[le.len() - 1] == e[e.len() - 1]);
+}
+
+/// [A24] What a run of records adds to a log consumes exactly what its records received: the log before it is
+/// unchanged, every new consumption is a record's, and every record that received is consumed in it.
+pub proof fn lemma_consumed_entries(l: Seq<Entry>, rs: Seq<Rec>)
+    ensures
+        forall|q: int| 0 <= q < l.len() ==> #[trigger] consumed_at(l + entries_of(rs), q) == consumed_at(l, q),
+        forall|q: int| #![trigger consumed_at(l + entries_of(rs), q)] l.len() <= q && consumed_at(l + entries_of(rs), q) is Some
+            ==> exists|i: int| 0 <= i < rs.len() && #[trigger] rs[i].recv == consumed_at(l + entries_of(rs), q),
+        forall|i: int| #![trigger rs[i]] 0 <= i < rs.len() && rs[i].recv is Some
+            ==> exists|q: int| l.len() <= q && #[trigger] consumed_at(l + entries_of(rs), q) == rs[i].recv,
+    decreases rs.len(),
+{
+    let lr = l + entries_of(rs);
+    if rs.len() == 0 {
+        assert(lr =~= l);
+    } else {
+        let l1 = l + rec_entries(rs[0]);
+        let rest = rs.drop_first();
+        lemma_consumed_rec(l, rs[0]);
+        lemma_consumed_entries(l1, rest);
+        assert(lr =~= l1 + entries_of(rest));
+        assert forall|q: int| 0 <= q < l.len() implies #[trigger] consumed_at(lr, q) == consumed_at(l, q) by {
+            assert(consumed_at(l1 + entries_of(rest), q) == consumed_at(l1, q));
+        }
+        assert forall|q: int| #![trigger consumed_at(lr, q)] l.len() <= q && consumed_at(lr, q) is Some
+            implies exists|i: int| 0 <= i < rs.len() && #[trigger] rs[i].recv == consumed_at(lr, q) by {
+            if q < l1.len() {
+                assert(consumed_at(l1 + entries_of(rest), q) == consumed_at(l1, q));
+                assert(q == l1.len() - 1);
+                assert(rs[0].recv == consumed_at(lr, q));
+            } else {
+                assert(consumed_at(l1 + entries_of(rest), q) is Some);
+                let i1 = choose|i: int| 0 <= i < rest.len() && #[trigger] rest[i].recv == consumed_at(l1 + entries_of(rest), q);
+                assert(rest[i1] == rs[i1 + 1]);
+                assert(rs[i1 + 1].recv == consumed_at(lr, q));
+            }
+        }
+        assert forall|i: int| #![trigger rs[i]] 0 <= i < rs.len() && rs[i].recv is Some
+            implies exists|q: int| l.len() <= q && #[trigger] consumed_at(lr, q) == rs[i].recv by {
+            if i == 0 {
+                let q = l1.len() - 1;
+                assert(consumed_at(l1 + entries_of(rest), q) == consumed_at(l1, q));
+                assert(consumed_at(lr, q) == rs[i].recv);
+            } else {
+                assert(rest[i - 1] == rs[i]);
+                let q = choose|q: int| l1.len() <= q && #[trigger] consumed_at(l1 + entries_of(rest), q) == rest[i - 1].recv;
+                assert(consumed_at(lr, q) == rs[i].recv);
+            }
+        }
+    }
+}
+
 /// IOMatch's reading of a call's records: the `Send` records a run adds to the log are its sends.
 pub proof fn lemma_new_sends(log: Seq<Entry>, rs: Seq<Rec>)
     ensures sends_between::<TcpP>(log + entries_of(rs), log.len() as int, (log + entries_of(rs)).len() as int) == rec_sends(rs),

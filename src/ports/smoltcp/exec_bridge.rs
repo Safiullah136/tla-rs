@@ -4,13 +4,14 @@
 //! every entry point of the socket leaves the log closed (`node_inv` has `log_inv`, which has `fully_closed`). So
 //! the receipt is read at the `Close` (`at_close`).
 //!
-//! The wire is the model's packet: a sender (0 or 1) and a segment as the model reads it. The socket keeps no
-//! record of the `TcpRepr`s it hands `dispatch`'s `emit` or is handed by `process`, and the two sockets read a
-//! `TcpRepr` through their own sequence-number bases (`out_seg`, `in_seg`; they agree under `lemma_view_agree`'s
-//! premises, which stay the network contract's). Both records are therefore read off the log (`gx::picks`): what a
-//! socket has handed out is the segments its `Send`s record, what it has been handed is the segments its steps
-//! consumed. What ties them to the calls' arguments stays the step contracts: `process` consumes the segment its
-//! argument reads as (`consumes_seg`), `dispatch` records the segment it emits (`rec_sends`).
+//! The wire is the model's packet: a sender (0 or 1) and a segment as the model reads it. [A24] Both records are
+//! the socket's I/O records (`SocketGhost::sent`, `::recvd`, smoltcp/coupling.md §13): what it has handed out is
+//! the packets `emit` took and the replies `process` returned, what it has been handed is the segments `process`
+//! was given, each kept with the segment the socket read it as when it crossed (the two sockets read a `TcpRepr`
+//! through their own sequence-number bases, `out_seg`, `in_seg`; they agree under `lemma_view_agree`'s premises,
+//! which stay the network contract's). Until A24 both were read off the log (`gx::picks`). That the records and
+//! the log agree (`io_inv`) holds at every boundary, from the fresh socket and each call's own I/O equations
+//! (`Socket::io_step`).
 //!
 //! What stays trusted (P1 to P3 at this wire): a socket's calls do not overlap; a segment a call consumed was
 //! recorded as sent by a call of the other socket that had returned before the consuming call began; and the
@@ -32,11 +33,12 @@ use crate::protocol::ghost_log_exec::ExecBridge;
 use crate::protocol::ghost_log_run::RunProtocol;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
 use crate::ports::smoltcp::socket::tcp::Socket;
+use crate::ports::smoltcp::socket::TcpIo; // [A24]
 
 verus! {
 
 // ---------------------------------------------------------------
-// The two records, read off the log
+// The log's packets, as the bridge reads a log
 // ---------------------------------------------------------------
 
 /// The packet a `Send` of socket `j` records.
@@ -111,26 +113,37 @@ impl ExecBridge<TcpP> for TcpWire {
 // Runs of sockets
 // ---------------------------------------------------------------
 
-/// One call of a socket: what every verified entry point ensures (the step contract: `node_inv` kept, the log
-/// extended by whole records, as `grows_by` or, for an application call, `app_recs`).
+/// One call of a socket: what every verified entry point ensures (the step contract: `node_inv` kept; [A24] the log
+/// extended by whole records and the I/O records by what crossed, by kind of call, `Socket::io_step`).
 pub open spec fn tcp_call<'a>(a: Socket<'a>, b: Socket<'a>) -> bool {
     &&& b.node_inv()
-    &&& (app_recs(a.ghost_log(), b.ghost_log()) || exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs))
+    &&& Socket::io_step(a, b)
 }
 
 /// A fresh socket: what `Socket::new` ensures.
 pub open spec fn tcp_fresh<'a>(a: Socket<'a>) -> bool {
     &&& a.node_inv()
     &&& a.ghost_log() == Seq::<Entry>::empty()
+    &&& a.sent_io() == Seq::<TcpIo>::empty() && a.recvd_io() == Seq::<TcpIo>::empty() // [A24]
 }
 
-/// Socket `i`'s run as the run model sees it: its logs at the call boundaries, the two records read off them, and
-/// the calls' times.
+/// [A24] The model's packets of a send record: this socket's, as it read them.
+pub open spec fn out_pkts(j: nat, ios: Seq<TcpIo>) -> Seq<(nat, Segment)> {
+    Seq::new(ios.len(), |k: int| (j, ios[k].seg))
+}
+
+/// [A24] The model's packets of a receive record: the other socket's, as this one read them.
+pub open spec fn in_pkts(i: nat, ios: Seq<TcpIo>) -> Seq<(nat, Segment)> {
+    Seq::new(ios.len(), |k: int| (other(i), ios[k].seg))
+}
+
+/// Socket `i`'s run as the run model sees it: its logs at the call boundaries, its two I/O records there ([A24],
+/// read off the log until then), and the calls' times.
 pub open spec fn tcp_run<'a>(i: int, st: Seq<Socket<'a>>, ts: Seq<int>, te: Seq<int>) -> gx::NodeRun<TcpP, (nat, Segment)> {
     gx::NodeRun {
         logs: Seq::new(st.len(), |x: int| st[x].ghost_log()),
-        sent: Seq::new(st.len(), |x: int| gx::picks(st[x].ghost_log(), send_pkt(i as nat))),
-        recvd: Seq::new(st.len(), |x: int| gx::picks(st[x].ghost_log(), recv_pkt(i as nat))),
+        sent: Seq::new(st.len(), |x: int| out_pkts(i as nat, st[x].sent_io())),
+        recvd: Seq::new(st.len(), |x: int| in_pkts(i as nat, st[x].recvd_io())),
         ts: ts,
         te: te,
     }
@@ -152,9 +165,26 @@ pub proof fn lemma_tcp_grows<'a>(a: Socket<'a>, b: Socket<'a>)
     requires tcp_call(a, b),
     ensures gk::log_grows::<TcpP>(a.ghost_log(), b.ghost_log()),
 {
+    Socket::lemma_io_step_grows(a, b);
     reveal(app_recs);
     let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs);
     assert(b.ghost_log().take(a.ghost_log().len() as int) =~= a.ghost_log());
+}
+
+/// [A24] Every boundary has IOMatch over the lifetime: the I/O records agree with the log.
+pub proof fn lemma_tcp_io<'a>(i: int, st: Seq<Socket<'a>>, ts: Seq<int>, te: Seq<int>, x: int)
+    requires tcp_run_ok(i, st, ts, te), 0 <= x < st.len(),
+    ensures st[x].io_inv(),
+    decreases x,
+{
+    if x == 0 {
+        st[0].lemma_io_inv_fresh();
+    } else {
+        let x1 = x - 1;
+        lemma_tcp_io(i, st, ts, te, x1);
+        assert(tcp_call(st[x1], st[x1 + 1]));
+        Socket::lemma_io_inv_step(st[x1], st[x1 + 1]);
+    }
 }
 
 /// Every boundary keeps the coupling.
@@ -181,21 +211,31 @@ pub proof fn lemma_tcp_node_ok<'a>(i: int, st: Seq<Socket<'a>>, ts: Seq<int>, te
     assert forall|x: int| 0 <= x < gx::ncalls(r) implies #[trigger] gx::call_ok(r, x) by {
         assert(tcp_call(st[x], st[x + 1]));
         lemma_tcp_grows(st[x], st[x + 1]);
-        gx::lemma_picks_grows::<TcpP, (nat, Segment)>(st[x].ghost_log(), st[x + 1].ghost_log(), send_pkt(i as nat));
-        gx::lemma_picks_grows::<TcpP, (nat, Segment)>(st[x].ghost_log(), st[x + 1].ghost_log(), recv_pkt(i as nat));
+        Socket::lemma_io_step_grows(st[x], st[x + 1]); // [A24] the records only grow
+        let (sa, sb) = (st[x].sent_io(), st[x + 1].sent_io());
+        let (ra, rb) = (st[x].recvd_io(), st[x + 1].recvd_io());
+        assert(out_pkts(i as nat, sb).take(sa.len() as int) =~= out_pkts(i as nat, sa)) by {
+            assert forall|k: int| 0 <= k < sa.len() implies sb[k] == sa[k] by { assert(sb.take(sa.len() as int)[k] == sb[k]); }
+        }
+        assert(in_pkts(i as nat, rb).take(ra.len() as int) =~= in_pkts(i as nat, ra)) by {
+            assert forall|k: int| 0 <= k < ra.len() implies rb[k] == ra[k] by { assert(rb.take(ra.len() as int)[k] == rb[k]); }
+        }
     }
     assert forall|x: int| 0 <= x <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<TcpP, TcpWire>(b, c, i, r, x) by {
         let l = st[x].ghost_log();
-        let sent = gx::picks(l, send_pkt(i as nat));
-        let recvd = gx::picks(l, recv_pkt(i as nat));
+        let sent = out_pkts(i as nat, st[x].sent_io());
+        let recvd = in_pkts(i as nat, st[x].recvd_io());
         assert(r.logs[x] == l && r.sent[x] == sent && r.recvd[x] == recvd);
+        lemma_tcp_io(i, st, ts, te, x); // [A24]
+        st[x].lemma_io_inv_bound();
         assert forall|u: int| 0 <= u < sent.len() implies b.recorded(c, i, l, #[trigger] sent[u]) by {
-            gx::lemma_picks_from::<TcpP, (nat, Segment)>(l, send_pkt(i as nat), u);
+            let io = st[x].sent_io()[u];
+            let t = choose|t: int| 0 <= t < l.len() && #[trigger] l[t] is Send && l[t]->Send_1 == io.seg;
+            assert(send_pkt(i as nat)(l[t]) == Option::Some(sent[u]));
         }
         assert forall|q: int| 0 <= q < l.len() && b.is_rcv(#[trigger] l[q]) implies
             exists|t: int| 0 <= t < recvd.len() && b.reads(c, i, l[q], #[trigger] recvd[t]) by {
-            gx::lemma_picks_has::<TcpP, (nat, Segment)>(l, recv_pkt(i as nat), q);
-            let t = choose|t: int| 0 <= t < recvd.len() && #[trigger] recvd[t] == recv_pkt(i as nat)(l[q])->Some_0;
+            let t = choose|t: int| 0 <= t < st[x].recvd_io().len() && Some((#[trigger] st[x].recvd_io()[t]).seg) == l[q]->Close_0.recv;
             assert(b.reads(c, i, l[q], recvd[t]));
         }
         lemma_tcp_kept(i, st, ts, te, x);

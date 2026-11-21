@@ -33,10 +33,20 @@ CASES = {
             fields=['RawNode.sent', 'RawNode.recvd'],
         ),
     },
+    'smoltcp': {
+        'src/ports/smoltcp/socket/tcp.rs': dict(
+            # the send wrappers: `emit_recorded` (what `dispatch`'s `emit` took) and `process` (the reply it returns);
+            # the receive wrapper: `process` (the segment it is handed)
+            wrappers=['emit_recorded', 'process'],
+            # a fresh socket
+            fresh=['new'],
+            fields=['SocketGhost.sent', 'SocketGhost.recvd'],
+        ),
+    },
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'smoltcp', 'timely', 'tikv', 'qdrant', 'quinn', 'deltars']
+PENDING = ['openraft', 'kad', 'timely', 'tikv', 'qdrant', 'quinn', 'deltars']
 
 
 def enclosing_fn(lines, i):

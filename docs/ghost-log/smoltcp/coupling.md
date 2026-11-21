@@ -999,3 +999,279 @@ Recorded for the format (§8.4), not settled here:
    those names are conjuncts of the invariant, so restating the invariant meets the column. That is the
    design there (IOMatch is part of the invariant), but the column then checks the invariant, not the step.
    smoltcp's columns named StateMatch clauses, which is what was wrong; it now names its I/O predicates.
+
+## 13. The I/O boundary on the library's records (A24, 2026-11-21)
+
+The statements about segments (IOMatch at the steps, the run model's network premise) are over the log. What
+connects the log to the packets that really leave and enter is the I/O wrapper (`theory/contract-framework.md`
+§8.5): the function a packet crosses in, whose contract says the I/O record gains exactly what crossed. smoltcp is
+the first case after step 0 (`protocol/ghost_log_io.rs`: `IoRec`, `sent_gains` / `recvd_gains` / `sent_same` /
+`recvd_same`, `scripts/io_boundary_lint.py`, the checker's `strict_io`). Started from origin/main `67ee577d`, where
+step 0 is merged.
+
+### 13.1 Before (read from the code at `67ee577d`)
+
+- **Out, two ways.** `dispatch(cx, emit)` hands one packet to the host's closure `emit`, through the private
+  `emit_recorded` (its one call site). `process(cx, ip_repr, repr)` returns a reply for the interface to send,
+  built by `rst_reply`, `ack_reply` or `challenge_ack_reply` at one of its four returns (three early, one main).
+  `rst_reply` is `pub(crate)` but has no caller outside `process` in the port. (Upstream's interface also calls it
+  for a segment no socket accepts; that reset belongs to no socket and is outside the endpoint model.)
+- **In, one way.** The arguments of `process`. `accepts(&self, ..)` reads a segment to decide whether it is this
+  socket's, and changes nothing.
+- **The send record** is `Context::wire: Tracked<GHist<WireSeg>>`, a `pub` field, covering the closure's path only.
+  Nothing in the port writes it. `emit_recorded`'s equation on it is forwarded from a premise on the closure: "on
+  `Ok` the closure pushes `wire_of(p)` onto `wire`, on `Err` it leaves it". `dispatch` ties `wire`'s growth to the
+  log's new `Send` (`wire_ok`). `process` states on the log only: the segment consumed is its argument
+  (`consumes_seg`), the log's new sends are its reply (`reply_sends`); `cx.wire` is not mentioned.
+- **No receive record.**
+- **The application calls** state `app_recs` (records that neither receive nor send); `connect` and `abort` also
+  say `wire` is unchanged. The closure forms `send` and `recv` ensure `wf()` only, and do not keep `node_inv`.
+- **The run model** (`exec_bridge.rs`, `tcp_run`) reads both `sent` and `recvd` off the log (`gx::picks`).
+
+### 13.2 Decisions
+
+**Where the records live: on the socket.** `SocketGhost` gains `sent` and `recvd`, both `IoRec<TcpIo>`;
+`Context::wire` goes.
+- In smoltcp one `Context` belongs to an interface and is shared by its sockets, while the run model asks what
+  *this endpoint* sent and received, and its runs are sequences of `Socket` states (`tcp_run(i, st, ..)`). A
+  record in `Context` would mix the sockets' packets and would not be in the states the run model reads.
+- The closure `emit` is handed `&mut Context` and nothing else; while `dispatch` runs, the socket is mutably
+  borrowed by it, so the closure cannot reach the socket's ghost state. With the record on the socket, "the
+  closure does not touch the record" is a fact of the types, not a premise. The premise "the closure records
+  on `wire`" goes, and with it `wire`, which nothing else uses. (`Context::wire` is ghost: the struct the host
+  builds, `Context::new`, and its exec fields are unchanged.)
+- There is no use left for an interface-level record: no statement is about the interface's packets as a whole.
+
+**The element type: `TcpIo { wire: WireSeg, seg: Segment }`, the same in both directions.** `wire` is the packet
+as it crossed (`wire_of(ip_repr, repr)`, which the closure's premise already used); `seg` is the segment the socket
+read it as when it crossed (`out_seg_w` going out, `in_seg` coming in). Both are needed:
+- `wire` is what makes the record the real I/O: two packets that differ in ports, addresses or options read as
+  the same segment.
+- `seg` cannot be computed later from `wire`: the reading depends on the state at that moment (SND.UNA,
+  RCV.NXT, the ISNs, the window scale), and the ISNs change with each incarnation. The run model's packets are
+  `(sender, Segment)` (the two sockets read a `TcpRepr` through different bases; agreement is
+  `lemma_view_agree`'s premise), so to read the run from the records it needs `seg` as recorded.
+
+**Who extends the records.**
+- *`dispatch`'s packet: `emit_recorded`, after the closure returns `Ok`.* The log's `Send` is appended before
+  `emit` and taken back on `Err` (A18-2b, unchanged); the record crosses only on `Ok`, so a failed send has
+  nothing to take back. `IoRec` having no rollback is no difficulty here: the outcome is known when the record
+  crosses. On `Err` the interface did not take the packet (no device token, neighbour unresolved, §11's NG-host
+  row), so nothing crossed.
+- *`process`'s reply: `process`, at each of its four returns,* when it hands the reply to the interface, as
+  raft-rs's `ready` hands out its `Ready`. If the interface then fails to send it, the reply is a lost packet,
+  which the spec allows; the log keeps its `Emit` either way.
+- *`process`'s segment: `process`, at entry,* as raft-rs's `step` does.
+- *The window.* While `emit` runs, the packet may be on the wire and not yet in the record. The log holds its
+  `Send` throughout (A18-2b), so the log-level C2 holds at every point as before; the run model reads the records
+  at call boundaries, and its network premise (P2) asks that the sending call returned before the consuming
+  call began, so the window is outside the runs it covers.
+
+**The wrapper's form.** `emit_recorded` is `&self` today, and it cannot become `&mut self`: the packet's
+payload borrows the transmit buffer across the call (`repr` is used after it, `repr.segment_len()`), so the call
+cannot borrow the whole socket mutably. It becomes an associated function that takes the record as a tracked
+argument, `Tracked(sent): Tracked<&mut IoRec<TcpIo>>`, passed as `self.gh.sent.borrow_mut()` (a borrow of a
+field disjoint from the buffer), with the socket's ghost view as a `Ghost` argument for its premise. Its exec
+body (`emit(cx, meta, pkt)`) and exec arguments are unchanged; only the unused receiver goes. This is port
+scaffolding (`emit_recorded` was added by the port, `[port, SR]`), so it is recorded in `port-audit.md`. If that
+is not acceptable, the alternative changes no exec text: the crossing moves to `dispatch_send`, after the call,
+and `dispatch_send` is the listed wrapper.
+
+**The wrappers and their contracts.**
+- `emit_recorded`: requires the log ends with this packet's record and the record's `Send` is the packet as the
+  socket reads it (kept from today); ensures `x is Ok ==> sent_gains(sent0, sent1, seq![io])`,
+  `x is Err ==> sent_same(sent0, sent1)`, with `io == TcpIo { wire: wire_of(pkt), seg: out_seg_w(wire_of(pkt)) }`.
+- `process`: `recvd_gains(recvd0, recvd1, seq![TcpIo { wire: wire_of(ip_repr, repr), seg: in_seg(repr) }])` and
+  `sent_gains(sent0, sent1, reply_io(r))`, where `reply_io(None)` is empty and `reply_io(Some(p))` is the reply's
+  `TcpIo`; the log-level clauses (`consumes_seg`, `reply_sends`) stay.
+
+**`accepts` is not a crossing.** The interface asks every socket whether a segment is its own; only the one that
+accepts is handed it, in `process`. A record at `accepts` would hold segments the socket never took, and the run
+model would count them as received.
+
+**The I/O invariant `io_inv`: beside `node_inv`, not inside it.** Every step requires and ensures `node_inv() &&
+io_inv()`, and the run model's calls carry both. `io_inv` ties the records to the log:
+- *sent:* the record's segments are the log's `Send`s, in order (`segs(sent) == sends_between(log, 0, len)`): every
+  packet handed out was recorded first, and every recorded send left (or was handed to the interface).
+- *recvd:* every segment the log consumed (a `Close` whose label has `recv: Some(s)`) was handed in, and every
+  segment handed in was consumed. Equality in order is not possible: one segment is consumed by up to five
+  records (`SynIn`, `AckIn`, `WndIn`, `DataIn`, `FinIn`).
+
+The two directions the run model needs (`bound_ok`: every sent packet is a `Send` of the log; every consumed
+segment is a received packet) are the ones raft-rs keeps in `wf` (`sent_ok`, `recvd_ok`). Why beside `node_inv`:
+- `node_inv` is the premise of `theorem_port_run`, `theorem_port_compose` and `lemma_view_agree`. Inside it,
+  `io_inv` would change what those statements mean; beside it, they are untouched.
+- Inside a call the records and the log are out of step: `process` takes the segment in before the log consumes
+  it, and the log records the reply before it leaves. `process`'s internal lemmas take `node_inv` at those
+  states. Beside `node_inv`, they need not carry the records; `io_inv` is proved once per step, at its end, from
+  the step's own facts (the log grew by these records, the records by these packets).
+- It is separate, as the brief asks: not in `replay_fields_inv` or `code_inv`. It is a lifetime clause of
+  IOMatch, not StateMatch.
+
+**Every step, both directions.**
+
+| Step | sent | recvd |
+|---|---|---|
+| `process` | `sent_gains(.., reply_io(r))` | `recvd_gains(.., seq![the segment])` |
+| `dispatch` | `sent_gains(.., ios)`: what `emit` took, one packet at most, read as the log's new `Send`s | `recvd_same` |
+| `listen`, `connect`, `close`, `abort`, `send_slice`, `recv_slice` | `sent_same` | `recvd_same` |
+
+The setters (`set_nagle_enabled` and the others) are not steps (they do not require `node_inv`), but the run
+model counts any verified call: they keep the records with the rest of the ghost state, and say so
+(`sent_same`, `recvd_same`). The closure forms `send` and `recv` are not steps and not calls of the run model:
+they hand the application's closure the transmit or receive buffer, so the text written or read is not
+recorded and `node_inv` is not kept. They do no network I/O; they state `sent_same` and `recvd_same` where
+their contracts can say it cheaply.
+
+**The run model.** `tcp_run`'s `sent` and `recvd` are read off the records (`(i, io.seg)` and
+`(other(i), io.seg)`). `tcp_call` and `tcp_fresh` gain `io_inv` and the records' growth (fresh: empty).
+`theorem_exec_smoltcp`'s text is unchanged; its premise `net_ok` is now over the records, which is the point of
+the change: what one socket was handed was handed out by the other. `theorem_port_run` and `theorem_port_compose`
+are unchanged.
+
+**The checker and the lints.** `step_contracts.py`: smoltcp's row takes the library's four names, `strict_io`,
+`emit = [process, dispatch]`, `take = [process]`, `io_sig` on `TcpRepr`. `io_boundary_lint.py`: wrappers
+`emit_recorded`, `process`; constructor `new`; fields `SocketGhost.sent`, `SocketGhost.recvd`; smoltcp leaves
+`PENDING`. `ghost_fields_lint.py`: `Context.wire` gives way to the two records (IO). `glog_negative_controls.sh`:
+`socket/mod.rs`'s `GHist::new` leaves the allowed list.
+
+**Negative controls** (a re-runnable script, with last round's four StateMatch controls): the cross in
+`emit_recorded` removed; `process`'s `sent_gains` replaced by `sent_same`; its `recvd_gains` by `recvd_same`
+(these three must fail verification, in the module that uses them); a `.cross(` outside the wrappers (the lint
+must report it).
+
+### 13.3 Plan
+
+1. Send: the records' type and fields, `Context::wire` out, `emit_recorded` the wrapper, `process`'s reply,
+   `dispatch`'s statement.
+2. Receive: `process`'s segment.
+3. Every step both directions; `io_inv` at every step; the setters; `send` / `recv`.
+4. The run model on the records; the checker and the lints.
+5. Docs (this section as built, §8.5's row and an "as built" paragraph) and the negative-control script.
+
+The tcp module takes about nine minutes; `process` and `dispatch_send` are the heavy proofs (`dispatch_send` runs
+at rlimit 500 in its own solver), so `io_inv` is opaque and reached through lemmas, and the records' clauses are
+kept out of the intermediate lemmas.
+
+### 13.4 As built (phases 1 to 4)
+
+**The records.** `SocketGhost::sent` and `SocketGhost::recvd`, both `IoRec<TcpIo>`, empty at `Socket::new`, read as
+`sent_io()` and `recvd_io()`. `Context::wire` is gone, and with it the premise on the host's closure.
+
+**The host's closure, before and after.** Before, `dispatch` (and `dispatch_send`, `emit_recorded`) required:
+
+```
+forall|c, m, p, x| emit.ensures((c, m, p), x) ==>
+    (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@)
+```
+
+After, that clause is gone. What stays is what it required before A24 as well: `emit` accepts any packet in a
+context in range, and leaves the context in range. The closure is handed `&mut Context` only, so it cannot reach the
+socket's records; "it does not touch the record" is a fact of the types, not a premise.
+
+**The wrappers.**
+- `emit_recorded` (the send wrapper of `dispatch`), an associated function since A24 (`port-audit.md` §5.22):
+
+  ```
+  requires s.gh.log@@ == lb + rec_entries(r), r.sent == Some(s.out_seg_w(wire_of(pkt.0, pkt.1))), ctx_ok(old(cx)),
+           <emit takes any packet in range, and keeps the context in range>
+  ensures  ctx_ok(final(cx)),
+           x is Ok ==> sent_gains(old(sent)@, final(sent)@,
+                                  seq![TcpIo { wire: wire_of(pkt.0, pkt.1), seg: s.out_seg_w(wire_of(pkt.0, pkt.1)) }]),
+           x is Err ==> sent_same(old(sent)@, final(sent)@) && *final(sent) == *old(sent),
+  ```
+
+  The record crosses after `emit` returns `Ok`; on `Err` the caller takes the log's record back (A18-2b) and there is
+  nothing to take back in `sent`.
+- `process` (the send wrapper of its reply and the receive wrapper of its segment) ensures
+  `process_io(*old(self), *ip_repr, *repr, r)`, which is
+
+  ```
+  sent_gains(o.sent_io(), self.sent_io(), self.reply_io(r))                 // the reply returned, as it crossed
+  && recvd_gains(o.recvd_io(), self.recvd_io(), o.seg_io(ip_repr, repr))    // the segment handed in, as it crossed
+  ```
+
+  Both records cross at each of its four returns, where the reply is handed to the interface.
+
+**Changed from §13.2.**
+- *The segment crosses at `process`'s returns, not at its entry.* Crossed at entry, the socket `process`'s helpers
+  see is no longer the socket on entry, and `process` (rlimit 60) went over its limit. `io_inv` is a boundary
+  invariant, so where inside the call the record crosses changes nothing at the boundaries; inside the call the
+  receive record lags the log until the return.
+- *`io_inv` is proved along runs, not restated by every step.* Each step states its own I/O equations (the table
+  below); `Socket::io_step(a, b)` collects them by kind of call, and `lemma_io_inv_step` shows each kind keeps
+  `io_inv`. The run model proves `io_inv` at every boundary (`lemma_tcp_io`, from `lemma_io_inv_fresh`). Restating
+  it in every contract would add a proof obligation to `process` and `dispatch_send` (both near their limits) and
+  say nothing the per-call equations do not.
+- *`io_inv`'s form.* `sent_logged`: `io_segs(sent) == sends_between(log, 0, len)`; `recvd_logged`: every
+  `consumed_at(log, q)` is a segment of the record, and every segment of the record is consumed somewhere.
+
+**Every step, both directions** (the checker's strict mode, `step_contracts.py`):
+
+| Step | sent | recvd |
+|---|---|---|
+| `process` | `sent_gains(.., reply_io(r))` (in `process_io`) | `recvd_gains(.., seg_io(ip_repr, repr))` (in `process_io`) |
+| `dispatch` | `emitted`: `sent_same` and no `Send`, or `sent_gains(.., seq![io])` with `io.seg` the records' one `Send` | `recvd_same` |
+| `listen`, `connect`, `close`, `abort`, `send_slice`, `recv_slice` | `sent_same` | `recvd_same` |
+| the ten setters (not steps) | `sent_same` | `recvd_same` |
+| `send`, `recv` (closure forms, not steps) | `sent_same` | `recvd_same` |
+
+**The run model.** `tcp_run`'s `sent` and `recvd` are the records (`out_pkts(i, sent_io())`,
+`in_pkts(i, recvd_io())`: the segment of each packet, with its sender). `tcp_call(a, b)` is `b.node_inv() &&
+Socket::io_step(a, b)`; `tcp_fresh` adds empty records. `bound_ok` comes from `io_inv` (`lemma_io_inv_bound`),
+`call_ok`'s record growth from `lemma_io_step_grows`. The text of `theorem_exec_smoltcp` is unchanged; its premise
+`net_ok` is now over the records (what one socket was handed, the other handed out), which is what A24 asked.
+`theorem_port_run`, `theorem_port_compose` and `lemma_view_agree` are unchanged in text and meaning (`node_inv` is
+unchanged).
+
+**The solver.** `process` and `dispatch_decide` (both rlimit 60) sit near their limits with the records' clauses, and
+each went over in a whole-crate run while it passed in the module's (the gates of `188d7c2c` and `b4717fbe`). Both
+now run in their own solver (`spinoff_prover`); no rlimit was raised. Spun off, four hides in `process` that no term
+of its body or its callees' contracts reaches (`early_recs`, `ack_recs`, `data_recs`, `main_recs`) made Verus emit
+undeclared fuel constants (an internal error); they are removed. `process`'s I/O statement is one hidden predicate
+(`process_io`) given at each return by `lemma_process_cross`, and the five `process_*` helpers state `io_kept` (both
+records unchanged), so that the frames do not have to come out of the hidden `drop_frame`, `reset_frame` and
+`us_post`.
+
+### 13.5 Controls, gates, cost, what stays trusted
+
+**Negative controls** (`scripts/smoltcp_negative_controls.sh <verus> [word]`, re-runnable; each control edits one
+definition, verifies the one function named, and restores the file; the last runs the lint). On `1dd4763c`:
+
+| # | Control | Expected | Result |
+|---|---|---|---|
+| 1 | `open_of` reads LISTEN as open (StateMatch) | `Socket::listen` fails | rejected |
+| 2 | `tie_una` through `irs` (StateMatch) | `connect` fails | rejected |
+| 3 | `tie_out` is `true` (StateMatch) | `lemma_max_sent_bound` fails | rejected |
+| 4 | `tie_incarnation` is `incarnation == 0` (StateMatch) | `Socket::listen` fails | rejected |
+| 5 | `emit_recorded` does not cross | `emit_recorded` fails | rejected |
+| 6 | `process_io` with `sent_same` for `sent_gains` | `lemma_process_cross` fails | rejected |
+| 7 | `process_io` with `recvd_same` for `recvd_gains` | `lemma_process_cross` fails | rejected |
+| 8 | a crossing in `listen` (outside the wrappers) | `io_boundary_lint.py` reports it | rejected (it verifies: only the lint stands in the way) |
+
+The first run named `listen` for controls 1 and 4; `--verify-function` matches by substring, so it also matched
+`listen_endpoint` and Verus stopped with "more than one match" (the script printed that as accepted). The script now
+names `Socket::listen` and reports an ambiguous name as no verdict.
+
+**Gates.** Phase 1 (`188d7c2c`): red, `process` over its rlimit in the whole-crate run. Phase 2 (`71bd6e47`): green,
+10,403/0. Phase 3 (`b4717fbe`): red, `dispatch_decide` over its rlimit in the whole-crate run. Phase 4 (`1dd4763c`):
+green, 10,414/0, about 32 minutes; logs `~/gate-logs/smoltcp-io-p<n>-<commit>[-FAILED]`. The one trigger note in
+every gate is `src/ports/qdrant/reshard.rs:511`, on main before this branch; smoltcp has none.
+
+**Cost.** The socket module: 238 items before A24, 246 after (`lemma_process_cross`, the three `*_logged` lemmas and
+the four `io_inv` lemmas). Its module-level time went from about 535-580 s to 720 s (with another Verus run beside
+it). The TCP log module gained `lemma_sends_between_from`, `lemma_consumed_rec` and `lemma_consumed_entries` (27
+items). Exec: one port-scaffolding change (`emit_recorded`'s receiver, `port-audit.md` §5.22).
+
+**What stays trusted, and the host contracts.**
+- The host's `emit`: accepts any packet in a context in range, keeps the context in range (unchanged since N2). It
+  no longer has to record anything.
+- The interface hands `process` only segments this socket accepts (`spec_accepts`, unchanged), and sends the reply
+  `process` returns unchanged (NG-host). If it drops the reply, the record still says it crossed: a lost packet,
+  which the spec allows.
+- The interface's own reset for a segment no socket accepts is not a socket's I/O; it is outside the endpoint model.
+- P1 to P3 of the run model (calls do not overlap; a segment consumed was handed out by the other socket's call that
+  returned first; one incarnation), unchanged. P2 is now over the records.
+- The window while `emit` runs (the packet may be on the wire, not yet in `sent`) is outside the runs P2 admits; the
+  log holds its `Send` throughout (A18-2b).
+- The closure forms `send` and `recv` are outside the certificate, as before: they keep no `node_inv`.
