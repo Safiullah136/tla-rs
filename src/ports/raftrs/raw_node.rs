@@ -1163,6 +1163,10 @@ impl<T: Storage> RawNode<T> {
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
                 ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(old(self).raft.universe(), old(self).raft.c@, m.snapshot.unwrap()),
+        ensures
+            // [A19] IOMatch's receive half, stated by the step: a refused message leaves the I/O record as it
+            // was, a stepped one joins it (2026-11-20: `step` said so, this entry point did not)
+            self.recvd@@ == old(self).recvd@@ || self.recvd@@ == old(self).recvd@@.push(m),
     {
         if Self::gated_msg_type(m.get_msg_type()) {
             return Err(Error::StepOutsideGate);

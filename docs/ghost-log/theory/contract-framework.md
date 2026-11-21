@@ -949,7 +949,7 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 
 | case | steps | invariant | growth | IOMatch send | IOMatch receive |
 |---|---|---|---|---|---|
-| raft-rs | 24 (`RawNode`) | `wf` | `log_grows` | `sent_ok` in `wf` (lifetime) | `recvd_ok` in `wf` (lifetime) |
+| raft-rs | 24 (`RawNode`) | `wf` | `log_grows` | `sent_ok` in `wf` (lifetime); the four steps that return a `Ready` / `LightReady` state that its messages are recorded (`comps_recorded_in`, `light_certified`) | `recvd_ok` in `wf` (lifetime); `step` and `step_checked` state that the message joins `recvd` |
 | Timely | 1 (`Subgraph::step`) | `wf`, `logs` | `is_prefix_of` inline | `outputs_ok` in `logs` | `received` |
 | smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `coupled` | `app_recs` / `grows_by` | per call (`rel_send`) | per call (`rel_recv`) |
 | Kademlia | 17 (`Behaviour`) | `inv` | `log_grows` | per call at `poll_k3`, the only place messages leave (accepted) | `recv_ok` in `inv` |
@@ -973,6 +973,34 @@ invariant holds, every step leaves it holding. Both steps carry all four columns
 `io_out`) states the paper's `IOMatch(io, H)` directly. A per-call clause (smoltcp, Mako, Kademlia's `poll_k3`)
 states it for what one call hands out or takes in; with `H ⪯ H'` at every step the lifetime statement follows by
 induction over the calls. Growth is therefore what the per-call form cannot do without.
+
+**IOMatch through the invariant is not IOMatch at the step (2026-11-21).** The checker looked for IOMatch's names
+in the closure of the whole postcondition, the invariant included. Where the lifetime form sits in the invariant,
+every step that restates the invariant reached them, so the two columns repeated the `inv` column and checked
+nothing of the step: raft-rs (24 of 24 steps, both halves), TiKV (send, 4 of 4), Qdrant (send, 2 of 2), OpenRaft
+(send, 24 of 28), Kademlia (receive, 17 of 17). smoltcp's row was worse, its names (`rel_send`, `rel_recv`) being
+StateMatch clauses (found while its StateMatch was restated, `smoltcp/coupling.md` §12.7 item 7). No proof was
+wrong. What the columns did not check is the other half of the lifetime form: that the I/O a step actually does
+is what the record gains. A new step that handed a message out without recording it would have kept the
+invariant and passed.
+
+The checker now reads the two columns off the postcondition's clauses other than the invariant (or a clause of
+the contract's text). A name reached through the invariant only is printed `(inv) name` and does not meet the
+column. What a step owes depends on whether it does I/O in that direction: a case lists the steps that hand
+messages out (`emit`) and take them in (`take`); those must state it themselves, and any other step, which does no
+I/O in that direction, is `no-io`. A step whose signature returns or takes the case's I/O types (`io_sig`) and is
+not listed is a new gap, so the lists cannot fall behind the code silently.
+
+- *raft-rs* is classified: `ready`, `advance`, `advance_append`, `advance_checked` hand out, `step` and
+  `step_checked` take in. One gap was found and closed: `step_checked`, the entry point the certificate covers,
+  did not say what its message does to `recvd` (`step` did). It now states that the record is unchanged (a refused
+  message) or gains the message. The other 18 steps are `no-io`.
+- *What is still not stated in raft-rs*: the steps that return a `Ready` state that its messages are recorded in
+  the log, but not that they are what `sent` gained (`hand_out` says so inside; the step's contract keeps only
+  `grows(sent)`). The run model reads a call's hand-outs off `sent`. Not changed here.
+- *TiKV, Qdrant, OpenRaft, Kademlia* are not classified yet: their `(inv)` cells are listed as open gaps
+  (`unclassified`, 46 cells), shown by the gate without stopping it. Each needs its `emit` / `take` lists and the
+  names of what those steps state.
 
 **The open gaps.**
 1. *openraft, growth.* Closed by O11-1 (`openraft/roadmap.md` §0.4): every step states `log_grows` over the

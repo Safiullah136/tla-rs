@@ -8,8 +8,22 @@ checks that its postcondition
 
   - restates the invariant (`inv`),
   - states the growth of the log (`growth`: a named predicate, or vstd's `is_prefix_of` written inline),
-  - reaches IOMatch's two halves (`send`, `recv`): a definition of that name in the closure of the postcondition
-    (spec functions unfolded through their bodies, the library's opaque ones too: a name is what is asked).
+  - states IOMatch's two halves (`send`, `recv`): a definition of that name in the closure of the postcondition's
+    clauses *other than the invariant* (spec functions unfolded through their bodies, the library's opaque ones
+    too: a name is what is asked), or a clause of the contract's text matching the case's `send_text` / `recv_text`.
+
+IOMatch through the invariant. Several cases keep IOMatch as a lifetime property inside the invariant (raft-rs:
+`sent_ok`, `recvd_ok` over the I/O records `sent` and `recvd`). Every step that restates the invariant reaches those
+names, so until 2026-11-20 the two columns repeated the `inv` column for them and checked nothing of the step. Such
+a name is now printed as `(inv) name` and does not meet the column. What a step owes depends on whether it does
+I/O in that direction:
+  - a step that hands messages out (`emit`) or takes them in (`take`) must state it itself: the messages it returns
+    are recorded, the message it was given joins the record;
+  - any other step does no I/O in that direction, and the lifetime invariant it keeps is all there is to say
+    (status `no-io`, not a gap).
+`emit` / `take` are listed per case. `io_sig` guards the lists: a step whose return type (parameters) matches it and
+is not in `emit` (`take`) is a new gap. A case with no `emit` / `take` yet is unclassified: its `(inv)` cells are
+listed as open gaps (`unclassified`), so the gate shows them without stopping on them.
 
 Usage (from the repository root):
   python3 scripts/locality/step_contracts.py funcs.json            # every case: the table, then the gaps
@@ -34,7 +48,13 @@ from audit_surface import CASES, load, rel  # noqa: E402
 # required before and restated after). `growth`: the growth of the log. `send` / `recv`: IOMatch's halves, reached
 # from the postcondition.
 STEPS = {
-    'raft-rs': dict(inv=r'raw_node::impl&%\d+::wf$', growth=['log_grows'], send=['sent_ok'], recv=['recvd_ok']),
+    # IOMatch's lifetime form is in `wf` (`sent_ok`, `recvd_ok` over the records `sent`, `recvd`). The steps that return
+    # a `Ready` / `LightReady` state that its messages are recorded (`comps_recorded_in`, in the Ready's certificate);
+    # `step` states that its message joins `recvd`. The checked variants return what the plain ones do.
+    'raft-rs': dict(inv=r'raw_node::impl&%\d+::wf$', growth=['log_grows'], send=['sent_ok', 'comps_recorded_in', 'light_certified'], recv=['recvd_ok'],
+                    recv_text=r'recvd@@\s*==\s*old\(self\)\.recvd@@\.push\(',
+                    emit=['ready', 'advance', 'advance_append', 'advance_checked'], take=['step', 'step_checked'],
+                    io_sig=dict(emit=r'\b(Ready|LightReady|Message)\b', take=r'\bMessage\b')),
     'kad': dict(inv=r'behaviour::impl&%\d+::inv$', growth=['log_grows'], send=['sent_ok'], recv=['recv_ok']),
     'timely': dict(inv=r'subgraph::impl&%\d+::wf$', growth=['is_prefix_of'], send=['outputs_ok'], recv=['received']),
     # the sequential host (the concurrent `CHost`'s steps are critical sections under its atomic invariant, not
@@ -216,6 +236,39 @@ def kept_as_implication(clauses, inv):
     return False
 
 
+def signature(f, name, files):
+    """(parameters, return type) of the function's signature, as source text; ('', '') when not found."""
+    def grab(lines, lo, hi):
+        for i in range(lo, hi):
+            if re.search(r'\bfn ' + re.escape(name) + r'\b', lines[i]):
+                text = ''
+                for j in range(i, min(len(lines), i + 12)):
+                    text += ' ' + re.sub(r'//.*', '', lines[j])
+                    if re.search(r'\b(requires|ensures)\b|\{\s*$', lines[j]):
+                        break
+                return re.split(r'\b(?:requires|ensures)\b', text)[0]
+        return None
+    sig = None
+    try:
+        lines = open(f['file']).read().split('\n')
+        lo = max(0, f.get('line_lo', 1) - 1)
+        sig = grab(lines, lo, min(len(lines), lo + 60))
+    except OSError:
+        pass
+    for path in ([] if sig else files):
+        try:
+            ls = open(path).read().split('\n')
+        except OSError:
+            continue
+        sig = grab(ls, 0, len(ls))
+        if sig:
+            break
+    if not sig:
+        return '', ''
+    head, _, ret = sig.partition('->')
+    return head, ret
+
+
 def refs(f, sec):
     return [q for q in f['sections'].get(sec, []) if not q.startswith(LIB_PREFIXES)]
 
@@ -251,24 +304,69 @@ def audit(name, by):
                 continue                                      # not a step: an accessor, a constructor, a check
             inv = sorted({last(q) for q in post if re.search(step['inv'], q)})
         growth = sorted({last(q) for q in post if last(q) in step['growth']})
+        inv_roots = [q for q in post if re.search(step['inv'], q)]
         reach = {last(q) for q in closure(by, post)}
-        send = sorted(set(step['send']) & reach)
-        recv = sorted(set(step['recv']) & reach)
+        own = {last(q) for q in closure(by, [q for q in post if q not in inv_roots])}
+        text = ' '.join(contract_clauses(f, last(p)))
+        params, ret = signature(f, last(p), files)
+        cols = {}
+        for col, lst in (('send', 'emit'), ('recv', 'take')):
+            names = set(step[col])
+            stated = sorted(names & own)
+            if step.get(col + '_text') and re.search(step[col + '_text'], text):
+                stated.append('(text)')
+            via = sorted((names & reach) - own)
+            does_io = last(p) in step.get(lst, [])
+            sig_io = bool(step.get('io_sig')) and bool(re.search(step['io_sig'][lst], ret if lst == 'emit' else params))
+            cols[col] = dict(stated=stated, via=via, does_io=does_io, sig_io=sig_io)
         io = sorted(n for n in reach if IO_HINT.search(n))
         rows.append(dict(name=last(p), path=p, file=rel(f['file']), line=f.get('line_lo'), inv=inv, growth=growth,
-                         send=send, recv=recv, io=io))
+                         send=cols['send']['stated'], recv=cols['recv']['stated'], cols=cols, io=io))
     return rows
+
+
+def io_status(name, r, col):
+    """A step's IOMatch cell: 'ok' (stated by the step), 'no-io' (the step does no I/O in that direction and keeps the
+    lifetime invariant), or a gap: 'unclassified' (the case lists no emit / take yet and the name is reached through
+    the invariant only), 'unlisted' (the signature says the step does I/O, the lists do not), 'missing'."""
+    step, c = STEPS[name], r['cols'][col]
+    lst = 'emit' if col == 'send' else 'take'
+    if c['stated']:
+        return 'ok'
+    if lst not in step:
+        return 'unclassified' if c['via'] else 'missing'
+    if c['sig_io'] and not c['does_io']:
+        return 'unlisted'
+    if c['does_io']:
+        return 'missing'
+    return 'no-io' if c['via'] else 'missing'
 
 
 def gaps(name, rows):
     """(case, step, column, where, status): status `new` for a gap KNOWN_GAPS does not list."""
     out = []
     for r in rows:
-        for col in ('inv', 'growth', 'send', 'recv'):
+        for col in ('inv', 'growth'):
             if not r[col]:
                 status = KNOWN_GAPS.get((name, r['name'], col), ('new', ''))[0]
                 out.append((name, r['name'], col, f"{r['file']}:{r['line']}", status))
+        for col in ('send', 'recv'):
+            st = io_status(name, r, col)
+            if st in ('ok', 'no-io'):
+                continue
+            known = KNOWN_GAPS.get((name, r['name'], col))
+            if known:
+                status = known[0]
+            elif st == 'unclassified':
+                status = 'open'
+            else:
+                status = 'new'
+            out.append((name, r['name'], col, f"{r['file']}:{r['line']}", status))
     return out
+
+
+UNCLASSIFIED = ('IOMatch is reached through the invariant only, and the case lists no `emit` / `take` steps yet: whether '
+                'each step that does I/O states it itself has not been read (2026-11-20)')
 
 
 def main():
@@ -285,7 +383,12 @@ def main():
         print('|---|---|---|---|---|---|')
         for r in rows:
             c = lambda xs: ', '.join(f'`{x}`' for x in xs) if xs else '-'
-            print(f"| `{r['name']}` | {c(r['inv'])} | {c(r['growth'])} | {c(r['send'])} | {c(r['recv'])} | `{r['file']}:{r['line']}` |")
+
+            def io(col):
+                d, st = r['cols'][col], io_status(name, r, col)
+                cell = ', '.join([f'`{x}`' for x in d['stated']] + [f'(inv) `{x}`' for x in d['via']]) or '-'
+                return cell if st == 'ok' else f'{cell} [{st}]'
+            print(f"| `{r['name']}` | {c(r['inv'])} | {c(r['growth'])} | {io('send')} | {io('recv')} | `{r['file']}:{r['line']}` |")
         ios = sorted({n for r in rows for n in r['io']})
         print(f'\nI/O-like definitions the postconditions reach: {", ".join(ios) if ios else "(none)"}\n')
         allgaps += gaps(name, rows)
@@ -299,7 +402,7 @@ def main():
         print(f'{status} gaps: {len(gs)}')
         reasons = {}
         for case, step, col, where, _ in gs:
-            why = KNOWN_GAPS.get((case, step, col), ('', 'not listed in KNOWN_GAPS'))[1]
+            why = KNOWN_GAPS.get((case, step, col), ('', UNCLASSIFIED if status == 'open' else 'not listed in KNOWN_GAPS'))[1]
             reasons.setdefault((case, col, why), []).append(step)
         for (case, col, why), steps in sorted(reasons.items()):
             print(f'  {case} {col} ({len(steps)}): {", ".join(steps)}')
