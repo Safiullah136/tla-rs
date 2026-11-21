@@ -249,7 +249,6 @@ impl Engine {
         }
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
             assert(self.state.gs.tl == s1.gs.tl);   // [A20-7] the growth, stated: the recording, then ghost fields only
@@ -1472,7 +1471,6 @@ impl RaftState {
                 let p = acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0);
                 *self == (RaftState { gs: GhostState {
                     tl: self.gs.tl, log_g: Ghost(p.log), accepted_g: Ghost(p.accepted), durable_g: Ghost(p.durable_len),
-                    reads_g: Ghost(Seq::<LReadReq>::empty()),
                     ..old(self).gs }, ..*old(self) })
             }),
     {
@@ -1526,7 +1524,6 @@ impl RaftState {
         self.gs.log_g = Ghost(p.log);
         self.gs.accepted_g = Ghost(p.accepted);
         self.gs.durable_g = Ghost(p.durable_len);
-        self.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
     }
 }
 

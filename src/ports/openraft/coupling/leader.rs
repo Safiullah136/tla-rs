@@ -495,7 +495,7 @@ impl Engine {
         }
         if jm is Some {   // [O4-7] the read clock ([O8-3d] rebuilt: a kept entry, or one at the bottom)
             crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant();
-            let rs = post.state.gs.reads_g@;
+            let rs = replay(post.state.glog()).pending_reads;
             let ks = post.state.gs.rkeys_g@;
             let cp = l2.clock_progress;
             assert forall|p: int, t: int| #![trigger rs[p], cp.entries@[t]]

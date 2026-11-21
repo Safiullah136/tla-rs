@@ -105,7 +105,7 @@ impl Engine {
             fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl,
-                reads_g: Ghost(Seq::<LReadReq>::empty()), accepted_g: Ghost(0int),
+                accepted_g: Ghost(0int),
                 durable_g: Ghost(self.state.gs.log_g@.len() as int),
                 ..self.state.gs
             }),
@@ -421,7 +421,6 @@ impl Engine {
         }
         // the spec's records
         let ghost g0 = self.state.gs;
-        self.state.gs.reads_g = Ghost(if granted { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if granted { acc } else { g0.accepted_g@ });
         proof {
             // [O10-13] the reply is raw-recorded or owed by its ticket on the vote's io; the settle after it keeps that
@@ -545,7 +544,6 @@ impl Engine {
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost s1 = self.state;   // [O10-13]
-        self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         self.state.gs.accepted_g = Ghost(n);
         proof {
             assert(self.alpha() == replay(self.state.glog()));
@@ -743,7 +741,6 @@ impl Engine {
         let ghost st_r = self.state;   // [O11]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
@@ -945,7 +942,6 @@ impl Engine {
         proof { crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(down, opener, set![(src, m)]); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(down, opener), set![(src, m)]); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
@@ -1102,7 +1098,6 @@ impl Engine {
         proof { crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, set![(src, m)]); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), set![(src, m)]); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         self.state.gs.accepted_g = Ghost(0int);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);

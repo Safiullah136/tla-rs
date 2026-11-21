@@ -181,7 +181,6 @@ impl Engine {
         GhostState {
             log_g: Ghost(v.log),
             durable_g: Ghost(v.durable_len), accepted_g: Ghost(v.accepted),
-            reads_g: Ghost(v.pending_reads),
             ..g
         }
     }
@@ -421,7 +420,6 @@ impl Engine {
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         self.state.gs.log_g = Ghost(dlog);
         self.state.gs.accepted_g = Ghost(0int);
-        self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         proof {
             let lf = self.state.glog();
             lemma_prefix_trans(l0, l2, lf);
@@ -512,7 +510,6 @@ impl Engine {
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
                 accepted_g: Ghost(0int),
-                reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
@@ -557,7 +554,6 @@ impl Engine {
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
                 accepted_g: Ghost(0int),
-                reads_g: Ghost(Seq::<LReadReq>::empty()),
                 ..st.gs }),
             replay(post.state.glog()) == restart_follower_post(st.gc(), LState { durable_len: n, ..restart_view(k0, io) }, restart_view(k0, io).log.take(n), st.commit_view()),
             restart_cert(k0, io).is_prefix_of(post.state.glog()),

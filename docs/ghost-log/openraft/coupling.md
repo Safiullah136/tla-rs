@@ -879,7 +879,9 @@ overruns (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
       `replay(X.glog())`. `replay` is recursive, and each new term is unfolded once into the core's fold.
     - *The remedy, local.* `hide(crate::protocol::ghost_log_core::replay)` in the function. Its body uses only what
       the step lemmas state of the replay, never the definition. With it, `ghost_learn_commit` passes at its
-      `rlimit(120)`, and `lemma_accept_comps` at the default, so its `rlimit(15)` is gone. Order, from
+      `rlimit(120)`, and `lemma_accept_comps` at the default, so its `rlimit(15)` is gone.
+  - `reads_g` (2026-11-21). 13 ghost assignments, 8 items, 31 reads moved to the replay (three in `core/protocol.rs`,
+    which names the replay with its full path). 1,300 verified, no other change. Order, from
   the smallest footprint and no tie: `next_g`, `sent_g`, `served_g`; then `voted_g` with `voted_for_g`, `votes_g`,
   `match_g`, `reads_g`, `accepted_g`, `durable_g`; `log_g` last.
 - *2.* The ties of the table move from `inv_g1` into `replay_fields_inv` (`view.rs`), one `tie_<field>` each.

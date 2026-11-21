@@ -318,7 +318,6 @@ impl Engine {
         proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(echo, Entry::Recv(src, m), xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(pre.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(echo, Entry::Recv(src, m)), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.reads_g = Ghost(if echo { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&pre, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -481,7 +480,7 @@ impl Engine {
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
-            self.state.gs.reads_g@.len() == old(self).state.gs.reads_g@.len() + 1,
+            replay(self.state.glog()).pending_reads.len() == replay(old(self).state.glog()).pending_reads.len() + 1,
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         hide(crate::protocol::RaftOR::raft::LRestart); // [B45, M1b/M1c] the widened restart is not read here and tipped this over its limit
@@ -500,7 +499,7 @@ impl Engine {
             assert(!read_ctxs(s.pending_reads).contains(ctx)) by {
                 if read_ctxs(s.pending_reads).contains(ctx) {
                     let j = choose|j: int| 0 <= j < s.pending_reads.len() && (#[trigger] s.pending_reads[j]).ctx == ctx;
-                    assert(pre.state.gs.reads_g@[j].ctx < ctx);
+                    assert(replay(pre.state.glog()).pending_reads[j].ctx < ctx);
                 }
             }
             assert(!s.served_ctxs.contains(ctx));
@@ -513,7 +512,6 @@ impl Engine {
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost s1 = self.state;   // [O10-13]
-        self.state.gs.reads_g = Ghost(reads);
         self.state.gs.next_ctx_g = Ghost(ctx + 1);
         self.state.gs.rkeys_g = Ghost(pre.state.gs.rkeys_g@.insert(ctx, key));
         let ghost mid = *self;
@@ -544,14 +542,14 @@ impl Engine {
             let ks = self.state.gs.rkeys_g@;
             assert forall|j: int| #![trigger reads[j]] 0 <= j < reads.len() implies 1 <= reads[j].ctx < ctx + 1
                 && reads[j].acks.contains(c.my_id) && ks.contains_key(reads[j].ctx) by {
-                if j < s.pending_reads.len() { assert(reads[j] == pre.state.gs.reads_g@[j]); }
+                if j < s.pending_reads.len() { assert(reads[j] == replay(pre.state.glog()).pending_reads[j]); }
             }
             assert forall|a: int, b: int| #![trigger reads[a], reads[b]] 0 <= a < b < reads.len() implies reads[a].ctx < reads[b].ctx
                 && !ilt(ks[reads[b].ctx], ks[reads[a].ctx]) by {
-                assert(reads[a] == pre.state.gs.reads_g@[a]);
+                assert(reads[a] == replay(pre.state.glog()).pending_reads[a]);
                 assert(ks[reads[a].ctx] == pre.state.gs.rkeys_g@[reads[a].ctx]);
                 if b < s.pending_reads.len() {
-                    assert(reads[b] == pre.state.gs.reads_g@[b]);
+                    assert(reads[b] == replay(pre.state.glog()).pending_reads[b]);
                     assert(ks[reads[b].ctx] == pre.state.gs.rkeys_g@[reads[b].ctx]);
                 }
             }
@@ -561,7 +559,7 @@ impl Engine {
                 0 <= p < reads.len() && 0 <= t < cp.entries@.len() && cp.entries@[t].val is Some && ilt(ks[reads[p].ctx], cp.entries@[t].val.unwrap())
                 implies reads[p].acks.contains(rank(self.state.universe(), cp.entries@[t].id)) by {
                 if p < s.pending_reads.len() {
-                    assert(reads[p] == pre.state.gs.reads_g@[p]);
+                    assert(reads[p] == replay(pre.state.glog()).pending_reads[p]);
                     assert(ks[reads[p].ctx] == pre.state.gs.rkeys_g@[reads[p].ctx]);
                 } else {
                     assert(ks[reads[p].ctx] == key);
@@ -630,7 +628,7 @@ pub open spec fn ack_resp(term: int, voter: int, x: int) -> LRaftMessage {
 pub(crate) open spec fn ack_recv(pre: Engine, target: u64, t: InstantOf) -> (int, LRaftMessage) {
     let u = pre.state.universe();
     let s = replay(pre.state.glog());
-    let rs = pre.state.gs.reads_g@;
+    let rs = replay(pre.state.glog()).pending_reads;
     let ks = pre.state.gs.rkeys_g@;
     let k = last_below(rs, ks, t, rs.len() as int);
     let voter = rank(u, target);
@@ -668,7 +666,7 @@ impl Engine {
         let ghost u = pre.state.universe();
         let ghost c = pre.state.gc();
         let ghost s = replay(pre.state.glog());
-        let ghost rs = pre.state.gs.reads_g@;
+        let ghost rs = replay(pre.state.glog()).pending_reads;
         let ghost ks = pre.state.gs.rkeys_g@;
         let ghost l1 = *pre.leader.unwrap();
         let ghost l2 = *e1.leader.unwrap();
@@ -705,7 +703,6 @@ impl Engine {
         self.state.record_segment_if(Ghost(rec), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         proof { let ghost xs = set![(voter, ack_resp(s.current_term, voter, x))]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(rec, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e1.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(rec, opener), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
-        self.state.gs.reads_g = Ghost(if rec { reads2 } else { rs });
         proof {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             Engine::lemma_wf_ghost_only(&e1, self);
@@ -715,7 +712,7 @@ impl Engine {
             RaftState::lemma_moved_same(pre.state, e1.state); RaftState::lemma_tick_grows(e1.state, s1); RaftState::lemma_moved_same(s1, self.state);   // [O10-13]
             RaftState::lemma_moved_trans(pre.state, e1.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
             Engine::lemma_resp_ok_kept(pre, *self);
-            let rs2 = self.state.gs.reads_g@;
+            let rs2 = replay(self.state.glog()).pending_reads;
             assert(rs2.len() == rs.len());
             assert forall|p: int| #![trigger rs2[p]] 0 <= p < rs2.len() implies rs2[p].ctx == rs[p].ctx
                 && rs[p].acks.subset_of(rs2[p].acks) && (rec && p <= k ==> rs2[p].acks.contains(voter)) by {}
@@ -791,10 +788,10 @@ impl Engine {
             self.inv(),
             self.leader is Some,
             self.leader.unwrap().clock_progress.quorum_accepted == Some(qv),
-            0 <= k < self.state.gs.reads_g@.len(),
-            ilt(self.state.gs.rkeys_g@[self.state.gs.reads_g@[k].ctx], qv),
+            0 <= k < replay(self.state.glog()).pending_reads.len(),
+            ilt(self.state.gs.rkeys_g@[replay(self.state.glog()).pending_reads[k].ctx], qv),
         ensures
-            quorum_ok(self.state.gs.reads_g@[k].acks, self.alpha().config, self.alpha().outgoing),
+            quorum_ok(replay(self.state.glog()).pending_reads[k].acks, self.alpha().config, self.alpha().outgoing),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf);
         broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
@@ -802,7 +799,7 @@ impl Engine {
         let l = *self.leader.unwrap();
         let cp = l.clock_progress;
         let u = self.state.universe();
-        let acks = self.state.gs.reads_g@[k].acks;
+        let acks = replay(self.state.glog()).pending_reads[k].acks;
         let servers = self.state.gc().servers;
         let qa = Some(qv);
         assert(l.wf());
@@ -831,7 +828,7 @@ impl Engine {
                 let ix = Set::<int>::range(0, cp.voter_count as int).filter(|j: int| crate::ports::openraft::coupling::quorum::p_ge(cp.entries[j].progress_spec(), qa));
                 let j = choose|j: int| #[trigger] ix.contains(j) && cp.entries[j].id_spec() == n;
                 assert(crate::ports::openraft::coupling::quorum::p_ge(cp.entries@[j].val, qa));
-                lemma_ilt_le(self.state.gs.rkeys_g@[self.state.gs.reads_g@[k].ctx], qv, cp.entries@[j].val.unwrap());
+                lemma_ilt_le(self.state.gs.rkeys_g@[replay(self.state.glog()).pending_reads[k].ctx], qv, cp.entries@[j].val.unwrap());
                 assert(acks.contains(rank(u, cp.entries@[j].id)));
             }
         }
@@ -845,14 +842,14 @@ impl Engine {
     pub(crate) fn ghost_read_answer(&mut self, Ghost(k): Ghost<int>)
         requires
             old(self).inv(),
-            k < old(self).state.gs.reads_g@.len(),
-            k >= 0 ==> old(self).leader is Some && quorum_ok(old(self).state.gs.reads_g@[k].acks, old(self).alpha().config, old(self).alpha().outgoing),
+            k < replay(old(self).state.glog()).pending_reads.len(),
+            k >= 0 ==> old(self).leader is Some && quorum_ok(replay(old(self).state.glog()).pending_reads[k].acks, old(self).alpha().config, old(self).alpha().outgoing),
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             // [O5] each answered read is witnessed by the log's last segment (`theorem_openraft_read_output`)
-            k >= 0 ==> forall|j: int| #![trigger old(self).state.gs.reads_g@[j]] 0 <= j <= k ==>
-                local_read_seg(self.state.glog(), boundaries(old(self).state.glog()).len() - 1, old(self).state.gs.reads_g@[j].ctx, old(self).state.gs.reads_g@[j].read_index),
+            k >= 0 ==> forall|j: int| #![trigger replay(old(self).state.glog()).pending_reads[j]] 0 <= j <= k ==>
+                local_read_seg(self.state.glog(), boundaries(old(self).state.glog()).len() - 1, replay(old(self).state.glog()).pending_reads[j].ctx, replay(old(self).state.glog()).pending_reads[j].read_index),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost pre = *self;
@@ -888,7 +885,6 @@ impl Engine {
         self.state.record_segment_if(Ghost(ans), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
-        self.state.gs.reads_g = Ghost(if ans { rs.skip(k + 1) } else { g0.reads_g@ });
         proof { RaftState::lemma_tick_grows(pre.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, s1, self.state); }   // [O10-13]
         proof { if !ans {
             Engine::lemma_wf_ghost_only(&pre, self);
@@ -933,13 +929,13 @@ impl Engine {
             assert(0 <= k0 < boundaries(l).len() - 1);
             assert(replay(l.take(boundaries(l)[k0])) == replay(l0) && l.take(l0.len() as int) == l0);
             assert(boundaries(l)[k0 + 1] == l.len() && l.take(l.len() as int) == l);
-            assert forall|j: int| #![trigger pre.state.gs.reads_g@[j]] 0 <= j <= k implies
-                local_read_seg(l, k0, pre.state.gs.reads_g@[j].ctx, pre.state.gs.reads_g@[j].read_index) by {
+            assert forall|j: int| #![trigger replay(pre.state.glog()).pending_reads[j]] 0 <= j <= k implies
+                local_read_seg(l, k0, replay(pre.state.glog()).pending_reads[j].ctx, replay(pre.state.glog()).pending_reads[j].read_index) by {
                 assert(s == pre.alpha());
                 assert(s.role is Leader);
                 assert(replay(l.take(boundaries(l)[k0])) == s);
                 assert(replay(l.take(boundaries(l)[k0 + 1])) == replay(l));
-                assert(s.pending_reads[j] == pre.state.gs.reads_g@[j]);
+                assert(s.pending_reads[j] == replay(pre.state.glog()).pending_reads[j]);
                 assert(!s.pending_reads[j].has_origin);
                 lemma_read_ctxs_contains(rs.take(k + 1), rs[j].ctx);
                 assert(rs.take(k + 1)[j] == rs[j]);
@@ -968,13 +964,13 @@ impl Engine {
     pub(crate) proof fn lemma_self_quorum(&self, k: int)
         requires
             self.inv(),
-            0 <= k < self.state.gs.reads_g@.len(),
+            0 <= k < replay(self.state.glog()).pending_reads.len(),
             self.self_conf(),
         ensures
-            quorum_ok(self.state.gs.reads_g@[k].acks, self.alpha().config, self.alpha().outgoing),
+            quorum_ok(replay(self.state.glog()).pending_reads[k].acks, self.alpha().config, self.alpha().outgoing),
     {
         let u = self.state.universe();
-        let acks = self.state.gs.reads_g@[k].acks;
+        let acks = replay(self.state.glog()).pending_reads[k].acks;
         let me = self.state.gc().my_id;
         let one = Set::<int>::empty().insert(me);
         lemma_rank_bounds(u, self.config.id);

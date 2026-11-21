@@ -54,7 +54,6 @@ pub struct GhostState {
     /// S6's accepted prefix (tied to the code's accepted log IO on the follower path, O4-4)
     pub accepted_g: Ghost<int>,
     /// S7's read queue and retired contexts
-    pub reads_g: Ghost<Seq<LReadReq>>,
     /// [O4-7] the next fresh read context (S7's contexts are the counter's values)
     pub next_ctx_g: Ghost<int>,
     /// [O4-7] each read context's key: the instant its read was queued at (`min_quorum_acked_at`)
@@ -75,7 +74,6 @@ impl GhostState {
             log_g: Ghost(Seq::empty()),
             durable_g: Ghost(0),
             accepted_g: Ghost(0),
-            reads_g: Ghost(Seq::empty()),
             next_ctx_g: Ghost(1),
             rkeys_g: Ghost(Map::empty()),
         }
@@ -86,7 +84,6 @@ impl GhostState {
         &&& self.log_g@ == Seq::<LLogEntry>::empty()
         &&& self.durable_g@ == 0
         &&& self.accepted_g@ == 0
-        &&& self.reads_g@ == Seq::<LReadReq>::empty()
         &&& self.next_ctx_g@ >= 1   // [O4-7]
     }
 }
@@ -103,7 +100,6 @@ impl RaftState {
     pub open spec fn gview(&self) -> LState {
         LState {
             log: self.gs.log_g@,
-            pending_reads: self.gs.reads_g@,
             accepted: self.gs.accepted_g@, durable_len: self.gs.durable_g@,
             ..replay(self.glog())
         }
@@ -537,7 +533,7 @@ impl RaftState {
             fully_closed(self.glog()),
             replay(self.glog()) == timeout_post(replay(old(self).glog()), old(self).gc(), t),
             self.gs_frame(old(self), GhostState {
-                reads_g: Ghost(Seq::<LReadReq>::empty()), accepted_g: Ghost(0int),
+                accepted_g: Ghost(0int),
                 ..old(self).gs
             }),
             old(self).glog().is_prefix_of(self.glog()),
@@ -570,7 +566,6 @@ impl RaftState {
         }
         self.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
         proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); assert(sends[0] == (0int, rv)); }
-        self.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
         self.gs.accepted_g = Ghost(0int);
     }
 }
@@ -1020,7 +1015,6 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
 pub broadcast proof fn lemma_gview(st: RaftState)
     ensures
         (#[trigger] st.gview()).log == st.gs.log_g@
-            && st.gview().pending_reads == st.gs.reads_g@
             && st.gview().accepted == st.gs.accepted_g@
             && st.gview().durable_len == st.gs.durable_g@,
 {
@@ -1042,7 +1036,7 @@ impl Clone for GhostState {
         GhostState {
             tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
             durable_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
-            reads_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
+            next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
         }
     }
 }
