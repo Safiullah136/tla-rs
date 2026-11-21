@@ -302,6 +302,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
+            Engine::sent_step(*old(self), *self),   // [A24] IOMatch at the step: the vote request handed out, if any
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(false);
@@ -315,6 +316,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
+            Engine::sent_step(*old(self), *self),   // [A24] IOMatch at the step: the vote request handed out, if any
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(true);
@@ -326,6 +328,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
+            Engine::sent_step(*old(self), *self),   // [A24] IOMatch at the step: the vote request handed out, if any
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
@@ -335,6 +338,7 @@ impl Engine
 
         if self.leader.is_some() {
             crate::ports::openraft::shims::tracing::info!("skip election, already a leader");
+            proof { Engine::lemma_sent_step_same(pre, *self); }   // [A24]
             return;
         }
 
@@ -383,8 +387,19 @@ impl Engine
             },
         }, Ghost(crate::ports::openraft::coupling::view::vote_req_view(self.state.universe(), req_g)), Ghost(crate::ports::openraft::coupling::view::all_ranks(self.state.universe())));   // [A24] to every node
 
+        proof {   // [A24] the request, to every node, is what the send record gained; it is recorded (a broadcast)
+            let m = crate::ports::openraft::coupling::view::vote_req_view(g1.state.universe(), req_g);
+            Engine::lemma_bcast_wires(g1.state.glog(), g1.state.universe(), m);
+        }
+        let ghost e_h = *self;   // [A24]
         ServerStateHandler::update_server_state_if_changed(&self.config, &mut self.state);
         proof { assert(self.wf()); pre.lemma_campaign_coupled(*self, new_term, out_mid, req_g); }
+        proof {   // [A24]
+            let ws = crate::ports::openraft::coupling::view::to_each(crate::ports::openraft::coupling::view::all_ranks(g1.state.universe()), crate::ports::openraft::coupling::view::vote_req_view(g1.state.universe(), req_g));
+            assert(self.state.glog() == g1.state.glog());
+            assert(g1.output.gsent@@ == pre.output.gsent@@);
+            Engine::lemma_sent_step_of(pre, *self, ws);
+        }
     }
 
     /// Start a Pre-Vote round.
