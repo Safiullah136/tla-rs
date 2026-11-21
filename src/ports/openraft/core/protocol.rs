@@ -562,9 +562,20 @@ impl CoreProtocol
     /// IOMatch's (coupling.md §2.14). [T] `pub(crate)` (private upstream) so the host can call it.
     pub(crate) fn broadcast_heartbeat(&mut self, session_id: crate::ports::openraft::replication::replication_session_id::ReplicationSessionId, bypass_min_interval: bool)
         requires old(self).engine.inv(), old(self).id == old(self).engine.config.id,   // [O10-15] the core's id is its Engine's (the host builds them so)
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine == old(self).engine,
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
+            // [A24] the Engine is as it was but for its send record, which gained the heartbeats handed to the workers:
+            // the components the events stand for, each a send the log holds (IOMatch at the step)
+            self.engine == (Engine { output: crate::ports::openraft::engine::EngineOutput { gsent: self.engine.output.gsent, ..old(self).engine.output }, ..old(self).engine }),
+            exists|evs: Seq<(u64, crate::ports::openraft::core::heartbeat::HeartbeatEvent)>| #![trigger crate::ports::openraft::coupling::heartbeat::hb_wires(old(self).engine, evs)]
+                crate::protocol::ghost_log_io::sent_gains(old(self).engine.output.gsent@@, self.engine.output.gsent@@, crate::ports::openraft::coupling::heartbeat::hb_wires(old(self).engine, evs))
+                && crate::ports::openraft::coupling::heartbeat::wires_sent(self.engine.state.glog(), crate::ports::openraft::coupling::heartbeat::hb_wires(old(self).engine, evs)),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
+        proof {   // [A24] nothing handed out is the empty batch (the early returns)
+            let none = Seq::<(u64, crate::ports::openraft::core::heartbeat::HeartbeatEvent)>::empty();
+            assert(crate::ports::openraft::coupling::heartbeat::hb_wires(self.engine, none) =~= Seq::<(int, crate::protocol::RaftOR::types::LRaftMessage)>::empty());
+            crate::protocol::ghost_log_io::lemma_crossed_none(self.engine.output.gsent@@, self.engine.output.gsent@@);
+        }
         // Lazy get the progress data for heartbeat. If the leader changes or replication
         // config changes, no need to send heartbeat.
         let Ok(()) = self.engine.try_leader_handler() else {   // [O10-15, TO4] the check, not the handle
@@ -630,7 +641,12 @@ impl CoreProtocol
                 crate::ports::openraft::coupling::heartbeat::lemma_hb_sent(e, events@[i].0, events@[i].1);
             }
         }
-        self.heartbeat_handle.broadcast(events, Ghost(self.engine));
+        proof {   // [port, A24] the send wrapper for the heartbeats: what the events stand for joins the send record
+            crate::ports::openraft::coupling::heartbeat::lemma_hb_wires_sent(e, events@);
+            self.engine.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::heartbeat::hb_wires(e, events@));
+            Engine::lemma_inv_gsent(e, self.engine);
+        }
+        self.heartbeat_handle.broadcast(events, Ghost(e));
     }
 
     /// Send a heartbeat message to every follower/learners.

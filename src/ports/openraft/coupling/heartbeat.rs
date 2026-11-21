@@ -102,4 +102,75 @@ pub(crate) proof fn lemma_hb_sent(e: Engine, target: u64, ev: HeartbeatEvent)
     }
 }
 
+// ---------------------------------------------------------------
+// [A24] The heartbeats as hand-overs: what the events the carrier passes to the workers are, as the components the
+// run model reads (docs/ghost-log/openraft/roadmap.md 0.10)
+// ---------------------------------------------------------------
+
+/// The components one event stands for: the entry-less append at the target's matching, and the share of every
+/// position up to the commit, each to the target. An event for a node outside the universe is outside the model.
+pub(crate) open spec fn hb_wires_one(e: Engine, target: u64, ev: HeartbeatEvent) -> Seq<(int, LRaftMessage)> {
+    let st = e.state;
+    let u = st.universe();
+    let s = replay(st.glog());
+    let top: int = match ev.cluster_committed { None => 0, Some(c) => c.index as int };
+    if u.contains(target) {
+        seq![(rank(u, target), comp_msg(u, st.vote.data, ev.matching, None))] + Seq::new((top + 1) as nat, |k: int| (rank(u, target), ci_msg(s, k)))
+    } else {
+        Seq::empty()
+    }
+}
+
+/// The components of a batch of events, in order.
+pub(crate) open spec fn hb_wires(e: Engine, evs: Seq<(u64, HeartbeatEvent)>) -> Seq<(int, LRaftMessage)>
+    decreases evs.len(),
+{
+    if evs.len() == 0 { Seq::empty() } else { hb_wires(e, evs.drop_last()) + hb_wires_one(e, evs.last().0, evs.last().1) }
+}
+
+/// A component handed out is a send the log holds: to its destination, or (a share of the commit, which the log
+/// records as a broadcast) to destination 0.
+pub(crate) open spec fn wire_sent(l: Seq<crate::protocol::RaftOR::ghost_log::Entry>, w: (int, LRaftMessage)) -> bool {
+    sent_to(l, w.0, w.1) || (w.1 is CommitInfo && sent_to(l, 0, w.1))
+}
+
+pub(crate) open spec fn wires_sent(l: Seq<crate::protocol::RaftOR::ghost_log::Entry>, ws: Seq<(int, LRaftMessage)>) -> bool {
+    forall|i: int| 0 <= i < ws.len() ==> wire_sent(l, #[trigger] ws[i])
+}
+
+/// IOMatch for the events handed out: every component they stand for is a send the leader recorded.
+pub(crate) proof fn lemma_hb_wires_sent(e: Engine, evs: Seq<(u64, HeartbeatEvent)>)
+    requires hb_events_sent(e, evs),
+    ensures wires_sent(e.state.glog(), hb_wires(e, evs)),
+    decreases evs.len(),
+{
+    if evs.len() > 0 {
+        let d = evs.drop_last();
+        assert forall|i: int| #![trigger d[i]] 0 <= i < d.len() && e.state.universe().contains(d[i].0) implies hb_sent(e, d[i].0, d[i].1) by {
+            assert(d[i] == evs[i]);
+        }
+        lemma_hb_wires_sent(e, d);
+        let a = hb_wires(e, d);
+        let b = hb_wires_one(e, evs.last().0, evs.last().1);
+        let l = e.state.glog();
+        assert forall|i: int| 0 <= i < (a + b).len() implies wire_sent(l, #[trigger] (a + b)[i]) by {
+            if i < a.len() {
+                assert((a + b)[i] == a[i]);
+            } else {
+                let j = i - a.len();
+                assert((a + b)[i] == b[j]);
+                assert(e.state.universe().contains(evs.last().0));
+                assert(evs[evs.len() - 1] == evs.last());
+                assert(hb_sent(e, evs.last().0, evs.last().1));
+                if j > 0 {
+                    let s = replay(l);
+                    assert(b[j].1 == ci_msg(s, j - 1));
+                    assert(sent_to(l, 0, ci_msg(s, j - 1)));
+                    assert(ci_msg(s, j - 1) is CommitInfo);
+                }
+            }
+        }
+    }
+}
+
 } // verus!
