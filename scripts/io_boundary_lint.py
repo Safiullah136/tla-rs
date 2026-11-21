@@ -54,10 +54,16 @@ CASES = {
         ),
         'src/ports/quinn/connection/streams/couple.rs': dict(wrappers=['glog_rec']),
     },
+    # [A24, QD14] Qdrant: answers leave through `notify_operation` (it forwards to the host's notifier); the host
+    # builds the manager, so no constructor of the port makes a record (qdrant/host.md §8)
+    'qdrant': {
+        'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
+        'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses']),
+    },
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'timely', 'tikv', 'qdrant', 'deltars']
+PENDING = ['openraft', 'kad', 'timely', 'tikv', 'deltars']
 
 
 def enclosing_fn(lines, i):

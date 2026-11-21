@@ -96,6 +96,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal,
             final(self).view0() == old(self).view0(),
             old(self).history().is_prefix_of(final(self).history()), // [QD5c] the history only grows
+            // [QD14, A24] IOMatch at the step, the send record: the answers to the operations it applied, in order;
+            // with no configuration change in range (R1: upstream's configuration change notifies its submitter itself)
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, answers_since(old(self).history(), final(self).history())),
             // [QD5c] the node's invariant, with no configuration change in the queued range (R1)
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
@@ -161,6 +165,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal,
             final(self).view0() == old(self).view0(),
             old(self).history().is_prefix_of(final(self).history()),
+            // [QD14, A24] IOMatch at the step, the send record: the answers to the operations it applied, in order;
+            // with no configuration change in range (R1: upstream's configuration change notifies its submitter itself)
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, answers_since(old(self).history(), final(self).history())),
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
@@ -216,6 +224,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // [QD9]
             assert(m0.aread().node.ops + Seq::<ConsensusOperations>::empty() =~= m0.aread().node.ops);
             assert(m0.events@@.ev.is_prefix_of(self.events@@.ev)) by { assert(self.events@@.ev =~= m0.events@@.ev); }
+            lemma_answers_none(m0.history()); // [QD14]
+            assert(m0.responses@@ + Seq::<(ConsensusOperations, StorageResult<bool>)>::empty() =~= m0.responses@@);
         }
 
         loop
@@ -244,6 +254,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 self.events@@.h0 == m0.events@@.h0 && self.events@@.me == m0.events@@.me,
                 m0.events@@.ev.is_prefix_of(self.events@@.ev),
                 m0.events_inv() && scoped ==> self.events_inv(),
+                scoped ==> self.responses@@ == m0.responses@@ + answers_since(m0.history(), self.history()), // [QD14]
                 // [QD5c-3]
                 ctx == m0.toc.spec_node_context(),
                 h0 == hview(m0.storage()),
@@ -281,6 +292,22 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                         let operation_result = self.apply_normal_entry(&entry);
                         proof { // [QD9, QD11] the reading is alive only if it was
                             lemma_ard_grows(self.events@@.me, ctx, self.events@@.h0, before.events@@.ev, self.events@@.ev);
+                        }
+                        proof { // [QD14] the answer handed out, if any, is the history's new segment's
+                            if scoped {
+                                let ans = answers_since(m0.history(), before.history());
+                                match spec_entry_op(entry.data@) {
+                                    Some(o) => if !(o is AddPeer || o is RemovePeer) {
+                                        let sg = self.history().last();
+                                        assert(self.history() == before.history().push(sg));
+                                        lemma_answers_push(m0.history(), before.history(), sg);
+                                        assert((m0.responses@@ + ans).push((o, operation_result)) =~= m0.responses@@ + ans.push((o, operation_result)));
+                                    } else {
+                                        assert(self.history() == before.history());
+                                    },
+                                    None => { assert(self.history() == before.history()); },
+                                }
+                            }
                         }
                         proof { // [QD5c-3] a completed application moves the compared part by the run's next step
                             if p3c && (operation_result is Ok || !(operation_result->Err_0 is ServiceError)) {
@@ -426,6 +453,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             responded_one(*old(self), *final(self), entry.data@, r), // [QD5b] P4
+            // [QD14, A24] IOMatch at the step, the send record: the answer handed to the notifier, if any
+            match spec_entry_op(entry.data@) {
+                Some(o) => if o is AddPeer || o is RemovePeer { crate::protocol::ghost_log_io::sent_same(old(self).responses@@, final(self).responses@@) }
+                    else { crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, seq![(o, r)]) },
+                None => crate::protocol::ghost_log_io::sent_same(old(self).responses@@, final(self).responses@@),
+            },
             old(self).node_inv() ==> final(self).node_inv(), // [QD5c] StateMatch, LogRefines, IOMatch
             final(self).wal == old(self).wal, // [QD5c]
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,

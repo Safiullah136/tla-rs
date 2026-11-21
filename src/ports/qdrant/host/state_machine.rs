@@ -368,12 +368,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         self.state_machine.needs_reload = true;
     }
 
-    /// [QD5b] Hand the result to the operation's waiting clients. [port, QT-H9] trusted: the notifier (a map of
-    /// broadcast senders behind a lock, `on_consensus_op_apply`) stays with the host. The result it is handed is
-    /// recorded in `responses`. [SB-1, QD11] IOMatch at the send: the result may be handed out only if the log's
-    /// last record is this application's close with this result, so a function that notified and did not return
-    /// has still sent only what its log records.
-    #[verifier::external_body]
+    /// [QD5b] Hand the result to the operation's waiting clients. [SB-1, QD11] IOMatch at the send: the result may
+    /// be handed out only if the log's last record is this application's close with this result, so a function
+    /// that notified and did not return has still sent only what its log records. [QD14, A24] The send wrapper: it
+    /// forwards to the host's notifier (`host_notify`, trusted) and the send record gains what it handed out, as
+    /// it crossed. (Until QD14 this function was the trusted one, and the equation on `responses` was assumed.)
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn notify_operation( // [port, QT-H5] `pub(super)`
         &mut self, // [port, QT-H1] `&self`
@@ -387,6 +386,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             old(self).events@@.ev.last() matches Event::Close(sg) && sg.op == *operation && sg.r == result
                 && crate::ports::qdrant::host::reads(sg.label, result),
         ensures
+            // [A24] the send wrapper's contract: the record gains exactly what was handed to the notifier
+            crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, seq![(*operation, result)]),
             final(self).responses@@ == old(self).responses@@.push((*operation, result)),
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
@@ -395,7 +396,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).persistent == old(self).persistent,
             final(self).state_machine == old(self).state_machine,
     {
-        unimplemented!("the notifier stays with the host")
+        let ghost r = result;
+        host_notify(operation, result); // [QD14, port] was the trusted body `unimplemented!`
+        proof {
+            self.responses.borrow_mut().cross(seq![(*operation, r)]); // [A24]
+            crate::protocol::ghost_log_io::lemma_crossed_one(old(self).responses@@, self.responses@@, (*operation, r));
+        }
     }
 
     #[verifier::external_body]
@@ -665,6 +671,15 @@ pub proof fn lemma_env_part_envs(ops: Seq<EnvOp>)
         lemma_env_part_envs(ops.drop_last());
         assert(ops.map_values(|o: EnvOp| Event::Env(o)).drop_last() =~= ops.drop_last().map_values(|o: EnvOp| Event::Env(o)));
     }
+}
+
+
+/// [QD14, port, QT-H9] The host's notifier: a map of broadcast senders behind a lock (`on_consensus_op_apply`),
+/// which stays with the host. Trusted, and only a forwarding call: it has no contract and reaches no ghost state
+/// (`notify_operation` records what it is handed).
+#[verifier::external_body]
+pub fn host_notify(operation: &ConsensusOperations, result: StorageResult<bool>) {
+    unimplemented!("the notifier stays with the host")
 }
 
 } // verus!

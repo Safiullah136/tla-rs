@@ -412,6 +412,7 @@ ticket history of the library; the case's own grouping is removed (roadmap §11)
 | QT-H7 (QD11, 2026-11-17) | one ghost log: `ConsensusManager::log` and `ConsensusManager::agree` removed; `events` gains the peer's index; `Seg` gains the result (`r`); the close is recorded for every application, before the notification | `host/mod.rs`, `host/entry.rs` | roadmap §12; ghost only |
 | QT-H9 (QD11) | `notify_operation` requires the log's last record to be this application's close with this operation and result (one condition in place of SB-1's on the history and QD9's `reply_recorded`) | `host/state_machine.rs` | the send interface on the one log |
 | QT-H13 (QD11) | `apply_conf_change_entry`'s trusted contract keeps the node's log (`events`) whole; before, the history, the agreement log and the event log's start | `host/entry.rs` | the same content on the one log; the log's growth across `apply_entries` becomes unconditional |
+| QT-H9 (QD14) | `notify_operation` is verified: its body, the stand-in `unimplemented!`, becomes a call of the new trusted `host_notify(operation, result)` (the notifier, a forwarding call with no contract) and the send record's crossing; the equation on `responses` (now an `IoRec`) is proved, no longer assumed | `host/state_machine.rs` | the send wrapper (contract-framework §8.5); what stays trusted is the forwarding call |
 
 Contracts:
 

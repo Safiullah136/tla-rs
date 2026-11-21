@@ -108,7 +108,7 @@ STEPS = {
     # `node_inv`), the committed entries in (`entry_ops`, `spec_entry_op`)
     'qdrant': dict(entries=[('lib::ports::qdrant::host::entry', 'src/ports/qdrant/host/entry.rs', [])],
                    inv=r'host::impl&%\d+::(node_inv|events_inv)$', inv_form='implication', growth=['is_prefix_of'],
-                   send=['reads'], recv=['entry_ops', 'spec_entry_op']),
+                   send=['sent_gains', 'sent_same', 'reads'], recv=['entry_ops', 'spec_entry_op']),
 }
 
 # Gaps a reviewer has read (2026-11-06, `theory/contract-framework.md` §8.2), each with its reason. `accepted`: the
