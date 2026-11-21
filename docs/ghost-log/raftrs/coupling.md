@@ -73,49 +73,66 @@ which `coupled` made equal to the replay's field; the text below keeps the names
   writes `insert(f, m+1)`, and `LHandleAppendReject` writes `insert(f, clamp(next_idx, 1, len+1))`.
   Sends leave the shadow alone, so every send closes `LSendAppendEntries` rather than `…Advance` (§5 B5).
 
-### 1.2 StateMatch in the one format: inventory (phase 0, 2026-11-20)
+### 1.2 StateMatch in the one format (2026-11-21)
 
-raft-rs is the format's second instance (`theory/contract-framework.md` §8.4; OpenRaft is the first,
-`openraft/coupling.md` §2.15). Its shape is already close:
-- `coupled` is `replay(self.log@@) == self.state_view()` (`surface/couple.rs`);
-- `state_view` reads five fields through the replay's accessors, `replay(self.log@@).f` (`ghost_fields_gen.rs`), not
-  through fields assigned on their own (A14 H).
+raft-rs is in the format of `theory/contract-framework.md` §8.4, after OpenRaft and smoltcp. StateMatch is `coupled`:
+`replay(self.log@@) == self.state_view()` (`surface/couple.rs`). Each field of the view has one source, marked in
+`view_schema.json` and written by the generator into `views_gen.rs` and `views.md`. `replay_fields_inv`
+(`surface/couple.rs`) ties the fields read from the replay to the code, one `tie_<field>` each.
 
-What changes is where the clauses that tie these fields to the code live: today in three places.
+The table is generated: `python3 scripts/statematch_lint.py raft-rs --table`. The script checks the format too,
+and that each replay accessor (`votes_g()`, ...) is the replay's field of that name (`ghost_fields_gen.rs`).
 
-Measured at `main` `208409e2`.
-
-| Field | Source | Clauses that tie it to the code today | When | Relation |
+| `LState` field | Source | View reads | Tie | Clauses, when, relation |
 |---|---|---|---|---|
-| `votes_granted` | replay | `role_inv`: the tracker's votes | Candidate | eq |
-|  |  | `role_inv`: empty | Follower, PreCandidate | eq |
-| `match_index` | replay | `role_inv`: the tracker's matches | Leader | eq |
-| `next_index` | replay | none | — | `true` (no clause today) |
-| `served_ctxs` | replay | `role_inv`: empty | not Leader | eq |
-|  |  | `served_ids_ok` (`coupling.rs`): every served context names an id below `read_only.next_id` | always | bound |
-| `conf_index` | replay | `gate_base`: `0 <= conf_index <= committed` | always | bound |
-|  |  | `gate_base`: no configuration entry in the log between `conf_index` and the applied floor (`log_conf_free`) | always | window |
-|  |  | `gate_base`: at 0, the voters are the universe and the outgoing half is empty | `conf_index == 0` | eq |
-| `log` | mixed | positions up to the compacted floor: replay, except the term at the store's snapshot index (code); positions below the unstable offset with an unstable snapshot pending: the snapshot's ghost prefix (msg); the rest: code (`RaftLog::entry_view_at`) | | |
-|  |  | replay range: none | — | `true` (nothing in the code holds the compacted entries) |
-|  |  | msg range: `gate_base`'s `snapshot_ok` on the pending snapshot (the prefix's length is the snapshot's index, its configuration the metadata's, its shape) | a snapshot pending | eq (length, configuration) |
-| the other eight | code | — | — | — |
+| `current_term` | code | `self.r.term as int` | | |
+| `role` | code | `role_view(self.r.state)` | | |
+| `has_voted` | code | `self.r.vote != 0` | | |
+| `voted_for` | code | `if self.r.vote == 0 { 0int } else { rank(self.universe(), self.r.vote) }` | | |
+| `log` | mixed: code in the store and the unstable window; replay at the compacted positions; msg (a pending snapshot's ghost prefix) below the unstable offset | `self.log_view()` | `tie_log`: `self.r.raft_log.unstable.snapshot is Some ==> snapshot_ok(self.universe(), self.c@, self.r.raft_log.unstable.snapshot.unwrap())` | - the compacted positions (replay). when: -; relation: true. reason: the code holds no entry there (A23 proves that a compaction keeps the view, `compact.rs`; no clause compares the positions with the code). - a pending snapshot's ghost prefix (msg): `snapshot_ok`, the snapshot the boundary admitted (the prefix's length is the snapshot's index, its last term and configuration the metadata's). when: a snapshot is pending; relation: eq (length, last term, configuration). |
+| `commit_index` | code | `self.r.raft_log.committed as int` | | |
+| `votes_granted` | replay | `self.votes_g()` | `tie_votes_granted`: `&&& self.r.state == StateRole::Candidate ==> s.votes_granted == self.votes_view() &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> s.votes_granted == Set::<int>::empty()` | - the tracker's votes (pre-audit V1). when: Candidate; relation: eq. - empty: outside a candidacy the tally is empty (the spec only fills it from Timeout; StepDown / LoseElection clear it), what lets a pre-candidate's unmarked tally leave no ghost trace (A7). when: Follower, PreCandidate; relation: eq. |
+| `match_index` | replay | `self.match_g()` | `tie_match_index`: `self.r.state == StateRole::Leader ==> s.match_index == self.match_view()` | The tracker's match table (pre-audit V2). when: Leader; relation: eq. |
+| `next_index` | replay | `self.next_g()` | `tie_next_index`: `true` | when: -; relation: true. reason: the spec writes `next_index` when one of three actions closes and reads it in no guard, while raft-rs moves `next_idx` at every send and probe: no clause connects them. |
+| `config` | code | `self.config_view()` | | |
+| `outgoing` | code | `self.outgoing_view()` | | |
+| `conf_index` | replay | `self.conf_g()` | `tie_conf_index`: `&&& 0 <= s.conf_index <= self.r.raft_log.committed &&& log_conf_free(self.log_view(), s.conf_index, self.conf_applied_floor()) &&& (s.conf_index == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())` | - the applied configuration index is a committed position (A9). when: always; relation: bound. - every configuration entry up to the applied cursor, or up to the snapshot the log was last restored from, has been applied (A9, A10). when: always; relation: window. - until the first configuration entry is applied, the configuration is the initial one, and stable (A9-2). when: `conf_index == 0`; relation: eq. Named here, held elsewhere: the gate's `no-unapplied-conf-at-candidate` (`gate_role`), which holds between role changes only. |
+| `pending_reads` | code | `self.reads_view()` | | |
+| `served_ctxs` | replay | `self.served_g()` | `tie_served_ctxs`: `&&& self.r.state != StateRole::Leader ==> s.served_ctxs == Set::<int>::empty() &&& self.served_ids_in(s)` | - empty: reads are answered by a leader only, and every other transition resets the read bookkeeping (A8). when: not Leader; relation: eq. - `served_ids_in`: the answered contexts name ids the leader assigned (fix F9). when: always; relation: bound. |
 
-**Out of the ties.** `role_inv`'s "not Leader ==> `read_only` is empty" reads only the code. It stays a code
-invariant, and the clause about `served_ctxs` is split from it.
+**What moved.**
+- From `role_inv`: the votes' and the match table's clauses, the two about the served contexts (`served_ids_ok` is
+  now `served_ids_in` at the replay). `role_inv` is `replay_fields_inv(replay(log))` plus its one clause of the
+  code alone (not Leader: `read_only` is empty), so its 41 uses did not change.
+- From `gate_base` (`gate_schema.json`; `scope_gen.rs` and `gate.md` regenerated): the three invariant rows about
+  `conf_index` (`conf-index-committed`, `confs-applied`, `initial-conf`) are `tie_conf_index`, and
+  `pending-snapshot-admitted` is `tie_log`. They were marked "(invariant)", proved, not premises.
 
-**Generated sources.** `views_gen.rs`, `ghost_fields_gen.rs` and `scope_gen.rs` are written by repository scripts,
-not the transpiler: `scripts/views_gen.py`, `ghost_log_gen.py` and `gate_gen.py`, from `view_schema.json`,
-`ghost_log_schema.json` and `gate_schema.json`. Each file's header says to edit the schema and regenerate.
-`scripts/classify_trigger_notes.py` does not decide these.
-- *The source mark.* It goes into `view_schema.json`: each field entry gains a `source` (`code`, `replay`,
-  `mixed: ...`). The generator writes it as a comment in `state_view`, and as a column of `views.md`.
-- *The `gate_base` rows.* `conf-index-committed`, `confs-applied`, `initial-conf` and `pending-snapshot-admitted`
-  are marked "(invariant)", not "(feature)": proved, not premises. They leave `gate_schema.json` for
-  `replay_fields_inv` in `surface/couple.rs`, and `gate.md` is regenerated without them.
-- *Every call site.* Every function that requires and ensures `gate()` also carries `role_inv` (41 sites, 40 for
-  `gate_base`). `role_inv` becomes `replay_fields_inv(replay(self.log@@))` plus its code clause, so the clauses move
-  without a new conjunct at the call sites.
+**Two places hold a tie outside `replay_fields_inv`** (rule 6 of §8.4: an invariant that holds at other points).
+- *`replay_fields_core`*: `tie_log` and `tie_conf_index`, the ties that do not depend on the role. raft-rs's inner
+  mutators (`reset`, `become_*`) keep `inv_core` while a role change is half done and the role's ties are broken.
+  The two were in `inv_core` through `gate_base`; they are there by this name now. `replay_fields_inv` has all six.
+- *`no-unapplied-conf-at-candidate`* stays a row of `gate_role` (a candidate found no committed configuration
+  entry waiting): it holds between role changes only. `tie_conf_index` names it.
+
+**Proof changes.** `lemma_confs_applied` takes `tie_conf_index` as a premise (it had the rows through `gate_base`).
+`handle_append_entries` asserts the ties one by one where it restores the invariant; it stays inside its
+`rlimit(500)`.
+
+**Negative controls** (2026-11-21, at `41bfad88`; the whole crate verified for each mutant, so the modules that use
+the mutated definition are among them; the unmutated tree has one error in these runs too, smoltcp's
+`lemma_merge_2_3` at its rlimit, which passes alone and in the gate):
+
+| Mutant | Result | Where it fails (raft-rs) |
+|---|---|---|
+| A `[code]` field of the view reads the wrong value: `commit_index: committed + 1` (`views_gen.rs`) | 19 errors | `raft.rs`, `coupling.rs`, `raw_node.rs` |
+| A tie's inequality reversed: `tie_conf_index` with `conf_index >= committed` | 9 errors | `raft.rs`, `raw_node.rs` |
+| A tie replaced by `true`: `tie_match_index` | 5 errors | `coupling.rs`, `raft.rs` |
+
+**Could be stronger** (not done: this was a change of form).
+- `next_index`: no clause; the spec reads it in no guard. It could leave the spec.
+- The compacted positions of `log`: no clause compares them with the code (A23 proves a compaction keeps the view).
+- `served_ctxs`: a bound by the id counter, not the set of answered ids.
 
 ## 2. Message views and the emission rule
 

@@ -78,8 +78,10 @@ def rust(sc):
     for name, e in st.get('lets', []):
         o.append(f"{pad}    let {name} = {e};\n")
     o.append(f"{pad}    {st.get('literal', st.get('type', 'LState'))} {{\n")
-    for f, e, _site, _says in st['fields']:
-        o.append(f"{pad}        {f}: {e},\n")
+    for row in st['fields']:
+        f, e = row[0], row[1]
+        # [StateMatch format, contract-framework 8.4] the field's source, when the schema gives one
+        o.append(f"{pad}        {f}: {e}," + (f"   // [{row[4]}]" if len(row) > 4 else "") + "\n")
     o.append(f"{pad}    }}\n{pad}}}\n" + ("" if recv else "}\n") + "\n} // verus!\n")
     return ''.join(o)
 
@@ -100,9 +102,11 @@ def md(sc):
     o.append(f"## 1. The node as the spec's state (`{st.get('fn', 'state_view')}`)\n\n{says[0].upper() + says[1:]}\n\n")
     if st.get('lets'):
         o.append('With ' + ', '.join(f"`{n}` = `{esc(e)}`" for n, e in st['lets']) + '.\n\n')
-    o.append(f"| spec field | reads as | {sc.get('site_label', 'raft-rs site')} | notes |\n|---|---|---|---|\n")
-    for f, e, site, says in sc['state']['fields']:
-        o.append(f"| `{f}` | `{esc(e)}` | {site} | {says} |\n")
+    src = any(len(row) > 4 for row in sc['state']['fields'])   # [StateMatch format] a source column
+    o.append(f"| spec field | reads as | {sc.get('site_label', 'raft-rs site')} | notes |" + (" source |" if src else "") + "\n|---|---|---|---|" + ("---|" if src else "") + "\n")
+    for row in sc['state']['fields']:
+        f, e, site, says = row[:4]
+        o.append(f"| `{f}` | `{esc(e)}` | {site} | {says} |" + (f" {row[4]} |" if src else "") + "\n")
     if sc.get('messages'):
         o.append("\n## 2. A wire message as the spec's (`msg_view`)\n\n| raft-rs type | spec message | fields | notes |\n|---|---|---|---|\n")
     for e in sc.get('messages', []):

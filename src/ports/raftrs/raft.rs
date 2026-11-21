@@ -6481,6 +6481,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(log_conf_free(self.log_view(), self.conf_g(), self.conf_applied_floor()));
                 assert(self.gate_base());
                 assert(self.gate_role());
+                // [StateMatch] the ties one by one (the two that were rows of `gate_base` first)
+                assert(self.tie_conf_index(replay(self.log@@)));
+                assert(self.tie_log(replay(self.log@@)));
+                assert(self.tie_votes_granted(replay(self.log@@)) && self.tie_match_index(replay(self.log@@)) && self.tie_served_ctxs(replay(self.log@@)));
+                assert(self.replay_fields_inv(replay(self.log@@)));
                 assert(self.gate()); assert(self.c_bound()); assert(self.role_inv()); assert(self.wire_ok());
             }
             self.ghost_accept_append(Ghost(s0), Ghost(rl0), Ghost(ma.unwrap().0 as int), m);

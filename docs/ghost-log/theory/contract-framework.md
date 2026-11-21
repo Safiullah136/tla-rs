@@ -1162,8 +1162,8 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 
 The ten cases write StateMatch in ten ways, so a reviewer cannot read them the same way. They are moving to one
 format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
-field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). raft-rs is next
-(`raftrs/coupling.md` §1.2, an inventory). This section is the format.
+field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
+(`raftrs/coupling.md` §1.2). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)

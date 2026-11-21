@@ -89,22 +89,83 @@ impl<T: Storage> Raft<T> {
         &&& self.c@.init_config == idx_view(self.universe(), self.universe())
     }
 
-    /// The ghost shadows agree with the tracker in the role that reads them
-    /// (pre-audit V1/V2): a candidate's votes and a leader's match table.
-    /// In the other roles the shadows are frozen at what the spec's own
-    /// transitions left (`reset` sets votes to {} or {self}, match to {}).
+    // ---------------------------------------------------------------
+    // [StateMatch] The ties: what connects the fields `state_view` reads from the replay to the code
+    // (`theory/contract-framework.md` §8.4). One per `[replay]` or `[mixed]` field, in the view's order; each takes
+    // the spec state (the node invariant passes `replay(self.log@@)`).
+    // ---------------------------------------------------------------
+
+    /// - the compacted positions (replay). when: -; relation: true. reason: the code holds no entry there (A23 proves
+    ///   that a compaction keeps the view, `compact.rs`; no clause compares the positions with the code).
+    /// - a pending snapshot's ghost prefix (msg): `snapshot_ok`, the snapshot the boundary admitted (the prefix's
+    ///   length is the snapshot's index, its last term and configuration the metadata's). when: a snapshot is
+    ///   pending; relation: eq (length, last term, configuration).
+    pub open spec fn tie_log(&self, s: LState) -> bool {
+        self.r.raft_log.unstable.snapshot is Some ==> snapshot_ok(self.universe(), self.c@, self.r.raft_log.unstable.snapshot.unwrap())
+    }
+
+    /// - the tracker's votes (pre-audit V1). when: Candidate; relation: eq.
+    /// - empty: outside a candidacy the tally is empty (the spec only fills it from Timeout; StepDown / LoseElection
+    ///   clear it), what lets a pre-candidate's unmarked tally leave no ghost trace (A7). when: Follower,
+    ///   PreCandidate; relation: eq.
+    pub open spec fn tie_votes_granted(&self, s: LState) -> bool {
+        &&& self.r.state == StateRole::Candidate ==> s.votes_granted == self.votes_view()
+        &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> s.votes_granted == Set::<int>::empty()
+    }
+
+    /// The tracker's match table (pre-audit V2). when: Leader; relation: eq.
+    pub open spec fn tie_match_index(&self, s: LState) -> bool {
+        self.r.state == StateRole::Leader ==> s.match_index == self.match_view()
+    }
+
+    /// when: -; relation: true. reason: the spec writes `next_index` when one of three actions closes and reads it in
+    /// no guard, while raft-rs moves `next_idx` at every send and probe: no clause connects them.
+    pub open spec fn tie_next_index(&self, s: LState) -> bool { true }
+
+    /// - empty: reads are answered by a leader only, and every other transition resets the read bookkeeping (A8).
+    ///   when: not Leader; relation: eq.
+    /// - `served_ids_in`: the answered contexts name ids the leader assigned (fix F9). when: always; relation: bound.
+    pub open spec fn tie_served_ctxs(&self, s: LState) -> bool {
+        &&& self.r.state != StateRole::Leader ==> s.served_ctxs == Set::<int>::empty()
+        &&& self.served_ids_in(s)
+    }
+
+    /// - the applied configuration index is a committed position (A9). when: always; relation: bound.
+    /// - every configuration entry up to the applied cursor, or up to the snapshot the log was last restored from,
+    ///   has been applied (A9, A10). when: always; relation: window.
+    /// - until the first configuration entry is applied, the configuration is the initial one, and stable (A9-2).
+    ///   when: `conf_index == 0`; relation: eq.
+    /// Named here, held elsewhere: the gate's `no-unapplied-conf-at-candidate` (`gate_role`), which holds between
+    /// role changes only.
+    pub open spec fn tie_conf_index(&self, s: LState) -> bool {
+        &&& 0 <= s.conf_index <= self.r.raft_log.committed
+        &&& log_conf_free(self.log_view(), s.conf_index, self.conf_applied_floor())
+        &&& (s.conf_index == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())
+    }
+
+    /// The ties, together: all the node invariant says of the replay's fields against the code.
+    pub open spec fn replay_fields_inv(&self, s: LState) -> bool {
+        &&& self.tie_log(s)
+        &&& self.tie_votes_granted(s)
+        &&& self.tie_match_index(s)
+        &&& self.tie_next_index(s)
+        &&& self.tie_served_ctxs(s)
+        &&& self.tie_conf_index(s)
+    }
+
+    /// The ties that do not depend on the role. raft-rs's inner mutators (`reset`, `become_*`) keep them while a role
+    /// change is half done and the role's ties are broken, so the role-independent core of the invariant
+    /// (`inv_core`) carries these two by this name; `replay_fields_inv` has them with the rest.
+    pub open spec fn replay_fields_core(&self, s: LState) -> bool {
+        &&& self.tie_log(s)
+        &&& self.tie_conf_index(s)
+    }
+
+    /// The ties (`replay_fields_inv` at the replay), and one clause of the code alone: reads are queued at the
+    /// leader only (A8). The name is older than the format: it held the role-dependent ties only.
     pub open spec fn role_inv(&self) -> bool {
-        &&& self.r.state == StateRole::Candidate ==> self.votes_g() == self.votes_view()
-        &&& self.r.state == StateRole::Leader ==> self.match_g() == self.match_view()
-        // [A7] outside a candidacy the tally is empty (the spec only fills it from
-        // Timeout; StepDown / LoseElection clear it): what lets a pre-candidate's
-        // unmarked tally leave no ghost trace
-        &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> self.votes_g() == Set::<int>::empty()
-        // [A8] reads are queued at the leader only; every other transition resets
-        // the read bookkeeping (raft-rs `reset`), and the spec clears it there
-        &&& self.r.state != StateRole::Leader ==> self.r.read_only.len() == 0 && self.served_g() == Set::<int>::empty()
-        // [fix F9] the answered contexts name ids the leader assigned
-        &&& self.served_ids_ok()
+        &&& self.replay_fields_inv(replay(self.log@@))
+        &&& self.r.state != StateRole::Leader ==> self.r.read_only.len() == 0
     }
 
     /// [A10] The position up to which every configuration entry is applied: the

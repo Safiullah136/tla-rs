@@ -71,14 +71,8 @@ impl<T: Storage> Raft<T> {
         &&& !self.universe().contains(INVALID_ID)
         // log-universe (invariant): the log reads its entries in the same universe
         &&& self.r.raft_log.universe@ == self.universe()
-        // conf-index-committed (invariant): the applied configuration index (`conf_g`, the spec's `conf_index`) is a committed position [A9]
-        &&& 0 <= self.conf_g() <= self.r.raft_log.committed
         // applied-in-log (invariant): the applied entries are in the log: at or below the commit index, or, after a restart with `Config::applied` above the stored commit index, at or below the log's end [fix F1]
         &&& self.r.raft_log.applied <= self.r.raft_log.spec_last_index()
-        // confs-applied (invariant): every configuration entry up to the applied cursor, or up to the snapshot the log was last restored from, has been applied (the host applies them in log order, `apply_conf_change`, before it advances `applied`: `apply_ok`) [A9, A10]
-        &&& log_conf_free(self.log_view(), self.conf_g(), self.conf_applied_floor())
-        // initial-conf (invariant): until the first configuration entry is applied, the configuration is the initial one, and stable [A9-2]
-        &&& (self.conf_g() == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())
         // no-progress-requests-snapshot (feature): no progress asks for a snapshot (`request_snapshot` is gated); the `Snapshot` progress state itself is inside (a leader's pending snapshot position is bounded in `gate_role`) [B14]
         &&& forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
@@ -91,8 +85,6 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.persisted < self.r.raft_log.unstable.offset
         // store-hard-state (invariant): the store's persisted hard state is one this node handed out, in Ready order [B42]
         &&& self.r.store_hs_core_ok()
-        // pending-snapshot-admitted (invariant): a pending snapshot is one the boundary admitted (`snapshot_ok`, `couple.rs`) [A10, B40]
-        &&& self.r.raft_log.unstable.snapshot is Some ==> snapshot_ok(self.universe(), self.c@, self.r.raft_log.unstable.snapshot.unwrap())
     }
 
     /// The role-dependent clauses, broken while an inner mutator (reset, become_*) is half way through a role change.
