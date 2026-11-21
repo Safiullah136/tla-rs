@@ -53,22 +53,41 @@ the view. A restarted node enters through `startup` (LRestart from a certificate
 
 ## 2. The state view α
 
-`α(eng)`: the spec state `LState` read off the Engine and the ghost fields.
+`α(eng)`: the spec state `LState`, in the one format of `theory/contract-framework.md` §8.4. StateMatch is
+`Engine::coupled`: `replay(glog) == alpha()`. Each field of the view has one source: the code (`[code]`: executable
+fields, read through the K constants) or the replay of the ghost log (`[replay]`: the fields the code does not
+determine). `Engine::replay_fields_inv` ties the replay's fields to the code, one `tie_<field>` each.
 
-| `LState` field | openraft | Note |
-|---|---|---|
-| `current_term` | `enc(state.vote.leader_id)`, `enc(T, N) = T·|U| + rank(N)` | adv mode (gate); an order embedding of the leader-id order (`roadmap.md` §2), so every vote and log-id comparison is an integer comparison |
-| `role` | `Leader` iff `leader is Some`; `Candidate` iff `candidate is Some`; else `Follower` | a pre-candidate is a follower (Pre-Vote is invisible, S1) |
-| `has_voted`, `voted_for` | `voted_g`, `voted_for_g` | §2.3 |
-| `log` | `log_g` | §2.1 |
-| `commit_index` | the index of `io_state.apply_progress.accepted` (the local committed id) | §2.4 |
-| `votes_granted` | `votes_g` | while a candidate, `role_ok`: the ranks of the ids whose candidate progress is `true` (V1) |
-| `match_index` | `match_g` | while leading, `role_ok` ties it to `Leader.progress`'s `matching` (V2) |
-| `next_index` | `next_g` | V3 |
-| `config`, `outgoing`, `conf_index` | the initial voters' ranks, `∅`, 0 | static voters (gate, S9 outside) |
-| `accepted` | the index of `io_state.log_progress.accepted`'s log id when it is a log IO of the current vote, else 0 | S6 |
-| `durable_len`, `sent_len` | the index of `io_state.log_progress.flushed`; `sent_g` | S8 |
-| `pending_reads`, `served_ctxs` | `reads_g`, `served_g` | S7 |
+The table is generated: `python3 scripts/statematch_lint.py openraft --table`. The script checks the format too.
+
+| `LState` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `current_term` | code | `state.term_view()` | | |
+| `role` | code | `role` | | |
+| `has_voted` | replay | `replay(state.glog()).has_voted` | `tie_has_voted`: `true` | when: -; relation: true. reason: `has_voted` has no clause of its own; it is the condition of `tie_voted_for`. |
+| `voted_for` | replay | `replay(state.glog()).voted_for` | `tie_voted_for`: `self.state.grant_ok(s)` | `grant_ok`: the grant names the vote's node. when: `has_voted`; relation: eq. |
+| `log` | replay | `replay(state.glog()).log` | `tie_log`: `&&& self.state.log_ids_agree(s) &&& self.state.log_term_bound(s) &&& self.state.mem_ok(s) &&& self.noop_e(s) &&& self.leader_held_ok(s)` | - `log_ids_agree`: the length is the last index; the term of every held position. when: always; relation: eq, window-eq. - `log_term_bound`: terms at most the code's term. when: always; relation: le. - `mem_ok`: the membership state is the log's configuration entries. when: always; relation: eq at two positions, window. - `noop_e`: the leader's blank entry's term. when: Leader; relation: eq at one position. - `leader_held_ok`: a follower's matching is in the log at its term. when: Leader; relation: eq at one position. Named here, held elsewhere: `acc_ok`'s term clause (the term at the accepted index), under `tie_accepted`, from which it cannot be split; `noop_in`, which holds between steps only, in `inv`. The entries' values and the purged positions have no clause. |
+| `commit_index` | code | `state.commit_view()` | | |
+| `votes_granted` | replay | `replay(state.glog()).votes_granted` | `tie_votes_granted`: `self.tally_ok(s)` | `tally_ok`: this node's vote and every voter the candidate's progress marks granted. when: Candidate; relation: subset. |
+| `match_index` | replay | `replay(state.glog()).match_index` | `tie_match_index`: `self.leader_match_ok(s)` | `leader_match_ok`. when: Leader; relation: le. |
+| `next_index` | replay | `replay(state.glog()).next_index` | `tie_next_index`: `true` | when: -; relation: true. reason: no clause connects `next_index` to the code (the leader's `Inflight` is not tied). |
+| `config` | code | `state.active_conf().0` | | |
+| `outgoing` | code | `state.active_conf().1` | | |
+| `conf_index` | code | `state.eff_index()` | | |
+| `conf_committed` | code | `state.com_index()` | | |
+| `accepted` | replay | `replay(state.glog()).accepted` | `tie_accepted`: `self.acc_ok_e(s)` | `acc_ok_e`: at a leader the log's length, elsewhere the accepted io's index (`acc_ok`). when: by role; relation: eq. It carries a code clause (`lead_io_ok`) and a clause about `log` (`acc_ok`'s term at the accepted index). |
+| `durable_len` | replay | `replay(state.glog()).durable_len` | `tie_durable_len`: `self.leader_durable_ok(s)` | `leader_durable_ok`. when: Leader; relation: le. |
+| `sent_len` | replay | `replay(state.glog()).sent_len` | `tie_sent_len`: `true` | when: -; relation: true. reason: no clause connects `sent_len` to the code. |
+| `pending_reads` | replay | `replay(state.glog()).pending_reads` | `tie_pending_reads`: `self.clock_ok(s)` | `clock_ok`: a node whose clock passed a read's key acknowledged it. when: Leader; relation: subset. |
+| `served_ctxs` | replay | `replay(state.glog()).served_ctxs` | `tie_served_ctxs`: `true` | when: -; relation: true. reason: the code keeps no record of the served contexts (`ctx_ok` bounds them by the AUX counter only, a shape clause). |
+
+How the code fields read (§2.2 to §2.4, §2.13): `term_view` is `enc` of the vote's leader id; the role is whether
+`leader` or `candidate` is `Some`; the commit, the effective and the committed membership are their log ids' indexes;
+the configuration is the effective membership through the universe, or the initial one (K) before any.
+
+The replay's own shape is `replay_shape_inv` (terms in order, the durable prefix inside the log, the read contexts);
+it names no executable field. How the format was reached: §2.15. The sections below predate it: where they say
+`log_g`, `voted_g` and the other mirrors, read the replay's field.
 
 ### 2.1 The shadow log
 
