@@ -413,6 +413,8 @@ ticket history of the library; the case's own grouping is removed (roadmap §11)
 | QT-H9 (QD11) | `notify_operation` requires the log's last record to be this application's close with this operation and result (one condition in place of SB-1's on the history and QD9's `reply_recorded`) | `host/state_machine.rs` | the send interface on the one log |
 | QT-H13 (QD11) | `apply_conf_change_entry`'s trusted contract keeps the node's log (`events`) whole; before, the history, the agreement log and the event log's start | `host/entry.rs` | the same content on the one log; the log's growth across `apply_entries` becomes unconditional |
 | QT-H9 (QD14) | `notify_operation` is verified: its body, the stand-in `unimplemented!`, becomes a call of the new trusted `host_notify(operation, result)` (the notifier, a forwarding call with no contract) and the send record's crossing; the equation on `responses` (now an `IoRec`) is proved, no longer assumed | `host/state_machine.rs` | the send wrapper (contract-framework §8.5); what stays trusted is the forwarding call |
+| QT-H8 (QD14) | `apply_normal_entry`'s `operation_of_entry(entry)?` spelled out as a `match` whose `Err` arm returns `Err(e)` (the same `StorageError`, so `?`'s conversion is the identity), so that the receive record crosses before that return | `host/entry.rs` | T3 |
+| QT-H13 (QD14) | `apply_conf_change_entry`'s trusted contract also keeps the receive record (`recvd`): a configuration change is the consensus layer's, no message of the apply layer. It does not say the responses stay: upstream's configuration change answers an `AddPeer`'s submitter itself (outside the port's record, R1) | `host/entry.rs` | ghost frame on a trusted function |
 
 Contracts:
 

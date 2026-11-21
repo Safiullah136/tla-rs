@@ -30,7 +30,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     ) -> (r: StorageResult<bool>)
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
-            final(self).responses == old(self).responses, // [QD5b]
+            final(self).responses == old(self).responses,
+            final(self).recvd == old(self).recvd, // [QD14] // [QD5b]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             // [QD5d] the operation's events: the environment's and the writes, no `Close`; StateMatch write by write
@@ -85,6 +86,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre2 || pre3 ==> hsteps(hview(s0), plan.actions@) == agree::p3_next(s0, ctx, *operation), // [QD5c-3]
                 self.state_machine == sm,
                 self.responses == old(self).responses,
+                self.recvd == old(self).recvd, // [QD14]
                 // [QD5d]
                 self.events@@.h0 == old(self).events@@.h0 && self.events@@.me == old(self).events@@.me,
                 old(self).events@@.ev.is_prefix_of(self.events@@.ev),
@@ -186,7 +188,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     fn plan_operation(&mut self, operation: &ConsensusOperations) -> (r: StorageResult<Plan>) // [port, QT-H1] `&self`
         ensures
-            final(self).responses == old(self).responses, // [QD5b]
+            final(self).responses == old(self).responses,
+            final(self).recvd == old(self).recvd, // [QD14] // [QD5b]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -229,7 +232,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     fn prepare_state_machine(&mut self) -> (r: &CachedStateMachine) // [port, QT-H1] `&self`, a `MutexGuard`
         ensures
-            final(self).responses == old(self).responses, // [QD5b]
+            final(self).responses == old(self).responses,
+            final(self).recvd == old(self).recvd, // [QD14] // [QD5b]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -264,7 +268,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     fn finish_state_machine(&mut self, operations: &[ConsensusOperations], plans: &[Plan]) // [port, QT-H1] `&self`
         ensures
-            final(self).responses == old(self).responses, // [QD5b]
+            final(self).responses == old(self).responses,
+            final(self).recvd == old(self).recvd, // [QD14] // [QD5b]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -352,7 +357,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn invalidate_state_machine(&mut self) // [port, QT-H1] `&self`; [port, QT-H5] `pub(super)`
         ensures
-            final(self).responses == old(self).responses, // [QD5b]
+            final(self).responses == old(self).responses,
+            final(self).recvd == old(self).recvd, // [QD14] // [QD5b]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -389,6 +395,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // [A24] the send wrapper's contract: the record gains exactly what was handed to the notifier
             crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, seq![(*operation, result)]),
             final(self).responses@@ == old(self).responses@@.push((*operation, result)),
+            final(self).recvd == old(self).recvd, // [QD14]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,

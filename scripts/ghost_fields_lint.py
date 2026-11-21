@@ -145,6 +145,7 @@ TABLE = {
     # ereplay(h0, ev) (qdrant/host.md §3, §4)
     ('qdrant', 'host/mod.rs', 'ConsensusManager.events'): ('H', "the node's one log (paper §4: Act, Env, Close), with its start and the peer's index; the model-level history and the agreement log are readings of it (QD11)"),
     ('qdrant', 'host/mod.rs', 'ConsensusManager.responses'): ('IO', 'the results handed to the notifier (P4)'),
+    ('qdrant', 'host/mod.rs', 'ConsensusManager.recvd'): ('IO', 'the committed entries handed to the operation applier, with their readings (QD14)'),
 }
 
 STRUCT = re.compile(r'\b(?:pub(?:\([^)]*\))?\s+)?(?:(ghost|tracked)\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)[^;{(]*\{')

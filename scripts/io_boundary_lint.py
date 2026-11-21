@@ -58,7 +58,9 @@ CASES = {
     # builds the manager, so no constructor of the port makes a record (qdrant/host.md §8)
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
-        'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses']),
+        # committed entries come in at `apply_normal_entry`, which records each with its reading at its returns
+        'src/ports/qdrant/host/entry.rs': dict(wrappers=['apply_normal_entry']),
+        'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses', 'ConsensusManager.recvd']),
     },
 }
 

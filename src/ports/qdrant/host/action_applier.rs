@@ -23,6 +23,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).state_machine == old(self).state_machine,
             final(self).responses == old(self).responses,
+            final(self).recvd == old(self).recvd, // [QD14]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,

@@ -30,6 +30,41 @@ verus! {
 
 /// The machine P3 compares: the compared part of the cluster state, the committed operations, the result a waiting
 /// client is told, and the context every peer shares (L5: contexts differ in `peer_id` only).
+/// [QD14] One committed entry handed to the operation applier, as the receive record keeps it (`recvd`, host.md
+/// §8): the entry as it crossed, and the apply layer's message the peer read it as, `Some(Entry { to: me, idx: j,
+/// o })` when its agreement log took it as its `j`-th operation, `None` when it did not (no operation, a peer
+/// change, a service error, outside P3's scope, or the reading already stopped). The reading is fixed only once the
+/// entry is applied, so it is kept with it: the run model's messages are the spec's.
+pub struct QIo {
+    pub entry: RaftEntry,
+    pub msg: Option<AMsg<QM>>,
+}
+
+/// [QD14] The message an application read: the agreement log's new operation, if it took one.
+pub open spec fn rx_reading<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>) -> Option<AMsg<QM>> {
+    let (o0, o1) = (m0.aread().node.ops, m1.aread().node.ops);
+    if o1.len() > o0.len() { Some(AMsg::Entry { to: m1.events@@.me, idx: o0.len() as int, o: o1[o0.len() as int] }) } else { None }
+}
+
+/// [QD14] The receive record's readings, in order, without the `None`s.
+pub open spec fn rx_msgs(ios: Seq<QIo>) -> Seq<AMsg<QM>>
+    decreases ios.len(),
+{
+    if ios.len() == 0 { Seq::empty() } else {
+        rx_msgs(ios.drop_last()) + (match ios.last().msg { Some(w) => seq![w], None => Seq::<AMsg<QM>>::empty() })
+    }
+}
+
+/// [QD14] The apply layer's entries for a peer's operations, in order.
+pub open spec fn op_entries(me: int, ops: Seq<ConsensusOperations>) -> Seq<AMsg<QM>> {
+    Seq::new(ops.len(), |j: int| AMsg::Entry { to: me, idx: j, o: ops[j] })
+}
+
+/// [QD14] The entries of a run of crossings.
+pub open spec fn io_entries(ios: Seq<QIo>) -> Seq<RaftEntry> {
+    Seq::new(ios.len(), |k: int| ios[k].entry)
+}
+
 pub struct QM;
 
 impl Machine for QM {
