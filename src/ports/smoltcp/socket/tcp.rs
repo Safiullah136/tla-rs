@@ -3534,6 +3534,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [N2]
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         self.tsval_generator = generator;
@@ -3568,6 +3569,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [N2]
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         use congestion::*;
@@ -3679,6 +3681,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [N2]
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         self.synack_paused = pause;
@@ -3748,6 +3751,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [fix TCP-02] (was `opt_duration_ok(duration)`, NG-config, failure-log.md #2)
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         self.timeout = clamp_timer_duration(duration) // [fix TCP-02]
@@ -3760,6 +3764,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [fix TCP-02] (was `opt_duration_ok(duration)`, NG-config, failure-log.md #2)
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         self.ack_delay = clamp_timer_duration(duration) // [fix TCP-02]
@@ -3785,6 +3790,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [N2]
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         self.rtte.min_rto = rto_millis(duration);
@@ -3804,6 +3810,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [N2]
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         let initial_rto = rto_millis(duration);
@@ -3829,6 +3836,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [N2]
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         self.nagle = enabled
@@ -3857,6 +3865,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), // [fix TCP-02] (was `opt_duration_ok(interval)`, NG-config, failure-log.md #2)
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         self.keep_alive = clamp_timer_duration(interval); // [fix TCP-02]
@@ -3889,6 +3898,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), hop_limit != Some(0u8), // [N2] the original panics on a hop limit of 0
         ensures old(self).node_inv() ==> self.node_inv(), // [N3] (no field the coupling reads)
             self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] nothing crossed
             self.wf(),
     {
         // A host MUST NOT send a datagram with a hop limit value of 0
@@ -3978,6 +3988,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), call_requires(T::into, (local_endpoint,)), old(self).node_inv(), // [N2], [N3]
         ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4064,7 +4075,7 @@ impl<'a> Socket<'a> {
             call_requires(T::into, (remote_endpoint,)), call_requires(U::into, (local_endpoint,)),
         ensures self.wf(), ctx_ok(cx), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
-            sent_same(old(self).sent_io(), self.sent_io()), // [N10-3, A24] nothing handed out (the SYN leaves in `dispatch`)
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4142,6 +4153,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), old(self).node_inv(), // [N2], [N3]
         ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4181,6 +4193,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), old(self).node_inv(), // [N2], [N3]
         ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4326,7 +4339,7 @@ impl<'a> Socket<'a> {
             forall|b: &'b mut SocketBuffer<'a>| b.wf() ==> #[trigger] f.requires((b,)),
             forall|b: &'b mut SocketBuffer<'a>, x: (usize, R)| #[trigger] f.ensures((b,), x)
                 ==> final(b).wf() && final(b).spec_capacity() == b.spec_capacity() && final(b).spec_len() >= b.spec_len(),
-        ensures final(self).wf(),
+        ensures final(self).wf(), final(self).gh == old(self).gh, // [A24] the ghost state is untouched
     {
         if !self.may_send() {
             return Err(SendError::InvalidState);
@@ -4377,6 +4390,9 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), forall|s: &'b mut [u8]| #[trigger] f.requires((s,)),
             forall|s: &'b mut [u8], x: (usize, R)| #[trigger] f.ensures((s,), x) ==> x.0 <= s@.len(),
         ensures final(self).wf(),
+            // [A24] no network I/O. Not a step: the application's closure writes (reads) the buffer, which the log
+            // does not record, so `node_inv` is not kept, and the run model has no such call
+            sent_same(old(self).sent_io(), final(self).sent_io()), recvd_same(old(self).recvd_io(), final(self).recvd_io()),
     {
         self.send_impl(|tx_buffer: &'b mut SocketBuffer<'a>| -> (x: (usize, R))
             requires old(tx_buffer).wf(), // [N2] the closure's contract
@@ -4395,6 +4411,7 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), old(self).node_inv(), // [N2], [N3]
         ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
             // [N10-3] the application's input: the record is the `Write` of the bytes taken
             r matches Ok(n) ==> exists|w: Rec| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), seq![w])
                 && w.step == (Step::Write { bytes: data@.subrange(0, n as int) }),
@@ -4469,7 +4486,7 @@ impl<'a> Socket<'a> {
             forall|b: &'b mut SocketBuffer<'a>, x: (usize, R)| #[trigger] f.ensures((b,), x)
                 ==> final(b).wf() && final(b).spec_capacity() == b.spec_capacity()
                     && x.0 <= b.spec_len() && final(b).spec_len() == b.spec_len() - x.0,
-        ensures final(self).wf(),
+        ensures final(self).wf(), final(self).gh == old(self).gh, // [A24] the ghost state is untouched
     {
         self.recv_error_check()?;
 
@@ -4506,6 +4523,9 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), forall|s: &'b mut [u8]| #[trigger] f.requires((s,)),
             forall|s: &'b mut [u8], x: (usize, R)| #[trigger] f.ensures((s,), x) ==> x.0 <= s@.len(),
         ensures final(self).wf(),
+            // [A24] no network I/O. Not a step: the application's closure writes (reads) the buffer, which the log
+            // does not record, so `node_inv` is not kept, and the run model has no such call
+            sent_same(old(self).sent_io(), final(self).sent_io()), recvd_same(old(self).recvd_io(), final(self).recvd_io()),
     {
         self.recv_impl(|rx_buffer: &'b mut SocketBuffer<'a>| -> (x: (usize, R))
             requires old(rx_buffer).wf(), // [N2] the closure's contract
@@ -4525,6 +4545,7 @@ impl<'a> Socket<'a> {
         ensures self.wf(), self.node_inv(),
             r matches Ok(n) ==> data@.subrange(0, n as int) == range(old(self).ep().rcvd, old(self).ep().consumed, n as nat), // [N3]
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
             // [N10-3] the application's output: the record is the `Read` of the bytes handed out
             r matches Ok(n) ==> exists|w: Rec| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), seq![w])
                 && w.step == (Step::Read { n: n as nat, bytes: data@.subrange(0, n as int) }),
@@ -4899,6 +4920,9 @@ impl<'a> Socket<'a> {
     // inside the first three is `return Err(r)`, which `process` returns. Verus checks a body as one
     // query, and the 700-line original did not converge (port-audit.md §5.12).
     #[verifier::rlimit(60)] // [N3] passes at 30
+    // [A24] its own solver: with the I/O records it sits near its limit, and the queries verified before it in the
+    // module's solver tipped it over twice (coupling.md §13.4)
+    #[verifier::spinoff_prover]
     pub(crate) fn process(
         &mut self,
         cx: &mut Context,
@@ -4919,11 +4943,13 @@ impl<'a> Socket<'a> {
             self.process_io(*old(self), *ip_repr, *repr, r),
     {
         hide(Socket::node_inv); hide(Socket::replay_fields_inv); hide(Socket::code_inv); // [N3] the coupling goes through the lemmas
-        hide(Socket::early_recs); hide(Socket::drop_frame); hide(Socket::reset_frame); // [N3]
-        hide(Socket::us_post); hide(Socket::ur_post); hide(Socket::pl_post); hide(Socket::ack_recs); // [N3]
-        hide(Socket::data_recs); hide(Socket::in_seg); // [N3]
+        hide(Socket::drop_frame); hide(Socket::reset_frame); // [N3]
+        // (A24: `early_recs`, `ack_recs`, `data_recs` and `main_recs` are no longer hidden here: no term of this body or
+        // of its callees' contracts reaches them, and in a spun-off solver the dead hides made Verus emit undeclared
+        // fuel constants)
+        hide(Socket::us_post); hide(Socket::ur_post); hide(Socket::pl_post); // [N3]
+        hide(Socket::in_seg); // [N3]
         hide(Socket::tie_una); hide(Socket::tie_max_sent); hide(Socket::tie_out); hide(Socket::tie_snd_edge); // [N3]
-        hide(Socket::main_recs); // [N3]
         hide(Socket::process_io); // [A24] proved at each return by `lemma_process_cross`
         let ghost s0 = *self; // [N3]
         let ghost t = cx.now.micros as nat; // [N3]
@@ -6138,6 +6164,7 @@ impl<'a> Socket<'a> {
             // if anything, is the packet the send record gains and the segment the records add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), final(self).ghost_log(), rs) && no_recv(rs)
                 && final(self).emitted(old(self).sent_io(), final(self).sent_io(), rec_sends(rs)),
+            recvd_same(old(self).recvd_io(), final(self).recvd_io()), // [A24] nothing handed in
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         let ghost w0 = self.sent_io(); // [N10-3, A24]
@@ -6176,7 +6203,7 @@ impl<'a> Socket<'a> {
             r matches Ok(tuple) ==> self.tuple == Some(tuple),
             self.node_inv(), self.log_now() <= cx.now.micros, // [N3]
             // [N10-3] the context is untouched; the records are timer actions: no segment in or out
-            *cx == *old(cx), self.gh.sent == old(self).gh.sent, // [A24]
+            *cx == *old(cx), self.io_kept(*old(self)), // [A24]
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty(),
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
@@ -6359,6 +6386,7 @@ impl<'a> Socket<'a> {
             // records add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, final(self).gh.log@@, rs) && no_recv(rs)
                 && final(self).emitted(old(self).sent_io(), final(self).sent_io(), rec_sends(rs)),
+            final(self).gh.recvd == old(self).gh.recvd, // [A24] nothing handed in
     {
         hide(Socket::node_inv); // [N3] the coupling goes through the lemmas
         hide(wrap32); // [N3]
