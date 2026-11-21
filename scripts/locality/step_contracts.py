@@ -106,9 +106,15 @@ STEPS = {
     # the host's apply loop and one committed entry (qdrant/host.md §3, §4): the history's invariant (StateMatch,
     # LogRefines, IOMatch) and the event log's, each kept as an implication; the responses out (`reads`, in
     # `node_inv`), the committed entries in (`entry_ops`, `spec_entry_op`)
+    # [A24, QD14] strict (qdrant/host.md §8): both steps are handed committed entries and hand answers to the notifier;
+    # `apply_normal_entry` states the gains for its entry (or `sent_same` when it answers none), `apply_entries` for
+    # the entries of its pass, with no configuration change in range (R1). Until QD14: `reads`, `entry_ops`,
+    # `spec_entry_op` (the history and the log, not the records)
     'qdrant': dict(entries=[('lib::ports::qdrant::host::entry', 'src/ports/qdrant/host/entry.rs', [])],
                    inv=r'host::impl&%\d+::(node_inv|events_inv)$', inv_form='implication', growth=['is_prefix_of'],
-                   send=['sent_gains', 'sent_same', 'reads'], recv=['recvd_gains', 'recvd_same', 'entry_ops', 'spec_entry_op']),
+                   send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
+                   send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                   emit=['apply_entries', 'apply_normal_entry'], take=['apply_entries', 'apply_normal_entry']),
 }
 
 # Gaps a reviewer has read (2026-11-06, `theory/contract-framework.md` §8.2), each with its reason. `accepted`: the

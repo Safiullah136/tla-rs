@@ -158,6 +158,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // in order
             old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).agree_inv(),
+            old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
@@ -235,6 +236,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // in order
             old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).agree_inv(),
+            old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
@@ -292,6 +294,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 },
                 // [QD9]
                 m0.agree_inv() && scoped ==> self.agree_inv(),
+                m0.rx_inv() ==> self.rx_inv(), // [QD14]
                 m0.node_inv() && scoped ==> self.node_inv(),
                 // [QD5d]
                 self.events@@.h0 == m0.events@@.h0 && self.events@@.me == m0.events@@.me,
@@ -556,6 +559,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // [QD9, QD11] the agreement log: its coupling is kept; while alive, it gained the entry's operation (an
             // entry with none, or a peer change, leaves it)
             old(self).agree_inv() ==> final(self).agree_inv(),
+            old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             final(self).aread().alive ==> final(self).aread().node.ops == old(self).aread().node.ops + (match spec_entry_op(entry.data@) {
                 Some(o) => if o is AddPeer || o is RemovePeer { Seq::<ConsensusOperations>::empty() } else { seq![o] },
                 None => Seq::<ConsensusOperations>::empty(),
@@ -570,7 +574,14 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         let operation: ConsensusOperations = match operation_of_entry(entry) {
             Ok(o) => o,
             Err(e) => {
-                proof { let inp = seq![QIo { entry: *entry, msg: rx_reading(m0, *self) }]; self.recvd.borrow_mut().cross(inp); } // [QD14] the receive wrapper: the entry joins the record, with its reading
+                proof { // [QD14] the receive wrapper: the entry joins the record, with its reading (none: the log is unchanged)
+                    let x = QIo { entry: *entry, msg: rx_reading(m0, *self) };
+                    assert(self.aread() == m0.aread());
+                    let r0 = self.recvd@@;
+                    self.recvd.borrow_mut().cross(seq![x]);
+                    crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
+                    if m0.rx_inv() { lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); }
+                }
                 return Err(e);
             },
         };
@@ -579,7 +590,14 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             operation,
             ConsensusOperations::AddPeer { .. } | ConsensusOperations::RemovePeer(_)
         ) {
-            proof { let inp = seq![QIo { entry: *entry, msg: rx_reading(m0, *self) }]; self.recvd.borrow_mut().cross(inp); } // [QD14] the receive wrapper: the entry joins the record, with its reading
+            proof { // [QD14] the receive wrapper: the entry joins the record, with its reading (none: the log is unchanged)
+                let x = QIo { entry: *entry, msg: rx_reading(m0, *self) };
+                assert(self.aread() == m0.aread());
+                let r0 = self.recvd@@;
+                self.recvd.borrow_mut().cross(seq![x]);
+                crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
+                if m0.rx_inv() { lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); }
+            }
             return Err(StorageError::service_error(
                 "Peer changes must be committed as configuration entries",
             ));
@@ -675,7 +693,16 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 }
             }
         }
-        proof { let inp = seq![QIo { entry: *entry, msg: rx_reading(m0, *self) }]; self.recvd.borrow_mut().cross(inp); } // [QD14] the receive wrapper: the entry joins the record, with its reading
+        proof { // [QD14] the receive wrapper: the entry joins the record, with its reading
+            let x = QIo { entry: *entry, msg: rx_reading(m0, *self) };
+            let r0 = self.recvd@@;
+            self.recvd.borrow_mut().cross(seq![x]);
+            crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
+            if m0.rx_inv() {
+                // the agreement log took the operation, or took none (`lemma_aread_push`, above)
+                lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, self.aread().node.ops);
+            }
+        }
         result
     }
 }

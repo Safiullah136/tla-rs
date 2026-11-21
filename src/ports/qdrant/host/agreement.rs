@@ -60,6 +60,22 @@ pub open spec fn op_entries(me: int, ops: Seq<ConsensusOperations>) -> Seq<AMsg<
     Seq::new(ops.len(), |j: int| AMsg::Entry { to: me, idx: j, o: ops[j] })
 }
 
+/// [QD14] A crossing whose reading is the agreement log's new operation (or none, when it took none) keeps `rx_inv`.
+pub proof fn lemma_rx_push(r0: Seq<QIo>, x: QIo, me: int, o0: Seq<ConsensusOperations>, o1: Seq<ConsensusOperations>)
+    requires rx_msgs(r0) == op_entries(me, o0),
+        o1 == o0 || exists|o: ConsensusOperations| o1 == #[trigger] o0.push(o),
+        x.msg == (if o1.len() > o0.len() { Some(AMsg::Entry { to: me, idx: o0.len() as int, o: o1[o0.len() as int] }) } else { None }),
+    ensures rx_msgs(r0.push(x)) == op_entries(me, o1),
+{
+    assert(r0.push(x).drop_last() =~= r0);
+    if o1 == o0 {
+        assert(rx_msgs(r0.push(x)) =~= rx_msgs(r0));
+    } else {
+        let o = choose|o: ConsensusOperations| o1 == #[trigger] o0.push(o);
+        assert(op_entries(me, o1) =~= op_entries(me, o0).push(AMsg::Entry { to: me, idx: o0.len() as int, o: o }));
+    }
+}
+
 /// [QD14] The entries of a run of crossings.
 pub open spec fn io_entries(ios: Seq<QIo>) -> Seq<RaftEntry> {
     Seq::new(ios.len(), |k: int| ios[k].entry)
@@ -129,6 +145,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     /// This node's agreement log, read off its log.
     pub open spec fn aread(self) -> ARead<QM> {
         ard(self.events@@.me, self.toc.spec_node_context(), self.events@@.h0, self.events@@.ev)
+    }
+
+    /// [QD14] IOMatch's input half over the lifetime, on P3's side: the receive record's readings, without the
+    /// `None`s, are the agreement log's entries, in order (host.md §8).
+    pub open spec fn rx_inv(self) -> bool {
+        rx_msgs(self.recvd@@) == op_entries(self.events@@.me, self.aread().node.ops)
     }
 
     /// THE COUPLING of the agreement log with the driver. StateMatch, while the reading is alive: the driver's
