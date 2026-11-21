@@ -314,7 +314,8 @@ impl CoreProtocol
         tx: ProgressResponder<ClientWriteResult>,
     )
         requires self.engine.inv(), self.engine.state.has_room(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         if let Err(forward) = self.ensure_writable_leader_handler() {
@@ -461,7 +462,8 @@ impl CoreProtocol
         requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*self.engine.state.membership_state.effective).log_id == (*self.engine.state.membership_state.committed).log_id,   // [O8-3d] a membership payload comes after `ensure_committed` (`change_membership`, `append_membership`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); if self.engine.leader is Some { Engine::lemma_leader_append_ok(*self.engine.leader.unwrap(), self.engine.state); } }
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
@@ -652,7 +654,8 @@ impl CoreProtocol
     /// Send a heartbeat message to every follower/learners.
     pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool
         requires self.engine.inv(), self.engine.state.has_room(),   // [O3 contract]
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("send heartbeat, now: {}", crate::ports::openraft::shims::verus_glue::now().display());
@@ -700,7 +703,8 @@ impl CoreProtocol
 
     fn process_pending_reads(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -743,7 +747,8 @@ impl CoreProtocol
 
     fn fail_pending_reads(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let forward = self.engine.state.forward_to_leader();
@@ -1067,7 +1072,8 @@ impl CoreProtocol
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
     fn handle_state_machine_result(&mut self, command_result: sm::CommandResult) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("sm::StateMachine command result: {:?}", command_result);

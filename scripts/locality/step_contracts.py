@@ -83,7 +83,13 @@ STEPS = {
                               ('lib::ports::openraft::core::protocol', 'src/ports/openraft/core/protocol.rs',
                                ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
                                 'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
-                     crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'], send=['recorded'], recv=['recvs_of', 'recvs_in']),
+                     crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'],
+                     # [A24] the send direction on the library's record (`EngineOutput::gsent`), strict: every step
+                     # states `sent_gains` or `sent_same`. Receipts are read off the log (openraft/roadmap.md 0.10)
+                     send=['sent_gains', 'sent_same'], send_io=['sent_gains'], strict_io=['send'],
+                     emit=['elect', 'elect_by_leadership_transfer', 'handle_vote_req', 'handle_append_entries',
+                           'handle_install_full_snapshot', 'broadcast_heartbeat'],
+                     recv=['recvs_of', 'recvs_in']),
     # quinn: the core's steps (`StreamsState`, crate-visible) and the application handles (`streams/mod.rs`); the
     # coupling is stated as `coupled_live ==> coupled_live && logged_*` (it starts at `set_params`), so a step is a
     # method requiring the structural invariant (`wf`, `writing_ok`, a handle's `ok`), quinn/coupling.md §4
@@ -349,7 +355,8 @@ def io_status(name, r, col):
     the invariant only), 'unlisted' (the signature says the step does I/O, the lists do not), 'missing'."""
     step, c = STEPS[name], r['cols'][col]
     lst = 'emit' if col == 'send' else 'take'
-    if step.get('strict_io'):
+    strict = step.get('strict_io')
+    if strict is True or (strict and col in strict):
         # every step states the direction; a step that does I/O states the gain, not only "as it was"
         if c['sig_io'] and not c['does_io']:
             return 'unlisted'

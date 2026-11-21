@@ -589,7 +589,8 @@ impl Engine
     /// the leader lease is always honored.
     pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)
         requires self.inv(), self.state.has_room(),
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), r)),   // E1: the reply is recorded
+        ensures crate::protocol::ghost_log_io::sent_same(old(self).output.gsent@@, self.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), r)),   // E1: the reply is recorded
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
