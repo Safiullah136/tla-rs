@@ -718,34 +718,31 @@ Receive: the arguments of the Engine's handlers and of the carrier's `handle_not
 `handle_append_entries_request`. Each states `log_grows_in(.., allowed)`: the receipts it recorded are among the
 readings of what it was handed (an upper bound); the append path states an equation on the log's receipts.
 
-**Decisions (proposed).**
+**Decisions (2026-11-21, with the user).** The shape is raft-rs's: verified code builds a message and hands it to
+a network module that is not verified (the runtime, its stream and heartbeat tasks); the wrapper is where it is
+handed over. What differs is that two verified objects hand messages over, the Engine and a replication stream.
 
-1. *The records are the Engine's output*: `EngineOutput::sent` and `EngineOutput::recvd`, `Tracked<IoRec<Io>>`,
-   `Io = (peer, LRaftMessage)` as the run model reads a component. The queue the host drains and what has crossed it
-   sit together; the host's draining (`pop_command`) does not touch them.
-2. *Send wrappers*: `EngineOutput::hand_out` crosses the command's message (one record per command; a broadcast
-   component, `RequestVote` / `CommitInfo`, is read by the run model as sent to every other node, which is what its
-   free recorded destination already says); a second wrapper on `EngineOutput` crosses a reply a handler returns.
-   `ReplicateSnapshot` becomes a command that carries a message (`net_cmd`), through `hand_out`, with the
-   `LSendSnapshot` its step records.
-3. *Streams and heartbeats are released, not sent, by the Engine.* Their messages are built by tasks that run beside
-   the Engine, so they are not calls of the node the run model sees (P1: one call at a time). Proposed: the record
-   gains a stream's or a heartbeat's components at the Engine call that releases them (the call that records their
-   `Send` and queues `Replicate` / the heartbeat), and the tasks keep their host contract (they send only what
-   `stream_sent` / `hb_sent` allow, rows 57 and 59). The record then says what the node made available; a task
-   that sends less leaves a recorded component that never left, which is harmless for the reason above. The
-   alternative, the tasks as components of the node with records of their own, changes the run model and is not
-   proposed.
-4. *Receive wrapper*: one on `EngineOutput`, called at each handler's entry with what it was handed (its readings),
-   as raft-rs's `step`; the handler then states `recvd_gains`.
-5. *The run model reads the records*: `or_run`'s `sent` / `recvd` are the Engine states' records, and `or_call`
-   states the I/O equations; `ins` / `outs` stop being parameters of the two theorems.
-6. *Fixed on the way*: the commented-out clause of `handle_install_full_snapshot` (`out_frame_but_last`, after a
-   `//` on its line).
+1. *The send records are real hand-overs.* `EngineOutput::gsent` (`IoRec<Io>`, `Io = (destination, LRaftMessage)`,
+   a component as the run model reads it) gains a command's message in `hand_out`, a returned reply where the
+   handler returns it, a heartbeat where the carrier passes it to the workers. `StreamProtocol` has a record of its
+   own, which gains a request's components where `next_request` returns it.
+2. *A stream's hand-over is not a call of the Engine.* The run model needs no change for it: a component a stream
+   hands out at time `t` was recorded by the Engine at some boundary reached before `t` (the stream reads the store,
+   which holds what earlier calls appended: K row 57), so it can be counted with the call that ended at that
+   boundary; that call ended before `t`, hence before any receipt of it. The run theorem over the records states
+   this premise for the streams and instantiates the theorem that is there (whose `ins` / `outs` stay free).
+3. *Snapshots* are built by host code: the port has only the Engine's command `ReplicateSnapshot`. No wrapper is
+   possible in the port; it stays a host contract, stated as such.
+4. *Receipts are read off the log.* A receive record in `GhostState` would break the thirty-odd frames that say
+   "only the ticket history changed", and its content would be the log's receipts in any case (as quinn's). The
+   run model's `ins` become the receipts a call recorded; `log_grows_in(.., allowed)`, which every step that is
+   handed a message states, says they are readings of what it was handed.
+5. *Fixed on the way*: the commented-out clause of `handle_install_full_snapshot`.
 
-**Order.** (a) the records and the receive side; (b) the queue and the returned replies; (c) `ReplicateSnapshot`;
-(d) streams and heartbeats as releases; (e) the run model and both theorems; (f) the checker (strict), the lint,
-negative controls, the audit index, the gate.
+**Order.** (a) the Engine's record and the queue; (b) returned replies and heartbeats; (c) every step states the
+send direction (`sent_gains` / `sent_same`); (d) the stream's record; (e) the run theorem over the records, with
+and without restarts; (f) the checker (strict for the send direction), the lint, negative controls, the audit
+index, the gate.
 
 ## 0. Claims and the structure of the artifacts
 

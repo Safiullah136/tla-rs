@@ -702,6 +702,18 @@ pub open spec fn net_cmd(c: Command) -> bool {
     c is SendVote || c is SendPreVote || c is Respond
 }
 
+/// [A24] The message `m` to each of the destinations `ds`: what one command hands the runtime, as the run model's
+/// components.
+pub open spec fn to_each(ds: Seq<int>, m: LRaftMessage) -> Seq<(int, LRaftMessage)> {
+    Seq::new(ds.len(), |k: int| (ds[k], m))
+}
+
+/// [A24] Every rank of the universe: where the runtime sends a broadcast (a vote request goes to every other member;
+/// a rank that is not one, this node's among them, is handed nothing it could read, and the record says no less).
+pub open spec fn all_ranks(u: Set<u64>) -> Seq<int> {
+    Seq::new(u.len(), |k: int| k)
+}
+
 /// [O14] The send rule: the command's message `m` is certified. It stands in the view, where every record belongs to
 /// a certified group (a ticket is its action from its place when it is opened, `tl_group_open`), and it is the
 /// command's reading. A snapshot reply's reading is not defined by the port: `m` is then the message its step
@@ -735,7 +747,7 @@ pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
     &&& forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() && (is_msg_cmd(post.commands@[i]) || post.commands@[i] is Respond) ==>
         exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
     &&& post.pending_responds == pre.pending_responds
-    &&& post.gsent == pre.gsent && post.grecvd == pre.grecvd   // [A24] no I/O
+    &&& post.gsent == pre.gsent && crate::protocol::ghost_log_io::sent_same(pre.gsent@@, post.gsent@@)   // [A24] nothing handed out
 }
 
 /// [O10-13] A step that queued one reply, last: everything else as `out_frame`.

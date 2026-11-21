@@ -86,6 +86,7 @@ impl VoteHandler<'_>
         tx: OneshotSenderOf<T>,
         f: F,
         Ghost(rm): Ghost<crate::protocol::RaftOR::types::LRaftMessage>,   // [port, O14] the refusal's message, recorded by the caller before the call
+        Ghost(rd): Ghost<int>,   // [port, A24] and the node it goes to
     ) -> (r: Option<OneshotSenderOf<T>>)   // [O3] the result named for the contract
     where
         T: Debug + Eq + OptionalSend + crate::ports::openraft::engine::command::RespondOf,   // [O10-13] the reply's variant, for its binding
@@ -100,6 +101,7 @@ impl VoteHandler<'_>
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, *config == *old(config),
             // [O10-13] the output: unchanged but for the refusal, queued last on the vote's io
             r is Some ==> crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+            r is None ==> crate::protocol::ghost_log_io::sent_gains(old(output).gsent@@, output.gsent@@, seq![(rd, rm)]),   // [A24] the refusal handed out
             r is None ==> crate::ports::openraft::coupling::view::out_frame_but_last(*old(output), *output)
                 && (output.commands@.last() matches Command::Respond { when, resp }
                     && when == Some(Condition::IOFlushed { io_id: crate::ports::openraft::raft_state::IOId::of_vote_spec(state.vote.data) })
@@ -124,7 +126,8 @@ impl VoteHandler<'_>
             output.hand_out(state, Command::Respond {   // [port, O14] `push_command`
                 when: condition,
                 resp,
-            }, Ghost(rm));
+            }, Ghost(rm), Ghost(seq![rd]));
+            proof { assert(crate::ports::openraft::coupling::view::to_each(seq![rd], rm) =~= seq![(rd, rm)]); }   // [A24]
             proof { crate::ports::openraft::engine::Engine::lemma_out_frame_push_last(out0, *output); }   // [O10-13]
 
             return None;

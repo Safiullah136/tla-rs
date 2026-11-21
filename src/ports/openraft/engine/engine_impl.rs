@@ -381,7 +381,7 @@ impl Engine
                 last_log_id,
                 leadership_transfer,
             },
-        }, Ghost(crate::ports::openraft::coupling::view::vote_req_view(self.state.universe(), req_g)));
+        }, Ghost(crate::ports::openraft::coupling::view::vote_req_view(self.state.universe(), req_g)), Ghost(crate::ports::openraft::coupling::view::all_ranks(self.state.universe())));   // [A24] to every node
 
         ServerStateHandler::update_server_state_if_changed(&self.config, &mut self.state);
         proof { assert(self.wf()); pre.lemma_campaign_coupled(*self, new_term, out_mid, req_g); }
@@ -444,7 +444,7 @@ impl Engine
         let ghost e_pre = *self;   // [O10-13]
         self.output.hand_out(&self.state, Command::SendPreVote {   // [port, O14] `push_command`; a Pre-Vote request is not a message of the specification
             vote_req: VoteRequest::new(pre_vote, last_log_id),
-        }, Ghost(arbitrary()));
+        }, Ghost(arbitrary()), Ghost(Seq::empty()));   // [A24] not a spec message: nothing joins the record
         proof { crate::ports::openraft::coupling::segment::lemma_prefix_refl(e_pre.state.glog()); Engine::lemma_same_tl_grows(e_pre, *self); Engine::lemma_resp_ok_kept_but_last_cmd(e_pre, *self); }   // [O10-13] the replies queued before stay bound
     }
 
@@ -855,7 +855,7 @@ impl Engine
         self.output.hand_out(&self.state, Command::Respond {   // [port, O14] `push_command`
             when: condition,
             resp: Respond::AppendEntries(vs),
-        }, Ghost(am));
+        }, Ghost(am), Ghost(seq![crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)]));   // [A24] to the leader
         proof {
             Engine::lemma_out_frame_push_last(e1.output, self.output);   // [O10-13]
             Engine::lemma_out_frame_but_last_trans(pre.output, e1.output, self.output);
@@ -999,7 +999,7 @@ impl Engine
         }
         let vote_res = VoteHandler::accept_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote, tx, |state, _rejected| {
             SnapshotResponse::new(state.vote_ref().clone())
-        }, Ghost(rm0));
+        }, Ghost(rm0), Ghost(crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)));   // [A24] the refusal goes to the snapshot's leader
 
         let Some(tx) = vote_res else {
             proof {
@@ -1045,7 +1045,7 @@ impl Engine
         self.output.hand_out(&self.state, Command::Respond {   // [port, O14] `push_command`
             when: cond,
             resp,
-        }, Ghost(rm));
+        }, Ghost(rm), Ghost(seq![crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)]));   // [A24] to the leader
         proof {
             Engine::lemma_out_frame_push_last(i1.output, self.output);   // [O10-13]
             assert(self.last_resp_bound());   // a snapshot reply is outside the binding
