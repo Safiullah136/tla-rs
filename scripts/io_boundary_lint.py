@@ -35,11 +35,12 @@ CASES = {
     },
     'smoltcp': {
         'src/ports/smoltcp/socket/tcp.rs': dict(
-            # the send wrappers: `emit_recorded` (what `dispatch`'s `emit` took) and `process` (the reply it returns)
+            # the send wrappers: `emit_recorded` (what `dispatch`'s `emit` took) and `process` (the reply it returns);
+            # the receive wrapper: `process` (the segment it is handed)
             wrappers=['emit_recorded', 'process'],
             # a fresh socket
             fresh=['new'],
-            fields=['SocketGhost.sent'],
+            fields=['SocketGhost.sent', 'SocketGhost.recvd'],
         ),
     },
 }

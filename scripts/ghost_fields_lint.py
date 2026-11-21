@@ -107,6 +107,7 @@ TABLE = {
     ('smoltcp', 'socket/tcp.rs', 'SocketGhost.iss'): ('K', 'the initial send sequence number (offset base)'),
     ('smoltcp', 'socket/tcp.rs', 'SocketGhost.irs'): ('K', 'the initial receive sequence number (offset base)'),
     ('smoltcp', 'socket/tcp.rs', 'SocketGhost.sent'): ('IO', 'the packets the socket handed out, as they crossed (A24)'),
+    ('smoltcp', 'socket/tcp.rs', 'SocketGhost.recvd'): ('IO', 'the segments the socket was handed, as they crossed (A24)'),
     # Kademlia: `inv` has replay(glog) == node_view, and node_view reads grec, gqueries, glearned
     ('kad', 'behaviour.rs', 'Behaviour.glog'): ('H', 'the ghost log'),
     ('kad', 'behaviour.rs', 'Behaviour.gcfg'): ('K', 'the model constants'),

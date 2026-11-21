@@ -38,7 +38,7 @@ use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat
 use crate::protocol::Tcp::ghost_log::{grows_by, rec_sends, sent_seq, no_recv, consumes_seg, lemma_grows_nil, lemma_grows_push,
     lemma_grows_concat, lemma_replay_rec, lemma_rec_sends_concat, app_recs, lemma_app_none, lemma_app_recs, lemma_app_one}; // [N10-3] what a call's records say about its I/O
 use crate::ports::smoltcp::socket::{WireSeg, wire_of, TcpIo}; // [N10-3], [A24]
-use crate::protocol::ghost_log_io::{IoRec, sent_gains, sent_same}; // [A24] the I/O records and their step predicates
+use crate::protocol::ghost_log_io::{IoRec, sent_gains, sent_same, recvd_gains, recvd_same}; // [A24] the I/O records and their step predicates
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
 use crate::protocol::Tcp::compose::{streams_ok, count, nsegs, sched_ok, causal, certs_ok, ds_at, lemma_ds_props, lemma_seg_pre_end,
@@ -802,6 +802,8 @@ pub struct SocketGhost {
     /// [A24] The packets the socket handed out, as they crossed (smoltcp/coupling.md §13): extended by
     /// `emit_recorded` (what `emit` took) and `process` (the reply it returns) only (`scripts/io_boundary_lint.py`).
     pub sent: Tracked<IoRec<TcpIo>>,
+    /// [A24] The segments the socket was handed, as they crossed: extended by `process`, at entry, only.
+    pub recvd: Tracked<IoRec<TcpIo>>,
 }
 
 const DEFAULT_MSS: usize = 536;
@@ -1184,6 +1186,8 @@ impl<'a> Socket<'a> {
     pub closed spec fn ghost_log(&self) -> Seq<Entry> { self.gh.log@@ }
     /// [A24] The send record: the packets handed out, in order.
     pub closed spec fn sent_io(&self) -> Seq<TcpIo> { self.gh.sent@@ }
+    /// [A24] The receive record: the segments handed in, in order.
+    pub closed spec fn recvd_io(&self) -> Seq<TcpIo> { self.gh.recvd@@ }
     pub closed spec fn iss(&self) -> int { self.gh.iss@ }
     pub closed spec fn irs(&self) -> int { self.gh.irs@ }
     pub closed spec fn adv_shift(&self) -> u8 { self.remote_win_shift }
@@ -1572,19 +1576,34 @@ impl<'a> Socket<'a> {
         match reply { Some(p) => seq![TcpIo { wire: wire_of(p.0, p.1), seg: self.out_seg(p.1) }], None => Seq::<TcpIo>::empty() }
     }
 
-    /// [A24] Nothing else reads the I/O records: a socket that differs only in them has the same node invariant,
-    /// log and readings.
-    proof fn lemma_io_frame(a: Socket<'a>, b: Socket<'a>, reply: Option<(IpRepr, TcpRepr)>)
-        requires b == (Socket { gh: SocketGhost { sent: b.gh.sent, ..a.gh }, ..a }),
-        ensures a.node_inv() ==> b.node_inv(), b.ghost_log() == a.ghost_log(), b.ep() == a.ep(), b.log_now() == a.log_now(),
-            b.reply_sends(reply) == a.reply_sends(reply), b.reply_io(reply) == a.reply_io(reply),
+    /// [A24] IOMatch at `process` (`o` the socket on entry): the send record gains the reply it returns, the
+    /// receive record the segment it was handed, each as it crossed.
+    pub closed spec fn process_io(&self, o: Socket<'a>, ip_repr: IpRepr, repr: TcpRepr, r: Option<(IpRepr, TcpRepr)>) -> bool {
+        &&& sent_gains(o.sent_io(), self.sent_io(), self.reply_io(r))
+        &&& recvd_gains(o.recvd_io(), self.recvd_io(), o.seg_io(ip_repr, repr))
+    }
+
+    /// [A24] `process`'s two crossings at a return (`a` before them, `b` after; the records were as on entry `o`):
+    /// IOMatch holds, and nothing else reads the records (the node invariant, the log, the reply's reading).
+    proof fn lemma_process_cross(o: Socket<'a>, a: Socket<'a>, b: Socket<'a>, ip_repr: IpRepr, repr: TcpRepr,
+        r: Option<(IpRepr, TcpRepr)>)
+        requires a.io_kept(o),
+            b == (Socket { gh: SocketGhost { sent: b.gh.sent, recvd: b.gh.recvd, ..a.gh }, ..a }),
+            b.gh.sent@@ == a.gh.sent@@ + a.reply_io(r), b.gh.recvd@@ == a.gh.recvd@@ + o.seg_io(ip_repr, repr),
+        ensures a.node_inv() ==> b.node_inv(), a.wf() ==> b.wf(), b.ghost_log() == a.ghost_log(),
+            b.reply_sends(r) == a.reply_sends(r), b.process_io(o, ip_repr, repr, r),
     {
         assert(b.ep() == a.ep());
     }
 
+    /// [A24] What a segment `process` is handed adds to the receive record: the packet, read as this socket reads it.
+    pub closed spec fn seg_io(&self, ip_repr: IpRepr, repr: TcpRepr) -> Seq<TcpIo> {
+        seq![TcpIo { wire: wire_of(ip_repr, repr), seg: self.in_seg(repr) }]
+    }
+
     /// [A24] The I/O records are as in `o` (a step's helpers that do no I/O).
     pub closed spec fn io_kept(&self, o: Socket<'a>) -> bool {
-        self.gh.sent == o.gh.sent
+        self.gh.sent == o.gh.sent && self.gh.recvd == o.gh.recvd
     }
 
     /// [N10-3] After an emission is recorded, the socket still reads the packet as the recorded segment:
@@ -3443,7 +3462,7 @@ impl<'a> Socket<'a> {
                 ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
         ensures r.wf(), r.spec_state() == State::Closed, r.node_inv(), // [N3]
             r.ghost_log() == Seq::<Entry>::empty(), // [A20-8] a fresh socket's log is empty (the run model's first boundary)
-            r.sent_io() == Seq::<TcpIo>::empty(), // [A24] and nothing crossed
+            r.sent_io() == Seq::<TcpIo>::empty(), r.recvd_io() == Seq::<TcpIo>::empty(), // [A24] and nothing crossed
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
         proof { rx_buffer.lemma_len_bound(); crate::protocol::Tcp::view::lemma_ep_ok_init(); lemma_empty_log(tcp_cfg()); } // [N2], [N3], [N10-2]
@@ -3506,7 +3525,7 @@ impl<'a> Socket<'a> {
             synack_paused: false,
 
             gh: SocketGhost { log: Tracked(GLog::new(tcp_cfg())), iss: Ghost(0int), irs: Ghost(0int),
-                sent: Tracked(IoRec::new()) }, // [N3], [A24]
+                sent: Tracked(IoRec::new()), recvd: Tracked(IoRec::new()) }, // [N3], [A24]
         }
     }
 
@@ -4895,8 +4914,9 @@ impl<'a> Socket<'a> {
             // add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), rs)
                 && consumes_seg(rs, old(self).in_seg(*repr)) && rec_sends(rs) == self.reply_sends(r),
-            // [A24] IOMatch at the step: the send record gains the reply returned, as it crossed
-            sent_gains(old(self).sent_io(), self.sent_io(), self.reply_io(r)),
+            // [A24] IOMatch at the step: the send record gains the reply returned, the receive record the segment
+            // handed in, each as it crossed (`sent_gains`, `recvd_gains`)
+            self.process_io(*old(self), *ip_repr, *repr, r),
     {
         hide(Socket::node_inv); hide(Socket::replay_fields_inv); hide(Socket::code_inv); // [N3] the coupling goes through the lemmas
         hide(Socket::early_recs); hide(Socket::drop_frame); hide(Socket::reset_frame); // [N3]
@@ -4904,6 +4924,7 @@ impl<'a> Socket<'a> {
         hide(Socket::data_recs); hide(Socket::in_seg); // [N3]
         hide(Socket::tie_una); hide(Socket::tie_max_sent); hide(Socket::tie_out); hide(Socket::tie_snd_edge); // [N3]
         hide(Socket::main_recs); // [N3]
+        hide(Socket::process_io); // [A24] proved at each return by `lemma_process_cross`
         let ghost s0 = *self; // [N3]
         let ghost t = cx.now.micros as nat; // [N3]
         let (sent_syn, sent_fin) = match self.process_check_ack(cx, ip_repr, repr) { // [port, NT7]
@@ -4916,7 +4937,7 @@ impl<'a> Socket<'a> {
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
-                proof { let s_x = *self; let out = self.reply_io(reply); self.gh.sent.borrow_mut().cross(out); Self::lemma_io_frame(s_x, *self, reply); } // [A24] the send wrapper: the reply crosses as it is handed to the interface
+                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
                 return reply;
             },
         };
@@ -4931,7 +4952,7 @@ impl<'a> Socket<'a> {
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
-                proof { let s_x = *self; let out = self.reply_io(reply); self.gh.sent.borrow_mut().cross(out); Self::lemma_io_frame(s_x, *self, reply); } // [A24] the send wrapper: the reply crosses as it is handed to the interface
+                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
                 return reply;
             },
         };
@@ -4948,7 +4969,7 @@ impl<'a> Socket<'a> {
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
-                proof { let s_x = *self; let out = self.reply_io(reply); self.gh.sent.borrow_mut().cross(out); Self::lemma_io_frame(s_x, *self, reply); } // [A24] the send wrapper: the reply crosses as it is handed to the interface
+                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
                 return reply;
             },
         };
@@ -4966,7 +4987,7 @@ impl<'a> Socket<'a> {
                 && rec_sends(rs) == self.reply_sends(r);
             assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
         }
-        proof { let s_x = *self; let out = self.reply_io(r); self.gh.sent.borrow_mut().cross(out); Self::lemma_io_frame(s_x, *self, r); } // [A24] the send wrapper: the reply crosses as it is handed to the interface
+        proof { let s_x = *self; let out = self.reply_io(r); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, r); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
         r
     }
 
@@ -4978,7 +4999,7 @@ impl<'a> Socket<'a> {
         repr: &TcpRepr,
     ) -> (r: Result<(bool, bool), Option<(IpRepr, TcpRepr<'static>)>>)
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), old(self).spec_accepts(ip_repr, repr), // [N2]
-        ensures self.wf(), ctx_ok(cx),
+        ensures self.wf(), ctx_ok(cx), self.io_kept(*old(self)), // [A24] no I/O here
             r matches Ok((sent_syn, sent_fin)) ==> {
                 &&& *self == *old(self) && *cx == *old(cx)
                 &&& sent_syn == (self.state == State::SynSent || self.state == State::SynReceived)
@@ -5147,7 +5168,7 @@ impl<'a> Socket<'a> {
     ) -> (r: Result<(&'p [u8], usize, TcpSeqNumber, TcpSeqNumber, bool), Option<(IpRepr, TcpRepr<'static>)>>)
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), // [N2]; [fix TCP-08] (was `ng_fin_edge`)
             old(self).state != State::Closed, // [N3] (`accepts`)
-        ensures self.wf(), ctx_ok(cx),
+        ensures self.wf(), ctx_ok(cx), self.io_kept(*old(self)), // [A24] no I/O here
             r matches Ok((payload, payload_offset, window_start, segment_start, fin_fits)) ==> {
                 &&& *cx == *old(cx)
                 &&& fin_fits == old(self).fin_fits(*repr) // [fix TCP-09]
@@ -5362,7 +5383,7 @@ impl<'a> Socket<'a> {
             old(self).state == State::Listen ==> repr.ack_number.is_none(),
             fin_fits == old(self).fin_fits(*repr), // [fix TCP-09]
         ensures self.wf(), ctx_ok(cx),
-            r is Ok ==> self.io_kept(*old(self)), // [A24] no I/O here
+            self.io_kept(*old(self)), // [A24] no I/O here
             r matches Ok((ack_len, ack_all)) ==> {
                 &&& ack_len <= self.tx_buffer.spec_len()
                 &&& match repr.ack_number {
