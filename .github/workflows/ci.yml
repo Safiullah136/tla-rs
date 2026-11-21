@@ -69,6 +69,9 @@ jobs:
       - name: ghost-field lint (the log is the node's only history, A14 H)
         working-directory: .
         run: python3 scripts/ghost_fields_lint.py
+      - name: I/O boundary lint (the I/O records are written by the wrappers only, A24)
+        working-directory: .
+        run: python3 scripts/io_boundary_lint.py
       - name: trusted manifest (every trusted contract of the port is listed with its reason, A16)
         working-directory: .
         run: python3 scripts/trusted_manifest_lint.py

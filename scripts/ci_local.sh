@@ -58,6 +58,7 @@ job_test() {
 job_lint() {
     python3 scripts/port_diff2_lint.py &&
     python3 scripts/ghost_fields_lint.py &&
+    python3 scripts/io_boundary_lint.py &&
     python3 scripts/trusted_manifest_lint.py &&
     python3 scripts/trusted_manifest_lint.py --port src/ports/kad --manifest src/ports/kad/surface/trusted.txt &&
     python3 scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt &&

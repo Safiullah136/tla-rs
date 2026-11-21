@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""No way past the I/O wrapper (theory/contract-framework.md §8.5, `protocol/ghost_log_io.rs`).
+
+A node's I/O records (`IoRec`) say what really crossed its boundary. That holds only if the record is extended
+where the messages cross and nowhere else. This lint keeps it:
+
+  - `.cross(` (the record's one extension) is called only inside the functions a case lists as its I/O wrappers;
+  - `IoRec::new(` (a fresh record) is called only inside the constructors a case lists: a record replaced by a
+    fresh one would forget what crossed;
+  - a field of type `IoRec` is declared only in the structures a case lists.
+
+The equations at the steps (`sent_gains`, `recvd_gains`, `sent_same`, `recvd_same`) are checked by
+`scripts/locality/step_contracts.py`; together: a verified step cannot hand a message out or take one in without
+the record saying so, and nothing else writes the record. What stays outside is the host reading a queue the
+node's type leaves public (raft-rs: `RawNode::raft`, `Raft::msgs`, as upstream): a host contract.
+
+Usage (from the repository root):  python3 scripts/io_boundary_lint.py     # exit 1 on a violation
+"""
+import os
+import re
+import sys
+
+LIB = 'src/protocol/ghost_log_io.rs'
+
+# case -> file -> what may appear in it
+CASES = {
+    'raft-rs': {
+        'src/ports/raftrs/raw_node.rs': dict(
+            # the send wrapper (the queue leaves for the `Ready`) and the receive wrapper (the message handed to `step`)
+            wrappers=['hand_out', 'step'],
+            # a fresh node: `new`, `new_gated`, `new_from_store`
+            fresh=['new_gated', 'new_from_store', 'new'],
+            fields=['RawNode.sent', 'RawNode.recvd'],
+        ),
+    },
+}
+
+# Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
+PENDING = ['openraft', 'kad', 'smoltcp', 'timely', 'tikv', 'qdrant', 'quinn', 'deltars']
+
+
+def enclosing_fn(lines, i):
+    for k in range(i, -1, -1):
+        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
+        if m:
+            return m.group(1)
+    return None
+
+
+def enclosing_struct(lines, i):
+    for k in range(i, -1, -1):
+        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:tracked\s+|ghost\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
+        if m:
+            return m.group(1)
+    return None
+
+
+def main():
+    allowed = {f: spec for files in CASES.values() for f, spec in files.items()}
+    bad, seen = [], dict(cross=0, fresh=0, fields=0)
+    for root, _, names in os.walk('src'):
+        for n in names:
+            if not n.endswith('.rs'):
+                continue
+            path = os.path.join(root, n)
+            if path == LIB:
+                continue
+            lines = open(path).read().split('\n')
+            spec = allowed.get(path, {})
+            for i, raw in enumerate(lines):
+                line = re.sub(r'//.*', '', raw)
+                if re.search(r'\.cross\(', line) and re.search(r'\b(sent|recvd|rec)\b|IoRec', line):
+                    seen['cross'] += 1
+                    fn = enclosing_fn(lines, i)
+                    if fn not in spec.get('wrappers', []):
+                        bad.append(f'{path}:{i + 1}: the I/O record is extended in `{fn}`, which is not a listed wrapper')
+                if re.search(r'\bIoRec::(<[^>]*>::)?new\(', line):
+                    seen['fresh'] += 1
+                    fn = enclosing_fn(lines, i)
+                    if fn not in spec.get('fresh', []):
+                        bad.append(f'{path}:{i + 1}: a fresh I/O record is made in `{fn}`, which is not a listed constructor')
+                m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*Tracked<[^>]*\bIoRec<', line)
+                if m:
+                    seen['fields'] += 1
+                    st = enclosing_struct(lines, i)
+                    if f'{st}.{m.group(1)}' not in spec.get('fields', []):
+                        bad.append(f'{path}:{i + 1}: an I/O record field `{st}.{m.group(1)}` that is not listed')
+    for b in bad:
+        print(b)
+    print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records over "
+          f"{len(CASES)} case(s) ({', '.join(CASES)}); not yet on IoRec: {', '.join(PENDING)}; "
+          f"{'no violation' if not bad else str(len(bad)) + ' VIOLATION(S)'}")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == '__main__':
+    main()

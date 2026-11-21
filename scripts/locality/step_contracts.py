@@ -21,6 +21,9 @@ I/O in that direction:
     are recorded, the message it was given joins the record;
   - any other step does no I/O in that direction, and the lifetime invariant it keeps is all there is to say
     (status `no-io`, not a gap).
+A case whose records are the library's (`strict_io`, raft-rs since A24) goes further: every step states each
+direction, the gain (`sent_gains`, `recvd_gains`) where it does I/O and "as it was" (`sent_same`, `recvd_same`)
+where it does not, so `no-io` by silence is no longer accepted there.
 `emit` / `take` are listed per case. `io_sig` guards the lists: a step whose return type (parameters) matches it and
 is not in `emit` (`take`) is a new gap. A case with no `emit` / `take` yet is unclassified: its `(inv)` cells are
 listed as open gaps (`unclassified`), so the gate shows them without stopping on them.
@@ -48,11 +51,13 @@ from audit_surface import CASES, load, rel  # noqa: E402
 # required before and restated after). `growth`: the growth of the log. `send` / `recv`: IOMatch's halves, reached
 # from the postcondition.
 STEPS = {
-    # IOMatch's lifetime form is in `wf` (`sent_ok`, `recvd_ok` over the records `sent`, `recvd`). The steps that return
-    # a `Ready` / `LightReady` state that its messages are recorded (`comps_recorded_in`, in the Ready's certificate);
-    # `step` states that its message joins `recvd`. The checked variants return what the plain ones do.
-    'raft-rs': dict(inv=r'raw_node::impl&%\d+::wf$', growth=['log_grows'], send=['sent_ok', 'comps_recorded_in', 'light_certified'], recv=['recvd_ok'],
-                    recv_text=r'recvd@@\s*==\s*old\(self\)\.recvd@@\.push\(',
+    # [A24] IOMatch at the step, in the library's words (`protocol/ghost_log_io.rs`): every step states, for each
+    # direction, that its I/O record gained exactly what crossed (`sent_gains`, `recvd_gains`) or is as it was
+    # (`sent_same`, `recvd_same`). The steps that return a `Ready` / `LightReady` must state `sent_gains`; `step` and
+    # `step_checked`, which are handed a message, `recvd_gains`. The lifetime form (`sent_ok`, `recvd_ok`) stays in `wf`.
+    'raft-rs': dict(inv=r'raw_node::impl&%\d+::wf$', growth=['log_grows'],
+                    send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
+                    send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
                     emit=['ready', 'advance', 'advance_append', 'advance_checked'], take=['step', 'step_checked'],
                     io_sig=dict(emit=r'\b(Ready|LightReady|Message)\b', take=r'\bMessage\b')),
     'kad': dict(inv=r'behaviour::impl&%\d+::inv$', growth=['log_grows'], send=['sent_ok'], recv=['recv_ok']),
@@ -336,6 +341,13 @@ def io_status(name, r, col):
     the invariant only), 'unlisted' (the signature says the step does I/O, the lists do not), 'missing'."""
     step, c = STEPS[name], r['cols'][col]
     lst = 'emit' if col == 'send' else 'take'
+    if step.get('strict_io'):
+        # every step states the direction; a step that does I/O states the gain, not only "as it was"
+        if c['sig_io'] and not c['does_io']:
+            return 'unlisted'
+        if c['does_io'] and not (set(step[col + '_io']) & set(c['stated'])):
+            return 'missing'
+        return 'ok' if c['stated'] else 'missing'
     if c['stated']:
         return 'ok'
     if lst not in step:

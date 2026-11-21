@@ -2562,3 +2562,28 @@ boundary, and a real count of `unsafe` blocks.
 | Attribution when an extension outside the gate cannot be proved | This is the intended design of prove-or-find | A failed proof means a candidate: first decide whether it is a bug in the mechanism or a spec abstraction that is too tight, then write a witness |
 | Competitor timing | Specula (arXiv 2607.25333), 2026-07 | Our differentiators are unbounded proofs and negative results that mean something; bug counts are not our selling point |
 | A14 changes proof search (fields read from the replay, a generic library, opaque legality, local contracts, frames) | Not started; `step` has run at rlimit(200) since 2026-09-24 | H1 and the T prototype come before any migration, and each is measured; split rather than raise rlimit; bridge the existing proofs instead of rewriting them; stop with a recorded result if the acceptance fails |
+
+### A24: the I/O records behind the library's wrapper contract (2026-11-21, branch `step-contract-io`)
+
+Why: IOMatch and the run theorem's network premise are stated over the records `sent` and `recvd`, not over the
+messages the node really hands out and is handed. The step-contract checker had been reading IOMatch through the
+invariant, so nothing checked that a step's real I/O is what the records gain; `step_checked` said nothing of
+`recvd`, and the steps that return a `Ready` kept only `grows(sent)` (`theory/contract-framework.md` §8.2, §8.5).
+
+What changed (no executable line):
+
+- `RawNode::sent` and `RawNode::recvd` are `ghost_log_io::IoRec<Message>`, extended by `cross` in `hand_out` and
+  `step` only (`scripts/io_boundary_lint.py`).
+- Every step states each direction with the library's predicates (the table in §8.5): `sent_gains` with the
+  returned messages at `ready`, `advance`, `advance_append`, `advance_checked`; `recvd_gains(.., seq![m])` at
+  `step`, that or `recvd_same` at `step_checked`; `sent_same` / `recvd_same` everywhere else, the helpers
+  `gen_light_ready`, `commit_ready`, `commit_apply` included.
+- `step_contracts.py` checks raft-rs strictly (`strict_io`): each direction stated at every step, the gain where
+  the step does I/O.
+
+Verified: `ports::raftrs::raw_node` 71/0, `ports::raftrs_exec_bridge` 12/0, `ports::raftrs::compact` and
+`protocol::ghost_log_io` 11/0, at the default rlimit. `theorem_exec_raftrs` and `rn_call` are unchanged (they read
+`sent@@` / `recvd@@` and `grows`, which the gains imply).
+
+Left as a host contract: the `pub` fields `RawNode::raft` and `Raft::msgs` (upstream's), through which a host
+could read the queue or call `Raft::step` without the record.

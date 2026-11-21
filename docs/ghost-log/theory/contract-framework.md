@@ -1245,6 +1245,31 @@ Steps:
    check in the gate.
 5. *The trusted base, restated per case* from what steps 1 to 3 leave.
 
+**Step 0 as built (A24, 2026-11-21).**
+
+- *The library* (`src/protocol/ghost_log_io.rs`). `IoRec<M>` is the I/O record: a tracked handle with a private
+  sequence, made empty by `new()` and extended by `cross(ms)` only; it has no rollback (a message that left cannot
+  be unsent). The contract every case uses, as four predicates: `sent_gains(sent0, sent1, out)` and
+  `recvd_gains(recvd0, recvd1, inp)` (the record gained exactly these, in order), `sent_same` and `recvd_same` (it
+  is as it was).
+- *No way past* (`scripts/io_boundary_lint.py`, in the gate's lint job and the workflow). `.cross(` is called only
+  in the functions a case lists as its wrappers, `IoRec::new(` only in the constructors it lists, and a field of
+  type `IoRec` is declared only where listed. It was tried with a wrapper removed from the list, the constructors
+  removed, and a field removed: each is reported.
+- *raft-rs.* `RawNode::sent` and `RawNode::recvd` are `IoRec<Message>`. The wrappers are `hand_out` (send: the
+  queue leaves for the `Ready`; `sent_gains(.., out@)`) and `step` (receive: the message handed in). All 24 steps,
+  and the helpers `gen_light_ready`, `commit_ready`, `commit_apply`, now state each direction: `ready`, `advance`,
+  `advance_append` state `sent_gains` with the messages of the `Ready` / `LightReady` they return, `advance_checked`
+  the same on `Ok` and `sent_same` on `Err`; `step` states `recvd_gains(.., seq![m])`, `step_checked` that or
+  `recvd_same` (a refused message); every other step `sent_same` and `recvd_same`. This closes the two things
+  left open above: the equation now reaches the public steps, and `step_checked` says what its message does.
+  No executable line changed.
+- *The checker* (`step_contracts.py`, `strict_io`). For a case on the library's record every step must state each
+  direction, and a step that does I/O must state the gain; silence is no longer read as "no I/O".
+- *What stays a host contract in raft-rs*: `RawNode::raft` and `Raft::msgs` are `pub`, as upstream, so a host can
+  read the queue without `ready`; `Raft::step` is reachable the same way. The certificate covers hosts that use
+  `RawNode`'s entry points.
+
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
 (OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).
