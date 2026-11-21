@@ -706,3 +706,93 @@ Premises now:
 - D5, masked;
 - D14 (a premise of the port, proved for a peer that follows the spec, §8.15);
 - D19, D20, D21.
+
+## 9. StateMatch in the one format: inventory and plan (phase 0, 2026-11-21)
+
+The format is `theory/contract-framework.md` §8.4; OpenRaft, raft-rs and smoltcp are in it. quinn's StateMatch today
+is a relation, not an equation, behind a ghost mirror of the replay:
+
+```text
+coupled  :=  coupled_ghost(gon, g0, c, glog, g)                 // started; log_inv; g == replay(g0, glog)
+             && (g.closed is None ==> rel(self, g, c))          // the code's fields read as g (couple.rs, opaque rel_v)
+             && io_rec(..)                                      // IOMatch, not StateMatch
+```
+
+Measured at `main` `269e33b6`.
+
+### 9.1 What stands between quinn and the format
+
+1. *The mirror `g`* (`StreamsState.g`, the one MIRROR field of §8.3's census). 195 reads, 23 ghost writes, in three
+   files. Target: an accessor `g()` that is `replay(glog.start(), glog@)`.
+2. *A relation per part, not an equation.* `rel_v` compares six connection fields by equality, three by inequality,
+   and each stream part through `rx_view_ok` / `tx_view_ok`, which are relations over a slot of the code's maps.
+3. *Nested state.* `Endpoint` has 14 fields; six of them are sequences of `Rx` (10 fields) or `Tx` (6 fields). A
+   source is per sub-field, and per slot state (`Free`, live, freed).
+4. *Only while open.* `rel` holds while `g.closed is None`. After a stream-layer error the code's state is not
+   compared at all.
+5. *A state the node does not hold.* `rel_v` takes the receive map and the connection credit as arguments: a read
+   in progress has its receive part out of the map and its credit not yet returned (`recv.rs`, four uses). This is
+   §8.4's rule 5 on the code's side.
+
+### 9.2 The fields
+
+`Endpoint`:
+
+| Field | Target source | What `rel_v` says today | Relation |
+|---|---|---|---|
+| `me` | code: `side_v(side)` | equal | eq |
+| `local_limit`, `remote_limit` | code: `max`, `sent_max_remote` | equal | eq |
+| `max_data`, `peer_max_data`, `window` | code: `sent_max_data`, `max_data`, `receive_window` | equal | eq |
+| `window_hi` | replay | `receive_window + shrink_debt <= window_hi` | le |
+| `closed` | replay | none (it is the condition of the rest) | `true` |
+| `rx_lb`, `rx_rb`, `rx_ru` | mixed, per sub-field (below) | length is `next` / `next_remote`; each part `rx_view_ok`; `data_recvd == recv_total`; `local_max_data <= window + consumed_total + debt` | eq (length); eq, le (sums) |
+| `tx_lb`, `tx_lu`, `tx_rb` | mixed, per sub-field (below) | length; each part `tx_view_ok`; `data_sent == out_total` | eq (length); eq (sum) |
+
+`Rx`, for a live receive part (`recv_ok`). A `Free` slot is `fresh_rx(w)`, all code. A freed slot (`None`) has
+`freed` from the code and every other field from the replay, with no clause.
+
+| Sub-field | Target source | Clause | Relation |
+|---|---|---|---|
+| `freed`, `stopped`, `credit`, `reset`, `final_size`, `consumed` | code | equal | eq |
+| `hw` | code (`end`) until a reset; replay after | after a reset: `hw <= final_size` | bound |
+| `read` | code while live, unstopped and ordered; replay otherwise | — | — |
+| `data`, `delivered` | replay | `asm_dview`: the assembler holds the received bytes apart from the delivered ones (live, unstopped) | window-eq |
+
+`Tx`, for a live send part (`send_ok`). A fresh slot is `fresh_tx(c)`. A freed slot: all replay, with
+`sent_hw <= |out|`.
+
+| Sub-field | Target source | Clause | Relation |
+|---|---|---|---|
+| `stop_rcvd` | code | equal | eq |
+| `out` | replay | its length is the buffer's offset; from the first unacknowledged offset on it is the buffer's data | eq (length); window-eq |
+| `peer_credit` | replay | the code's `max_data` is at most it (raised only while `Ready`) | le |
+| `reset` | code and `out`: `Some(|out|)` when `ResetSent` | equal | eq |
+| `fin`, `sent_hw` | code unless `ResetSent` (then `sent_hw == |out|`, `fin` free) | equal | eq |
+
+Clauses of the code alone (no replay field; they go to a `code_inv`, as in smoltcp): `config_ok` (the K constants
+against the configuration), `free_ok`, and `send_ok`'s "what is queued for retransmission was sent".
+
+### 9.3 Differences from the format, to decide
+
+- *Sources per sub-field and per slot state.* The source mark is on `Rx`'s and `Tx`'s fields, inside two view
+  functions (`rx_view(slot, r)`, `tx_view(slot, t)`), not on `Endpoint`'s six sequences. The lint needs a nested
+  mode, or reads the three structs as three tables.
+- *Only while open.* Either the top level is `g().closed is None ==> view == g()`, a condition before the equation,
+  or the view returns the replay whole once closed. The first says what is true; the second keeps one equation.
+- *Sums.* `data_recvd == recv_total(g)` ties a code counter to a sum over every receive part, replay sub-fields
+  included. It is a tie of the sequences, not of one sub-field.
+
+### 9.4 Plan
+
+- *1, the mirror.* `g` becomes `g()`, its writes go (as OpenRaft's 1b, one field). `coupled_ghost` loses
+  `g == replay(..)`.
+- *2, the view and the ties, beside `rel`.* `ep_view(s, recv, r)`, `rx_view`, `tx_view`; `replay_fields_inv(s,
+  recv, local, r)` with one tie per replay or mixed field; `code_inv(s)`. A lemma proves
+  `rel_v(s, recv, local, g, c) <==> (ep_view(s, recv, g) == g && replay_fields_inv(s, recv, local, g) && code_inv(s, c))`.
+- *3, the definition.* `coupled_open` states the new form. Two ways for the proofs:
+  - (a) they keep `rel` as their working form and cross by the lemma of step 2. `rel` stays, proved equivalent;
+    a reviewer reads `ep_view` and `replay_fields_inv` only. About two days.
+  - (b) `rel`, `rx_view_ok`, `tx_view_ok` and their lemmas are rewritten over the view and the ties, and deleted
+    (what smoltcp did, on a flat state of 16 fields). 54 uses of `rel`, 28 reveals of `rel_v`, 54 uses of the two slot
+    relations. About a week.
+- *4.* The lint's nested mode, the field tables into §2, three negative controls, the gate.
