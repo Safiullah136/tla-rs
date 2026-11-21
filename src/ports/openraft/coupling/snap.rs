@@ -148,7 +148,7 @@ impl Engine {
         let ghost old_self = *self;
         proof {
             // [O14] the output so far keeps the invariant: nothing new, or one bound reply
-            if out_frame(pre.output, old_self.output) { Engine::lemma_inv_out(pre, old_self); } else { Engine::lemma_inv_out_resp(pre, old_self); }
+            if out_frame0(pre.output, old_self.output) { Engine::lemma_inv_out(pre, old_self); } else { Engine::lemma_inv_out_resp(pre, old_self); }   // [A24] the commands' frame: the invariant does not read the send record
         }
         proof { if cond {
             reveal(Engine::wf);
