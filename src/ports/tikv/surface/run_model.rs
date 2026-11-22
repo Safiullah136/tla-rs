@@ -463,4 +463,80 @@ pub proof fn lemma_prewrite_log_claims(cfg: TCfg, h: Seq<Entry>, v: crate::ports
     }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [TIO-5c] The segments of a log a closed prefix holds
+// ---------------------------------------------------------------------------------------------------
+
+/// [TIO-5c] Boundaries do not decrease.
+pub proof fn lemma_bounds_mono(log: Seq<Entry>, j: int, k: int)
+    requires 0 <= j <= k < boundaries::<TikvP>(log).len(),
+    ensures boundaries::<TikvP>(log)[j] <= boundaries::<TikvP>(log)[k],
+    decreases k - j,
+{
+    if j < k {
+        lemma_bounds_mono(log, j, k - 1);
+        gc::lemma_boundaries_adjacent::<TikvP>(log, k - 1);
+    }
+}
+
+/// [TIO-5c] A log that extends another has the other's boundaries first, so at least its segments.
+pub proof fn lemma_bounds_extends(l0: Seq<Entry>, l1: Seq<Entry>)
+    requires crate::ports::tikv::surface::segments::extends(l0, l1),
+    ensures
+        boundaries::<TikvP>(l0).is_prefix_of(boundaries::<TikvP>(l1)),
+        gc::nsegs::<TikvP>(l0) <= gc::nsegs::<TikvP>(l1),
+{
+    assert(l1.take(l0.len() as int) =~= l0);
+    gc::lemma_boundaries_take::<TikvP>(l1, l0.len() as int);
+}
+
+/// [TIO-5c] A segment of `fin` that ends inside a prefix `l` of it is a segment of `l`, with its label.
+pub proof fn lemma_seg_in_prefix(fin: Seq<Entry>, l: Seq<Entry>, k: int)
+    requires
+        crate::ports::tikv::surface::segments::extends(l, fin),
+        0 <= k < gc::nsegs::<TikvP>(fin),
+        gc::seg_hi::<TikvP>(fin, k) <= l.len(),
+    ensures
+        k < gc::nsegs::<TikvP>(l),
+        gc::seg_hi::<TikvP>(l, k) == gc::seg_hi::<TikvP>(fin, k),
+        gc::seg_label::<TikvP>(l, k) == gc::seg_label::<TikvP>(fin, k),
+{
+    let b = boundaries::<TikvP>(fin);
+    let bl = boundaries::<TikvP>(l);
+    let hi = b[k + 1];
+    lemma_bounds_extends(l, fin);
+    gc::lemma_boundaries_adjacent::<TikvP>(fin, k);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TikvP>(l);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TikvP>(fin);
+    assert(l[hi - 1] == fin[hi - 1]);
+    assert(is_close::<TikvP>(l[hi - 1]));
+    // the prefix's last boundary is past the segment's Close
+    assert(bl.last() >= hi) by {
+        if bl.last() < hi { assert(bl.last() <= hi - 1 < l.len()); }
+    }
+    if bl.len() <= k + 1 {
+        let m = bl.len() - 1;
+        assert(bl[m] == b.subrange(0, bl.len() as int)[m]);
+        lemma_bounds_mono(fin, m, k);
+        assert(false);
+    }
+    assert(bl[k + 1] == b.subrange(0, bl.len() as int)[k + 1]);
+}
+
+/// [TIO-5c] A segment of `fin` that ends past a prefix `l` of it is none of `l`'s.
+pub proof fn lemma_seg_past_prefix(fin: Seq<Entry>, l: Seq<Entry>, k: int)
+    requires
+        crate::ports::tikv::surface::segments::extends(l, fin),
+        0 <= k < gc::nsegs::<TikvP>(fin),
+        l.len() < gc::seg_hi::<TikvP>(fin, k),
+    ensures gc::nsegs::<TikvP>(l) <= k,
+{
+    lemma_bounds_extends(l, fin);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TikvP>(l);
+    if gc::nsegs::<TikvP>(l) > k {
+        let bl = boundaries::<TikvP>(l);
+        assert(bl[k + 1] == boundaries::<TikvP>(fin).subrange(0, bl.len() as int)[k + 1]);
+    }
+}
+
 } // verus!

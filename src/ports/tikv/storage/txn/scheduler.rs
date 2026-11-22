@@ -3142,6 +3142,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
             crate::protocol::ghost_log_io::recvd_gains(old(self).ins@@, self.ins@@, seq![c]), // [TIO-2] the request crossed
             crate::protocol::ghost_log_io::sent_same(old(self).outs@@, self.outs@@), // [TIO-2] no reply
+            host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         let ghost h0 = *self;
         let ghost s0 = self.sched.inner;
@@ -3217,6 +3218,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             self.ins.borrow_mut().cross(seq![cg]);
             crate::protocol::ghost_log_io::lemma_crossed_one(hb.ins@@, self.ins@@, cg);
             Self::lemma_ins_cross(hb, *self, cid, cg);
+            lemma_call_arrive(h0, *self, cg); // [TIO-5c]
         }
     }
 
@@ -3233,6 +3235,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         ensures self.host_inv(), self.e == old(self).e,
             // [TIO-3] IOMatch at the step: a deadline error at most (and the woken commands'), no request taken
             crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
+            host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]
         let ghost h0 = *self;
@@ -3268,6 +3271,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
                         txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
+                    lemma_call_quiet(h0, *self, None); // [TIO-5c]
                 }
             }
             Some(task) => {
@@ -3292,6 +3296,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                         TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
                         TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.sched.inner, cid);
                         Self::lemma_gone_live(h0, *self, cid);
+                        lemma_call_quiet(h0, *self, None); // [TIO-5c]
                     }
                     return;
                 }
@@ -3315,6 +3320,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                         TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s2, self.sched.inner);
                         TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s2, self.sched.inner, cid);
                         Self::lemma_gone_live(h0, *self, cid);
+                        lemma_call_quiet(h0, *self, None); // [TIO-5c]
                     }
                     return;
                 }
@@ -3377,6 +3383,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
                         txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
+                    lemma_call_quiet(h0, *self, None); // [TIO-5c]
                 }
             }
         }
@@ -3443,6 +3450,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             // the woken commands' errors; no request taken
             exists|rep: Option<crate::ports::tikv::surface::store::Reply>| #[trigger] crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, rep),
             crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
+            // [TIO-5c] the receive half per segment: a first-slice effect's segments claim only the facts its command carries
+            self.e.id() == old(self).e.id(),
+            crate::ports::tikv::surface::run_model::slice_eff(old(self).e.env(), old(self).inflight.entries@[idx as int].cmd) ==>
+                crate::ports::tikv::surface::run_model::segs_claim(old(self).e.cfg(), old(self).e.log(), self.e.log(), old(self).inflight.entries@[idx as int].cmd),
+            host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]
         let ghost h0 = *self;
@@ -3505,6 +3517,10 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 proof {
                     crate::ports::tikv::surface::store::lemma_io_out_replied(self.e.log(), o0, self.outs@@, None); // [TIO-1]
                     Self::lemma_effect_done(h0, *self, cid, idx as int);
+                    // [TIO-5c] no segment added
+                    crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(cfg, h, cmdg);
+                    crate::ports::tikv::surface::segments::lemma_extends_refl(h);
+                    lemma_call_effect(h0, *self, idx as int, None);
                 }
             }
             Ok(res) => {
@@ -3549,6 +3565,14 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                                 cmd_ready(cfg, si, log2, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
                                 crate::ports::tikv::surface::replies::lemma_ready_observe(cfg, si, log1, log2, env0, oth, h0.live(c2).unwrap());
                             }
+                            // [TIO-5c] the status segment claims the transaction begun, a fact the commit carries
+                            if crate::ports::tikv::surface::run_model::slice_eff(env0, cmdg) {
+                                assert(t == cg.lock_ts.0 as int);
+                                assert(cmdg == Command::Commit(cg));
+                                crate::ports::tikv::surface::run_model::lemma_bounds_extends(h, log1);
+                                crate::ports::tikv::surface::run_model::lemma_observe_label_of_cmd(cfg, cg);
+                                crate::ports::tikv::surface::run_model::lemma_segs_claim_push(cfg, h, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
+                            }
                         }
                     }
                     proof { if primary_here { rep_g = Some(r); } } // [SR]; [TIO-1] it crosses at the hand-over
@@ -3569,6 +3593,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     // [TG-1] the command's segments (and the status reply's), recorded through the handle
                     super::sched_store::glog_record(self.glog.borrow_mut(), super::sched_store::st_of(&h0.e), super::sched_store::st_of(&self.e));
                     Self::lemma_effect_done(h0, *self, cid, idx as int);
+                    lemma_call_effect(h0, *self, idx as int, rep_g); // [TIO-5c]
                 }
             }
         }
@@ -3666,6 +3691,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         ensures self.host_inv(), self.e == old(self).e,
             // [TIO-3] IOMatch at the step: the deadline error, if the event owned the context; no request taken
             crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
+            host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         let ghost h0 = *self;
         let ghost s0 = self.sched.inner;
@@ -3692,6 +3718,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 assert(s0.ctx_of(f.cid).owned);
                 assert(s1.ctx_of(f.cid) == s0.ctx_of(f.cid));
             }
+            assert(self.host_inv());
+            lemma_call_quiet(h0, *self, None); // [TIO-5c]
         }
     }
 }
@@ -6258,3 +6286,403 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------
+// [TIO-5c] The sequential host's runs, as the run model reads them (docs/ghost-log/tikv/coupling.md §4.43): what one
+// call of `Host` guarantees (`host_call`, in the ensures of each of its four steps), and that a run of such calls, from a
+// fresh store, handed only the first slice's requests, records what the run model asks of a store
+// (`run_model::run_shape`, `rx_seg`, `tx_ok`: `theorem_host_run`). Here, not in a module of its own: a function naming
+// `Host` outside this file panics Verus (vir/context.rs:233).
+// ---------------------------------------------------------------------------------------------------
+use crate::ports::tikv::surface::run_model as rm;
+use crate::protocol::ghost_log_exec as gx;
+use crate::protocol::ghost_log_compose as gcmp;
+use crate::protocol::ghost_log_core as gcore;
+use crate::protocol::TiKV::run as trun;
+use crate::protocol::TiKV::ghost_log as tgl;
+
+verus! {
+
+
+// ---------------------------------------------------------------------------------------------------
+// One call
+// ---------------------------------------------------------------------------------------------------
+
+/// [TIO-5c] What one call of the sequential host guarantees, as the run model reads it: the invariant at both ends;
+/// the configuration, the store's index and the environment's log as they were; the history, the receive record and
+/// the send record only grown; and the segments the call added, if any, serve a request already handed in, a
+/// TSO-ticketed one, claiming only the facts it carries when it is one of the first slice's effects.
+pub(crate) open spec fn host_call<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>) -> bool {
+    &&& h0.host_inv() && h1.host_inv()
+    &&& h1.e.cfg() == h0.e.cfg() && h1.e.id() == h0.e.id() && h1.e.env() == h0.e.env()
+    &&& extends(h0.e.log(), h1.e.log())
+    &&& h0.ins@@.is_prefix_of(h1.ins@@)
+    &&& h0.outs@@.is_prefix_of(h1.outs@@)
+    &&& (h1.e.log() == h0.e.log() || exists|cmd: Command| #[trigger] h0.ins@@.contains(cmd) && cmd_ticketed(h0.e.env(), cmd)
+            && (rm::slice_eff(h0.e.env(), cmd) ==> rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd)))
+}
+
+pub(crate) proof fn lemma_prefix_refl<A>(a: Seq<A>)
+    ensures a.is_prefix_of(a),
+{
+    assert(a =~= a.subrange(0, a.len() as int));
+}
+
+pub(crate) proof fn lemma_prefix_trans<A>(a: Seq<A>, b: Seq<A>, c: Seq<A>)
+    requires a.is_prefix_of(b), b.is_prefix_of(c),
+    ensures a.is_prefix_of(c),
+{
+    assert forall|u: int| 0 <= u < a.len() implies #[trigger] c.subrange(0, a.len() as int)[u] == a[u] by {
+        assert(a[u] == b.subrange(0, a.len() as int)[u]);
+        assert(b[u] == c.subrange(0, b.len() as int)[u]);
+    }
+    assert(a =~= c.subrange(0, a.len() as int));
+}
+
+/// [TIO-5c] Replies handed out grow the send record.
+pub(crate) proof fn lemma_replied_prefix(o0: Seq<crate::ports::tikv::surface::store::Out>, o1: Seq<crate::ports::tikv::surface::store::Out>,
+    rep: Option<crate::ports::tikv::surface::store::Reply>)
+    requires crate::ports::tikv::surface::store::replied(o0, o1, rep),
+    ensures o0.is_prefix_of(o1),
+{
+    crate::protocol::ghost_log_io::lemma_crossed_grows(o0, o1, o1.subrange(o0.len() as int, o1.len() as int));
+}
+
+/// [TIO-5c] A call that leaves the store and the receive record alone, handing out replies: the run of the next task,
+/// the deadline event.
+pub(crate) proof fn lemma_call_quiet<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>, rep: Option<crate::ports::tikv::surface::store::Reply>)
+    requires
+        h0.host_inv(), h1.host_inv(), h1.e == h0.e, h1.ins@@ == h0.ins@@,
+        crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, rep),
+    ensures host_call(h0, h1),
+{
+    lemma_extends_refl(h0.e.log());
+    lemma_prefix_refl(h0.ins@@);
+    lemma_replied_prefix(h0.outs@@, h1.outs@@, rep);
+}
+
+/// [TIO-5c] The arrival: the request crosses the receive record, the store as it was.
+pub(crate) proof fn lemma_call_arrive<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>, c: Command)
+    requires
+        h0.host_inv(), h1.host_inv(), h1.e == h0.e,
+        crate::protocol::ghost_log_io::recvd_gains(h0.ins@@, h1.ins@@, seq![c]),
+        crate::protocol::ghost_log_io::sent_same(h0.outs@@, h1.outs@@),
+    ensures host_call(h0, h1),
+{
+    lemma_extends_refl(h0.e.log());
+    crate::protocol::ghost_log_io::lemma_crossed_grows(h0.ins@@, h1.ins@@, seq![c]);
+    lemma_prefix_refl(h0.outs@@);
+}
+
+/// [TIO-5c] The effect of the command in flight at `idx`: the segments it added serve that command, which was handed in
+/// (it is live: `rx_ok`) and is TSO-ticketed (`host_inv`).
+pub(crate) proof fn lemma_call_effect<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>, idx: int, rep: Option<crate::ports::tikv::surface::store::Reply>)
+    requires
+        h0.host_inv(), h1.host_inv(), 0 <= idx < h0.inflight.entries@.len(),
+        h1.e.cfg() == h0.e.cfg(), h1.e.id() == h0.e.id(), h1.e.env() == h0.e.env(),
+        extends(h0.e.log(), h1.e.log()),
+        h1.ins@@ == h0.ins@@,
+        crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, rep),
+        rm::slice_eff(h0.e.env(), h0.inflight.entries@[idx].cmd) ==>
+            rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), h0.inflight.entries@[idx].cmd),
+    ensures host_call(h0, h1),
+{
+    lemma_prefix_refl(h0.ins@@);
+    lemma_replied_prefix(h0.outs@@, h1.outs@@, rep);
+    let f = h0.inflight.entries@[idx];
+    let cmd = f.cmd;
+    assert(h0.executing(f.cid));
+    assert(h0.inflight_idx(f.cid) == idx) by {
+        let i2 = h0.inflight_idx(f.cid);
+        if i2 != idx { assert(h0.inflight.entries@[i2].cid != h0.inflight.entries@[idx].cid); }
+    }
+    assert(h0.live(f.cid) == Some(cmd));
+    assert(h0.ins@@.contains(cmd));
+    assert(cmd_ticketed(h0.e.env(), cmd));
+}
+
+/// [TIO-5c] A status reply the host handed out is matched in its history (IOMatch's output half) and names a
+/// transaction whose primary is this store: the reply's `ObserveStatus` segment is certified, and its local guard says so.
+pub(crate) proof fn lemma_status_home<E: Engine, L: LockManager>(h: Host<E, L>, w: int)
+    requires h.host_inv(), 0 <= w < h.outs@@.len(), rm::is_status(h.outs@@[w]),
+    ensures
+        crate::ports::tikv::surface::store::reply_matched(h.e.log(), h.outs@@[w].rep->Some_0),
+        tgl::primary_home(h.e.cfg(), h.outs@@[w].rep->Some_0->Status_txn) == h.e.id(),
+{
+    let log = h.e.log();
+    let cfg = h.e.cfg();
+    let i = h.e.id();
+    let rep = h.outs@@[w].rep->Some_0;
+    assert(crate::ports::tikv::surface::store::io_out(log, h.outs@@));
+    assert(crate::ports::tikv::surface::store::reply_matched(log, rep));
+    let t = rep->Status_txn;
+    let at = rep->Status_at;
+    assert(log[at - 1] == crate::protocol::ghost_log_core::Entry::Close(crate::ports::tikv::surface::compose_bridge::observe_label(t)));
+    let k = rm::lemma_close_is_seg_hi(log, at - 1);
+    assert(run_ok(&h.e));
+    assert(crate::ports::tikv::surface::store::log_refines(cfg, i, log));
+    gcmp::lemma_seg_facts::<tgl::TikvP>(tgl::proj_init(), log, (cfg, i), k);
+    assert(gcmp::seg_label::<tgl::TikvP>(log, k) == crate::ports::tikv::surface::compose_bridge::observe_label(t));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// A run of calls
+// ---------------------------------------------------------------------------------------------------
+
+/// [TIO-5c] The host's run as the run model reads it: the history at each call boundary, what it handed out (its replies,
+/// with what crossed) and what it was handed (its requests), and the calls' real times.
+pub(crate) open spec fn host_trun<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>) -> rm::TRun {
+    gx::NodeRun {
+        logs: Seq::new(hs.len(), |c: int| hs[c].e.log()),
+        sent: Seq::new(hs.len(), |c: int| Seq::new(hs[c].outs@@.len(), |w: int| rm::TWire::Rep(hs[c].outs@@[w]))),
+        recvd: Seq::new(hs.len(), |c: int| Seq::new(hs[c].ins@@.len(), |u: int| rm::TWire::Req(hs[c].ins@@[u]))),
+        ts: ts,
+        te: te,
+    }
+}
+
+/// [TIO-5c] Call `c` of the run.
+pub(crate) open spec fn host_step<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, c: int) -> bool {
+    host_call(hs[c], hs[c + 1])
+}
+
+/// [TIO-5c] A run of the host: the states at the call boundaries, every call one of its steps (`host_call`).
+pub(crate) open spec fn host_run<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>) -> bool {
+    &&& hs.len() >= 2
+    &&& forall|c: int| 0 <= c < hs.len() - 1 ==> #[trigger] host_step(hs, c)
+}
+
+/// [TIO-5c] A fresh store: no history, nothing handed in yet.
+pub(crate) open spec fn host_fresh<E: Engine, L: LockManager>(h: Host<E, L>) -> bool {
+    h.e.log().len() == 0 && h.ins@@.len() == 0
+}
+
+/// [TIO-5c] The first slice's requests (the run premise, the client's): every request handed in is a classic commit or
+/// prewrite (`slice_eff`; a commit is TSO-ticketed by the host contract already).
+pub(crate) open spec fn slice_reqs<E: Engine, L: LockManager>(h: Host<E, L>) -> bool {
+    forall|u: int| 0 <= u < h.ins@@.len() ==> rm::slice_eff(h.e.env(), #[trigger] h.ins@@[u])
+}
+
+/// [TIO-5c] Along a run: the invariant, the configuration, the index and the environment kept, the history and both
+/// records grown.
+pub(crate) proof fn lemma_host_mono<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, c1: int, c2: int)
+    requires host_run(hs), 0 <= c1 <= c2 < hs.len(),
+    ensures
+        hs[c2].host_inv(),
+        hs[c2].e.cfg() == hs[c1].e.cfg(), hs[c2].e.id() == hs[c1].e.id(), hs[c2].e.env() == hs[c1].e.env(),
+        extends(hs[c1].e.log(), hs[c2].e.log()),
+        hs[c1].ins@@.is_prefix_of(hs[c2].ins@@),
+        hs[c1].outs@@.is_prefix_of(hs[c2].outs@@),
+    decreases c2 - c1,
+{
+    if c1 == c2 {
+        lemma_extends_refl(hs[c1].e.log());
+        lemma_prefix_refl(hs[c1].ins@@);
+        lemma_prefix_refl(hs[c1].outs@@);
+        if c2 < hs.len() - 1 { assert(host_step(hs, c2)); } else { assert(host_step(hs, c2 - 1)); }
+    } else {
+        lemma_host_mono(hs, c1, c2 - 1);
+        assert(host_step(hs, c2 - 1));
+        crate::ports::tikv::surface::segments::lemma_extends_trans(hs[c1].e.log(), hs[c2 - 1].e.log(), hs[c2].e.log());
+        lemma_prefix_trans(hs[c1].ins@@, hs[c2 - 1].ins@@, hs[c2].ins@@);
+        lemma_prefix_trans(hs[c1].outs@@, hs[c2 - 1].outs@@, hs[c2].outs@@);
+    }
+}
+
+/// [TIO-5c] The run's shape (`run_shape`): every boundary's history a prefix of the last.
+pub(crate) proof fn lemma_host_shape<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>)
+    requires host_run(hs), ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),
+    ensures rm::run_shape(host_trun(hs, ts, te)), gx::final_log(host_trun(hs, ts, te)) == hs[hs.len() - 1].e.log(),
+{
+    let r = host_trun(hs, ts, te);
+    let n = hs.len() - 1;
+    assert(gx::ncalls(r) == n);
+    assert(gx::final_log(r) == hs[n].e.log());
+    assert forall|c: int| 0 <= c <= gx::ncalls(r) implies (#[trigger] r.logs[c]).is_prefix_of(gx::final_log(r)) by {
+        lemma_host_mono(hs, c, n);
+        assert(r.logs[c] == hs[c].e.log());
+        assert(hs[c].e.log() =~= hs[n].e.log().subrange(0, hs[c].e.log().len() as int));
+    }
+}
+
+/// [TIO-5c] Segment `k` of the run's last history serves a request handed in before the call that recorded it: that
+/// call (the one that recorded the segment's first record) changed the history, so its step names a request it had been
+/// handed (`host_call`), and the segment, whole in the history after the call (closed at every boundary), is one of
+/// those the call added.
+pub(crate) proof fn lemma_seg_served<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>, k: int)
+    requires
+        host_run(hs), host_fresh(hs[0]), slice_reqs(hs[hs.len() - 1]),
+        ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),
+        0 <= k < gcmp::nsegs::<tgl::TikvP>(hs[hs.len() - 1].e.log()),
+    ensures rm::seg_served(hs[0].e.cfg(), host_trun(hs, ts, te), k),
+{
+    let r = host_trun(hs, ts, te);
+    let n = hs.len() - 1;
+    let cfg = hs[0].e.cfg();
+    let fin = hs[n].e.log();
+    lemma_host_shape(hs, ts, te);
+    let lo = gcmp::seg_lo::<tgl::TikvP>(fin, k);
+    let hi = gcmp::seg_hi::<tgl::TikvP>(fin, k);
+    let p = gx::first_pos::<tgl::TikvP>(fin, k);
+    gx::lemma_first_pos::<tgl::TikvP>(fin, k);
+    gcmp::lemma_boundaries_adjacent::<tgl::TikvP>(fin, k);
+    gx::lemma_first_from::<tgl::TikvP>(fin, lo, hi);
+    rm::lemma_call_of_basic(r, p);
+    let z = gx::call_of(r, p);
+    let l0 = hs[z].e.log();
+    let l1 = hs[z + 1].e.log();
+    assert(r.logs[z + 1] == l1);
+    // the call recorded the segment's first record: the history before it is no longer than that record's position
+    if z > 0 && p < l0.len() {
+        assert(r.logs[(z - 1) + 1] == l0);
+        assert(p < r.logs[(z - 1) + 1].len());
+    }
+    assert(l0.len() <= p);
+    assert(host_step(hs, z));
+    lemma_host_mono(hs, 0, z);
+    lemma_host_mono(hs, z + 1, n);
+    lemma_host_mono(hs, z, n);
+    // the history after the call is closed, so it holds the whole segment
+    assert(run_ok(&hs[z + 1].e));
+    assert(tgl::fully_closed(l1));
+    assert(fin.take(l1.len() as int) =~= l1);
+    assert(!gcore::is_mark::<tgl::TikvP>(fin[p])) by {
+        if p + 1 >= hi { assert(p == hi - 1); assert(gcore::is_close::<tgl::TikvP>(fin[hi - 1])); }
+    }
+    gx::lemma_closed_cut::<tgl::TikvP>(fin, l1.len() as int, p, hi);
+    rm::lemma_seg_in_prefix(fin, l1, k);
+    rm::lemma_seg_past_prefix(fin, l0, k);
+    // the request the call served
+    assert(l1 != l0) by { assert(l0.len() < l1.len()); }
+    let cmd = choose|cmd: Command| #[trigger] hs[z].ins@@.contains(cmd) && cmd_ticketed(hs[z].e.env(), cmd)
+        && (rm::slice_eff(hs[z].e.env(), cmd) ==> rm::segs_claim(hs[z].e.cfg(), l0, l1, cmd));
+    let u = choose|u: int| 0 <= u < hs[z].ins@@.len() && hs[z].ins@@[u] == cmd;
+    assert(hs[n].ins@@[u] == hs[n].ins@@.subrange(0, hs[z].ins@@.len() as int)[u]);
+    assert(hs[n].ins@@[u] == cmd);
+    assert(rm::slice_eff(hs[n].e.env(), hs[n].ins@@[u]));
+    // the call that was handed it: an earlier one (the store started with nothing handed in)
+    let lens = gx::rcv_lens(r);
+    gx::lemma_reach(lens, u, 0);
+    let x = gx::reach_from(lens, u, 0);
+    assert(z >= 1) by { if z == 0 { assert(hs[0].ins@@.len() == 0); } }
+    assert(lens[(z - 1) + 1] == hs[z].ins@@.len());
+    assert(x <= z - 1);
+    assert(lens[lens.len() - 1] == hs[n].ins@@.len());
+    assert(u < lens[x + 1]);
+    assert(lens[x] <= u) by { if x == 0 { assert(lens[0] == hs[0].ins@@.len()); } }
+    assert(lens[x] == r.recvd[x].len() && lens[x + 1] == r.recvd[x + 1].len());
+    assert(gx::handed_in(r, x, u));
+    lemma_host_mono(hs, x + 1, z);
+    assert(hs[x + 1].ins@@[u] == hs[z].ins@@.subrange(0, hs[x + 1].ins@@.len() as int)[u]);
+    assert(r.recvd[x + 1][u] == rm::TWire::Req(hs[x + 1].ins@@[u]));
+    assert forall|f: trun::Fact| #[trigger] trun::claimed(gcmp::seg_label::<tgl::TikvP>(gx::final_log(r), k), f) implies
+        rm::cmd_facts(cfg, r.recvd[x + 1][u]->Req_0, f) by {
+        assert(trun::claimed(gcmp::seg_label::<tgl::TikvP>(l1, k), f));
+    }
+}
+
+/// [TIO-5c] THE HOST'S RUN: a run of the sequential host's calls (its four steps' contracts, `host_call`), from a fresh
+/// store, handed only the first slice's requests (the client's premise), its calls not overlapping (P1), records what
+/// the run model asks of a store: its shape, the receive half per segment (`rx_seg`) and the send half (`tx_ok`).
+pub(crate) proof fn theorem_host_run<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>)
+    requires
+        host_run(hs), host_fresh(hs[0]), slice_reqs(hs[hs.len() - 1]),
+        ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),
+    ensures
+        rm::run_shape(host_trun(hs, ts, te)),
+        gx::final_log(host_trun(hs, ts, te)) == hs[hs.len() - 1].e.log(),
+        rm::rx_seg(hs[0].e.cfg(), host_trun(hs, ts, te)),
+        rm::tx_ok(hs[0].e.cfg(), hs[0].e.id(), host_trun(hs, ts, te)),
+{
+    let r = host_trun(hs, ts, te);
+    let n = hs.len() - 1;
+    let cfg = hs[0].e.cfg();
+    lemma_host_shape(hs, ts, te);
+    assert forall|k: int| 0 <= k < gcmp::nsegs::<tgl::TikvP>(gx::final_log(r)) implies #[trigger] rm::seg_served(cfg, r, k) by {
+        lemma_seg_served(hs, ts, te, k);
+    }
+    assert forall|c: int, w: int| 0 <= c <= gx::ncalls(r) && 0 <= w < r.sent[c].len() && (#[trigger] r.sent[c][w]) is Rep
+        && rm::is_status(r.sent[c][w]->Rep_0) implies
+        crate::ports::tikv::surface::store::reply_matched(r.logs[c], r.sent[c][w]->Rep_0.rep->Some_0)
+        && tgl::primary_home(cfg, r.sent[c][w]->Rep_0.rep->Some_0->Status_txn) == hs[0].e.id() by {
+        lemma_host_mono(hs, 0, c);
+        assert(r.sent[c][w] == rm::TWire::Rep(hs[c].outs@@[w]));
+        lemma_status_home(hs[c], w);
+    }
+}
+
+/// [TIO-5c] The stores' host runs and the environment's run, as the run model's node runs (store `i` at position `i`,
+/// the environment last).
+pub(crate) open spec fn host_runs<E: Engine, L: LockManager>(cfg: TCfg, hss: Seq<Seq<Host<E, L>>>, tss: Seq<Seq<int>>,
+    tes: Seq<Seq<int>>, env: rm::TRun) -> Seq<rm::TRun>
+{
+    Seq::new((cfg.n + 1) as nat, |i: int| if i < cfg.n { host_trun(hss[i], tss[i], tes[i]) } else { env })
+}
+
+/// [TIO-5c] Store `i`'s run of the sequential host: from a fresh store, at index `i` of `cfg`, handed only the first
+/// slice's requests, its calls not overlapping (P1).
+pub(crate) open spec fn store_run_ok<E: Engine, L: LockManager>(cfg: TCfg, i: int, hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>) -> bool {
+    &&& host_run(hs) && host_fresh(hs[0]) && slice_reqs(hs[hs.len() - 1])
+    &&& hs[0].e.cfg() == cfg && hs[0].e.id() == i
+    &&& ts.len() + 1 == hs.len() && te.len() == ts.len() && gx::timing_ok(host_trun(hs, ts, te))
+}
+
+/// [TIO-5c] THE RUN THEOREM FOR THE SEQUENTIAL HOSTS (first slice): `n` stores each running the host's steps from a
+/// fresh store (`store_run_ok`), and the environment's run (its certificate and shape, the environment contract);
+/// requests carrying only facts that existed before they arrived (`req_ok`, the client and the network); every segment
+/// of the first slice: the stores' final histories and the environment's, ordered by the stamps of the calls that
+/// recorded them, form a composed run of the spec. What the stores record is no premise any more: `theorem_host_run`
+/// gives it from the four steps' contracts.
+pub(crate) proof fn theorem_hosts_tikv<E: Engine, L: LockManager>(cfg: TCfg, hss: Seq<Seq<Host<E, L>>>, tss: Seq<Seq<int>>,
+    tes: Seq<Seq<int>>, env: rm::TRun) -> (sched: Seq<int>)
+    requires
+        tgl::tcfg_ok(cfg),
+        hss.len() == cfg.n, tss.len() == cfg.n, tes.len() == cfg.n,
+        forall|i: int| 0 <= i < cfg.n ==> #[trigger] store_run_ok(cfg, i, hss[i], tss[i], tes[i]),
+        rm::run_shape(env),
+        gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), gx::final_log(env), (cfg, cfg.n)),
+        rm::req_ok(cfg, host_runs(cfg, hss, tss, tes, env)),
+        trun::slice_run(cfg, gx::finals(host_runs(cfg, hss, tss, tes, env))),
+        trun::env_admitted(cfg, gx::finals(host_runs(cfg, hss, tss, tes, env)),
+            crate::protocol::ghost_log_run::stamp_sched(crate::protocol::ghost_log_run::nseg_seq::<tgl::TikvP>(cfg,
+                gx::finals(host_runs(cfg, hss, tss, tes, env))), gx::exec_stamp(host_runs(cfg, hss, tss, tes, env)))),
+    ensures
+        gcmp::sched_ok::<tgl::TikvP>(cfg, gx::finals(host_runs(cfg, hss, tss, tes, env)), sched),
+        gcmp::causal::<tgl::TikvP>(cfg, gx::finals(host_runs(cfg, hss, tss, tes, env)), sched),
+        forall|i: int| 0 <= i < cfg.n + 1 ==> #[trigger] gcmp::count(sched, i, sched.len() as int)
+            == gcmp::nsegs::<tgl::TikvP>(gx::finals(host_runs(cfg, hss, tss, tes, env))[i]),
+{
+    let runs = host_runs(cfg, hss, tss, tes, env);
+    let logs = gx::finals(runs);
+    assert forall|i: int| 0 <= i < cfg.n implies
+        rm::run_shape(#[trigger] runs[i]) && rm::rx_seg(cfg, runs[i]) && rm::tx_ok(cfg, i, runs[i])
+        && gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), gx::final_log(runs[i]), (cfg, i)) by {
+        assert(store_run_ok(cfg, i, hss[i], tss[i], tes[i]));
+        assert(runs[i] == host_trun(hss[i], tss[i], tes[i]));
+        theorem_host_run(hss[i], tss[i], tes[i]);
+        // the certificate: the store's invariant at the run's end (`log_refines` is `node_cert_from`)
+        let hs = hss[i];
+        lemma_host_mono(hs, 0, hs.len() - 1);
+        assert(run_ok(&hs[hs.len() - 1].e));
+        assert(crate::ports::tikv::surface::store::log_refines(cfg, i, hs[hs.len() - 1].e.log()));
+    }
+    assert forall|i: int| 0 <= i < runs.len() implies rm::run_shape(#[trigger] runs[i]) by {
+        if i < cfg.n { assert(rm::run_shape(runs[i])); } else { assert(runs[i] == env); }
+    }
+    assert forall|i: int| 0 <= i < cfg.n implies rm::rx_seg(cfg, #[trigger] runs[i]) by {
+        assert(rm::run_shape(runs[i]));
+    }
+    assert forall|i: int| 0 <= i < cfg.n implies rm::tx_ok(cfg, i, #[trigger] runs[i]) by {
+        assert(rm::run_shape(runs[i]));
+    }
+    assert(gcmp::certs_ok::<tgl::TikvP>(cfg, logs)) by {
+        assert forall|i: int| 0 <= i < cfg.n + 1 implies
+            gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), #[trigger] logs[i], (cfg, i)) by {
+            assert(logs[i] == gx::final_log(runs[i]));
+            if i < cfg.n { assert(rm::run_shape(runs[i])); } else { assert(runs[i] == env); }
+        }
+    }
+    rm::theorem_exec_tikv(cfg, runs)
+}
+
+} // verus!

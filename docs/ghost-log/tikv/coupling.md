@@ -1777,3 +1777,52 @@ a primary handed out in a call that returned before it. The proof: the request w
 call (P1: the store's calls do not overlap), the environment's segment is stamped before the request arrived, and the
 primary's `ObserveStatus` segment, whose record the reply carried (`reply_matched`), was recorded no later than the
 call that handed the reply out.
+
+**TIO-5b as built (`e20e34fd`).** `surface/run_model.rs`. A store's run is a `NodeRun` over `TWire` (`Req(Command)`
+handed in, `Rep(Out)` handed out); `run_shape` is its shape with every boundary's log a prefix of the last and P1
+(`timing_ok`); `rx_seg` is `seg_served` at every segment of the final log; `tx_ok` and `req_ok` as planned. The facts a
+request carries (`cmd_facts`) also include the transaction above the safe point, which a request may claim when its
+timestamp is above the initial one. `lemma_evidence_earlier` derives TIO-5a's `evidence_earlier`: the fact comes from
+the request the segment serves, handed in at a call `x` before the segment's call `z` (so `ts[x] <= ts[z]`, P1), and
+`req_ok` places its maker before `x` began: the environment's segment, or the primary's status reply, whose
+`ObserveStatus` Close ends a segment of the primary's final log (`lemma_close_is_seg_hi`) recorded no later than the
+call that handed the reply out (`lemma_status_made`). `theorem_exec_tikv` chains it with the stamps' order
+(`lemma_exec_stamps_ok`, C1) into `theorem_stamp_causal`. 7 verified, 0 errors.
+
+**TIO-5c as built: `rx_seg` and `tx_ok` from `Host`'s step contracts.**
+- *The effect* (`bc88f6f1`). `effects::effect_ok` gained one clause: a first-slice effect (`slice_eff`: a classic
+  commit of a TSO-ticketed transaction, a classic prewrite) adds only segments whose labels claim facts its command
+  carries (`segs_claim`). Proved along the commit chain (`run_model::lemma_commit_log_claims`; the transaction is
+  undecided at the store at every prefix, `run_wf`, through `compose_bridge::lemma_commit_log_claims_eff`; a
+  pessimistic rollback inside a commit claims nothing) and along the prewrite chain (`lemma_prewrite_log_claims`).
+  `Host::effect` adds the status segment (`ObserveStatus` claims the transaction begun, a fact the commit carries) and
+  now ensures the clause for its in-flight command, with the store's index kept.
+- *One call.* `host_call(h0, h1)` (in `scheduler.rs`): the invariant at both ends; configuration, index and
+  environment kept; the history extended; both records grown; and a changed history serves a request in the receive
+  record, TSO-ticketed, whose facts the new segments claim when it is a first-slice effect. All four steps (`arrive`,
+  `run_next`, `effect`, `deadline`) ensure `host_call(*old(self), *self)`.
+- *A run.* `theorem_host_run`: a sequence of hosts related by `host_call` (`host_run`), from a fresh store
+  (`host_fresh`: empty history, nothing handed in), handed only first-slice requests (`slice_reqs`, a client premise),
+  its times satisfying P1, read as a `NodeRun` (`host_trun`), satisfies `run_shape`, `rx_seg` and `tx_ok`. For
+  `rx_seg` (`lemma_seg_served`): the call that recorded a segment's first record changed the history; the history after
+  any call is closed (`log_refines`), so it holds the whole segment (`ghost_log_exec::lemma_closed_cut`), and the
+  history before the call ends before it; so the segment is one the call added (`run_model::lemma_seg_in_prefix`,
+  `lemma_seg_past_prefix`), and the request it serves was handed in at an earlier call (the store started with none).
+  For `tx_ok` (`lemma_status_home`): the reply's record closes a certified `ObserveStatus` segment (`log_refines` is
+  `node_cert_from`), whose local guard says the transaction's primary is this store. No new invariant.
+- *n hosts.* `theorem_hosts_tikv`: `n` stores each running the host from a fresh store at its index
+  (`store_run_ok`), and the environment's run, give a schedule by stamps that is causal, every segment once. The store
+  certificates come from the host invariant; what the stores record is no premise. Premises left: P1 (in
+  `store_run_ok`), `req_ok` (the client and the network), the environment's run (its certificate, shape and contract,
+  `env_admitted`), and the first slice (`slice_run`, `slice_reqs`).
+- *Where.* The run lemmas sit in `scheduler.rs`, not a module of their own: a function naming `Host` outside its file
+  panics Verus (`vir/context.rs:233`, as for `TaskContext`, 2026-10-22).
+- *Verified* at the default rlimit: `run_model` 19, the `scheduler` module 130 and `theorem_hosts_tikv` 1, 0 errors,
+  no trigger notes.
+- *Controls* (`scripts/tikv/negative_controls.py`, `tio5-*`), each rejected: a commit request without its ticket
+  (`tio5-ticket`); a run from a store already handed requests (`tio5-fresh`); a call serving a request it was never
+  handed (`tio5-handed`); any store recording a transaction's status (`tio5-home`); overlapping calls (`tio5-p1`); a
+  request carrying a status before the reply's call returned (`tio5-req`).
+
+Not yet: `CHost` (stamps at its atomic steps), and the slice widened (abort and resolve evidence, fences, async
+decisions, reads).
