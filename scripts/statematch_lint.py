@@ -41,7 +41,20 @@ CASES = {
         # a [replay] field reads an accessor of the replay: `self.x_g()` with body `replay(self.log@@).f`
         replay=r'self\.(?P<acc>\w+_g)\(\)',
         accessors='src/ports/raftrs/ghost_fields_gen.rs',
+        accessor_body=r'replay\(self\.log@@\)\.{f}',
         forbid=r'\.gs\.|_g@',
+    ),
+    'kad': dict(
+        spec=('src/protocol/Kademlia/node.rs', 'Node'),
+        view=('src/ports/kad/surface/views_gen.rs', 'node_view_body'),   # generated from view_schema.json
+        ties='src/ports/kad/surface/couple.rs',
+        # a [replay] field reads an accessor of the replay: `self.gx()` with body `gl::replay(self.gid(), self.glog@@).f`
+        replay=r'self\.(?P<acc>g\w+)\(\)',
+        accessors='src/ports/kad/behaviour.rs',
+        accessor_body=r'gl::replay\(self\.gid\(\), self\.glog@@\)\.{f}',
+        # no field reads the AUX logged table or the clock; the one mirror, `glearned` inside the disjoint iterator, is
+        # an exception the format records (coupling.md §20.3, G1): `queries` reaches it through the pool, not by name
+        forbid=r'\bgtab\b|\bgnow\b|\bglearned\b',
     ),
     # quinn: three rows, the endpoint and its two kinds of stream part (nested records)
     'quinn': dict(
@@ -210,7 +223,7 @@ def check(case, cfg):
                 errs.append(f'{f}: marked [replay] but is `{expr}`')
             elif 'accessors' in cfg:   # the accessor's body is the replay's field of this name
                 acc = open(os.path.join(ROOT, cfg['accessors'])).read()
-                if not re.search(r'fn ' + m.group('acc') + r'\(&self\)[^{]*\{\s*replay\(self\.log@@\)\.' + f + r'\s*\}', acc):
+                if not re.search(r'fn ' + m.group('acc') + r'\(&self\)[^{]*\{\s*' + cfg['accessor_body'].replace('{f}', f) + r'\s*\}', acc):
                     errs.append(f'{f}: `{expr}` is not the replay\'s `{f}` ({cfg["accessors"]})')
         if mark == 'code' and reads_replay(cfg, expr):
             errs.append(f'{f}: marked [code] but reads the replay')

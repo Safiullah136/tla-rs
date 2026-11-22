@@ -345,31 +345,105 @@ impl<TStore: crate::ports::kad::record::store::RecordStore> crate::ports::kad::b
         self.glog@.consts() == self.gcfg@ && self.glog@.start() == snode::init_node(self.gid())
     }
 
-    /// [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed,
-    /// it replays to the view, and the routing table's local key is the node's.
-    #[verifier::prophetic] // [port, K3] the pool's invariant reads its fixed iterators' backlogs
-    pub(crate) open spec fn inv_body(&self) -> bool {
+    // -------------------------------------------------------------------------------------------------------------
+    // [StateMatch] The one format (theory/contract-framework.md §8.4; coupling.md §20): StateMatch is
+    // `replay(gid, glog) == node_view()`, every field of the view `[code]`, `[replay]` or `[mixed]` (`view_schema.json`,
+    // `views_gen.rs`); `replay_fields_inv` ties the replay's fields to the code; `code_inv` is the code's own.
+    // -------------------------------------------------------------------------------------------------------------
+
+    /// when: -; relation: true. reason: the code's `Record` keeps no provenance (`origin`, `hops`); the view takes it
+    /// from the replay, and no clause compares it with the code.
+    pub(crate) open spec fn tie_store(&self, s: snode::Node) -> bool { true }
+
+    /// when: -; relation: true. reason: the code numbers no requests; the spec's sequence numbers name requests only in
+    /// the replay (`pending`, `issued`).
+    pub(crate) open spec fn tie_next_seq(&self, s: snode::Node) -> bool { true }
+
+    #[verifier::prophetic]
+    /// A lookup in the pool that has not finished waits for a candidate only with a lookup request to it pending
+    /// (`waits_ok`, K3-4b). when: always; relation: subset (a waited-for candidate has a pending request). `tie_issued`'s
+    /// `puts_ok` reads `pending` as well.
+    pub(crate) open spec fn tie_pending(&self, s: snode::Node) -> bool {
+        waits_ok(self.queries, s.pending)
+    }
+
+    #[verifier::prophetic]
+    /// A publication's second phase puts to each target once: its PUTs went to targets the pool emitted, distinct ones,
+    /// and a pending one goes to a target that has not acknowledged (`puts_ok`, K3-5). when: always; relation: subset,
+    /// distinct. It reads `pending` too, and holds one clause of the pool alone (acknowledgements among the emitted
+    /// targets); opaque, it is not split (rule 4).
+    pub(crate) open spec fn tie_issued(&self, s: snode::Node) -> bool {
+        puts_ok(self.queries, s.pending, s.issued)
+    }
+
+    #[verifier::prophetic]
+    /// Every query of the pool has a record it agrees with (`pq_ok`: its kind, step, quorum and activity, the target of a
+    /// lookup), and every record's id is below the pool's next one (`query_inv`, K3-6). when: always; relation: eq per
+    /// pool query (`pq_ok`), bound (ids). It holds the pool's own well-formedness too; opaque, it is not split (rule 4).
+    pub(crate) open spec fn tie_queries(&self, s: snode::Node) -> bool {
+        query_inv(self.queries, s.queries, self.gcfg@)
+    }
+
+    /// when: -; relation: true. reason: outputs are handed to the application, not kept; IOMatch binds the queue to
+    /// them (`queue_ok_seq` below, `event_ok`).
+    pub(crate) open spec fn tie_outputs(&self, s: snode::Node) -> bool { true }
+
+    /// The spec's table is the touched buckets of the logged routing table `gtab` (AUX: the table as far as the log has
+    /// reached), which is well formed, the node's and of the model's capacity, its untouched buckets empty
+    /// (`table_inv`); the live table is it with each bucket maintained at most once (`live_ok`: the maintenance the
+    /// application's walks did, which the next entry point logs, `catch_up`). when: always; relation: eq (through
+    /// `gtab`), bound (the live table ahead by maintenance).
+    pub(crate) open spec fn tie_table(&self, s: snode::Node) -> bool {
+        &&& s.table == table_of(s.table.dom(), self.gtab@)
+        &&& table_inv(self.gtab@, s.table.dom(), self.gid(), self.gcfg@)
+        &&& live_ok(self.gtab@, self.kbuckets)
+    }
+
+    /// when: -; relation: true. reason: the code keeps no record of the peers the application added by hand.
+    pub(crate) open spec fn tie_manual(&self, s: snode::Node) -> bool { true }
+
+    #[verifier::prophetic]
+    /// The ties, together: all the coupling says of the replay's fields against the code.
+    pub(crate) open spec fn replay_fields_inv(&self, s: snode::Node) -> bool {
+        &&& self.tie_store(s)
+        &&& self.tie_next_seq(s)
+        &&& self.tie_pending(s)
+        &&& self.tie_issued(s)
+        &&& self.tie_queries(s)
+        &&& self.tie_outputs(s)
+        &&& self.tie_table(s)
+        &&& self.tie_manual(s)
+    }
+
+    #[verifier::prophetic]
+    /// What the code keeps of itself (no replay field): the K2 bounds; the routing table's local key is the node's, and
+    /// its hash; the store is the node's, and its own provider records never expire; the periodic jobs; the bootstrap
+    /// status counts the pool's bootstrap queries; every announcement names the node; the model's clock is the code's.
+    pub(crate) open spec fn code_inv(&self) -> bool {
         &&& self.wf()
-        &&& self.glog_bound() // [A21] the log's handle is this node's
-        &&& gl::log_inv(self.gcfg@, self.gid(), self.glog@@)
-        &&& gl::fully_closed(self.glog@@)
-        &&& gl::replay(self.gid(), self.glog@@) == self.node_view()
         &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
         &&& kbucket::honest_key(self.kbuckets.spec_local_key()) // [K7-1] the local key is the node's hash (bootstrap's target)
         &&& self.store.owner_rank() == self.gid()
-        &&& table_inv(self.gtab@, self.gtouched(), self.gid(), self.gcfg@)
-        &&& query_inv(self.queries, self.gqueries_of(), self.gcfg@)
-        // the live table may be ahead of the logged one by the maintenance the application's walks did (`kbuckets`,
-        // `kbucket`): the next entry point that touches the table logs it first (`catch_up`)
-        &&& live_ok(self.gtab@, self.kbuckets)
         &&& own_ok(self.store.providers_view(), self.gid())
         &&& self.jobs_ok() // [K3-7] the periodic jobs (KG24 lifted); [K7-1] automatic bootstrap too (KG22 lifted)
         // [K7-1] the status counts every bootstrap query of the pool as running (its `on_finish` asserts one is)
         &&& boot_ok(self.queries, self.bootstrap_status)
         &&& announce_ok(self.queries, self.local_peer_id)
         &&& self.gcfg@.granularity == crate::ports::kad::surface::views::ticks_per_sec() // the model's clock (`with_config`)
-        &&& puts_ok(self.queries, self.gpending(), self.gissued()) // [K3-5] a publication puts to each target once
-        &&& waits_ok(self.queries, self.gpending()) // [K3-4b] a lookup waits for a candidate only with a request pending
+    }
+
+    /// [port, K3] The handler-boundary invariant: the log refines the spec and is closed (LogRefines); it replays to the
+    /// view, with the ties (StateMatch, in the one format); the code's own invariant; the queues and the inputs against
+    /// the log (IOMatch).
+    #[verifier::prophetic] // [port, K3] the pool's invariant reads its fixed iterators' backlogs
+    pub(crate) open spec fn inv_body(&self) -> bool {
+        &&& self.glog_bound() // [A21] the log's handle is this node's
+        &&& gl::log_inv(self.gcfg@, self.gid(), self.glog@@)
+        &&& gl::fully_closed(self.glog@@)
+        // [StateMatch]
+        &&& gl::replay(self.gid(), self.glog@@) == self.node_view()
+        &&& self.replay_fields_inv(gl::replay(self.gid(), self.glog@@))
+        &&& self.code_inv()
         // [outputs] every message queued for the handler is a `Send` the log records; [K3-10] every event queued for
         // the application is an output it records
         &&& queue_ok_seq(self.queued_events@, self.gid(), self.glog@@)

@@ -177,6 +177,9 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     pub closed spec fn goutputs(&self) -> Seq<spec::Output> { gl::replay(self.gid(), self.glog@@).outputs }
     pub closed spec fn gmanual(&self) -> Set<spec::PeerId> { gl::replay(self.gid(), self.glog@@).manual }
     pub closed spec fn gtouched(&self) -> Set<nat> { gl::replay(self.gid(), self.glog@@).table.dom() }
+    // [StateMatch format, coupling.md §20] the spec's table, read from the replay; `tie_table` ties it to the logged
+    // table `gtab` and through it to the live one
+    pub closed spec fn gtable(&self) -> Map<nat, spec::Bucket> { gl::replay(self.gid(), self.glog@@).table }
     // [ghost-mirrors 2026-11-09] the stored records' provenance (origin, hops), which the code's `Record` lacks: read
     // from the replay's store as well (the mirror field `grec` until then; contract-framework §8.3)
     // [ghost-mirrors 2026-11-09] the spec's queries, read from the replay (the mirror field `gqueries` until then): a
@@ -2245,7 +2248,11 @@ pub(crate) proof fn lemma_fresh_paths(pq: Query)
 {
     if pq.is_disjoint() {
         assert forall|i: int| 0 <= i < pq.npaths() implies #[trigger] pq.path_cands(i) == pq.cands() && !pq.path_done(i) by {}
+        // [StateMatch, coupling.md §20.5] spelled out: without it Z3 gives up on this query (incomplete quantifiers)
+        // once `inv_body` is regrouped, although the query itself is unchanged
+        assert(pq.npaths() >= 1 && pq.owner() == Map::<spec::PeerId, nat>::empty());
     }
+    assert(fresh_paths(pq));
 }
 
 /// [port, K7-2] A seeded new lookup, read with its ghost record (`f` started, split if `pq` has paths, seeded with
@@ -3198,6 +3205,7 @@ where
             assert(r.node_view().providers =~= Map::empty());
             assert(r.node_view().provided =~= Map::empty());
             assert(r.node_view().table =~= Map::empty());
+            assert(table_of(r.gtouched(), r.gtab@) =~= Map::empty()); // [StateMatch] `tie_table`'s equation
             assert(r.node_view().queries =~= Map::empty());
             assert(r.node_view() == snode::init_node(r.gid()));
             crate::ports::kad::kbucket::axiom_asref_key(&local_key);
@@ -3322,6 +3330,7 @@ where
             // the invariant when the lookup started, caught up
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
+            v0.table == table_of(v0.table.dom(), t0), // [StateMatch] `tie_table`'s equation (the view reads the replay's table)
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
             query_inv(old(self).queries, old(self).gqueries_of(), old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
@@ -3392,6 +3401,7 @@ where
             crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).ginputs@.hist(), log0), // [IOMatch-in] the inputs, at entry
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
+            v0.table == table_of(v0.table.dom(), t0), // [StateMatch] `tie_table`'s equation (the view reads the replay's table)
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
             query_inv(old(self).queries, old(self).gqueries_of(), old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
@@ -3449,6 +3459,7 @@ where
             // the invariant when the query started (caught up)
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
+            v1.table == table_of(v1.table.dom(), t0), // [StateMatch] `tie_table`'s equation (the view reads the replay's table)
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
             query_inv(p0, old(self).gqueries_of(), old(self).gcfg@),
             v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries_of()), next_query: p0.spec_next_id(), ..old(self).node_view() }),
@@ -3595,6 +3606,7 @@ where
             // the invariant when the phase ended (caught up), the query out of the pool
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
+            v1.table == table_of(v1.table.dom(), t0), // [StateMatch] `tie_table`'s equation (the view reads the replay's table)
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
             query_inv(p0, old(self).gqueries_of(), old(self).gcfg@),
             v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries_of()), next_query: p0.spec_next_id(), ..old(self).node_view() }),
@@ -6213,6 +6225,9 @@ where
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
         }
         self.queries.continue_iter_closest(query_id, target, peers, info, phase); // [fix, KAD-02] the next phase
+        // [port, K7-2] the new paths are fresh. [StateMatch, coupling.md §20.5] Right after the call that ensures it:
+        // further down, once `inv_body` is regrouped, Z3 gives up on the instantiation (incomplete quantifiers)
+        proof { lemma_fresh_paths(self.queries.pool()[query_id]); }
         let ghost cs = self.queries.pool()[query_id].cands();
         let ghost kv = crate::ports::kad::surface::views::key_of_kb(kbucket::into_kb(target));
         proof {
@@ -6224,7 +6239,6 @@ where
             reveal(table_inv); // KG16: the replication parameter is `K_VALUE`
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
-        proof { lemma_fresh_paths(self.queries.pool()[query_id]); } // [port, K7-2]
         self.log_continue(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(query_id), Ghost(kv), Ghost(seeds));
     }
 
