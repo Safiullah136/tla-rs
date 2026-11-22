@@ -83,6 +83,9 @@ pub tracked struct SchedGhost {
     /// [TIO-4, A24] The receive record: every request the environment delivered to the host, as it came in, crossed at
     /// the arrival event (`ghost_store_arrive`) only.
     pub ins: crate::protocol::ghost_log_io::IoRec<Command>,
+    /// [TIO-6] The run so far: the lengths of the history and of the two records after every atomic step that grew one
+    /// of them (the arrival, a history update, the hand-over), from the host's making.
+    pub ghost hist: Seq<super::sched_store::Bound>,
 }
 
 impl SchedGhost {
@@ -104,6 +107,7 @@ impl SchedGhost {
         &&& self.pend.id() == k.pend_id && pend_ok(self.store@.log, self.pend@) // [TIO-4]
         &&& forall|a: nat| #[trigger] self.pend@.dom().contains(a) ==> a < self.pend_next
         &&& glog_is(self.glog, self.store@) // [TG-1]
+        &&& super::sched_store::run_inv(self.store@.log, self.ins@, self.outs@, self.hist) // [TIO-6]
     }
 
     /// [T2-4c] The store's side of the invariant's value.
@@ -1322,6 +1326,9 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3] the replies keep their records
         lemma_pend_extends(log0, st1.log, g.pend@); // [TIO-4]
+        assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
+        super::sched_store::lemma_run_push(log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@); // [TIO-6] the update's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
         assert(g.view(k).slots =~= v1.slots);
         assert(g.view(k).cmd =~= v1.cmd);
         assert(g.view(k) == v1);
@@ -1420,6 +1427,10 @@ pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostV
         let ghost ins0 = g.ins@;
         g.ins.cross(seq![cmd]); // [TIO-4] the request crossed
         crate::protocol::ghost_log_io::lemma_crossed_one(ins0, g.ins@, cmd);
+        assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
+        crate::ports::tikv::surface::segments::lemma_extends_refl(g.store@.log);
+        super::sched_store::lemma_run_push(g.store@.log, ins0, g.outs@, g.hist, g.store@.log, g.ins@, g.outs@); // [TIO-6] the arrival's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: g.store@.log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
         assert(g.sview() == (StoreView { arr: sv0.arr.insert(a, cmd), ins: sv0.ins.push(cmd), st: sv0.st }));
         lemma_store_ok_arrive(k.tok_id, v, sv0, g.sview(), a, cmd);
         assert(g.wf(k));
@@ -1500,6 +1511,9 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3]
         lemma_pend_extends(log0, st1.log, g.pend@); // [TIO-4]
+        assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
+        super::sched_store::lemma_run_push(log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@); // [TIO-6] the update's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
         lemma_store_ok_decide(k.tok_id, v, sv0, g.sview());
         assert(g.wf(k));
@@ -1579,6 +1593,10 @@ pub proof fn ghost_store_hand_over(tracked inv: &SchedInv, x: crate::ports::tikv
         g.outs.cross(seq![x]); // [TIO-4] the reply crossed: what was handed over, with its reading
         crate::protocol::ghost_log_io::lemma_crossed_one(outs0, g.outs@, x);
         crate::ports::tikv::surface::store::lemma_io_out_cross(log, outs0, x);
+        assert(g.outs@.take(outs0.len() as int) =~= outs0);
+        crate::ports::tikv::surface::segments::lemma_extends_refl(log);
+        super::sched_store::lemma_run_push(log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@); // [TIO-6] the hand-over's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
         assert(g.sview() == g.sview());
         assert(g.wf(k));
     });

@@ -505,4 +505,92 @@ pub proof fn lemma_store_ok_step(tok_id: Loc, v0: SchedView, v1: SchedView, sv: 
     lemma_store_ok_shrink(tok_id, v0, v1, sv);
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [TIO-6] The concurrent host's run, as ghost state (docs/ghost-log/tikv/coupling.md §4.44): the lengths of the history
+// and of the two records at every atomic step that changed one of them
+// ---------------------------------------------------------------------------------------------------
+
+/// [TIO-6] A boundary of the run: how long the history, the receive record and the send record were.
+pub ghost struct Bound {
+    pub log: nat,
+    pub ins: nat,
+    pub outs: nat,
+}
+
+pub open spec fn bound_le(a: Bound, b: Bound) -> bool {
+    a.log <= b.log && a.ins <= b.ins && a.outs <= b.outs
+}
+
+/// [TIO-6] Step `c` of the run only grows the three.
+pub open spec fn hist_step(hist: Seq<Bound>, c: int) -> bool {
+    bound_le(hist[c], hist[c + 1])
+}
+
+/// [TIO-6] At boundary `c`: the history then was closed, and every reply handed out by then had its record in it
+/// (IOMatch's output half, at the boundary).
+pub open spec fn bound_ok(log: Seq<Entry>, outs: Seq<crate::ports::tikv::surface::store::Out>, hist: Seq<Bound>, c: int) -> bool {
+    let b = hist[c];
+    &&& b.log <= log.len() && b.outs <= outs.len()
+    &&& crate::protocol::TiKV::ghost_log::fully_closed(log.take(b.log as int))
+    &&& crate::ports::tikv::surface::store::io_out(log.take(b.log as int), outs.take(b.outs as int))
+}
+
+/// [TIO-6] The run's invariant: it starts with nothing handed in or out, ends at the current lengths, only grows, and
+/// every boundary is `bound_ok`. Opaque: only the events that extend the run open it.
+#[verifier::opaque]
+pub open spec fn run_inv(log: Seq<Entry>, ins: Seq<Command>, outs: Seq<crate::ports::tikv::surface::store::Out>, hist: Seq<Bound>) -> bool {
+    &&& hist.len() >= 1 && hist[0].ins == 0 && hist[0].outs == 0
+    &&& hist[hist.len() - 1] == (Bound { log: log.len(), ins: ins.len(), outs: outs.len() })
+    &&& forall|c: int| 0 <= c < hist.len() - 1 ==> #[trigger] hist_step(hist, c)
+    &&& forall|c: int| 0 <= c < hist.len() ==> #[trigger] bound_ok(log, outs, hist, c)
+}
+
+/// [TIO-6] The run of a host just made: one boundary, the store's history so far, nothing handed in or out.
+pub proof fn lemma_run_start(log: Seq<Entry>)
+    requires crate::protocol::TiKV::ghost_log::fully_closed(log),
+    ensures run_inv(log, Seq::<Command>::empty(), Seq::<crate::ports::tikv::surface::store::Out>::empty(),
+        seq![Bound { log: log.len(), ins: 0, outs: 0 }]),
+{
+    reveal(run_inv);
+    let hist = seq![Bound { log: log.len(), ins: 0, outs: 0 }];
+    let outs = Seq::<crate::ports::tikv::surface::store::Out>::empty();
+    assert(log.take(log.len() as int) =~= log);
+    assert(bound_ok(log, outs, hist, 0));
+}
+
+/// [TIO-6] An atomic step that grew the history or a record extends the run by its boundary: the history closed and
+/// the replies matched after it.
+pub proof fn lemma_run_push(log0: Seq<Entry>, ins0: Seq<Command>, outs0: Seq<crate::ports::tikv::surface::store::Out>, hist: Seq<Bound>,
+    log1: Seq<Entry>, ins1: Seq<Command>, outs1: Seq<crate::ports::tikv::surface::store::Out>)
+    requires
+        run_inv(log0, ins0, outs0, hist),
+        crate::ports::tikv::surface::segments::extends(log0, log1),
+        ins0.len() <= ins1.len(),
+        outs0.len() <= outs1.len(), outs1.take(outs0.len() as int) == outs0,
+        crate::protocol::TiKV::ghost_log::fully_closed(log1),
+        crate::ports::tikv::surface::store::io_out(log1, outs1),
+    ensures run_inv(log1, ins1, outs1, hist.push(Bound { log: log1.len(), ins: ins1.len(), outs: outs1.len() })),
+{
+    reveal(run_inv);
+    let h1 = hist.push(Bound { log: log1.len(), ins: ins1.len(), outs: outs1.len() });
+    assert forall|c: int| 0 <= c < h1.len() - 1 implies #[trigger] hist_step(h1, c) by {
+        if c < hist.len() - 1 { assert(hist_step(hist, c)); }
+    }
+    assert forall|c: int| 0 <= c < h1.len() implies #[trigger] bound_ok(log1, outs1, h1, c) by {
+        if c < hist.len() {
+            assert(bound_ok(log0, outs0, hist, c));
+            let b = hist[c];
+            assert(log1.take(b.log as int) =~= log0.take(b.log as int));
+            assert(outs1.take(b.outs as int) =~= outs0.take(b.outs as int)) by {
+                assert forall|j: int| 0 <= j < b.outs implies outs1[j] == outs0[j] by {
+                    assert(outs1.take(outs0.len() as int)[j] == outs0[j]);
+                }
+            }
+        } else {
+            assert(log1.take(log1.len() as int) =~= log1);
+            assert(outs1.take(outs1.len() as int) =~= outs1);
+        }
+    }
+}
+
 } // verus!

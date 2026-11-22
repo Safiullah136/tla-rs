@@ -1929,3 +1929,15 @@ must start the records and the history empty, to check).
 functions naming scheduler datatypes must stay in their file (the `vir/context.rs:233` panic). (c) If an
 environment event changes `st.log`, its segments need a reading in the run (an update that serves no request);
 to read from the code before step 1.
+
+**TIO-6.1a as built: the run as ghost state, its shape and the send half.** `sched_store.rs`: `Bound { log, ins,
+outs }`, `run_inv(log, ins, outs, hist)` (opaque): the run starts with nothing handed in or out, ends at the current
+lengths, only grows (`hist_step`), and at every boundary the history then was closed and every reply handed out by
+then had its record in it (`bound_ok`: `io_out` over the prefixes). `SchedGhost` holds `hist` and `wf` states
+`run_inv`. One lemma extends the run (`lemma_run_push`), called by the four events that change the history or a
+record: `ghost_store_arrive`, `ghost_ctx_effect`, `ghost_store_decide` (the status segment, a read's, an async
+decision), `ghost_store_hand_over`. The environment's and other stores' events leave all three alone (checked in
+the code: `st1.log == old.log`), and `CHost::new` starts the records empty (`lemma_run_start`). No `served` field
+yet: the receive half is TIO-6.1b. Verified at the default rlimit: `sched_store` + `sched_ghost` 52, `scheduler`
+133, 0 errors, no trigger notes; the opaque clause cost no other opening of the invariant anything.
+
