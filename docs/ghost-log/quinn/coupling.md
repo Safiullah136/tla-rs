@@ -907,3 +907,7 @@ Negative controls (each mutant of `couple.rs`, all quinn modules and the Quic sp
 
 They fail at the lemma and nowhere else. That is way (a): the proofs read `rel`, and the lemma is what binds the
 format to it. A weakened tie is still implied by `rel`, so only the direction back to `rel` breaks.
+
+**Gate (2026-11-22).** On `77951c33` (this branch with `origin/main` `f35f157a` merged in), clean and pushed:
+format, lint, test, rolling, mako, drift all pass; rolling 10,436 verified, 0 errors; 0 trigger notes. Logs in
+`~/gate-logs/quinn-statematch-77951c33`. Not merged into `main`.
