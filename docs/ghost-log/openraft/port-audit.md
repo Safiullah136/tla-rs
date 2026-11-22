@@ -1056,3 +1056,18 @@ A message is handed to the queue only after its step's segment is certified and 
 | `engine/engine_impl.rs` | `do_elect`, `pre_elect`, `handle_append_entries`, `handle_install_full_snapshot`: `self.output.push_command(c)` is `self.output.hand_out(&self.state, c, Ghost(m))`. In `do_elect` and `handle_install_full_snapshot` the ghost recordings (`ghost_flush_all` + `ghost_campaign`; `ghost_snap_install`; `ghost_snap_stale`) are moved before the hand-out. No executable statement is reordered | call renamed, ghost argument; ghost code moved |
 | `engine/handler/vote_handler/mod.rs` | `accept_vote` takes `Ghost(rm)`, the refusal's message, and requires it certified when the vote is refused; its `output.push_command` is `output.hand_out(state, ..)` | ghost parameter; call renamed |
 | `engine/handler/vote_handler/accept_vote_test.rs` | the two calls pass `vstd::prelude::Ghost::assume_new()` | test call sites |
+
+## 20. A24 (2026-11-21): the send records
+
+The Engine and a replication stream each keep a record of what they handed out (`roadmap.md` §0.10). No executable
+statement changed but the one rewrite in the first row. The edits to ported files:
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_impl.rs` | `handle_vote_req`: the four `return VoteResponse::new(..)` / tail expressions are `let vr = VoteResponse::new(..); <ghost record>; return vr` (the reply is named so that the record can state it) | **T3**, same value returned, same order of evaluation |
+| `engine/engine_output.rs` | field `gsent: Tracked<IoRec<..>>` (erased), initialised in `default` and `new`; `hand_out` takes a second ghost argument, the destinations, and extends the record in a `proof` block; the queue's other methods state the record unchanged | ghost field, ghost parameter, spec |
+| `engine/engine_impl.rs` | the five `hand_out` calls pass the destinations (`let ghost ds = ..`); every step states `sent_step`, `sent_gains` or `sent_same`; `establish_leader` states the record unchanged; `handle_install_full_snapshot`'s clause `out_frame_but_last(..)`, which sat behind a `//` on the line before it, is on its own line | ghost, spec |
+| `engine/handler/vote_handler/mod.rs`, its test | `accept_vote` takes `Ghost(rd)`, the refusal's destination; the test's two calls pass one more `Ghost::assume_new()` | ghost parameter; test call sites |
+| `engine/handler/replication_handler/mod.rs` | `update_matching`, `try_commit_quorum_accepted`, `update_progress`, `update_local_progress` state the record unchanged | spec |
+| `core/protocol.rs` | `broadcast_heartbeat` extends the record in a `proof` block before `broadcast`; the carrier's steps state the send direction | ghost, spec |
+| `replication/stream_protocol.rs` | field `gsent` (erased); `next_request` extends it in a `proof` block; the host functions and `update_sent` state it unchanged | ghost field, spec |

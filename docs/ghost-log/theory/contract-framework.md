@@ -1381,6 +1381,17 @@ the two 0-RTT steps). quinn is strict in the checker and listed in the lint. Two
 did not: a wrapper that is a proof function (the receive record is written where the log records the segment, at
 the handler), and a frame whose bytes are written in two parts (the STREAM payload after its header).
 
+**Step 3, OpenRaft (2026-11-22, `openraft/roadmap.md` §0.10).** The send direction only. OpenRaft has
+raft-rs's shape (verified code builds a message and hands it to a network module that is not verified), with two
+verified objects handing messages over: the Engine (its command queue, a returned reply, the heartbeat events) and
+a replication stream. Each has an `IoRec`; four functions extend one. What the format met here that the earlier
+cases did not: steps that cannot say statically whether they send (the tick, `startup`: an election may start), so
+14 of the 28 steps state `sent_step`, "the record gained some messages and the log holds each", and the run
+theorems read a call's sends as the record's gain between its two boundaries (`theorem_exec_openraft_rec`, with
+restarts `_crash_rec`). Left as premises: the streams' requests are counted with a call that has recorded them (K
+row 57), the host's draining of the queue, snapshots (host code), and the receive direction, which is read off the
+log (a receive record would be the log's receipts again).
+
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
 (OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).

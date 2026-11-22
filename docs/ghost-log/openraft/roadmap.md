@@ -744,6 +744,31 @@ send direction (`sent_gains` / `sent_same`); (d) the stream's record; (e) the ru
 and without restarts; (f) the checker (strict for the send direction), the lint, negative controls, the audit
 index, the gate.
 
+**As built (2026-11-22).**
+
+- *Records.* `EngineOutput::gsent` and `StreamProtocol::gsent`, both `IoRec<(int, LRaftMessage)>`. Four functions
+  extend one (`scripts/io_boundary_lint.py`): `EngineOutput::hand_out` (a queued command's message, to each of its
+  destinations: a vote request to every rank, a reply to its asker, a Pre-Vote request to none, it is not a spec
+  message), `Engine::handle_vote_req` (the reply it returns), `CoreProtocol::broadcast_heartbeat` (`hb_wires`, what
+  the heartbeat events stand for), `StreamProtocol::next_request` (`stream_wires`, the components the follower may
+  read the request as).
+- *The steps.* All 28 state the send direction, checked strictly (`step_contracts.py`, `strict_io=['send']`): 12
+  state `sent_same`; `handle_vote_req` and `broadcast_heartbeat` state the gain itself; 14 state
+  `Engine::sent_step(pre, post)`: the record gained some `ws` and the log holds every one of `ws` to its destination
+  (`outs_recorded`). `sent_step` is what a step that may or may not start an election can state (`startup`, the
+  tick, a Pre-Vote quorum), and it is exactly what the run theorem reads.
+- *The run theorems.* `theorem_exec_openraft_rec` and `theorem_exec_openraft_crash_rec` (`exec_bridge.rs`): a call
+  is `or_rec_call`, which has no `outs`; what it handed out is `rec_out(a, b)`, the gain of the Engine's record
+  between the two boundaries, followed by `sw`, what the node's streams sent during the call. `lemma_rec_call` turns
+  `sent_step` into the old call's `outs_recorded`, and the theorems are the old ones at that `outs`. A restart
+  hands nothing out and its Engine's record starts anew.
+- *What stays a premise.* (i) `sw`: that a stream's requests are recorded in the node's view by the end of the
+  call they are counted with (K row 57; `next_request` proves the gain and that they are recorded at the Engine
+  state it read). (ii) The host drains the queue and sends what the commands say, nothing else. (iii) Snapshots:
+  built and sent by host code. (iv) Receipts: `ins` is still a parameter of the run, bounded per call by
+  `recvs_seq`; there is no receive record (decision 4).
+- *Negative controls.* `scripts/openraft_io_negative_controls.sh`: seven, see its header.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
