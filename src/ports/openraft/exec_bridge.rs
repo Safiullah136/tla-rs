@@ -1003,4 +1003,164 @@ pub(crate) proof fn theorem_exec_openraft_crash(u: Set<u64>, cfg0: Set<int>, sts
     theorem_run_safety(logs, n, cfg0, gz::cexec_stamp(xs))
 }
 
+// ---------------------------------------------------------------
+// [A24] openraft runs over the send records
+// ---------------------------------------------------------------
+//
+// The theorems above take what each call handed out as a sequence of their caller's choosing (`outs`). Here it is
+// read off the record the code keeps: the Engine's own `EngineOutput::gsent` (vote requests and replies, heartbeats;
+// crossed by `hand_out`, `handle_vote_req`, `broadcast_heartbeat` only, `scripts/io_boundary_lint.py`), and what the
+// replication streams sent during the call (`StreamProtocol::gsent`, crossed by `next_request`). A stream is its own
+// task with its own record; that its requests are recorded in the node's view by the end of the call they leave in
+// is the host's row (K row 57: a stream reads an Engine state the core has reached), stated here as `sw`'s clause.
+
+/// What the call from `a` to `b` handed out through the Engine: its record's gain.
+pub(crate) open spec fn rec_out(a: Engine, b: Engine) -> Seq<Io> {
+    b.output.gsent@@.skip(a.output.gsent@@.len() as int)
+}
+
+/// [A24] One call of an Engine step over the records: handed `ins`, it states its send record's gain and that the
+/// log holds it (`Engine::sent_step`, a clause of every step's contract); the streams sent `sw` meanwhile.
+pub(crate) open spec fn or_rec_call(a: Engine, b: Engine, ins: Seq<Io>, sw: Seq<Io>) -> bool {
+    &&& b.inv()
+    &&& a.state.glog().is_prefix_of(b.state.glog())
+    &&& recvs_seq(b.state.glog(), a.state.glog().len() as int, ins)
+    &&& Engine::sent_step(a, b)
+    &&& outs_recorded(b.state.glog(), sw)
+    &&& b.state.universe() == a.state.universe()
+    &&& b.state.gc() == a.state.gc()
+}
+
+/// The record's gain is what the step states it handed out, so the call is the run model's.
+pub(crate) proof fn lemma_rec_call(a: Engine, b: Engine, ins: Seq<Io>, sw: Seq<Io>)
+    requires or_rec_call(a, b, ins, sw),
+    ensures or_call(a, b, ins, rec_out(a, b) + sw),
+{
+    let ws = choose|ws: Seq<Io>| #![trigger crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws)]
+        crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws) && outs_recorded(b.state.glog(), ws);
+    assert(rec_out(a, b) =~= ws);
+    let o = rec_out(a, b) + sw;
+    assert forall|x: int| 0 <= x < o.len() implies recorded_to(b.state.glog(), (#[trigger] o[x]).0, o[x].1) by {
+        if x < ws.len() { assert(o[x] == ws[x]); } else { assert(o[x] == sw[x - ws.len()]); }
+    }
+}
+
+/// What each call of a node handed out: the Engine record's gain, then the streams' requests.
+pub(crate) open spec fn rec_outs(st: Seq<Engine>, sw: Seq<Seq<Io>>) -> Seq<Seq<Io>> {
+    Seq::new(sw.len(), |c: int| rec_out(st[c], st[c + 1]) + sw[c])
+}
+
+pub(crate) open spec fn rec_outss(sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<Io>>>) -> Seq<Seq<Seq<Io>>> {
+    Seq::new(sts.len(), |i: int| rec_outs(sts[i], sws[i]))
+}
+
+/// Node `i`'s run over the records: `or_run_ok` with each call's sends read off the records.
+pub(crate) open spec fn or_rec_run_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ins: Seq<Seq<Io>>, sw: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> bool {
+    &&& st.len() == ts.len() + 1
+    &&& te.len() == ts.len() && ins.len() == ts.len() && sw.len() == ts.len()
+    &&& or_fresh(st[0])
+    &&& st[0].state.universe() == u
+    &&& rank(u, st[0].config.id) == i
+    &&& st[0].state.gc().init_config == cfg0
+    &&& forall|c: int| 0 <= c < ts.len() ==> #[trigger] or_rec_call(st[c], st[c + 1], ins[c], sw[c])
+    &&& gx::timing_ok(or_run(i, st, ins, rec_outs(st, sw), ts, te))
+}
+
+/// [A24] openraft, end to end, for every run without a restart, with what each node sent read off its records
+/// (`theorem_exec_openraft` at `outs := rec_outss(sts, sws)`).
+pub(crate) proof fn theorem_exec_openraft_rec(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, ins: Seq<Seq<Seq<Io>>>, sws: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        0 < u.len(),
+        sts.len() == u.len(), ins.len() == u.len(), sws.len() == u.len(), ts.len() == u.len(), te.len() == u.len(),
+        forall|i: int| 0 <= i < u.len() ==> or_rec_run_ok(u, cfg0, i, #[trigger] sts[i], ins[i], sws[i], ts[i], te[i]),
+        gx::net_ok::<RaftOrP, OpenraftWire>(OpenraftWire {}, raft_cfg(u.len() as int, cfg0), or_runs(sts, ins, rec_outss(sts, sws), ts, te)),
+    ensures
+        sched_ok(gx::finals(or_runs(sts, ins, rec_outss(sts, sws), ts, te)), u.len() as int, cfg0, sched),
+        causal(gx::finals(or_runs(sts, ins, rec_outss(sts, sws), ts, te)), u.len() as int, cfg0, sched),
+        forall|i: int| 0 <= i < u.len() ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(gx::finals(or_runs(sts, ins, rec_outss(sts, sws), ts, te))[i]),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            RaftSafetyInvariant(#[trigger] ds_at(gx::finals(or_runs(sts, ins, rec_outss(sts, sws), ts, te)), u.len() as int, cfg0, sched, k)),
+{
+    let outs = rec_outss(sts, sws);
+    assert forall|i: int| 0 <= i < u.len() implies or_run_ok(u, cfg0, i, #[trigger] sts[i], ins[i], outs[i], ts[i], te[i]) by {
+        let st = sts[i];
+        assert(or_rec_run_ok(u, cfg0, i, st, ins[i], sws[i], ts[i], te[i]));
+        assert(outs[i] == rec_outs(st, sws[i]));
+        assert forall|c: int| 0 <= c < ts[i].len() implies #[trigger] or_call(st[c], st[c + 1], ins[i][c], outs[i][c]) by {
+            assert(or_rec_call(st[c], st[c + 1], ins[i][c], sws[i][c]));
+            lemma_rec_call(st[c], st[c + 1], ins[i][c], sws[i][c]);
+        }
+    }
+    theorem_exec_openraft(u, cfg0, sts, ins, outs, ts, te)
+}
+
+/// [A24] One call of a run with restarts over the records. A restart hands nothing out; the restarted Engine's
+/// record starts anew (`EngineOutput::default`).
+pub(crate) open spec fn or_rec_ccall(a: Engine, b: Engine, k: OrKind, ins: Seq<Io>, sw: Seq<Io>) -> bool {
+    match k {
+        OrKind::Step => or_rec_call(a, b, ins, sw) && outs_stay(a.state.gs.tl@@, b.state.gs.tl@@),
+        OrKind::Restart(io) => or_restart(a, b, io) && ins.len() == 0 && sw.len() == 0,
+    }
+}
+
+pub(crate) open spec fn rec_cout(a: Engine, b: Engine, k: OrKind, sw: Seq<Io>) -> Seq<Io> {
+    match k {
+        OrKind::Step => rec_out(a, b) + sw,
+        OrKind::Restart(io) => Seq::<Io>::empty(),
+    }
+}
+
+pub(crate) open spec fn rec_couts(st: Seq<Engine>, ks: Seq<OrKind>, sw: Seq<Seq<Io>>) -> Seq<Seq<Io>> {
+    Seq::new(sw.len(), |c: int| rec_cout(st[c], st[c + 1], ks[c], sw[c]))
+}
+
+pub(crate) open spec fn rec_coutss(sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, sws: Seq<Seq<Seq<Io>>>) -> Seq<Seq<Seq<Io>>> {
+    Seq::new(sts.len(), |i: int| rec_couts(sts[i], kss[i], sws[i]))
+}
+
+/// Node `i`'s run with restarts over the records.
+pub(crate) open spec fn or_rec_crun_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, sw: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> bool {
+    &&& st.len() == ts.len() + 1
+    &&& te.len() == ts.len() && ins.len() == ts.len() && sw.len() == ts.len() && ks.len() == ts.len()
+    &&& or_fresh(st[0])
+    &&& st[0].state.universe() == u
+    &&& rank(u, st[0].config.id) == i
+    &&& st[0].state.gc().init_config == cfg0
+    &&& forall|c: int| 0 <= c < ts.len() ==> #[trigger] or_rec_ccall(st[c], st[c + 1], ks[c], ins[c], sw[c])
+    &&& gx::timing_ok(or_run(i, st, ins, rec_couts(st, ks, sw), ts, te))
+}
+
+/// The premises of the crash theorem over the records.
+pub(crate) open spec fn or_rec_crash_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, sws: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
+    &&& 0 < u.len()
+    &&& sts.len() == u.len() && kss.len() == u.len() && ins.len() == u.len() && sws.len() == u.len() && ts.len() == u.len() && te.len() == u.len()
+    &&& forall|i: int| 0 <= i < u.len() ==> or_rec_crun_ok(u, cfg0, i, #[trigger] sts[i], kss[i], ins[i], sws[i], ts[i], te[i])
+    &&& or_cnet_ok(sts, kss, ins, rec_coutss(sts, kss, sws), ts, te)
+}
+
+/// [A24] openraft, end to end, for runs with restarts, with what each node sent read off its records
+/// (`theorem_exec_openraft_crash` at `outs := rec_coutss(sts, kss, sws)`).
+pub(crate) proof fn theorem_exec_openraft_crash_rec(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, sws: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        or_rec_crash_ok(u, cfg0, sts, kss, ins, sws, ts, te),
+    ensures
+        sched_ok(gz::cfinals(or_cruns(sts, kss, ins, rec_coutss(sts, kss, sws), ts, te)), u.len() as int, cfg0, sched),
+        causal(gz::cfinals(or_cruns(sts, kss, ins, rec_coutss(sts, kss, sws), ts, te)), u.len() as int, cfg0, sched),
+        forall|i: int| 0 <= i < u.len() ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(gz::cfinals(or_cruns(sts, kss, ins, rec_coutss(sts, kss, sws), ts, te))[i]),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            RaftSafetyInvariant(#[trigger] ds_at(gz::cfinals(or_cruns(sts, kss, ins, rec_coutss(sts, kss, sws), ts, te)), u.len() as int, cfg0, sched, k)),
+{
+    let outs = rec_coutss(sts, kss, sws);
+    assert forall|i: int| 0 <= i < u.len() implies or_crun_ok(u, cfg0, i, #[trigger] sts[i], kss[i], ins[i], outs[i], ts[i], te[i]) by {
+        let st = sts[i];
+        assert(or_rec_crun_ok(u, cfg0, i, st, kss[i], ins[i], sws[i], ts[i], te[i]));
+        assert(outs[i] == rec_couts(st, kss[i], sws[i]));
+        assert forall|c: int| 0 <= c < ts[i].len() implies #[trigger] or_ccall(st[c], st[c + 1], kss[i][c], ins[i][c], outs[i][c]) by {
+            assert(or_rec_ccall(st[c], st[c + 1], kss[i][c], ins[i][c], sws[i][c]));
+            if kss[i][c] is Step { lemma_rec_call(st[c], st[c + 1], ins[i][c], sws[i][c]); }
+        }
+    }
+    theorem_exec_openraft_crash(u, cfg0, sts, kss, ins, outs, ts, te)
+}
+
 } // verus!

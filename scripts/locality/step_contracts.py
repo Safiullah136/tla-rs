@@ -85,8 +85,8 @@ STEPS = {
                                 'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
                      crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'],
                      # [A24] the send direction on the library's record (`EngineOutput::gsent`), strict: every step
-                     # states `sent_gains` or `sent_same`. Receipts are read off the log (openraft/roadmap.md 0.10)
-                     send=['sent_gains', 'sent_same'], send_io=['sent_gains'], strict_io=['send'],
+                     # states `sent_gains`, `sent_same`, or `sent_step` (a gain whose messages the log holds). Receipts are read off the log (openraft/roadmap.md 0.10)
+                     send=['sent_gains', 'sent_same', 'sent_step'], send_io=['sent_gains', 'sent_step'], strict_io=['send'],
                      emit=['elect', 'elect_by_leadership_transfer', 'handle_vote_req', 'handle_append_entries',
                            'handle_install_full_snapshot', 'broadcast_heartbeat'],
                      recv=['recvs_of', 'recvs_in']),
@@ -143,8 +143,6 @@ for n in ['arrive', 'run_next', 'deadline', 'effect']:
     KNOWN_GAPS[('tikv', n, 'recv')] = ('accepted', "IOMatch's input half is the host contract on arrival: `arrive` requires "
                                        '`cmd_ready` / `cmd_ticketed` (the evidence a command carries is in the history), a premise, '
                                        'not a postcondition')
-KNOWN_GAPS[('openraft', 'broadcast_heartbeat', 'send')] = ('accepted', 'the Engine is unchanged (`self.engine == old(self).engine`); '
-                                                          'the heartbeats leave through the workers, whose requests are recorded (O10-15)')
 # [A20-7] openraft's receive half is stated at every step: the growth says which receipts the view gained
 # (`recvs_in`: none in `log_grows`, the readings of the step's parameters in `log_grows_in`).
 
