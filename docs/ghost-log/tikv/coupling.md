@@ -1987,3 +1987,7 @@ boundary `c` is the history and the records as long as `hist[c]` says).
 
 Left out, as designed: reads and async decisions (updates that name no request; `slice_updates` excludes them), and
 "crossed exactly this reply" for `CHost` (the lint's, not the verifier's).
+
+**Gate (TIO-6.0–6.3).** Green on `eaf51f5d` (origin/main `333794de` merged in), six jobs: 10,502 verified, 0 errors, 0
+trigger notes; step contracts no new gap; harness 671 lines identical; controls `tio6-*` 6/6 and `tio5-req` rejected.
+Logs: `~/gate-logs/tikv-crun-eaf51f5d`.
