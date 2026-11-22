@@ -581,3 +581,39 @@ So there is no tie: the model and the host keep no state the code does not. What
   record with no tie) and `qdrant-host` (`HView`, a tuple: the lint reads its parts in order, by the names the row
   gives). It rejects the four mutants tried on it: a mark removed (`hview`'s metadata, `coll_view`'s `auto`), a
   clause added to `replay_fields_inv`, a field reading the node's event log.
+
+The field tables, generated (`python3 scripts/statematch_lint.py qdrant qdrant-coll qdrant-host --table`):
+
+| `CState` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `collections` | code | `collections_view(s.collections@)` | | |
+| `peers` | code | `s.peer_address_by_id@.dom()` | | |
+
+| `Coll` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `shards` | code | `shards_view(st.shards@)` | | |
+| `transfers` | code | `transfers_view(st.transfers@)` | | |
+| `keys` | code | `keys_view(st.shards_key_mapping.shard_key_to_shard_ids@)` | | |
+| `resharding` | code | `opt_reshard_view(st.resharding)` | | |
+| `auto` | code | `auto(st)` | | |
+| `moves` | code | `moves_view(st.transfers@)` | | |
+
+| `HView` part | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `model` | code | `view(s)` | | |
+| `aliases` | code | `s.aliases.0@` | | |
+| `addresses` | code | `s.peer_address_by_id@` | | |
+| `metadata` | code | `s.peer_metadata_by_id@` | | |
+
+Verified: the Qdrant modules, 404 verified, 0 errors, as before (7 min 31 s against 7 min 20 s). No proof changed:
+`replay_fields_inv` is `true`, and the marks and line breaks change no term.
+
+Negative controls (each mutant, all Qdrant modules verified). With no ties, the controls are a code field of each of
+the three views read wrong, and the code's own invariant weakened:
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| `view`'s `peers` read as the empty set | 3 errors | `csm/state/plan.rs` (`plan_set_shard_replica_state`, `plan_start_transfer`) |
+| `coll_view`'s `auto` negated | 3 errors | `couple.rs` (`lemma_new_coll`), `csm/state/plan.rs` |
+| `hview`'s metadata read as the empty map | 5 errors | `replay.rs`, `couple.rs` (`lemma_same_hview`), `host/mod.rs` |
+| `host_inv`'s cache coupling replaced by `true` | 2 errors | `host/state_machine.rs` |

@@ -74,6 +74,7 @@ CASES = {
     ),
     'qdrant-host': dict(
         tuple=('model', 'aliases', 'addresses', 'metadata'),   # `HView`, a tuple: its parts in order
+        tuple_name='HView',
         view=('src/ports/qdrant/couple.rs', 'hview'),
         record_tie=None,
         replay=r'(?!)',
@@ -307,8 +308,10 @@ def cell(t):
 
 
 def table(case, rows):
-    name = CASES[case]['spec'][1] if 'spec' in CASES[case] else CASES[case]['view'][1] + ' part'
-    print(f'| `{name}` field | Source | View reads | Tie | Clauses, when, relation |')
+    if 'tuple' in CASES[case]:
+        print(f'| `{CASES[case]["tuple_name"]}` part | Source | View reads | Tie | Clauses, when, relation |')
+    else:
+        print(f'| `{CASES[case]["spec"][1]}` field | Source | View reads | Tie | Clauses, when, relation |')
     print('|---|---|---|---|---|')
     for f, mark, expr, t in rows:
         if t is None:

@@ -1164,8 +1164,8 @@ The ten cases write StateMatch in ten ways, so a reviewer cannot read them the s
 format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
 field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
 (`raftrs/coupling.md` §1.2), quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
-section), and libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below). This section is the
-format.
+section), libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below), and Qdrant
+(`qdrant/host.md` §9: every field of its views is code, so it has no tie). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
