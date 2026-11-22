@@ -1219,3 +1219,13 @@ The field table, generated (`python3 scripts/statematch_lint.py timely --table`)
 |---|---|---|---|---|
 | `temp` | code | `batch_msg(shape, self.local_pointstamp@)` | | |
 | `prop` | code | `cm_all(dataflow_of(tr), pconfig_of(tr), pending_view(tr).add(inner_part(ext_of::<TInner>(shape), batch_msg(shape, self.final_pointstamp@))))` | | |
+
+Verified: the Timely modules, 1,144 verified, 0 errors, as at `main`. No proof changed.
+
+Negative controls (each mutant of `progress/subgraph.rs`, all Timely modules verified):
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| `lview`'s `temp` read as the empty multiset | 3 errors | `activate_child`, `send_progress`, `step` |
+| `lview`'s `prop` without the post-exchange buffer | 4 errors | `accept_frontier`, `propagate_pointstamps`, `lemma_inject_initial_end`, `step` |
+| `scope_out_ok`'s first clause replaced by `true` | 2 errors | `lemma_out_propagate`, `lemma_scope_output` |
