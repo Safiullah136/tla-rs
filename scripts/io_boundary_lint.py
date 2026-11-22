@@ -82,7 +82,7 @@ CASES = {
     'openraft': {
         'src/ports/openraft/engine/engine_output.rs': dict(
             wrappers=['hand_out'], fresh=['default', 'new'], fields=['EngineOutput.gsent']),
-        'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req']),
+        'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req', 'handle_pre_vote_req']),
         'src/ports/openraft/core/protocol.rs': dict(wrappers=['hand_heartbeats']),
         'src/ports/openraft/replication/stream_protocol.rs': dict(
             wrappers=['next_request'], fields=['StreamProtocol.gsent']),

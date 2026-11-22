@@ -9,7 +9,7 @@ use crate::ports::openraft::coupling::quorum::p_gt;
 use crate::ports::openraft::engine::Engine;
 use crate::ports::openraft::raft::message::LogSegment;
 use crate::ports::openraft::coupling::follow::{EntryT, ent_view, comp_msg, comp_prev, ent_comp, first_comp, empty_comp};
-use crate::ports::openraft::coupling::sends::{sent_to, sends_ok, ae_msg, probe_ctx, cnt};
+use crate::ports::openraft::coupling::sends::{sent_to, sends_ok, ae_msg, probe_ctx, cnt, pctxs, ci_msg, lemma_pctxs_ok};
 use crate::ports::openraft::coupling::view::{log_id_index, log_id_term};
 use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::ghost_log::{Entry, replay};
@@ -243,6 +243,103 @@ pub(crate) proof fn lemma_stream_wires_sent(e: Engine, v: VoteOf, target: u64, s
             assert(seg.entries@[t] == seg.entries@[t]);
         }
     }
+}
+
+// ---------------------------------------------------------------
+// [A24, phase 2] What a request stands for beyond its entries: the commit shares and the read probes
+// ---------------------------------------------------------------
+
+/// The read probes a request to `target` carries, one per context the leader's eager sends go through (`pctxs`: 0,
+/// then each pending read's): the entry-less append at 0 with commit 0 and that context. A follower that echoes a
+/// context reads the request as one of them (`read::echo_msg`, K row 36).
+pub(crate) open spec fn probe_wires(e: Engine, target: u64) -> Seq<(int, LRaftMessage)> {
+    let s = replay(e.state.glog());
+    let c = e.state.gc();
+    let f = rank(e.state.universe(), target);
+    Seq::new(pctxs(s).len(), |b: int| (f, ae_msg(s, c, 0, false, 0, pctxs(s)[b])))
+}
+
+/// The commit shares a request carrying the commit `top` stands for: the share of every position up to it, to
+/// `target`. A follower that learns its commit from the request reads it as one of them (`fcommit::learn_recv`).
+pub(crate) open spec fn share_wires(e: Engine, target: u64, top: int) -> Seq<(int, LRaftMessage)> {
+    let s = replay(e.state.glog());
+    let f = rank(e.state.universe(), target);
+    Seq::new((top + 1) as nat, |k: int| (f, ci_msg(s, k)))
+}
+
+/// The index a request's commit carries (none: 0).
+pub open spec fn commit_top(c: Option<LogIdOf>) -> int {
+    match c { None => 0, Some(x) => x.index as int }
+}
+
+/// [K row 57, phase 2] The commit a stream's request carries lies within the commit of the state it was read from.
+pub(crate) open spec fn stream_commit_in(e: Engine, c: Option<LogIdOf>) -> bool {
+    commit_top(c) <= replay(e.state.glog()).commit_index
+}
+
+/// Every spec message a stream's request stands for at its leader: its entry components, the shares up to its
+/// commit, the read probes.
+pub(crate) open spec fn stream_menu(e: Engine, v: VoteOf, target: u64, seg: LogSegment, c: Option<LogIdOf>) -> Seq<(int, LRaftMessage)> {
+    stream_wires(e.state.universe(), v, target, seg) + share_wires(e, target, commit_top(c)) + probe_wires(e, target)
+}
+
+/// The probes are sends the leader recorded (`sends_ok`, every context it may carry).
+pub(crate) proof fn lemma_probe_wires_sent(e: Engine, target: u64)
+    requires e.inv(), e.leader is Some, e.state.universe().contains(target), target != e.config.id,
+    ensures crate::ports::openraft::coupling::heartbeat::wires_sent(e.state.glog(), probe_wires(e, target)),
+{
+    let s = replay(e.state.glog());
+    let c = e.state.gc();
+    let l = e.state.glog();
+    lemma_menu(e, target);
+    lemma_pctxs_ok(s);
+    let ws = probe_wires(e, target);
+    assert forall|i: int| 0 <= i < ws.len() implies crate::ports::openraft::coupling::heartbeat::wire_sent(l, #[trigger] ws[i]) by {
+        assert(probe_ctx(s, pctxs(s)[i]));
+        assert(sent_to(l, rank(e.state.universe(), target), ae_msg(s, c, 0, false, 0, pctxs(s)[i])));
+    }
+}
+
+/// The shares up to a commit within the leader's are sends it recorded (`sends_ok`, broadcast: destination 0).
+pub(crate) proof fn lemma_share_wires_sent(e: Engine, target: u64, top: int)
+    requires e.inv(), e.leader is Some, e.state.universe().contains(target), target != e.config.id,
+        0 <= top <= replay(e.state.glog()).commit_index,
+    ensures crate::ports::openraft::coupling::heartbeat::wires_sent(e.state.glog(), share_wires(e, target, top)),
+{
+    let s = replay(e.state.glog());
+    let l = e.state.glog();
+    lemma_menu(e, target);
+    let ws = share_wires(e, target, top);
+    assert forall|i: int| 0 <= i < ws.len() implies crate::ports::openraft::coupling::heartbeat::wire_sent(l, #[trigger] ws[i]) by {
+        assert(sent_to(l, 0, ci_msg(s, i)));
+        assert(ci_msg(s, i) is CommitInfo);
+    }
+}
+
+/// `wires_sent` of a concatenation.
+pub(crate) proof fn lemma_wires_sent_cat(l: Seq<Entry>, a: Seq<(int, LRaftMessage)>, b: Seq<(int, LRaftMessage)>)
+    requires crate::ports::openraft::coupling::heartbeat::wires_sent(l, a), crate::ports::openraft::coupling::heartbeat::wires_sent(l, b),
+    ensures crate::ports::openraft::coupling::heartbeat::wires_sent(l, a + b),
+{
+    assert forall|i: int| 0 <= i < (a + b).len() implies crate::ports::openraft::coupling::heartbeat::wire_sent(l, #[trigger] (a + b)[i]) by {
+        if i < a.len() { assert((a + b)[i] == a[i]); } else { assert((a + b)[i] == b[i - a.len()]); }
+    }
+}
+
+/// The whole menu of a stream's request is sent (the entries half, `stream_sent`; the shares, under row 57's
+/// commit clause; the probes).
+pub(crate) proof fn lemma_stream_menu_sent(e: Engine, v: VoteOf, target: u64, seg: LogSegment, c: Option<LogIdOf>)
+    requires stream_sent(e, v, target, seg), snap_base(e, v.leader_id, target), stream_commit_in(e, c),
+    ensures crate::ports::openraft::coupling::heartbeat::wires_sent(e.state.glog(), stream_menu(e, v, target, seg, c)),
+{
+    reveal(snap_base);
+    lemma_stream_wires_sent(e, v, target, seg);
+    let l = e.state.glog();
+    match c { None => {}, Some(x) => { assert(x.index >= 0); } }
+    lemma_share_wires_sent(e, target, commit_top(c));
+    lemma_probe_wires_sent(e, target);
+    lemma_wires_sent_cat(l, stream_wires(e.state.universe(), v, target, seg), share_wires(e, target, commit_top(c)));
+    lemma_wires_sent_cat(l, stream_wires(e.state.universe(), v, target, seg) + share_wires(e, target, commit_top(c)), probe_wires(e, target));
 }
 
 } // verus!

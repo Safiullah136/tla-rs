@@ -296,7 +296,7 @@ impl<'x> ReplicationHandler<'x>
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(old(state), state, crate::ports::openraft::coupling::commit::ack_reads(*old(state), node_id, log_id)), node_id == old(config).id ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state),   // [A20-7] a follower's report is read as its acknowledgement
             crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
             RaftState::raw_grows(old(state), state), state.io_state.log_progress == old(state).io_state.log_progress,   // [O10-13] the raw history grows; the io cursor is the host's
-            output.gsent == old(output).gsent,   // [A24] nothing handed out
+            output.gsent == old(output).gsent, output.grecvd == old(output).grecvd,   // [A24] nothing handed out or in
     {
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}, log_id: {}", func_name!(), node_id, log_id.display());
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
@@ -374,7 +374,7 @@ impl<'x> ReplicationHandler<'x>
             // [O4-8] a new cluster commit (what `ReplicateCommitted` publishes) is a share recorded at the leader's term
             state.io_state.cluster_committed != old(state).io_state.cluster_committed ==> (state.io_state.cluster_committed.value matches Some(cc)
                 && (cc.log_id matches Some(c) ==> crate::ports::openraft::coupling::sends::sent_to(state.glog(), 0, crate::ports::openraft::coupling::sends::ci_msg(crate::protocol::RaftOR::ghost_log::replay(state.glog()), c.index as int)))),
-            output.gsent == old(output).gsent,   // [A24] nothing handed out
+            output.gsent == old(output).gsent, output.grecvd == old(output).grecvd,   // [A24] nothing handed out or in
     {
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
@@ -567,7 +567,7 @@ impl<'x> ReplicationHandler<'x>
     )
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), old(state).ack_ok(old(config).id, target, repl_res),   // [O4-3; K row 34]
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(old(state), state, crate::ports::openraft::coupling::commit::progress_reads(*old(state), target, repl_res)), crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),   // [O4-7]; [A20-7] a match is read as the follower's acknowledgement
-            output.gsent == old(output).gsent,   // [A24] nothing handed out
+            output.gsent == old(output).gsent, output.grecvd == old(output).grecvd,   // [A24] nothing handed out or in
     {
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-7]
         let ghost rr = repl_res;   // [A20-7]
@@ -817,7 +817,7 @@ impl<'x> ReplicationHandler<'x>
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), upto matches Some(m) ==> old(state).lid_in(m),   // [O4-3; K row 35] a flushed io of this leader names a log id of its log
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
             RaftState::raw_grows(old(state), state), state.io_state.log_progress == old(state).io_state.log_progress,   // [O10-13]
-            output.gsent == old(output).gsent,   // [A24] nothing handed out
+            output.gsent == old(output).gsent, output.grecvd == old(output).grecvd,   // [A24] nothing handed out or in
     {
         crate::ports::openraft::shims::tracing::debug!("{}: upto: {}", func_name!(), upto.display());
 

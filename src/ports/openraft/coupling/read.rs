@@ -255,6 +255,17 @@ pub open spec fn echo_resp(s: LState, c: LConstants, x: int) -> LRaftMessage {
     LRaftMessage::AppendResponse { term: s.current_term, success: true, match_index: 0int, follower: c.my_id, read_ctx: x }
 }
 
+/// [A24] The read acknowledgement a follower hands out with its append reply (`ghost_ae_echo`): to the request's
+/// leader, when the request carries a read context and this node follows at the request's vote; else nothing.
+pub(crate) open spec fn echo_out(e: Engine, v: VoteOf, x: int) -> Seq<(int, LRaftMessage)> {
+    let u = e.state.universe();
+    if x != 0 && e.state.vote.data == v && v.committed && v.leader_id.node_id != e.config.id {
+        seq![(rank(u, v.leader_id.node_id), echo_resp(replay(e.state.glog()), e.state.gc(), x))]
+    } else {
+        Seq::empty()
+    }
+}
+
 /// [O4-7] `LFollowerHeartbeat`'s writes at the receiver's own term.
 pub open spec fn echo_sets() -> Seq<(LogField, LogValue)> {
     seq![
@@ -287,7 +298,10 @@ impl Engine {
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(old(self).state.universe(), v.leader_id.node_id), echo_msg(old(self).state.universe(), v, x))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
-            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            // [A24] the acknowledgement rides the append reply: the send wrapper records it to the leader
+            crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, echo_out(*old(self), v, x)),
+            crate::ports::openraft_exec_bridge::outs_recorded(self.state.glog(), echo_out(*old(self), v, x)),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, output: crate::ports::openraft::engine::EngineOutput { gsent: self.output.gsent, ..old(self).output }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         let ghost pre = *self;
@@ -326,6 +340,16 @@ impl Engine {
             RaftState::lemma_tick_grows(pre.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13]
             Engine::lemma_resp_ok_kept(pre, *self);
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
+        }
+        let ghost e_io = *self;
+        proof {   // [port, A24] the send wrapper for the read acknowledgement: it joins the send record
+            self.output.gsent.borrow_mut().cross(echo_out(pre, v, x));
+            Engine::lemma_inv_gsent(e_io, *self);
+            if echo {
+                assert(crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), src, echo_resp(s, c, x)));
+                crate::ports::openraft_exec_bridge::lemma_sent_to_recorded(self.state.glog(), src, echo_resp(s, c, x));
+            }
+            assert(echo_out(pre, v, x) =~= (if echo { seq![(src, echo_resp(s, c, x))] } else { Seq::empty() }));
         }
     }
 

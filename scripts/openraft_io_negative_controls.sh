@@ -74,8 +74,8 @@ control "a reply is handed out to no one" $E \
             when: condition," \
     "handle_append_entries" ports::openraft::engine::engine_impl
 control "a stream's request is not recorded" $T \
-    "            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_wires(e.state.universe(), payload.vote, target, seg));" \
-    "            self.gsent.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
+    "            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_menu(e, payload.vote, target, seg, payload.leader_commit));" \
+    "            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_wires(e.state.universe(), payload.vote, target, seg)); // NEGATIVE CONTROL: the entries only (the phase-1 record)" \
     "next_request" ports::openraft::replication::stream_protocol
 control "an electing step says it handed nothing out" $P \
     "        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything

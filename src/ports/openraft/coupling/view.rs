@@ -754,6 +754,7 @@ pub open spec fn out_frame0(pre: EngineOutput, post: EngineOutput) -> bool {
 pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
     &&& out_frame0(pre, post)
     &&& post.gsent == pre.gsent && crate::protocol::ghost_log_io::sent_same(pre.gsent@@, post.gsent@@)   // [A24] nothing handed out
+    &&& post.grecvd == pre.grecvd && crate::protocol::ghost_log_io::recvd_same(pre.grecvd@@, post.grecvd@@)   // [A24] nothing handed in
 }
 
 /// [O10-13] A step that queued one reply, last: everything else as `out_frame`.
@@ -1775,7 +1776,7 @@ impl Engine {
 
     /// [O10-13] `out_frame` then one queued reply.
     pub(crate) proof fn lemma_out_frame_but_last_trans(a: EngineOutput, b: EngineOutput, c: EngineOutput)
-        requires out_frame(a, b), out_frame_but_last(b, c),
+        requires out_frame0(a, b), out_frame_but_last(b, c),
         ensures out_frame_but_last(a, c),
     {
         assert forall|i: int| #![trigger c.commands@[i]] 0 <= i < c.commands@.len() - 1 && (is_msg_cmd(c.commands@[i]) || c.commands@[i] is Respond) implies

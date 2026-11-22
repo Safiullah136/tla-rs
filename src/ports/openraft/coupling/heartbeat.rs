@@ -52,6 +52,12 @@ pub(crate) open spec fn hb_sent(e: Engine, target: u64, ev: HeartbeatEvent) -> b
     let top: int = match ev.cluster_committed { None => 0, Some(c) => c.index as int };
     &&& sent_to(l, rank(u, target), comp_msg(u, st.vote.data, ev.matching, None))
     &&& forall|k: int| #![trigger ci_msg(s, k)] 0 <= k <= top ==> sent_to(l, 0, ci_msg(s, k))
+    &&& hb_probes_sent(e, target)   // [A24, phase 2] the read probes
+}
+
+/// [A24, phase 2] The read probes an event's request carries are sends the leader recorded.
+pub(crate) open spec fn hb_probes_sent(e: Engine, target: u64) -> bool {
+    wires_sent(e.state.glog(), crate::ports::openraft::coupling::stream::probe_wires(e, target))
 }
 
 /// [O10-15] Every event handed to the host, to a node of the universe (a node outside it is outside the model, K1).
@@ -100,6 +106,7 @@ pub(crate) proof fn lemma_hb_sent(e: Engine, target: u64, ev: HeartbeatEvent)
         assert(k <= s.commit_index);
         assert(sent_to(l, 0, ci_msg(s, k)));
     }
+    crate::ports::openraft::coupling::stream::lemma_probe_wires_sent(e, target);   // [A24, phase 2]
 }
 
 // ---------------------------------------------------------------
@@ -107,8 +114,8 @@ pub(crate) proof fn lemma_hb_sent(e: Engine, target: u64, ev: HeartbeatEvent)
 // run model reads (docs/ghost-log/openraft/roadmap.md 0.10)
 // ---------------------------------------------------------------
 
-/// The components one event stands for: the entry-less append at the target's matching, and the share of every
-/// position up to the commit, each to the target. An event for a node outside the universe is outside the model.
+/// The components one event stands for: the entry-less append at the target's matching, the share of every
+/// position up to the commit, and the read probes (phase 2), each to the target. An event for a node outside the universe is outside the model.
 pub(crate) open spec fn hb_wires_one(e: Engine, target: u64, ev: HeartbeatEvent) -> Seq<(int, LRaftMessage)> {
     let st = e.state;
     let u = st.universe();
@@ -116,6 +123,7 @@ pub(crate) open spec fn hb_wires_one(e: Engine, target: u64, ev: HeartbeatEvent)
     let top: int = match ev.cluster_committed { None => 0, Some(c) => c.index as int };
     if u.contains(target) {
         seq![(rank(u, target), comp_msg(u, st.vote.data, ev.matching, None))] + Seq::new((top + 1) as nat, |k: int| (rank(u, target), ci_msg(s, k)))
+            + crate::ports::openraft::coupling::stream::probe_wires(e, target)   // [A24, phase 2] the read probes
     } else {
         Seq::empty()
     }
@@ -162,11 +170,17 @@ pub(crate) proof fn lemma_hb_wires_sent(e: Engine, evs: Seq<(u64, HeartbeatEvent
                 assert(e.state.universe().contains(evs.last().0));
                 assert(evs[evs.len() - 1] == evs.last());
                 assert(hb_sent(e, evs.last().0, evs.last().1));
-                if j > 0 {
-                    let s = replay(l);
+                let s = replay(l);
+                let top: int = match evs.last().1.cluster_committed { None => 0, Some(c) => c.index as int };
+                if 0 < j <= top + 1 {
                     assert(b[j].1 == ci_msg(s, j - 1));
                     assert(sent_to(l, 0, ci_msg(s, j - 1)));
                     assert(ci_msg(s, j - 1) is CommitInfo);
+                } else if j > top + 1 {
+                    let pw = crate::ports::openraft::coupling::stream::probe_wires(e, evs.last().0);
+                    assert(b[j] == pw[j - top - 2]);
+                    assert(hb_probes_sent(e, evs.last().0));
+                    assert(wire_sent(l, pw[j - top - 2]));
                 }
             }
         }

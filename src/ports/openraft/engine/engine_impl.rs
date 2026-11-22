@@ -608,7 +608,7 @@ impl Engine
     /// the leader lease is always honored.
     pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)
         requires self.inv(), self.state.has_room(),
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).output.gsent@@, self.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+        ensures crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, seq![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), r))]),   // [A24] IOMatch at the step: the reply returned (read as the responder's share at 0/0) is what the send record gained
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), r)),   // E1: the reply is recorded
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -629,7 +629,9 @@ impl Engine
         if local_leased_vote.is_committed() && !local_leased_vote.is_expired(now, Duration::from_millis(0)) {
             crate::ports::openraft::shims::tracing::info!("reject pre-vote-request: leader lease has not yet expired");
             self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
-            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
+            let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);   // [port, A24, T3] the reply named, to record it
+            let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), vr))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned Pre-Vote reply: its share joins the send record
+            return vr;
         }
 
         // A Leader never renews the lease on its own `state.vote`; its live lease is the
@@ -638,7 +640,9 @@ impl Engine
         if leader.is_lease_valid(self.config.timer_config.leader_lease) {
             crate::ports::openraft::shims::tracing::info!("reject pre-vote-request: quorum-ack lease has not yet expired");
             self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
-            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
+            let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);   // [port, A24, T3] the reply named, to record it
+            let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), vr))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned Pre-Vote reply: its share joins the send record
+            return vr;
         }
         }
 
@@ -650,14 +654,18 @@ impl Engine
                 self.state.last_log_id().display(),
             );
             self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
-            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
+            let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);   // [port, A24, T3] the reply named, to record it
+            let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), vr))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned Pre-Vote reply: its share joins the send record
+            return vr;
         }
 
         // Whether this node *would* grant the vote, compared the same way as a real vote — but
         // without persisting anything. The local vote and term are left untouched.
         let granted = req.vote.as_ref_vote() >= self.state.vote_ref().as_ref_vote();
         self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
-        VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), granted)
+        let vr = VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), granted);   // [port, A24, T3] the reply named, to record it
+        let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), vr))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned Pre-Vote reply: its share joins the send record
+        vr
     }
 
     #[verifier::spinoff_prover]
@@ -1372,7 +1380,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.candidate is Some,
             self.candidate.unwrap().progress.quorum_accepted == true,   // [O4-Q] called only once the tally's quorum value is `true`
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(),
-            self.output.gsent == old(self).output.gsent,   // [A24] establishing a leader hands nothing out (its appends go by the stream)
+            self.output.gsent == old(self).output.gsent, self.output.grecvd == old(self).output.grecvd,   // [A24] establishing a leader hands nothing out (its appends go by the stream)
     {
         hide(crate::protocol::RaftOR::raft::LRestart); // [B45, M1b/M1c] the widened restart is not read here and tipped this over its limit
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
