@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Negative controls of TiKV's I/O records (docs/ghost-log/tikv/coupling.md §4.42, TIO): one mutation of the port at a
+time; each must FAIL. A verifier control copies `src/` to a scratch directory (under /dev/shm), mutates the copy and
+verifies the one function the mutation is in (in the full crate, at the default rlimit), so the checkout is never
+touched and up to `--jobs` controls run at once. A LINT control mutates the checkout in place, runs
+scripts/io_boundary_lint.py, and restores the file; it must report the mutation.
+
+  scripts/tikv/negative_controls.py [--verus PATH] [--jobs N] [CONTROL ...]
+      (controls: tio-send, tio-content, tio-recv, tio-c-recv, tio-c-unrecorded, tio-c-noticket, tio-c-caller, tio-lint)
+"""
+import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+VERUS = os.path.expanduser("~/.local/verus-shim/verus-1018")
+SCHED = "src/ports/tikv/storage/txn/scheduler.rs"
+GHOST = "src/ports/tikv/storage/txn/sched_ghost.rs"
+M_SCHED = "ports::tikv::storage::txn::scheduler"
+M_GHOST = "ports::tikv::storage::txn::sched_ghost"
+
+# name: (file, text, replacement, module or "LINT", function, what)
+CONTROLS = {
+    "tio-send": (SCHED,
+        "            outs.cross(seq![x]); // [TIO-1] the reply crossed\n", "",
+        M_SCHED, "*execute_recorded*",
+        "the sequential reply interface hands the reply over without crossing the send record"),
+    "tio-content": (SCHED,
+        "Handed::Result { pr }, rep }; // [TIO-4c] what crosses\n        self.execute(pr);\n        proof {\n            outs.cross",
+        "Handed::Result { pr: ProcessResult::Res }, rep }; // [TIO-4c] what crosses\n        self.execute(pr);\n        proof {\n            outs.cross",
+        M_SCHED, "*execute_recorded*",
+        "the sequential reply interface records another result than the one it handed over"),
+    "tio-recv": (SCHED,
+        "            self.ins.borrow_mut().cross(seq![cg]);\n", "",
+        M_SCHED, "Host::arrive",
+        "the sequential arrival schedules a request the receive record does not hold"),
+    "tio-c-recv": (GHOST,
+        "        g.ins.cross(seq![cmd]); // [TIO-4] the request crossed\n", "",
+        M_GHOST, "ghost_store_arrive",
+        "the concurrent arrival event: a pending arrival the receive record does not hold"),
+    "tio-c-unrecorded": (GHOST,
+        "        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == x.rep->Some_0,\n",
+        "        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id,\n",
+        M_GHOST, "ghost_store_hand_over",
+        "the concurrent hand-over crosses a reply the ticket is not for: a reply with no record in the history"),
+    "tio-c-noticket": (SCHED,
+        "&details, Tracked(tok), Ghost(rep_g), Tracked(tk));", "&details, Tracked(tok), Ghost(rep_g), Tracked(None));",
+        M_SCHED, "CHost::effect",
+        "the concurrent effect hands its status reply over without the ticket of its record"),
+    "tio-c-caller": (SCHED,
+        "        requires self.wf(),\n    {\n        self.sched.host_deadline_exceeded(cid);\n",
+        "        requires self.wf(),\n    {\n        self.sched.host_deadline_exceeded(cid);\n"
+        "        proof { super::sched_ghost::ghost_store_hand_over(self.sched.inv.borrow(), arbitrary(), None, arbitrary()); } // control\n",
+        "LINT", None,
+        "no way past: the concurrent hand-over's crossing called where no reply is handed over (`CHost::deadline`)"),
+    "tio-lint": (SCHED,
+        "        proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]\n"
+        "        let ghost h0 = *self;\n        let ghost s0 = self.sched.inner;\n        proof { lemma_slots_num(); }\n"
+        "        let r = self.sched.next_ready();",
+        "        proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]\n"
+        "        proof { self.outs.borrow_mut().cross(Seq::<Option<crate::ports::tikv::surface::store::Reply>>::empty()); } // control\n"
+        "        let ghost h0 = *self;\n        let ghost s0 = self.sched.inner;\n        proof { lemma_slots_num(); }\n"
+        "        let r = self.sched.next_ready();",
+        "LINT", None,
+        "no way past: the send record extended outside its wrappers (in `run_next`; it verifies, the lint stands in the way)"),
+}
+
+
+def mutate(path, a, b):
+    s = open(path).read()
+    assert s.count(a) == 1, (path, s.count(a), a[:80])
+    open(path, "w").write(s.replace(a, b))
+
+
+def run_lint(name):
+    path, a, b, _, _, what = CONTROLS[name]
+    p = os.path.join(ROOT, path)
+    orig = open(p).read()
+    try:
+        mutate(p, a, b)
+        r = subprocess.run([sys.executable, "scripts/io_boundary_lint.py"], cwd=ROOT, capture_output=True, text=True)
+    finally:
+        open(p, "w").write(orig)
+    lines = r.stdout.strip().splitlines()
+    report = [f"== {name} ({what}): lint exit {r.returncode}; {lines[-1] if lines else ''}"] + [f"   {l}" for l in lines[:-1]]
+    return r.returncode != 0, report
+
+
+def run_verus(name, verus):
+    path, a, b, module, func, what = CONTROLS[name]
+    work = tempfile.mkdtemp(prefix=f"tikv-nc-{name}-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+    try:
+        shutil.copytree(os.path.join(ROOT, "src"), os.path.join(work, "src"))
+        mutate(os.path.join(work, path), a, b)
+        r = subprocess.run([verus, "--crate-type=dylib", "src/lib.rs", "--verify-only-module", module, "--verify-function", func],
+                           cwd=work, capture_output=True, text=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    out = r.stdout + r.stderr
+    errs = re.findall(r"^error: ([^\n]*)\n\s*--> ([^\n]*)", out, re.M)
+    res = re.search(r"verification results:: (\d+) verified, (\d+) errors", out)
+    report = [f"== {name} ({what}): {res.group(0) if res else 'no result'}"]
+    report += [f"   {e}  @ {loc.replace(work + '/', '')}" for e, loc in errs if "aborting" not in e]
+    if not res:
+        report += [f"   {l}" for l in out.strip().splitlines()[-5:]]
+    return res is not None and int(res.group(2)) > 0, report
+
+
+def main():
+    args = sys.argv[1:]
+    verus, jobs = VERUS, 3
+    while args[:1] in (["--verus"], ["--jobs"]):
+        if args[0] == "--verus":
+            verus = args[1]
+        else:
+            jobs = int(args[1])
+        args = args[2:]
+    names = args or list(CONTROLS)
+    ok = True
+    for n in [n for n in names if CONTROLS[n][3] == "LINT"]:
+        good, report = run_lint(n)
+        ok &= good
+        print("\n".join(report), flush=True)
+    vnames = [n for n in names if CONTROLS[n][3] != "LINT"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
+        for good, report in ex.map(lambda n: run_verus(n, verus), vnames):
+            ok &= good
+            print("\n".join(report), flush=True)
+    print("all controls rejected" if ok else "A CONTROL WAS NOT REJECTED")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

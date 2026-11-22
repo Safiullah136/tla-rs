@@ -119,39 +119,132 @@ pub open spec fn reply_says(pr: crate::ports::tikv::storage::ProcessResult, rep:
         Some(Reply::Status { cts, .. }) =>
             pr matches crate::ports::tikv::storage::ProcessResult::TxnStatus { txn_status: crate::ports::tikv::storage::TxnStatus::Committed { commit_ts } }
                 && commit_ts.0 as int == cts,
-        _ => true,
+        // [TIO-4c] a command's callback never hands out a read's reply (the getter's return does)
+        Some(Reply::Read { .. }) => false,
+        None => true,
     }
 }
 
-/// [CS-3] The paper's IOMatch, the output half, over a host's replies: every one has its record in the history.
-pub open spec fn io_out(log: Seq<Entry>, outs: Seq<Reply>) -> bool {
-    forall|j: int| 0 <= j < outs.len() ==> reply_matched(log, #[trigger] outs[j])
+/// [TIO-4c] What a reply interface hands to a client, as it crossed: a command's result (the callback's argument), or a
+/// point read's value (the getter's return; `None` for an error).
+pub ghost enum Handed {
+    Result { pr: crate::ports::tikv::storage::ProcessResult },
+    Value { v: Option<Option<crate::ports::tikv::txn_types::Value>> },
+}
+
+/// [TIO-4c] An entry of the send record: what crossed (`handed`, the real thing, written by the wrapper from its
+/// argument) and the spec's reading of it (`rep`: `Some` for a reply the spec observes).
+pub ghost struct Out {
+    pub handed: Handed,
+    pub rep: Option<Reply>,
+}
+
+/// [TIO-4c] The reading fits what crossed: a status reply is the result the client got (`reply_says`); a read's reply
+/// is the value the getter returned, the right one at the read's view (`read_out`).
+pub open spec fn out_fits(o: Out) -> bool {
+    match o.handed {
+        Handed::Result { pr } => reply_says(pr, o.rep),
+        Handed::Value { v } => match o.rep {
+            Some(Reply::Read { key, ts, view, at }) => v is Some && read_out(view, key, ts, v->Some_0),
+            Some(Reply::Status { .. }) => false,
+            None => true,
+        },
+    }
+}
+
+/// [CS-3] The paper's IOMatch, the output half, over a host's replies: every one the spec observes has its record in the
+/// history. [TIO-1] The record holds every reply handed to a client. [TIO-4c] With what crossed, and the reading fits it.
+pub open spec fn io_out(log: Seq<Entry>, outs: Seq<Out>) -> bool {
+    forall|j: int| 0 <= j < outs.len() ==> ((#[trigger] outs[j]).rep is Some ==> reply_matched(log, outs[j].rep->Some_0))
+        && out_fits(outs[j])
+}
+
+/// [TIO-4] One reply keeps its record as the history grows.
+pub proof fn lemma_reply_matched_extends(log: Seq<Entry>, log2: Seq<Entry>, r: Reply)
+    requires reply_matched(log, r), crate::ports::tikv::surface::segments::extends(log, log2),
+    ensures reply_matched(log2, r),
+{
+    match r {
+        Reply::Status { txn, cts, at } => {
+            assert(log2[at - 1] == log[at - 1]);
+            assert(log2.take(at) =~= log.take(at));
+        },
+        Reply::Read { key, ts, view, at } => { assert(log2[at - 1] == log[at - 1]); },
+    }
 }
 
 /// [CS-3] A record stays: the history only grows (`extends`), so the replies keep their records.
-pub proof fn lemma_io_out_extends(log: Seq<Entry>, log2: Seq<Entry>, outs: Seq<Reply>)
+pub proof fn lemma_io_out_extends(log: Seq<Entry>, log2: Seq<Entry>, outs: Seq<Out>)
     requires io_out(log, outs), crate::ports::tikv::surface::segments::extends(log, log2),
     ensures io_out(log2, outs),
 {
-    assert forall|j: int| 0 <= j < outs.len() implies reply_matched(log2, #[trigger] outs[j]) by {
-        assert(reply_matched(log, outs[j]));
-        match outs[j] {
-            Reply::Status { txn, cts, at } => {
-                assert(log2[at - 1] == log[at - 1]);
-                assert(log2.take(at) =~= log.take(at));
-            },
-            Reply::Read { key, ts, view, at } => { assert(log2[at - 1] == log[at - 1]); },
-        }
+    assert forall|j: int| 0 <= j < outs.len() implies ((#[trigger] outs[j]).rep is Some ==> reply_matched(log2, outs[j].rep->Some_0))
+        && out_fits(outs[j]) by {
+        if outs[j].rep is Some { lemma_reply_matched_extends(log, log2, outs[j].rep->Some_0); }
     }
 }
 
-/// [CS-3] A new reply whose record closes the history: the replies before it keep theirs.
-pub proof fn lemma_io_out_push(log: Seq<Entry>, outs: Seq<Reply>, r: Reply)
-    requires io_out(log, outs), reply_matched(log, r),
-    ensures io_out(log, outs.push(r)),
+/// [TIO-4] A reply crosses: if the spec observes it, its record is in the history; its reading fits it.
+pub proof fn lemma_io_out_cross(log: Seq<Entry>, outs: Seq<Out>, x: Out)
+    requires io_out(log, outs), x.rep is Some ==> reply_matched(log, x.rep->Some_0), out_fits(x),
+    ensures io_out(log, outs.push(x)),
 {
-    assert forall|j: int| 0 <= j < outs.push(r).len() implies reply_matched(log, #[trigger] outs.push(r)[j]) by {
-        if j < outs.len() { assert(outs.push(r)[j] == outs[j]); }
+    assert forall|j: int| 0 <= j < outs.push(x).len() implies ((#[trigger] outs.push(x)[j]).rep is Some
+        ==> reply_matched(log, outs.push(x)[j].rep->Some_0)) && out_fits(outs.push(x)[j]) by {
+        if j < outs.len() { assert(outs.push(x)[j] == outs[j]); }
+    }
+}
+
+/// [TIO-1] What a reply path of the scheduler hands out: the send record gained, in order, at most the reply `rep`
+/// first (the path's own) and otherwise replies the spec does not observe (the errors of the commands it wakes). The
+/// gain is the record's new suffix, in the library's words (`sent_gains`). [TIO-4c] Each entry is what crossed, its
+/// reading fitting it.
+pub open spec fn replied(o0: Seq<Out>, o1: Seq<Out>, rep: Option<Reply>) -> bool {
+    &&& o0.len() <= o1.len()
+    &&& crate::protocol::ghost_log_io::sent_gains(o0, o1, o1.subrange(o0.len() as int, o1.len() as int))
+    &&& forall|j: int| o0.len() <= j < o1.len() ==> ((#[trigger] o1[j]).rep is None || (j == o0.len() && o1[j].rep == rep))
+        && out_fits(o1[j])
+}
+
+/// [TIO-1] Nothing handed out.
+pub proof fn lemma_replied_refl(o: Seq<Out>, rep: Option<Reply>)
+    ensures replied(o, o, rep),
+{
+    assert(o + o.subrange(o.len() as int, o.len() as int) =~= o);
+}
+
+/// [TIO-1] One reply handed out through the wrapper.
+pub proof fn lemma_replied_cross(o: Seq<Out>, x: Out)
+    requires out_fits(x),
+    ensures replied(o, o.push(x), x.rep),
+{
+    assert(o + o.push(x).subrange(o.len() as int, (o.len() + 1) as int) =~= o.push(x));
+}
+
+/// [TIO-1] A path's reply, then a path that hands out errors only.
+pub proof fn lemma_replied_trans(a: Seq<Out>, b: Seq<Out>, c: Seq<Out>, rep: Option<Reply>, rep2: Option<Reply>)
+    requires replied(a, b, rep), replied(b, c, rep2), rep2 is None || b.len() == a.len(),
+    ensures replied(a, c, if b.len() == a.len() { rep2 } else { rep }),
+{
+    assert(b =~= a + b.subrange(a.len() as int, b.len() as int));
+    assert(c =~= b + c.subrange(b.len() as int, c.len() as int));
+    assert(c =~= a + c.subrange(a.len() as int, c.len() as int));
+    assert forall|j: int| a.len() <= j < c.len() implies ((#[trigger] c[j]).rep is None
+        || (j == a.len() && c[j].rep == (if b.len() == a.len() { rep2 } else { rep }))) && out_fits(c[j]) by {
+        if j < b.len() { assert(c[j] == b[j]); }
+    }
+}
+
+/// [TIO-1] The replies a path hands out keep IOMatch's output half: its own reply, if the spec observes it, has its
+/// record; the rest are replies it does not observe; every reading fits what crossed.
+pub proof fn lemma_io_out_replied(log: Seq<Entry>, a: Seq<Out>, b: Seq<Out>, rep: Option<Reply>)
+    requires io_out(log, a), replied(a, b, rep), rep is Some ==> reply_matched(log, rep->Some_0),
+    ensures io_out(log, b),
+{
+    assert(b =~= a + b.subrange(a.len() as int, b.len() as int));
+    assert forall|j: int| 0 <= j < b.len() implies ((#[trigger] b[j]).rep is Some ==> reply_matched(log, b[j].rep->Some_0))
+        && out_fits(b[j]) by {
+        if j < a.len() { assert(b[j] == a[j]); }
     }
 }
 
