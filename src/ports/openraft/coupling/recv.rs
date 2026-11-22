@@ -158,6 +158,22 @@ pub proof fn lemma_recv_step_one(pre: Engine, post: Engine, x: Io)
     lemma_recv_step_of(pre, post, seq![x]);
 }
 
+/// A step that may be handed one message, read as `x`: when it is (`b`), its receipts read `x`; when not, it wrote
+/// none.
+pub proof fn lemma_recv_step_if(pre: Engine, post: Engine, b: bool, x: Io)
+    requires
+        crate::protocol::ghost_log_io::recvd_gains(pre.output.grecvd@@, post.output.grecvd@@, if b { seq![x] } else { Seq::<Io>::empty() }),
+        crate::ports::openraft::coupling::segment::recvs_in(post.state.glog(), pre.state.glog().len() as int, set![x]),
+        !b ==> crate::ports::openraft::coupling::segment::recvs_in(post.state.glog(), pre.state.glog().len() as int, Set::empty()),
+    ensures Engine::recv_step(pre, post),
+{
+    if b {
+        lemma_recv_step_one(pre, post, x);
+    } else {
+        lemma_recv_step_of(pre, post, Seq::<Io>::empty());
+    }
+}
+
 /// Two growths whose receipts are among `rs1`, then among `rs2`.
 pub proof fn lemma_recv_two(a: Engine, b: Engine, c: Engine, x1: Set<Io>, rs1: Seq<Io>, x2: Set<Io>, rs2: Seq<Io>)
     requires

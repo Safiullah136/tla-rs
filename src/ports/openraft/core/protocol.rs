@@ -816,58 +816,47 @@ impl CoreProtocol
     }
 
     /// [A24, phase 2] The receive half of an AppendEntries request at the carrier: the Engine's step recorded the
-    /// request's components; the carrier records the commit share it learned (when the commit moved) and the read probe
-    /// it echoed (when it echoes); every receipt the request's steps wrote is one of them.
+    /// request's components, the commit step the share it learned (when the commit moved), the echo the probe it
+    /// carried (when it echoes); the update between them was handed nothing.
     #[verifier::spinoff_prover]
-    pub(crate) proof fn lemma_ae_request_recv(p0: Engine, e_a: Engine, pre_c: Engine, e_b: Engine, e_c: Engine, e_f: Engine, e_g: Engine, rq: AppendEntriesRequest, x: int)
+    pub(crate) proof fn lemma_ae_request_recv(p0: Engine, e_a: Engine, pre_c: Engine, e_b: Engine, e_c: Engine, e_f: Engine, rq: AppendEntriesRequest, x: int)
         requires
             Engine::recv_step(p0, e_a),
             crate::protocol::ghost_log_io::recvd_gains(p0.output.grecvd@@, e_a.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_rx(p0.state.universe(), rq.vote, crate::ports::openraft::raft::message::LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries })),
-            e_a == pre_c,
-            pre_c.state.commit_view() == p0.state.commit_view(),
+            p0.state.glog().is_prefix_of(e_a.state.glog()),
             crate::ports::openraft::raft_state::RaftState::log_grows(&e_a.state, &e_b.state),
             e_b.output.grecvd == e_a.output.grecvd,
-            crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)]),
-            !(e_b.state.commit_view() > pre_c.state.commit_view()) ==> crate::ports::openraft::coupling::segment::recvs_in(e_c.state.glog(), e_b.state.glog().len() as int, Set::empty()),
-            e_c.output.grecvd == e_b.output.grecvd,
-            crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &e_f.state, set![(crate::ports::openraft::coupling::rank::rank(e_c.state.universe(), rq.vote.leader_id.node_id), crate::ports::openraft::coupling::read::echo_msg(e_c.state.universe(), rq.vote, x))]),
-            !crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) ==> crate::ports::openraft::coupling::segment::recvs_in(e_f.state.glog(), e_c.state.glog().len() as int, Set::empty()),
-            e_f.output.grecvd == e_c.output.grecvd,
+            Engine::recv_step(e_b, e_c),
+            crate::protocol::ghost_log_io::recvd_gains(e_b.output.grecvd@@, e_c.output.grecvd@@, crate::ports::openraft::coupling::recv::learn_rx(pre_c, e_b)),
+            e_b.state.glog().is_prefix_of(e_c.state.glog()),
+            Engine::recv_step(e_c, e_f),
+            crate::protocol::ghost_log_io::recvd_gains(e_c.output.grecvd@@, e_f.output.grecvd@@, crate::ports::openraft::coupling::recv::echo_rx(e_c, rq.vote, x)),
+            e_c.state.glog().is_prefix_of(e_f.state.glog()),
+            pre_c.state.commit_view() == p0.state.commit_view(),
             e_f.state.commit_view() == e_b.state.commit_view(),
-            crate::ports::openraft::coupling::recv::echoes(e_f, rq.vote, x) == crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x),
-            e_c.state.universe() == p0.state.universe() && e_f.state.universe() == p0.state.universe(),
             crate::ports::openraft::coupling::fcommit::learn_recv(p0, e_f) == crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b),
-            e_g == (Engine { output: e_g.output, ..e_f }),
-            p0.state.glog().is_prefix_of(e_a.state.glog()),
-            crate::protocol::ghost_log_io::recvd_gains(e_f.output.grecvd@@, e_g.output.grecvd@@, crate::ports::openraft::coupling::recv::learn_rx(p0, e_f) + crate::ports::openraft::coupling::recv::echo_rx(e_f, rq.vote, x)),
+            crate::ports::openraft::coupling::recv::echoes(e_f, rq.vote, x) == crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x),
+            e_f.state.universe() == e_c.state.universe(),
         ensures
-            Engine::recv_step(p0, e_g),
-            crate::protocol::ghost_log_io::recvd_gains(p0.output.grecvd@@, e_g.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_request_rx(p0, e_g, rq, x)),
+            Engine::recv_step(p0, e_f),
+            crate::protocol::ghost_log_io::recvd_gains(p0.output.grecvd@@, e_f.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_request_rx(p0, e_f, rq, x)),
     {
-        let u = p0.state.universe();
-        let lr = crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b);
-        let moved = e_b.state.commit_view() > pre_c.state.commit_view();
-        let x1: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)> = if moved { set![lr] } else { Set::empty() };
-        let em = (crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id), crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x));
-        let x2: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)> = if crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) { set![em] } else { Set::empty() };
-        let l1 = crate::ports::openraft::coupling::recv::learn_rx(p0, e_f);
-        let l2 = crate::ports::openraft::coupling::recv::echo_rx(e_f, rq.vote, x);
-        assert(e_g.state.commit_view() == e_f.state.commit_view());
-        if !moved { assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, x1)); }
-        crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(e_a.state, e_b.state, x1);
-        crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(e_a.state, e_b.state, e_c.state, x1);
-        if !crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) { assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &e_f.state, x2)); }
-        assert(forall|w: (int, crate::protocol::RaftOR::types::LRaftMessage)| #[trigger] x1.contains(w) ==> l1.contains(w)) by { if moved { assert(l1[0] == lr); } }
-        assert(forall|w: (int, crate::protocol::RaftOR::types::LRaftMessage)| #[trigger] x2.contains(w) ==> l2.contains(w)) by { if crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) { assert(l2[0] == em); } }
-        crate::ports::openraft::coupling::recv::lemma_recv_two(e_a, e_c, e_f, x1, l1, x2, l2);
-        crate::ports::openraft::coupling::recv::lemma_recv_step_of(e_a, e_g, l1 + l2);
-        crate::ports::openraft::coupling::recv::lemma_recv_step_trans(p0, e_a, e_g);
         let seg = crate::ports::openraft::raft::message::LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries };
-        crate::protocol::ghost_log_io::lemma_crossed_then(p0.output.grecvd@@, e_a.output.grecvd@@, e_g.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_rx(u, rq.vote, seg), l1 + l2);
-        assert(crate::ports::openraft::coupling::recv::ae_request_rx(p0, e_g, rq, x) =~= crate::ports::openraft::coupling::recv::ae_rx(u, rq.vote, seg) + (l1 + l2));
+        let ae = crate::ports::openraft::coupling::recv::ae_rx(p0.state.universe(), rq.vote, seg);
+        let l1 = crate::ports::openraft::coupling::recv::learn_rx(pre_c, e_b);
+        let l2 = crate::ports::openraft::coupling::recv::echo_rx(e_c, rq.vote, x);
+        crate::ports::openraft::coupling::recv::lemma_recv_step_same(e_a, e_b);
+        crate::ports::openraft::coupling::recv::lemma_recv_step_trans(p0, e_a, e_b);
+        crate::ports::openraft::coupling::recv::lemma_recv_step_trans(p0, e_b, e_c);
+        crate::ports::openraft::coupling::recv::lemma_recv_step_trans(p0, e_c, e_f);
+        crate::protocol::ghost_log_io::lemma_crossed_then(p0.output.grecvd@@, e_b.output.grecvd@@, e_c.output.grecvd@@, ae, l1);
+        crate::protocol::ghost_log_io::lemma_crossed_then(p0.output.grecvd@@, e_c.output.grecvd@@, e_f.output.grecvd@@, ae + l1, l2);
+        assert(crate::ports::openraft::coupling::recv::learn_rx(p0, e_f) == l1);
+        assert(crate::ports::openraft::coupling::recv::echo_rx(e_f, rq.vote, x) == l2);
+        assert(crate::ports::openraft::coupling::recv::ae_request_rx(p0, e_f, rq, x) =~= (ae + l1) + l2);
     }
 
-    #[verifier::rlimit(400)]   // [A20-7] the growth now states the view too; [A24] both records
+    #[verifier::rlimit(200)]   // [A20-7] the growth now states the view too
     pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx, Ghost(x): Ghost<int>)   // [O4-7] the request's read context (ghost, from the host: K row 36)
         requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
@@ -943,12 +932,7 @@ impl CoreProtocol
             Engine::lemma_sent_step_of(e_c, self.engine, crate::ports::openraft::coupling::read::echo_out(e_c, rq.vote, x));
             Engine::lemma_sent_step_trans(p0, e_c, self.engine);
         }
-        let ghost e_f = self.engine;   // [A24, phase 2]
-        proof {   // [port, A24, phase 2] the receive wrapper for what the carrier read of the request: the commit share it learned, the probe it echoed
-            self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_rx(p0, e_f) + crate::ports::openraft::coupling::recv::echo_rx(e_f, rq.vote, x));
-            Engine::lemma_inv_grecvd(e_f, self.engine);
-        }
-        proof { Self::lemma_ae_request_recv(p0, e_a, pre_c, e_b, e_c, e_f, self.engine, rq, x); }   // [A24, phase 2] the receipts: the Engine's step, then the share when the commit moved, then the probe when echoed
+        proof { Self::lemma_ae_request_recv(p0, e_a, pre_c, e_b, e_c, self.engine, rq, x); }   // [A24, phase 2] the receipts: the Engine's step, then the share when the commit moved (`ghost_learn_commit`), then the probe when echoed (`ghost_ae_echo`)
     }
 
     /// [A20-7] What a notification is read as: a vote or pre-vote response as its view, a stream's refusal as the

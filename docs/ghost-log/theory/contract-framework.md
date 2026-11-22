@@ -1431,6 +1431,19 @@ restarts `_crash_rec`). Left as premises: the streams' requests are counted with
 row 57), the host's draining of the queue, snapshots (host code), and the receive direction, which is read off the
 log (a receive record would be the log's receipts again).
 
+**OpenRaft phase 2 (2026-11-22, `openraft/roadmap.md` §0.10).** The last point was wrong, and the reason is worth
+keeping. Read off the log, a receipt is whatever the receiver's contract allows (an upper bound), and the run
+model's network premise asks that every receipt be in its sender's record; four kinds of reading were in none (a
+Pre-Vote reply's share, a commit share learned from a request, a read probe, a read acknowledgement), so the
+premise was one real runs do not meet, and no control could see it (a control checks that a wrapper records what
+it says, not that the sender says all its receiver reads). Now the send records hold each message's full menu,
+an `EngineOutput::grecvd` record holds the precise reading of what each entry was handed (one reading, not the
+set a contract allows), every step states `recvd_gains` with `recv_step` or `recvd_same` (strict), and the run
+theorems read `ins` off the record. What the library lacked here: a "the record gained some messages, and the log's
+receipts are among them" form (`recv_step`), the receive twin of `sent_step`; and the lesson that a send record
+and a receive record are only useful together when the two ends read a message with one function, which is the
+next step (agreement of the readings).
+
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
 (OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).

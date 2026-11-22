@@ -85,9 +85,11 @@ CASES = {
         # send: the two returned replies; receive (phase 2): the handlers that are handed a message
         'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req', 'handle_pre_vote_req', 'handle_vote_resp',
                                                                    'handle_pre_vote_resp', 'handle_install_full_snapshot', 'append_entries']),
-        # send: the heartbeats; receive: what the carrier reads of a notification and of an AppendEntries request
-        'src/ports/openraft/core/protocol.rs': dict(wrappers=['hand_heartbeats', 'handle_notification', 'handle_append_entries_request']),
-        # send: the read acknowledgement that rides the append reply
+        # send: the heartbeats; receive: what the carrier reads of a notification
+        'src/ports/openraft/core/protocol.rs': dict(wrappers=['hand_heartbeats', 'handle_notification']),
+        # what the carrier reads of an AppendEntries request past the Engine's step: the commit share it learned
+        # (receive), the read probe it echoed (receive) and the acknowledgement that rides the append reply (send)
+        'src/ports/openraft/coupling/fcommit.rs': dict(wrappers=['ghost_learn_commit']),
         'src/ports/openraft/coupling/read.rs': dict(wrappers=['ghost_ae_echo']),
         'src/ports/openraft/replication/stream_protocol.rs': dict(
             wrappers=['next_request'], fields=['StreamProtocol.gsent']),

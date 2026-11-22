@@ -1,22 +1,32 @@
 #!/usr/bin/env bash
-# Negative controls for openraft's send records (A24; src/protocol/ghost_log_io.rs, docs/ghost-log/openraft/
+# Negative controls for openraft's I/O records (A24; src/protocol/ghost_log_io.rs, docs/ghost-log/openraft/
 # roadmap.md §0.10): each control weakens one place where a record is written or stated and verifies the one
-# function that must then fail; the last checks the lint that keeps the records' writers few.
+# function that must then fail; the last two check the lint that keeps the records' writers few.
 #   scripts/openraft_io_negative_controls.sh <verus>
+# Send (phase 1, phase 2 step 1):
 # 1. The queue's wrapper pushes a command without recording its message: `hand_out` must fail (`sent_gains`).
 # 2. A returned vote reply is not recorded: `handle_vote_req` must fail.
 # 3. The heartbeats are handed to the workers unrecorded: `hand_heartbeats` must fail. (First run, 2026-11-22: the
 #    record was extended in `broadcast_heartbeat`, whose statement "some batch's wires were recorded" the empty batch
 #    met, and this control was ACCEPTED; the wrapper now names the batch it hands over.)
-# 3b. A reply handed out with no destination (`ds` empty): `handle_append_entries` must fail (`hand_out` pins the
+# 4. A reply handed out with no destination (`ds` empty): `handle_append_entries` must fail (`hand_out` pins the
 #    destinations by the command's kind).
-# 4. A stream's request is built unrecorded: `next_request` must fail.
-# 5. A step that may start an election says it handed nothing out (`sent_same` for `sent_step`):
+# 5. A stream's request records its entry components only (the phase-1 record, no commit shares or read probes):
+#    `next_request` must fail (`stream_menu`).
+# 6. A step that may start an election says it handed nothing out (`sent_same` for `sent_step`):
 #    `handle_tick_election` must fail.
-# 6. A call of a run need not state its record's gain (`or_rec_call` without `sent_step`): `lemma_rec_call`, the
-#    link from the records to the run theorem, must fail.
-# 7. A record extended outside the wrappers (in `postpone_command`): `scripts/io_boundary_lint.py` must report it.
-# 8. The heartbeats handed to the workers past the wrapper: the lint must report it (`RAW`).
+# 7. A call of a run need not state its send record's gain (`or_rec_call` without `sent_step`): `lemma_rec_call`,
+#    the link from the records to the run theorem, must fail.
+# Receive (phase 2 step 2):
+# 8. A vote request handed in is not recorded: `handle_vote_req` must fail.
+# 9. A vote response is recorded narrower than the Engine reads it (always as a refusal): `handle_vote_resp` must
+#    fail (`recv_step`: a granted vote's receipt is in no record).
+# 10. An AppendEntries request handed in is not recorded: `append_entries` must fail.
+# 11. The commit share a request taught is not recorded: `ghost_learn_commit` must fail.
+# 12. A call of a run need not state its receive half (`or_rec_call` without `recv_step`): `lemma_rec_call` must fail.
+# Lint:
+# 13. A record extended outside the wrappers (in `postpone_command`): `scripts/io_boundary_lint.py` must report it.
+# 14. The heartbeats handed to the workers past the wrapper: the lint must report it (`RAW`).
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -104,12 +114,17 @@ control "an AppendEntries request handed in is not recorded" $E \
     "self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::ae_rx(self.state.universe(), *vote, segment));" \
     "self.output.grecvd.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
     "append_entries" ports::openraft::engine::engine_impl
+F=src/ports/openraft/coupling/fcommit.rs
+control "the commit share a request taught is not recorded" $F \
+    "            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_rx(pre, e1));" \
+    "            self.output.grecvd.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
+    "ghost_learn_commit" ports::openraft::coupling::fcommit
 control "a run's call need not state its receive half" $B \
     "    &&& Engine::recv_step(a, b)
     &&& Engine::sent_step(a, b)" \
     "    &&& Engine::sent_step(a, b)   // NEGATIVE CONTROL: no recv_step" \
     "lemma_rec_call" ports::openraft_exec_bridge
-# 7: the lint
+# 13: the lint
 [ -z "$(git status --porcelain $O)" ] || { echo "$O has changes: commit them first" >&2; exit 2; }
 mutate $O "        crate::ports::openraft::shims::tracing::debug!(\"postpone command: {:?}\", cmd);" \
     "        proof { self.gsent.borrow_mut().cross(Seq::empty()); } // NEGATIVE CONTROL" 2>/dev/null
@@ -118,7 +133,7 @@ if [ -z "$(git status --porcelain $O)" ]; then
 elif python3 scripts/io_boundary_lint.py >/dev/null; then echo "ACCEPTED: a record extended outside the wrappers"; rc=1
 else echo "rejected: a record extended outside the wrappers (io_boundary_lint.py reports it)"; fi
 git checkout -q $O
-# 8: the lint, a raw hand-over past the wrapper (the heartbeats handed to the workers in `broadcast_heartbeat`)
+# 14: the lint, a raw hand-over past the wrapper (the heartbeats handed to the workers in `broadcast_heartbeat`)
 [ -z "$(git status --porcelain $P)" ] || { echo "$P has changes: commit them first" >&2; exit 2; }
 mutate $P "        self.hand_heartbeats(events, Ghost(e));" "        self.heartbeat_handle.broadcast(events, Ghost(e)); // NEGATIVE CONTROL" 2>/dev/null
 if [ -z "$(git status --porcelain $P)" ]; then

@@ -1071,3 +1071,17 @@ statement changed but the one rewrite in the first row. The edits to ported file
 | `engine/handler/replication_handler/mod.rs` | `update_matching`, `try_commit_quorum_accepted`, `update_progress`, `update_local_progress` state the record unchanged | spec |
 | `core/protocol.rs` | `self.heartbeat_handle.broadcast(events, Ghost(e))` at the end of `broadcast_heartbeat` is `self.hand_heartbeats(events, Ghost(e))`, a new function whose body is that call after a `proof` block that extends the record; the carrier's steps state the send direction | **T3** (a call moved into a one-call function); ghost, spec |
 | `replication/stream_protocol.rs` | field `gsent` (erased); `next_request` extends it in a `proof` block; the host functions and `update_sent` state it unchanged | ghost field, spec |
+
+**Phase 2 (2026-11-22): send menus and the receive record.** The send records hold every component a receiver
+reads, and a receive record, `EngineOutput::grecvd`, holds what each entry was handed (`roadmap.md` §0.10, phase 2).
+No executable statement changed but the rewrite in the first row.
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_impl.rs` | `handle_pre_vote_req`: the three `return VoteResponse::new(..)` and the tail expression are `let vr = VoteResponse::new(..); <ghost record>; return vr`, as `handle_vote_req`'s in phase 1 | **T3**, same value returned, same order of evaluation |
+| `engine/engine_output.rs` | field `grecvd: Tracked<IoRec<..>>` (erased), initialised in `default` and `new`; the queue's methods state it unchanged | ghost field, spec |
+| `engine/engine_impl.rs` | the handlers that are handed a message (`handle_vote_req`, `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`, `append_entries`) extend `grecvd` in a `proof` block and state `recvd_gains` and `recv_step`; the other steps `recvd_same` | ghost, spec |
+| `engine/handler/vote_handler/mod.rs`, `replication_handler/mod.rs` | the helpers state `grecvd` unchanged | spec |
+| `core/protocol.rs` | `handle_notification`: in the vote and Pre-Vote response arms, the four `if`s (two nested in each) that had no `else` gain an `else` whose body is a `proof` block (the response the Engine is not handed is recorded there); the other arms extend the record in `proof` blocks; `handle_append_entries_request` states the receive half | ghost (an `else` with only a `proof` block is erased), spec |
+| `coupling/fcommit.rs`, `coupling/read.rs` (port-own) | `ghost_learn_commit` and `ghost_ae_echo` extend `grecvd` with the commit share and the read probe they record | ghost |
+| `replication/stream_protocol.rs` | `next_request` records `stream_menu` (the entry components, the commit shares, the read probes) | ghost |

@@ -356,7 +356,10 @@ impl Engine {
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![learn_recv(pre, *old(self))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             !(old(self).state.commit_view() > pre.state.commit_view()) ==> crate::ports::openraft::coupling::segment::recvs_in(self.state.glog(), old(self).state.glog().len() as int, Set::empty()),   // [A24, phase 2] no receipt when the commit did not move
             self.inv(),
-            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            // [A24, phase 2] the receive wrapper: the share joins the receive record when the commit moved
+            crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::learn_rx(pre, *old(self))),
+            Engine::recv_step(*old(self), *self),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, output: crate::ports::openraft::engine::EngineOutput { grecvd: self.output.grecvd, ..old(self).output }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         hide(crate::protocol::ghost_log_core::replay);   // [StateMatch 1b] the step lemmas carry what the body needs of it
@@ -432,6 +435,12 @@ impl Engine {
             Engine::lemma_resp_ok_kept(e2, *self);
         }
         proof { if !moved { assert(e2.state.glog() == e1.state.glog()); } }   // [A24, phase 2]
+        let ghost e_r = *self;
+        proof {   // [port, A24, phase 2] the receive wrapper for the commit share the request taught: it joins the receive record when the commit moved
+            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_rx(pre, e1));
+            Engine::lemma_inv_grecvd(e_r, *self);
+            crate::ports::openraft::coupling::recv::lemma_recv_step_if(e1, *self, moved, learn_recv(pre, e1));
+        }
     }
 }
 

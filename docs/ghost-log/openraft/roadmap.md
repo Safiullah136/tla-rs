@@ -805,6 +805,42 @@ it (they check that a wrapper records what it says, not that it says all its rec
    cover is a named row. Theorem: if every physical message handed in was handed out to it earlier with the same
    payload and a covering annotation (`pnet_ok`), then `net_ok` holds.
 
+**Phase 2, steps 1 and 2 as built (2026-11-22).**
+
+- *Send menus (step 1).* `handle_pre_vote_req` records its reply's share (it stated `sent_same`); `ghost_ae_echo`
+  is a send wrapper for the read acknowledgement that rides the append reply (`echo_out`); a stream's request
+  records `stream_menu` = `stream_wires` + the commit shares at its `leader_commit` (`share_wires`) + the probes of
+  the pending reads (`probe_wires`), and K row 57 gains the clause that its `leader_commit` is the view's
+  (`stream_commit_in`); a heartbeat records its probes too (`hb_wires_one`). Each is the leader's eager-send
+  menu of `sends_ok`, so what the follower may read is in its sender's record.
+- *The receive record (step 2).* `EngineOutput::grecvd`, `IoRec<(sender, LRaftMessage)>`. Eight functions extend
+  it (`io_boundary_lint.py`): the Engine's five handlers that are handed a message (`handle_vote_req`,
+  `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`, `append_entries`), the carrier's
+  `handle_notification` (a response the Engine is not handed, a stream's refusal, a progress or heartbeat
+  acknowledgement), and the two helpers of the carrier's AppendEntries entry that write a receipt:
+  `ghost_learn_commit` (the commit share, when the commit moved) and `ghost_ae_echo` (the read probe, when it
+  echoes). The readings are in `coupling/recv.rs`; those the payload fixes use the sender's functions (`ae_comps`
+  for both ends of an AppendEntries request). A vote response is read one way (`vote_resp_rx`), not the two a
+  contract allows.
+- *The steps.* Each states `recvd_gains` with `Engine::recv_step(pre, post)` (opaque: the record only grows and
+  every receipt the step wrote is one of its gain) or `recvd_same`; the checker is strict both ways (28 steps;
+  `take` lists the Engine's six entries that are handed a message and the carrier's `handle_notification`; the
+  carrier's AppendEntries entry is `pub(super)`, called from its dispatcher, and states `recvd_gains` and
+  `recv_step` all the same).
+- *The run theorems.* `or_rec_call(a, b, sw)` requires `recv_step` as well, and `theorem_exec_openraft_rec` and
+  `_crash_rec` read each call's `ins` off the record (`rec_ins`, `rec_cins`: the gain between its boundaries; a
+  restart is handed nothing). `ins` is no longer a parameter of a run.
+- *Readings that depend on state* (each is the receiver's reading under the condition its step records it under;
+  step 3 names the rows that tie it to the sender's): the term of a learned commit share (B row 39), the read
+  context `x` of an echo (K rows 36, 49), a stream's progress (K row 34) and a heartbeat's acknowledgement, which
+  host code produces.
+- *What it cost.* The carrier's AppendEntries entry went over its limit (the ticket library's `canonical` was
+  instantiated 1.7M times in its context) while it crossed the record itself; the crossings moved into the two
+  helpers that write the receipts, and the entry only chains their statements (`lemma_ae_request_recv`).
+- *Controls* (`scripts/openraft_io_negative_controls.sh`, fourteen; the receive ones): a vote request unrecorded,
+  a vote response recorded narrower than it is read, an AppendEntries request unrecorded, the commit share
+  unrecorded, a run's call without `recv_step`.
+
 
 ## 0. Claims and the structure of the artifacts
 

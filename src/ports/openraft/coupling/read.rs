@@ -302,7 +302,10 @@ impl Engine {
             // [A24] the acknowledgement rides the append reply: the send wrapper records it to the leader
             crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, echo_out(*old(self), v, x)),
             crate::ports::openraft_exec_bridge::outs_recorded(self.state.glog(), echo_out(*old(self), v, x)),
-            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, output: crate::ports::openraft::engine::EngineOutput { gsent: self.output.gsent, ..old(self).output }, ..*old(self) }),
+            // [A24, phase 2] the receive wrapper: the request's read probe joins the receive record when echoed
+            crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::echo_rx(*old(self), v, x)),
+            Engine::recv_step(*old(self), *self),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, output: crate::ports::openraft::engine::EngineOutput { gsent: self.output.gsent, grecvd: self.output.grecvd, ..old(self).output }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         let ghost pre = *self;
@@ -351,6 +354,12 @@ impl Engine {
                 crate::ports::openraft_exec_bridge::lemma_sent_to_recorded(self.state.glog(), src, echo_resp(s, c, x));
             }
             assert(echo_out(pre, v, x) =~= (if echo { seq![(src, echo_resp(s, c, x))] } else { Seq::empty() }));
+        }
+        let ghost e_s = *self;
+        proof {   // [port, A24, phase 2] the receive wrapper for the read probe the request carried: it joins the receive record when echoed
+            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::echo_rx(pre, v, x));
+            Engine::lemma_inv_grecvd(e_s, *self);
+            crate::ports::openraft::coupling::recv::lemma_recv_step_if(pre, *self, echo, (src, m));
         }
     }
 
