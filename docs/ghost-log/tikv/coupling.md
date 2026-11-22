@@ -1696,3 +1696,7 @@ of `tikv` strict in `step_contracts.py` (`arrive` `sent_same` / `recvd_gains`; `
 `sent_gains` / `recvd_same`), no new gap; the TiKV harness identical (671 lines). Logs
 `~/gate-logs/tikv-io-2b3bbd6a`. Not merged into main (waits for the user). TIO-5, the run model: to revisit with
 the user.
+
+**Gate (2026-11-22, after TIO-4c):** green on `463a2c16`, the six jobs: 10,443 verified, 0 errors (one fewer than at
+`2b3bbd6a`: `lemma_io_out_push` is gone), no trigger note; step contracts no new gap; the harness identical (671
+lines). Logs `~/gate-logs/tikv-io-463a2c16`. Not merged into main.
