@@ -7,7 +7,8 @@ scripts/io_boundary_lint.py, and restores the file; it must report the mutation.
 
   scripts/tikv/negative_controls.py [--verus PATH] [--jobs N] [CONTROL ...]
       (controls: tio-send, tio-content, tio-recv, tio-c-recv, tio-c-unrecorded, tio-c-noticket, tio-c-caller, tio-lint,
-       tio5-ticket, tio5-fresh, tio5-handed, tio5-home, tio5-p1, tio5-req)
+       tio5-ticket, tio5-fresh, tio5-handed, tio5-home, tio5-p1, tio5-req,
+       tio6-early, tio6-hist, tio6-claim, tio6-fresh, tio6-instants, tio6-ticket)
 """
 import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
 
@@ -20,6 +21,8 @@ M_GHOST = "ports::tikv::storage::txn::sched_ghost"
 RUNM = "src/ports/tikv/surface/run_model.rs"
 M_RUNM = "ports::tikv::surface::run_model"
 GLOG = "src/protocol/TiKV/ghost_log.rs"
+STORE = "src/ports/tikv/storage/txn/sched_store.rs"
+M_STORE = "ports::tikv::storage::txn::sched_store"
 
 # name: (file, text, replacement, module or "LINT", function, what)
 CONTROLS = {
@@ -92,6 +95,35 @@ CONTROLS = {
         "            && runs[j].ts[y] < runs[i].ts[x])\n", "            )\n",
         M_RUNM, "lemma_evidence_earlier",
         "a request may carry a commit status before the primary's call that handed it out began"),
+    # [TIO-6] the concurrent host's run (coupling.md §4.44)
+    "tio6-early": (STORE,
+        "        &&& b1.served->Some_0 < b0.ins\n", "        &&& b1.served->Some_0 < ins.len()\n",
+        M_STORE, "lemma_chost_seg_served",
+        "a history update may serve a request handed in after it"),
+    "tio6-hist": (GHOST,
+        "        super::sched_store::lemma_run_push(g.store@.cfg, log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@, None, false); // [TIO-6] the hand-over's boundary\n"
+        "        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });\n", "",
+        M_GHOST, "ghost_store_hand_over",
+        "the concurrent hand-over crosses the send record without extending the run"),
+    "tio6-claim": (GHOST,
+        "        crate::ports::tikv::surface::run_model::slice_eff(old(st_half)@.env, old(tok).value()->Taken_0.spec_cmd()) ==>\n"
+        "            crate::ports::tikv::surface::run_model::segs_claim(old(st_half)@.cfg, old(st_half)@.log, st1.log, old(tok).value()->Taken_0.spec_cmd()),\n    ensures\n        old(slot_half)@.contains_key(cid),",
+        "    ensures\n        old(slot_half)@.contains_key(cid),",
+        M_GHOST, "ghost_ctx_effect",
+        "the concurrent effect records segments with no account of the facts they claim"),
+    "tio6-fresh": (STORE,
+        "    &&& x.hist.len() >= 2 && x.hist[0].log == 0\n", "    &&& x.hist.len() >= 2\n",
+        M_STORE, "lemma_chost_seg_step",
+        "a concurrent run from a store with a history: a segment no step of the run recorded"),
+    "tio6-instants": (STORE,
+        "    &&& crate::protocol::ghost_log_exec::timing_ok(chost_trun(x))\n}", "}",
+        M_STORE, "lemma_chost_shape",
+        "the atomic steps' instants in no order"),
+    "tio6-ticket": (GHOST,
+        "        tok.value() is Taken, tok.value()->Taken_0.has_cmd(),\n    ensures t.id() == inv.constant().srv_id",
+        "        tok.value() is Done, tok.value()->Done_0.has_cmd(),\n    ensures t.id() == inv.constant().srv_id",
+        M_GHOST, "ghost_store_served",
+        "a served-request ticket for a command that is no longer live"),
 }
 
 

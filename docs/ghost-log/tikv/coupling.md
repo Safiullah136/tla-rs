@@ -1958,3 +1958,32 @@ effect, the step's new segments claim only the facts it carries (`segs_claim` ov
   (no reads, no async decisions); the environment changes during a concurrent run, so it cannot be stated on the
   receive record against one environment as `slice_reqs` is for `Host`.
 Verified at the default rlimit: `sched_store` + `sched_ghost` 54, `scheduler` 133, 0 errors, no trigger notes.
+
+**TIO-6.2 as built: the crossing before the hand-over.** `execute_recorded_c` crosses the send record, then hands
+the result over (ghost statements moved; `read_get` already crossed before its return). The verifier cannot tell the
+two orders apart (both verify): the order is what makes `req_ok`'s `ts[y] < ts[x]` a premise a real client meets
+(the reply leaves after its crossing's instant), so it is stated here and at the wrapper, not controlled.
+
+**TIO-6.3 as built: the run theorem for the concurrent hosts.** `sched_store.rs`, over plain values (no scheduler
+datatype): `CStore { st, ins, outs, hist, ts }`, the run `chost_trun` (a call is an atomic step, `te == ts`;
+boundary `c` is the history and the records as long as `hist[c]` says).
+- `cstore_ok(cfg, i, x)`: what the invariant gives (`st_run_ok`, `run_inv`; `sched_ghost::lemma_inv_run`: any state
+  of the atomic invariant has both), and the run's premises: an empty history at the start (`hist[0].log == 0`), the
+  first slice on the run (`slice_updates`: every step that updated the history served a first-slice request), and
+  the steps' instants in the run's order (`timing_ok`: atomicity, the trusted physical fact in place of P1).
+- `theorem_chost_run`: `run_shape`, `rx_seg`, `tx_ok` and the certificate. `lemma_chost_seg_step` (the step that
+  recorded a segment's first record updated the history, and the segment is one it added), `lemma_chost_handed` (a
+  request in the record before a step was handed in at an earlier one), `run_model::lemma_status_primary` (the
+  primary's home, from the certified `ObserveStatus` segment).
+- `theorem_chosts_tikv`: `n` concurrent stores and the environment's run give a causal schedule by the instants,
+  every segment once, through `theorem_exec_tikv` unchanged.
+- Verified at the default rlimit: `sched_store` 24, `sched_store` + `sched_ghost` 60, `run_model` 20, 0 errors, no
+  trigger notes; `lemma_chost_seg_step`, `lemma_chost_seg_served`, `theorem_chost_run` pass at rlimit 5 (the first
+  cut of the segment lemma did not, and was split).
+- Controls `tio6-*` (6/6 rejected): an update serving a request handed in after it (`tio6-early`); a hand-over that
+  does not extend the run (`tio6-hist`); an effect with no account of its segments' claims (`tio6-claim`); a run from
+  a store with a history (`tio6-fresh`); the instants in no order (`tio6-instants`); a ticket for a command no
+  longer live (`tio6-ticket`).
+
+Left out, as designed: reads and async decisions (updates that name no request; `slice_updates` excludes them), and
+"crossed exactly this reply" for `CHost` (the lint's, not the verifier's).
