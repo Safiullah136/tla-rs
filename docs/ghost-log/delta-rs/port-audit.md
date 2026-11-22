@@ -118,7 +118,15 @@ committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
   - snapshot: 14 (`kernel/snapshot.rs`);
   - log store: 7, including `get_actions`, `commit_uri_from_version`, and the `TmpCommit` rename and delete;
   - `put_opts`: 1 (since DL7 its precondition is `put_recorded`: the request is the last send of the writer's
-    log; before, `lands`);
+    log; before, `lands`). **Since DL8** the trusted function is `host_put_opts` (the object store's put: the
+    answer and the view's growth, `view_grows`; it does not touch the send record), and `put_opts` is verified: its
+    body, the stand-in `unimplemented!`, calls `host_put_opts` and crosses `StoreView::puts` (an `IoRec`), so the
+    record's growth is proved where it was assumed;
+  - [DL8-2] the three log reads the same way: `LogStoreHandle::read_commit_entry`, `EagerSnapshot::try_new` and
+    `update` are verified receive wrappers (the stand-in body calls the trusted `host_read_commit_entry`,
+    `host_snapshot_try_new`, `host_snapshot_update`, whose contracts are the old ones with the receive record
+    framed, then crosses `StoreView::recvd`). The count of host functions is unchanged: each wrapper's trust moved
+    to its forwarding call;
   - DataFusion: 3 (`delta_datafusion.rs`, `state.rs`);
   - `CommitData`'s methods: 3;
   - the checker's formatting and sort functions: 4.
@@ -130,6 +138,12 @@ committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
 
   The rest are DL2's (the put-if-absent register, replay, predicate extension). `coupling.md` §4 lists them per
   step.
+- **The entry contract** [DL8-3]: `PreparedCommit::entry_ok(h0)`, the precondition of the real entry
+  `into_future_entry` (roadmap §10.4): the configuration gate (`gate_ok`, §5), the commit prepared against the
+  store's history `h0` (`prepared`), and its transaction id in no version of `h0` (`absent`; `CommitData::new`
+  draws a fresh one). The glue `IntoFuture::into_future` stays external and passes the two ghost arguments as
+  `Ghost::assume_new()` (erased); before DL8-3 it built the view and the writer's log itself, and
+  `into_future_body`'s precondition was not stated as anyone's obligation.
 - **std assumptions** (`assume_specification`, `shims/glue.rs`):
   - `<[T]>::to_vec` (length and element-wise clone);
   - `Option::as_deref` (presence);

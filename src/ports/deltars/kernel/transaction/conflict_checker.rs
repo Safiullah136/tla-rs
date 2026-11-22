@@ -377,6 +377,7 @@ impl WinningCommitSummary {
             winning_commit_version == read_version + 1, // [port, diff-2] the caller's (the commit loop's) obligation
         ensures
             crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
+            crate::ports::deltars::coupling::store::rx_grows(*old(sv), *final(sv)), // [DL8] the read's answer crossed the receive record
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
             r matches Ok(s) ==> winning_commit_version < final(sv).h@@.len()
                 && s.actions@ == decode(final(sv).h@@[winning_commit_version as int])

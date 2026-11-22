@@ -164,6 +164,7 @@ impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter
             crate::ports::deltars::coupling::writer::put_recorded(*wl, version as int, payload->LogBytes_0),
         ensures
             grows_except(*old(sv), *final(sv), Some((version as int, payload->LogBytes_0))),
+            crate::ports::deltars::coupling::store::rx_grows(*old(sv), *final(sv)), // [DL8] the store's answer crossed the receive record
             r matches Ok(CommitResponse::Committed) ==> version < final(sv).h@@.len() && final(sv).h@@[version as int] == payload->LogBytes_0,
             r matches Ok(CommitResponse::Conflict { .. }) ==> version < final(sv).h@@.len(),
             r matches Err(e) ==> !(e is CommitConflict) && !(e is MaxCommitAttempts) && !(e is VersionAlreadyExists),

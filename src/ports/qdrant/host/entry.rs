@@ -22,6 +22,8 @@ use crate::protocol::Qdrant::dist::AMsg;
 
 verus! {
 
+broadcast use super::lemma_prefix_gains; // [QD14]
+
 /// [port, QT-H8] `ConsensusOperations::try_from(&RaftEntry)` (`serde_cbor::from_slice` of the entry's data) and the
 /// `?` conversion of its error (`From<serde_cbor::Error> for StorageError`, a service error). Trusted: serde_cbor.
 #[verifier::external_body]
@@ -54,6 +56,21 @@ pub open spec fn entry_ops(w: ConsensusOpWal, lo: int, hi: int) -> Seq<Consensus
     decreases hi - lo,
 {
     if hi <= lo || hi - 1 > u64::MAX { Seq::empty() } else { entry_ops(w, lo, hi - 1) + op_at(w, (hi - 1) as u64) }
+}
+
+/// [QD14] The entry at a WAL index that `apply_entries` hands to the operation applier: a non-empty normal entry.
+pub open spec fn handed_at(w: ConsensusOpWal, i: u64) -> Seq<RaftEntry> {
+    match spec_wal_entry(w, i) {
+        Some(e) => if e.data@.len() > 0 && e.entry_type == EntryType::EntryNormal { seq![e] } else { Seq::empty() },
+        None => Seq::empty(),
+    }
+}
+
+/// [QD14] The entries of the WAL's range `[lo, hi)` handed to the operation applier, in index order.
+pub open spec fn wal_handed(w: ConsensusOpWal, lo: int, hi: int) -> Seq<RaftEntry>
+    decreases hi - lo,
+{
+    if hi <= lo || hi - 1 > u64::MAX { Seq::empty() } else { wal_handed(w, lo, hi - 1) + handed_at(w, (hi - 1) as u64) }
 }
 
 /// The history's operations.
@@ -96,6 +113,20 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal,
             final(self).view0() == old(self).view0(),
             old(self).history().is_prefix_of(final(self).history()), // [QD5c] the history only grows
+            // [QD14, A24] IOMatch at the step, the send record: the answers to the operations it applied, in order;
+            // with no configuration change in range (R1: upstream's configuration change notifies its submitter itself)
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, answers_since(old(self).history(), final(self).history())),
+            // [QD14, A24] IOMatch at the step, the receive record: it gained the entries handed to the operation applier,
+            // with their readings (`rx_inv` ties the readings to the agreement log); after a full pass, the queued range's
+            // non-empty normal entries, in index order; with no configuration change in range (R1)
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, final(self).recvd@@, final(self).recvd@@.skip(old(self).recvd@@.len() as int)),
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some ==> {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                io_entries(final(self).recvd@@.skip(old(self).recvd@@.len() as int)) == wal_handed(old(self).wal, first as int, last + 1)
+            },
             // [QD5c] the node's invariant, with no configuration change in the queued range (R1)
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
@@ -127,6 +158,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // in order
             old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).agree_inv(),
+            old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
@@ -161,6 +193,20 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal,
             final(self).view0() == old(self).view0(),
             old(self).history().is_prefix_of(final(self).history()),
+            // [QD14, A24] IOMatch at the step, the send record: the answers to the operations it applied, in order;
+            // with no configuration change in range (R1: upstream's configuration change notifies its submitter itself)
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, answers_since(old(self).history(), final(self).history())),
+            // [QD14, A24] IOMatch at the step, the receive record: it gained the entries handed to the operation applier,
+            // with their readings (`rx_inv` ties the readings to the agreement log); after a full pass, the queued range's
+            // non-empty normal entries, in index order; with no configuration change in range (R1)
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, final(self).recvd@@, final(self).recvd@@.skip(old(self).recvd@@.len() as int)),
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some ==> {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                io_entries(final(self).recvd@@.skip(old(self).recvd@@.len() as int)) == wal_handed(old(self).wal, first as int, last + 1)
+            },
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
@@ -190,6 +236,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // in order
             old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).agree_inv(),
+            old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
@@ -216,6 +263,14 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // [QD9]
             assert(m0.aread().node.ops + Seq::<ConsensusOperations>::empty() =~= m0.aread().node.ops);
             assert(m0.events@@.ev.is_prefix_of(self.events@@.ev)) by { assert(self.events@@.ev =~= m0.events@@.ev); }
+            lemma_answers_none(m0.history()); // [QD14]
+            assert(m0.responses@@ + Seq::<(ConsensusOperations, StorageResult<bool>)>::empty() =~= m0.responses@@);
+            assert(m0.recvd@@.is_prefix_of(self.recvd@@)) by { assert(self.recvd@@ =~= m0.recvd@@); } // [QD14]
+            if q0.0 is Some {
+                let (first, last) = q0.0.unwrap();
+                assert(io_entries(self.recvd@@.skip(m0.recvd@@.len() as int)) =~= Seq::<RaftEntry>::empty());
+                assert(wal_handed(m0.wal, first as int, first as int) == Seq::<RaftEntry>::empty());
+            }
         }
 
         loop
@@ -239,11 +294,16 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 },
                 // [QD9]
                 m0.agree_inv() && scoped ==> self.agree_inv(),
+                m0.rx_inv() ==> self.rx_inv(), // [QD14]
                 m0.node_inv() && scoped ==> self.node_inv(),
                 // [QD5d]
                 self.events@@.h0 == m0.events@@.h0 && self.events@@.me == m0.events@@.me,
                 m0.events@@.ev.is_prefix_of(self.events@@.ev),
                 m0.events_inv() && scoped ==> self.events_inv(),
+                scoped ==> self.responses@@ == m0.responses@@ + answers_since(m0.history(), self.history()), // [QD14]
+                scoped ==> m0.recvd@@.is_prefix_of(self.recvd@@), // [QD14]
+                scoped && q0.0 is Some ==> io_entries(self.recvd@@.skip(m0.recvd@@.len() as int))
+                    == wal_handed(m0.wal, q0.0.unwrap().0 as int, self.persistent.apply_progress_queue.0.unwrap().0 as int), // [QD14]
                 // [QD5c-3]
                 ctx == m0.toc.spec_node_context(),
                 h0 == hview(m0.storage()),
@@ -281,6 +341,31 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                         let operation_result = self.apply_normal_entry(&entry);
                         proof { // [QD9, QD11] the reading is alive only if it was
                             lemma_ard_grows(self.events@@.me, ctx, self.events@@.h0, before.events@@.ev, self.events@@.ev);
+                        }
+                        proof { // [QD14] the record kept its start (for the returns below)
+                            if scoped {
+                                assert(m0.recvd@@.is_prefix_of(self.recvd@@)) by {
+                                    assert forall|i: int| 0 <= i < m0.recvd@@.len() implies m0.recvd@@[i] == #[trigger] self.recvd@@[i] by {
+                                        assert(before.recvd@@[i] == m0.recvd@@[i]);
+                                    }
+                                }
+                            }
+                        }
+                        proof { // [QD14] the answer handed out, if any, is the history's new segment's
+                            if scoped {
+                                let ans = answers_since(m0.history(), before.history());
+                                match spec_entry_op(entry.data@) {
+                                    Some(o) => if !(o is AddPeer || o is RemovePeer) {
+                                        let sg = self.history().last();
+                                        assert(self.history() == before.history().push(sg));
+                                        lemma_answers_push(m0.history(), before.history(), sg);
+                                        assert((m0.responses@@ + ans).push((o, operation_result)) =~= m0.responses@@ + ans.push((o, operation_result)));
+                                    } else {
+                                        assert(self.history() == before.history());
+                                    },
+                                    None => { assert(self.history() == before.history()); },
+                                }
+                            }
                         }
                         proof { // [QD5c-3] a completed application moves the compared part by the run's next step
                             if p3c && (operation_result is Ok || !(operation_result->Err_0 is ServiceError)) {
@@ -351,6 +436,27 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             proof {
                 // the entry's operation joined the history (or it had none)
                 let (first, last) = q0.0.unwrap();
+                if scoped { // [QD14] and the entry handed to the applier joined the receive record
+                    let w = m0.wal;
+                    let k0 = m0.recvd@@.len() as int;
+                    assert(wal_handed(w, first as int, entry_index as int + 1)
+                        == wal_handed(w, first as int, entry_index as int) + handed_at(w, entry_index));
+                    assert(spec_wal_entry(w, entry_index) == Some(entry));
+                    if entry.data@.len() > 0 && entry.entry_type == EntryType::EntryNormal {
+                        assert(self.recvd@@.skip(k0) =~= before.recvd@@.skip(k0).push(self.recvd@@.last()));
+                        assert(io_entries(self.recvd@@.skip(k0)) =~= io_entries(before.recvd@@.skip(k0)).push(entry));
+                        assert(handed_at(w, entry_index) =~= seq![entry]);
+                    } else {
+                        assert(self.recvd@@ == before.recvd@@);
+                        assert(handed_at(w, entry_index) =~= Seq::<RaftEntry>::empty());
+                        assert(wal_handed(w, first as int, entry_index as int + 1) =~= wal_handed(w, first as int, entry_index as int));
+                    }
+                    assert(m0.recvd@@.is_prefix_of(self.recvd@@)) by {
+                        assert forall|i: int| 0 <= i < m0.recvd@@.len() implies m0.recvd@@[i] == #[trigger] self.recvd@@[i] by {
+                            assert(before.recvd@@[i] == m0.recvd@@[i]);
+                        }
+                    }
+                }
                 if scoped {
                     let w = m0.wal;
                     assert(entry_ops(w, first as int, entry_index as int + 1)
@@ -397,6 +503,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 if cur != last + 1 {
                     assert(entry_ops(m0.wal, first as int, cur as int) == Seq::<ConsensusOperations>::empty());
                     assert(entry_ops(m0.wal, first as int, last + 1) == Seq::<ConsensusOperations>::empty());
+                    assert(wal_handed(m0.wal, first as int, cur as int) == Seq::<RaftEntry>::empty()); // [QD14]
+                    assert(wal_handed(m0.wal, first as int, last + 1) == Seq::<RaftEntry>::empty());
                 }
             }
         }
@@ -417,6 +525,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal,
             final(self).events == old(self).events, // [QD5c, QD5d, QD11] the node's log (its history and its readings)
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
+            final(self).recvd == old(self).recvd, // [QD14] a configuration change is the consensus layer's, not the apply layer's message
     {
         unimplemented!("configuration changes are not in QD5 (R1)")
     }
@@ -426,6 +535,14 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             responded_one(*old(self), *final(self), entry.data@, r), // [QD5b] P4
+            // [QD14, A24] IOMatch at the step, the receive record: the entry it was handed, with its reading
+            crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, final(self).recvd@@, seq![QIo { entry: *entry, msg: rx_reading(*old(self), *final(self)) }]),
+            // [QD14, A24] IOMatch at the step, the send record: the answer handed to the notifier, if any
+            match spec_entry_op(entry.data@) {
+                Some(o) => if o is AddPeer || o is RemovePeer { crate::protocol::ghost_log_io::sent_same(old(self).responses@@, final(self).responses@@) }
+                    else { crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, seq![(o, r)]) },
+                None => crate::protocol::ghost_log_io::sent_same(old(self).responses@@, final(self).responses@@),
+            },
             old(self).node_inv() ==> final(self).node_inv(), // [QD5c] StateMatch, LogRefines, IOMatch
             final(self).wal == old(self).wal, // [QD5c]
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
@@ -442,6 +559,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // [QD9, QD11] the agreement log: its coupling is kept; while alive, it gained the entry's operation (an
             // entry with none, or a peer change, leaves it)
             old(self).agree_inv() ==> final(self).agree_inv(),
+            old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             final(self).aread().alive ==> final(self).aread().node.ops == old(self).aread().node.ops + (match spec_entry_op(entry.data@) {
                 Some(o) => if o is AddPeer || o is RemovePeer { Seq::<ConsensusOperations>::empty() } else { seq![o] },
                 None => Seq::<ConsensusOperations>::empty(),
@@ -451,12 +569,35 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         proof {
             assert(m0.aread().node.ops + Seq::<ConsensusOperations>::empty() =~= m0.aread().node.ops);
         }
-        let operation: ConsensusOperations = operation_of_entry(entry)?; // [port, QT-H8] `entry.try_into()?`
+        // [port, QT-H8] `entry.try_into()?`; [QD14, T3] the `?` spelled out, so that the receive record crosses
+        // before the error's return (the error is the same `StorageError`, so `?`'s conversion is the identity)
+        let operation: ConsensusOperations = match operation_of_entry(entry) {
+            Ok(o) => o,
+            Err(e) => {
+                proof { // [QD14] the receive wrapper: the entry joins the record, with its reading (none: the log is unchanged)
+                    let x = QIo { entry: *entry, msg: rx_reading(m0, *self) };
+                    assert(self.aread() == m0.aread());
+                    let r0 = self.recvd@@;
+                    self.recvd.borrow_mut().cross(seq![x]);
+                    crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
+                    if m0.rx_inv() { lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); }
+                }
+                return Err(e);
+            },
+        };
 
         if matches!(
             operation,
             ConsensusOperations::AddPeer { .. } | ConsensusOperations::RemovePeer(_)
         ) {
+            proof { // [QD14] the receive wrapper: the entry joins the record, with its reading (none: the log is unchanged)
+                let x = QIo { entry: *entry, msg: rx_reading(m0, *self) };
+                assert(self.aread() == m0.aread());
+                let r0 = self.recvd@@;
+                self.recvd.borrow_mut().cross(seq![x]);
+                crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
+                if m0.rx_inv() { lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); }
+            }
             return Err(StorageError::service_error(
                 "Peer changes must be committed as configuration entries",
             ));
@@ -550,6 +691,16 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     lemma_machine(m0.storage(), actx, operation);
                     assert(p3_one(m0, applied, operation, result));
                 }
+            }
+        }
+        proof { // [QD14] the receive wrapper: the entry joins the record, with its reading
+            let x = QIo { entry: *entry, msg: rx_reading(m0, *self) };
+            let r0 = self.recvd@@;
+            self.recvd.borrow_mut().cross(seq![x]);
+            crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
+            if m0.rx_inv() {
+                // the agreement log took the operation, or took none (`lemma_aread_push`, above)
+                lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, self.aread().node.ops);
             }
         }
         result

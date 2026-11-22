@@ -116,6 +116,7 @@ pub open spec fn p_bound<C: CollectionContainer>(cfg: QCfg, i: int, m: Consensus
     &&& i >= 1
     &&& m.agree_inv()
     &&& m.io_inv()
+    &&& m.rx_inv() // [QD14] the receive record's readings are the agreement log's
     &&& m.events@@.me == i
     &&& m.events@@.h0 == cfg.s0
     &&& ctx_shared(m.toc.spec_node_context()) == cfg.c
@@ -129,13 +130,14 @@ pub open spec fn p_call<C: CollectionContainer>(a: ConsensusManager<C>, b: Conse
     &&& b.toc.spec_node_context() == a.toc.spec_node_context()
 }
 
-/// Peer `i`'s run as the run model sees it. The receive record is read off the agreement log (the entries it
-/// names); what ties them to the entries the driver read is `apply_entries`'s clause on the WAL.
+/// Peer `i`'s run as the run model sees it. [QD14] Both records are the driver's I/O records: the answers handed to
+/// the notifier (as far as the agreement log records them) and the readings of the entries handed to the operation
+/// applier (`rx_msgs`; until QD14 read off the agreement log, which `rx_inv` makes the same).
 pub open spec fn p_run<C: CollectionContainer>(st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>) -> NodeRun<QP, QMsg> {
     NodeRun {
         logs: Seq::new(st.len(), |x: int| st[x].aread().log),
         sent: Seq::new(st.len(), |x: int| replies_sent(st[x])),
-        recvd: Seq::new(st.len(), |x: int| recv_rec(st[x].aread().log)),
+        recvd: Seq::new(st.len(), |x: int| rx_msgs(st[x].recvd@@)),
         ts: ts,
         te: te,
     }
@@ -178,6 +180,17 @@ proof fn lemma_replies<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusMa
     }
 }
 
+/// [QD14] At a boundary the receive record's readings are the receipts the agreement log records.
+proof fn lemma_rx_recv<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusManager<C>)
+    requires p_bound(cfg, i, m),
+    ensures rx_msgs(m.recvd@@) == recv_rec(m.aread().log),
+{
+    lemma_p_cert_facts(cfg, i, m);
+    let a = m.aread();
+    let c = consts_of(cfg, i);
+    assert(op_entries(m.events@@.me, a.node.ops) =~= Seq::new(a.node.ops.len(), |j: int| aread_entry(c, a, j)));
+}
+
 /// The boundaries give the run model's per-call guarantees.
 pub proof fn lemma_p_node_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>)
     requires p_run_ok(cfg, i, st, ts, te), 1 <= i < nn(cfg),
@@ -188,6 +201,7 @@ pub proof fn lemma_p_node_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<
     assert(gx::shape_ok(r));
     assert(p_bound(cfg, i, st[0]));
     assert(r.recvd[0].len() == 0) by {
+        lemma_rx_recv(cfg, i, st[0]); // [QD14]
         assert(crate::ports::qdrant::host::events::hist(st[0].events@@.ev) =~= Seq::<Seg>::empty());
         assert(adones(st[0].events@@.ev) =~= Seq::<ADone<QM>>::empty());
         assert(st[0].aread().log =~= Seq::<Entry<QP>>::empty());
@@ -203,11 +217,14 @@ pub proof fn lemma_p_node_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<
         gx::lemma_picks_grows::<QP, QMsg>(la, lb, sent_of::<QM>());
         lemma_replies(cfg, i, st[x]);
         lemma_replies(cfg, i, st[x + 1]);
+        lemma_rx_recv(cfg, i, st[x]); // [QD14]
+        lemma_rx_recv(cfg, i, st[x + 1]);
     }
     assert forall|x: int| 0 <= x <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<QP, ApplyWire>(b, cfg, i, r, x) by {
         assert(p_bound(cfg, i, st[x]));
         let l = st[x].aread().log;
         lemma_replies(cfg, i, st[x]);
+        lemma_rx_recv(cfg, i, st[x]); // [QD14]
         assert(r.logs[x] == l && r.sent[x] == sent_rec(l) && r.recvd[x] == recv_rec(l));
         assert forall|u: int| 0 <= u < r.sent[x].len() implies b.recorded(cfg, i, l, #[trigger] r.sent[x][u]) by {
             gx::lemma_picks_from::<QP, QMsg>(l, sent_of::<QM>(), u);

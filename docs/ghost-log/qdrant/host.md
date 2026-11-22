@@ -394,3 +394,167 @@ The host's statements are in the scope that admits resharding transfers ("moves"
   local operations, the five resharding operations, since QD13-1 a move's start, finish and abort, and since QD13-3
   the first slice's operations at a state where a move is registered or a resharding is in progress, but a
   deactivation of a replica that takes part in a move not of the resharding it aborts (`dead_plain`).
+
+## 8. The I/O boundary on the library's records (QD14, A24 step 1, 2026-11-21)
+
+The statements about the apply layer's messages (P4, IOMatch at the steps, the run model's network premise) are over
+the node's log and its I/O records. What connects the records to what really crosses is the I/O wrapper
+(`theory/contract-framework.md` §8.5): the function a message crosses in, whose contract says the record gains
+exactly what crossed. This section moves Qdrant onto the library's form (`protocol/ghost_log_io.rs`: `IoRec`,
+`sent_gains` / `recvd_gains` / `sent_same` / `recvd_same`, `scripts/io_boundary_lint.py`, the checker's
+`strict_io`), after raft-rs (step 0), smoltcp and quinn.
+
+### 8.1 Before (read from the code at `4a6f53fe`)
+
+- **Out.** `apply_normal_entry` hands the result of every decoded operation that is not a peer change to its
+  waiting clients through `notify_operation`. `notify_operation` is trusted (`external_body`, body
+  `unimplemented!`: the notifier, a map of broadcast senders behind a lock, stays with the host). Its contract is
+  the send rule (the log's last record is this application's close, with this operation and result) and an
+  assumed equation: `responses` (a `GHist`) gains `(operation, result)`. `responses` is a `pub` field.
+- **In.** `apply_entries` reads the committed entries the consensus thread stored in the WAL, in the apply queue's
+  range, and hands each non-empty normal entry to `apply_normal_entry` (a configuration change goes elsewhere, and
+  is outside the scope: R1). There is no receive record. The entries that do not decode, and peer changes, stop
+  consensus with a service error and record nothing.
+- **IOMatch at the steps.** `apply_normal_entry`: `responded_one` (the responses gain `(o, r)`, or are unchanged
+  for an entry with no operation or a peer change). `apply_entries`: the history and the agreement log gain the
+  range's operations (`entry_ops`). The checker's columns name `reads` (in `node_inv`) and `entry_ops` /
+  `spec_entry_op`.
+- **IOMatch over a lifetime.** `io_inv`: `responses == resps(history())`, inside `node_inv`.
+- **The run model** (`dist_bridge.rs`): `sent` is the responses as far as the agreement log records them
+  (`replies_sent`); `recvd` is read off the agreement log (`recv_rec(aread().log)`), tied to the WAL by
+  `apply_entries`'s clause.
+
+### 8.2 Decisions
+
+**The send record: `responses`, an `IoRec<(ConsensusOperations, StorageResult<bool>)>`.** The element stays what
+the notifier is handed: the operation, whose clients wait for it, and the result.
+
+**The send wrapper: `notify_operation`, verified.** Its body becomes a call of a new trusted function
+`host_notify(operation, result)` (`external_body`, no contract: it forwards to the host's notifier, which reaches no
+ghost state), followed by the crossing. Its precondition (the send rule) is kept; its postcondition
+`sent_gains(old responses, responses, seq![(operation, result)])` is proved instead of assumed. What stays trusted
+is a forwarding call (§8.5's T). The function's exec text changes in port scaffolding only (the body was a
+stand-in); `port-audit.md` records it. Its visibility stays (`pub`, QT-H5): a host that calls it outside the
+driver, right after a close, would answer twice; that is a host contract, listed in §8.5 below.
+
+**The receive record: `recvd`, an `IoRec<QIo>`, `QIo { entry: RaftEntry, msg: Option<QMsg> }`.** `entry` is what
+crossed: the committed entry handed to the operation applier. `msg` is the apply layer's message the peer read it
+as: `Some(Entry { to: me, idx: j, o })` when its agreement log took it as its `j`-th operation, `None` when it did
+not (no operation, a peer change, a service error, outside P3's scope, or the reading already stopped). As with
+smoltcp's segment, the reading is fixed only when the entry is applied (it depends on the outcome), and the run
+model's messages are the spec's, so it is kept with the entry.
+
+**The receive wrapper: `apply_normal_entry`, at its three returns.** It is where an entry reaches the operation
+applier. It crosses at its returns because the reading depends on the result. The decode failure's
+`operation_of_entry(entry)?` is spelled out as a `match`, so that the crossing can come before its return
+(`port-audit.md`, T3). Empty entries (Raft's no-ops) and configuration changes, which `apply_entries` reads from the
+same WAL, are consumed by the consensus layer and are no message of the apply layer's spec; they do not cross here.
+
+**Every step, both directions** (strict):
+
+| Step | sent | recvd |
+|---|---|---|
+| `apply_normal_entry` | `sent_gains(.., seq![(o, r)])` for a decoded operation that is not a peer change; `sent_same` otherwise | `recvd_gains(.., seq![QIo { entry, msg }])` |
+| `apply_entries` | `sent_gains(.., the answers to the operations it applied)` | `recvd_gains(.., the entries it handed to `apply_normal_entry`, with their readings)` |
+
+**The invariants.** `io_inv` stays as it is, inside `node_inv` (it was already an equation of the record with the
+history). A new `rx_inv`: the receive record's readings, in order and without the `None`s, are the agreement log's
+receipts (`rx_msgs(recvd) == recv_rec(aread().log)`). Both entry points keep it (`old.rx_inv() ==> final.rx_inv()`,
+the implication form of the others). It is P3's side, beside `agree_inv`, not inside `node_inv`.
+
+**The run model.** `p_run`'s `recvd` is read off the record (`rx_msgs`), as `sent` already is (`replies_sent`).
+`p_bound` gains `rx_inv`. With it the two definitions agree at every boundary, so `node_ok`'s proof changes only in
+where it reads the receipts. `theorem_exec_qdrant`'s text is unchanged; its `net_ok` premise is over what crossed.
+
+**The checker and the lints.** `step_contracts.py`: Qdrant's row in `strict_io`, both steps in `emit` and `take`.
+`io_boundary_lint.py`: wrappers `notify_operation` (send) and `apply_normal_entry` (receive), no constructor (the
+host builds the manager: a host contract that both records start empty, which the run model's first boundary
+states), fields `ConsensusManager.responses` and `.recvd`; Qdrant leaves `PENDING`. `ghost_fields_lint.py`: `recvd`
+(IO).
+
+**Negative controls** (`scripts/qdrant/negative_controls.py`, new `qd14-*`): the crossing in `notify_operation`
+removed; `apply_normal_entry` with `sent_same` for `sent_gains`; with `recvd_same` for `recvd_gains`; `rx_inv`
+weakened so that a reading is dropped; a crossing outside the wrappers (the lint must report it).
+
+### 8.3 Plan
+
+1. Send: `responses` as an `IoRec`, `host_notify` and the verified `notify_operation`, the steps' send statements.
+2. Receive: `recvd`, `QIo`, the crossings in `apply_normal_entry`, `apply_entries`' loop invariant.
+3. `rx_inv`, the run model on the records, the checker and the lints.
+4. Docs (this section as built, contract-framework §8.5) and the controls.
+
+### 8.4 As built (QD14-1 to QD14-3)
+
+**The records.** `ConsensusManager::responses` (`IoRec<(ConsensusOperations, StorageResult<bool>)>`, was a `GHist`)
+and `ConsensusManager::recvd` (`IoRec<QIo>`, new). The host builds the manager, so no constructor of the port makes a
+record; the run model's first boundary has both empty as far as it reads them (`io_inv` over an empty history,
+`rx_inv` over an empty agreement log).
+
+**The host contract on the notifier, before and after.** Before, `notify_operation` was the trusted function, and
+its contract assumed the equation `responses' == responses.push((operation, result))` with the frames. After, it is
+verified, and the trusted part is `host_notify(operation, result)`: no contract, no ghost state, a forwarding call.
+
+**The wrappers.**
+- `notify_operation` (send):
+
+  ```
+  requires <the log's last record is this application's close, with this operation and this result>
+  ensures  sent_gains(old(self).responses@@, final(self).responses@@, seq![(*operation, result)]), <frames>
+  body     host_notify(operation, result); proof { self.responses.cross(seq![(*operation, result)]) }
+  ```
+
+- `apply_normal_entry` (receive), at its three returns:
+
+  ```
+  ensures recvd_gains(old(self).recvd@@, final(self).recvd@@, seq![QIo { entry: *entry, msg: rx_reading(*old(self), *final(self)) }])
+  ```
+
+  `rx_reading` is the agreement log's new operation as the apply layer's `Entry` message, if it took one. The decode
+  failure's `?` is spelled out (port-audit QT-H8 (QD14)).
+
+**Every step, both directions** (`step_contracts.py`, strict):
+
+| Step | sent | recvd |
+|---|---|---|
+| `apply_normal_entry` | `sent_gains(.., seq![(o, r)])`, or `sent_same` for an entry with no operation or a peer change | `recvd_gains(.., seq![QIo { entry, rx_reading }])` |
+| `apply_entries` | with no configuration change in range: `sent_gains(.., answers_since(old history, new history))` | with no configuration change in range: `recvd_gains(.., the record's new part)`; after a full pass that part's entries are `wal_handed(wal, first, last + 1)` (the range's non-empty normal entries) |
+
+**The invariants.** `io_inv` (inside `node_inv`) is unchanged. `rx_inv`: `rx_msgs(recvd) == op_entries(me,
+aread().node.ops)`; both steps keep it unconditionally (`lemma_rx_push`; the trusted configuration change keeps the
+node's log and the receive record).
+
+**The run model.** `p_run`'s `recvd` is `rx_msgs(recvd)`; `p_bound` gains `rx_inv`; `lemma_rx_recv` (from
+`aread_cert`) makes it the agreement log's receipts at every boundary, so `lemma_p_node_ok` reads them as before.
+`theorem_exec_qdrant`'s text is unchanged.
+
+**Changed from §8.2, or found on the way.**
+- *`apply_entries`' I/O statements hold with no configuration change in range.* `apply_conf_change_entry` is
+  trusted and outside the scope (R1). Its contract now keeps `recvd` (a configuration change is the consensus
+  layer's, no message of the apply layer), but it says nothing of `responses`: upstream's configuration change
+  answers an `AddPeer`'s submitter itself (`on_consensus_op_apply.remove(..).send(Ok(true))` in
+  `consensus_manager.rs`), not through `notify_operation`. That is a path past the send wrapper, outside the scope;
+  in scope the statements hold.
+- *A record that kept its start gained what follows it* (`lemma_prefix_gains`, a broadcast lemma): without it the
+  growth clause failed at `apply_entries_impl`'s returns, where only the prefix was known.
+
+**What stays trusted, and the host contracts.**
+- `host_notify`: forwards to the host's notifier (no contract).
+- The host calls `notify_operation` only as the driver does. It is `pub` (QT-H5); called again right after a close,
+  its precondition still holds and the answer would be given twice.
+- The host builds the manager with `responses` matching its history and `recvd` matching its agreement log, as the
+  run model's first boundary states (`p_bound`).
+- The configuration change's own answer (above), outside R1's scope.
+
+**Controls** (`scripts/qdrant/negative_controls.py qd14-*`, on `16d56c49`, 27 minutes):
+
+| Control | Result |
+|---|---|
+| `qd14-nocross`: `notify_operation` does not cross | 15/1: its two send postconditions fail |
+| `qd14-sentsame`: `apply_normal_entry` states `sent_same` where it answers | 5/1: that postcondition fails (and the body goes over its rlimit) |
+| `qd14-recvdsame`: `apply_normal_entry` states `recvd_same` | 4/2: that postcondition fails, and `apply_entries_impl`'s assertion on the record's entries |
+| `qd14-rxdrop`: `rx_reading` always `None` | 5/1: `apply_normal_entry` goes over its rlimit (the weaker kind of rejection: the solver gives up rather than reports the clause) |
+| `qd14-lint`: a crossing in `apply_entries_impl` | it verifies; `io_boundary_lint.py` reports it (exit 1) |
+
+**Gates.** QD14-1 (`da69a7b3`): green, 10,418/0, 0 notes. After main (`269e33b6`, raft-rs's StateMatch format) was
+merged in, the merged tree (`60b3ce8b`): green, 10,423/0, 0 notes, about 29 minutes; logs
+`~/gate-logs/merge-qdrant-io-60b3ce8b`.

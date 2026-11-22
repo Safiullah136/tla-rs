@@ -1162,8 +1162,8 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 
 The ten cases write StateMatch in ten ways, so a reviewer cannot read them the same way. They are moving to one
 format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
-field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). raft-rs is next
-(`raftrs/coupling.md` §1.2, an inventory). This section is the format.
+field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
+(`raftrs/coupling.md` §1.2). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
@@ -1230,7 +1230,7 @@ where the connection is proved, where it is a stated assumption, and where it is
 | smoltcp | `dispatch` calls the host's closure; `process` returns a reply | `Context::wire` (`GHist`), the closure's path only. **Since A24 step 1:** `SocketGhost::sent` (`IoRec<TcpIo>`) | `emit_recorded`, verified: equation on `wire`, forwarded from an assumed contract of the host's closure. **Since step 1:** `emit_recorded` (`sent_gains` on `Ok`) and `process` (its reply), no closure premise | `process`'s reply never enters `wire`; `wire` is a `pub` field. **Since step 1:** none | none. **Since step 1:** `SocketGhost::recvd` | `process`: on the log, the segment consumed is the argument. **Since step 1:** `recvd_gains` with the segment, beside the log clause | read off the log. **Since step 1:** the records |
 | Timely | a call to the progress channel | `sent()` on the trusted channel | `push`, trusted: equation. `Progcaster::send`, verified: equation, conditional | none found for progress messages; data messages between operators have no record | `received()` on the trusted channel | `pull`, trusted: equation. `recv`, verified: equation | none (its run model has no `sent` / `recvd`); a lifetime equation record == log's sends inside `logs()`, guarded |
 | TiKV | the client's callback; a read's value by return | `outs` (replies the spec observes) | `execute_recorded`: no clause on the record; the record is pushed at separate proof sites | `read_get` returns the value recorded at `read_snap`; the `drive_*` helpers; four trusted functions with the callback | none (`CHost`: a token map of arrivals) | `arrive`: nothing (a premise, `cmd_ready`); `CHost::arrive` has no `ensures` | not instantiated |
-| Qdrant | a call to the trusted notifier | `responses` (`GHist`) | `notify_operation`, trusted: requires the close recorded last; equation, assumed | one site; `pub` function and field | none | `apply_normal_entry`: equation on the log; `apply_entries`: conditional | `responses` / read off the log |
+| Qdrant | a call to the trusted notifier | `responses` (`GHist`). **Since A24 step 1 (QD14):** an `IoRec` | `notify_operation`, trusted: requires the close recorded last; equation, assumed. **Since QD14:** verified, around the trusted forwarding call `host_notify`; the equation proved | one site; `pub` function and field. **Since QD14:** in scope none; out of scope (R1) upstream's configuration change answers an `AddPeer` itself | none. **Since QD14:** `recvd` (`IoRec<QIo>`: the entry and its reading) | `apply_normal_entry`: equation on the log; `apply_entries`: conditional. **Since QD14:** `recvd_gains` at both (`apply_entries` in scope) | `responses` / read off the log. **Since QD14:** both records |
 | quinn (on the library since A24, 2026-11-21) | bytes into the host's buffer | `gsent` (`IoRec`) | six verified `send_*`: require the frame last in the log; `sent_gains` with the bytes written | the STREAM payload is copied after its header by the caller, its bytes proved the frame's (`wire_of`); BLOCKED frames (outside the spec) are not claimed (`is_prefix_of`) | `grecvd` (`IoRec`), extended by `glog_rec` only | the `received_*` handlers: `recvd_gains(.., seq![f])`, under the peer premises (the gate) | the records |
 | delta-rs | a call to the trusted `put_opts` | `StoreView.puts` (`GHist`) | `put_opts`, trusted: requires the put last in the log; equation, assumed; re-exported by `commit` | `write_commit_entry`, `abort_commit_entry`, `object_store()` carry no record; the real entry (`into_future`) is unverified glue that makes the ghost arguments | `WLog.recvd`, extended by a ghost "learn" at two points, not at the reads | the read shims: growth and membership of the store view, nothing on `recvd` | the records |
 
@@ -1380,6 +1380,45 @@ predicate bodies, one lemma (`lemma_io_grows`) called by the two frame writers, 
 the two 0-RTT steps). quinn is strict in the checker and listed in the lint. Two things the format met that raft-rs
 did not: a wrapper that is a proof function (the receive record is written where the log records the segment, at
 the handler), and a frame whose bytes are written in two parts (the STREAM payload after its header).
+
+**Qdrant as built (A24 step 1, QD14, 2026-11-21; `qdrant/host.md` §8).** The send record `responses` and a new
+receive record `recvd` are `IoRec`s on the manager. `notify_operation` became the verified send wrapper around a
+trusted forwarding call (`host_notify`, no contract), so the equation on `responses` is proved where it was
+assumed. `apply_normal_entry` is the receive wrapper: each entry handed to the operation applier crosses, at the
+function's returns, with the apply layer's message the peer read it as (`QIo`, as smoltcp's `TcpIo`: the reading
+depends on the outcome). Both steps state each direction in the library's words; `apply_entries` with no
+configuration change in range, because upstream's configuration change answers an `AddPeer`'s submitter outside
+`notify_operation` (R1, out of scope). `rx_inv` ties the receive record's readings to the agreement log; the run
+model reads both records. Controls `qd14-*` (five). For the library: the same answers as smoltcp; in addition, a
+record the host builds needs no constructor in the lint, and a step whose I/O statement holds only in scope writes
+it as an implication, which the strict checker accepts by name.
+
+**delta-rs as built (A24 step 2, DL8, 2026-11-21; `delta-rs/roadmap.md` §10).** Both records are `IoRec`s on the
+writer's view of the store (`StoreView::puts`, `StoreView::recvd`). The four store calls that were trusted are
+verified wrappers around trusted forwarding calls whose contracts keep only the answer and the view's growth:
+`put_opts` (send: the request with the history below its version, on every answer, since a put may land after an
+error; receive: the answer), `read_commit_entry` and the snapshot's `try_new` and `update` (receive). A receive
+record entry is the answer with the history the writer knows after it (`SAns`, as smoltcp's `TcpIo` and Qdrant's
+`QIo`: the reading depends on the moment). The ghost record the log used to keep (`WLog::recvd`, extended by a
+ghost "learn") is gone: IOMatch's receive half is now that every receipt of the writer's log is the reading of one
+of the record's answers (membership, not equality: the log learns at its own points, so not every answer is a
+receipt), and that the view is the last answer's. The real entry is verified (`into_future_entry`): it makes the
+records, lets the prepared snapshot cross as the store's first answer, and asks the glue for one named host
+contract (`entry_ok`) instead of building the ghost arguments with `Ghost::assume_new()`. No executable line of
+the port changed (the wrappers' bodies were `unimplemented!` stand-ins). Controls `dl8-*` (seven, one a lint
+control).
+
+**Is the library's interface enough? (delta-rs's answer.)** Yes for the records and the four predicates. Three
+things the case met:
+- *A receive half by membership.* The log does not receive every answer; it learns a view at chosen points. The
+  case writes "every receipt is some answer's reading" itself (`answered`, `lemma_answered_grow`,
+  `lemma_answered_learn`). A library form of that relation (a record, a reading, the log's receipts), with the
+  growth lemma, would serve any case whose node learns a summary of several answers.
+- *Exits without a proof block.* An `.await?` returns the callee's error before any proof can run, so the growth
+  lemma had to be a broadcast (at module level: inside a nested function it did not reach the exits).
+- *The checker.* delta-rs has no row: its one host-facing step is the entry, by value, and the run model's steps are
+  segments inside the commit loop. The wrappers state the gains; a row needs a notion of step the checker does not
+  have yet (step 4).
 
 **Step 3, OpenRaft (2026-11-22, `openraft/roadmap.md` §0.10).** The send direction only. OpenRaft has
 raft-rs's shape (verified code builds a message and hands it to a network module that is not verified), with two

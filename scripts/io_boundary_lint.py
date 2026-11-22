@@ -56,6 +56,25 @@ CASES = {
         ),
         'src/ports/quinn/connection/streams/couple.rs': dict(wrappers=['glog_rec']),
     },
+    # [A24, QD14] Qdrant: answers leave through `notify_operation` (it forwards to the host's notifier); the host
+    # builds the manager, so no constructor of the port makes a record (qdrant/host.md §8)
+    # [A24, DL8] delta-rs: a commit's request leaves through the `put_opts` shim (it forwards to the host's object
+    # store, `host_put_opts`); the store's answers come in through the read, replay and put shims, and the prepared
+    # snapshot at the real entry; the writer's view of the store is made by `StoreView::new` (delta-rs/roadmap.md §10)
+    'deltars': {
+        'src/ports/deltars/shims/object_store.rs': dict(wrappers=['put_opts']),
+        'src/ports/deltars/logstore/mod.rs': dict(wrappers=['read_commit_entry']),
+        'src/ports/deltars/kernel/snapshot.rs': dict(wrappers=['try_new', 'update']),
+        # [DL8-3] the real entry: the history the commit was prepared against crosses as the store's first answer
+        'src/ports/deltars/kernel/transaction/mod.rs': dict(wrappers=['into_future_entry']),
+        'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts', 'StoreView.recvd']),
+    },
+    'qdrant': {
+        'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
+        # committed entries come in at `apply_normal_entry`, which records each with its reading at its returns
+        'src/ports/qdrant/host/entry.rs': dict(wrappers=['apply_normal_entry']),
+        'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses', 'ConsensusManager.recvd']),
+    },
     # [A24] openraft: the send direction only (receipts are read off the log, openraft/roadmap.md 0.10). The Engine
     # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them
     # (`handle_vote_req`'s reply); the carrier's `broadcast_heartbeat` hands the heartbeat events to the workers;
@@ -77,12 +96,13 @@ RAW = {
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['kad', 'timely', 'tikv', 'qdrant', 'deltars']
+PENDING = ['kad', 'timely', 'tikv']
 
 
 def enclosing_fn(lines, i):
     for k in range(i, -1, -1):
-        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
+        # [DL8] `async fn` too (delta-rs's store shims are async)
+        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:async\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
         if m:
             return m.group(1)
     return None

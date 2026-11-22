@@ -125,9 +125,10 @@ proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: D
     }
 }
 
-/// THE WRITER LEARNS: the store handed it the history `h`, which extends its view. The receipt joins the receive
-/// record.
-pub proof fn wl_learn(tracked g: &mut GLog<DeltaD>, tracked recvd: &mut GHist<DMsg>, h: Seq<DCommit>)
+/// THE WRITER LEARNS: the store handed it the history `h`, which extends its view. [DL8] The receipt is the reading of
+/// a store's answer the port's receive record holds (`coupling/writer.rs::recvs_answered`); the learning writes the log
+/// only.
+pub proof fn wl_learn(tracked g: &mut GLog<DeltaD>, h: Seq<DCommit>)
     requires
         wlog_ok(*old(g), old(g).consts()),
         wnode(*old(g)).hist.is_prefix_of(h),
@@ -135,7 +136,6 @@ pub proof fn wl_learn(tracked g: &mut GLog<DeltaD>, tracked recvd: &mut GHist<DM
         wlog_ok(*g, old(g).consts()),
         wnode(*g) == (DNode { hist: h, ..wnode(*old(g)) }),
         old(g)@.is_prefix_of(g@),
-        recvd@ == old(recvd)@.push(DMsg::Hist { to: old(g).consts().me, h }),
         recv_rec(g@) == recv_rec(old(g)@).push(DMsg::Hist { to: old(g).consts().me, h }),
         sent_rec(g@) == sent_rec(old(g)@),
         g@.len() > 0 && g@.last() is Close,
@@ -146,7 +146,6 @@ pub proof fn wl_learn(tracked g: &mut GLog<DeltaD>, tracked recvd: &mut GHist<DM
     let ghost l0 = g@;
     wl_segment(g, Entry::<DeltaD>::Recv(0, m), DNode { hist: h, ..n0 }, DLabel::Learn { to: c.me, h }, Seq::<DMsg>::empty());
     assert(sent_rec(l0) + Seq::<DMsg>::empty() =~= sent_rec(l0));
-    recvd.push(m);
 }
 
 /// THE WRITER ATTEMPTS: certified (its view shows it nowhere, every earlier request lost, and `guar`: under the

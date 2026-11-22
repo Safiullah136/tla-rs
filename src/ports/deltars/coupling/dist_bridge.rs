@@ -114,7 +114,7 @@ pub open spec fn puts_sent(i: int, sv: StoreView) -> Seq<DMsg> {
 /// IOMatch at a boundary: the receive record is the log's receipts; every request the store was handed is one the
 /// log records as sent, in order (the log may be ahead by the request recorded and not yet handed out).
 pub open spec fn io_le(p: WPoint) -> bool {
-    &&& p.wl.recvd@@ == recv_rec(p.wl.log@@)
+    &&& recvs_answered(p.wl, p.sv) // [DL8] every receipt is the reading of one of the store's answers
     &&& p.sv.puts@@.len() <= sent_rec(p.wl.log@@).len()
     &&& forall|j: int| #![trigger p.sv.puts@@[j]] 0 <= j < p.sv.puts@@.len() ==> sent_rec(p.wl.log@@)[j] == put_msg(widx(p.wl), p.sv.puts@@[j])
 }
@@ -138,7 +138,7 @@ pub proof fn lemma_put_bound(wl: WLog, wl0: WLog, K: crate::ports::deltars::coup
     requires
         wl_coupled(wl0, K, sv),
         wlog_ok(wl.log@, wl0.log@.consts()), wcert(wl),
-        wl.recvd@@ == recv_rec(wl.log@@),
+        recvs_answered(wl, sv),
         sent_rec(wl.log@@) == sent_rec(wl0.log@@).push(m),
     ensures w_bound(wl.log@.consts(), WPoint { wl, sv }),
 {
@@ -148,6 +148,12 @@ pub proof fn lemma_put_bound(wl: WLog, wl0: WLog, K: crate::ports::deltars::coup
 pub open spec fn w_call(a: WPoint, b: WPoint) -> bool {
     &&& log_grows::<DeltaD>(a.wl.log@@, b.wl.log@@)
     &&& gx::grows(a.sv.puts@@, b.sv.puts@@)
+    &&& gx::grows(a.sv.recvd@@, b.sv.recvd@@) // [DL8]
+}
+
+/// [DL8] The store's answers as the spec's messages to writer `i`.
+pub open spec fn ans_msgs(i: int, rs: Seq<crate::ports::deltars::coupling::store::SAns>) -> Seq<DMsg> {
+    Seq::new(rs.len(), |k: int| ans_msg(i, rs[k]))
 }
 
 /// Writer `i`'s run as the run model sees it.
@@ -155,7 +161,7 @@ pub open spec fn w_run(i: int, st: Seq<WPoint>, ts: Seq<int>, te: Seq<int>) -> N
     NodeRun {
         logs: Seq::new(st.len(), |x: int| st[x].wl.log@@),
         sent: Seq::new(st.len(), |x: int| puts_sent(i, st[x].sv)),
-        recvd: Seq::new(st.len(), |x: int| st[x].wl.recvd@@),
+        recvd: Seq::new(st.len(), |x: int| ans_msgs(i, st[x].sv.recvd@@)), // [DL8] the store's answers (was the learned receipts)
         ts: ts,
         te: te,
     }
@@ -167,6 +173,7 @@ pub open spec fn w_run_ok(c: DConsts, i: int, st: Seq<WPoint>, ts: Seq<int>, te:
     &&& te.len() == ts.len()
     &&& c.me == i
     &&& st[0].wl.log@@ == Seq::<Entry<DeltaD>>::empty()
+    &&& st[0].sv.recvd@@ == Seq::<crate::ports::deltars::coupling::store::SAns>::empty() // [DL8] a fresh writer was told nothing
     &&& forall|x: int| 0 <= x < st.len() ==> w_bound(c, #[trigger] st[x])
     &&& forall|x: int| 0 <= x < ts.len() ==> #[trigger] w_call(st[x], st[x + 1])
     &&& gx::timing_ok(w_run(i, st, ts, te))
@@ -198,14 +205,17 @@ pub proof fn lemma_w_node_ok(cfg: DCfg, i: int, st: Seq<WPoint>, ts: Seq<int>, t
     assert forall|x: int| 0 <= x < gx::ncalls(r) implies #[trigger] gx::call_ok(r, x) by {
         assert(w_call(st[x], st[x + 1]));
         assert(w_bound(c, st[x]) && w_bound(c, st[x + 1]));
-        gx::lemma_picks_grows::<DeltaD, DMsg>(st[x].wl.log@@, st[x + 1].wl.log@@, recv_of());
         lemma_puts_grow_sent(i, st[x].sv, st[x + 1].sv);
+        let (ra, rb) = (st[x].sv.recvd@@, st[x + 1].sv.recvd@@); // [DL8]
+        assert(ans_msgs(i, rb).take(ra.len() as int) =~= ans_msgs(i, ra)) by {
+            assert forall|k: int| 0 <= k < ra.len() implies rb[k] == ra[k] by { assert(rb.take(ra.len() as int)[k] == rb[k]); }
+        }
     }
     assert forall|x: int| 0 <= x <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<DeltaD, DeltaWire>(b, cfg, i, r, x) by {
         assert(w_bound(c, st[x]));
         let l = st[x].wl.log@@;
         let sv = st[x].sv;
-        assert(r.logs[x] == l && r.sent[x] == puts_sent(i, sv) && r.recvd[x] == st[x].wl.recvd@@);
+        assert(r.logs[x] == l && r.sent[x] == puts_sent(i, sv) && r.recvd[x] == ans_msgs(i, sv.recvd@@));
         assert forall|u: int| 0 <= u < r.sent[x].len() implies b.recorded(cfg, i, l, #[trigger] r.sent[x][u]) by {
             assert(r.sent[x][u] == put_msg(i, sv.puts@@[u]));
             assert(sent_rec(l)[u] == put_msg(widx(st[x].wl), sv.puts@@[u]));
@@ -214,7 +224,8 @@ pub proof fn lemma_w_node_ok(cfg: DCfg, i: int, st: Seq<WPoint>, ts: Seq<int>, t
         assert forall|p: int| 0 <= p < l.len() && b.is_rcv(#[trigger] l[p]) implies
             exists|t: int| 0 <= t < r.recvd[x].len() && b.reads(cfg, i, l[p], #[trigger] r.recvd[x][t]) by {
             gx::lemma_picks_has::<DeltaD, DMsg>(l, recv_of(), p);
-            let t = choose|t: int| 0 <= t < recv_rec(l).len() && #[trigger] recv_rec(l)[t] == recv_of()(l[p])->Some_0;
+            let j = choose|j: int| 0 <= j < recv_rec(l).len() && #[trigger] recv_rec(l)[j] == recv_of()(l[p])->Some_0;
+            let t = choose|t: int| 0 <= t < sv.recvd@@.len() && recv_rec(l)[j] == #[trigger] ans_msg(widx(st[x].wl), sv.recvd@@[t]); // [DL8]
             assert(b.reads(cfg, i, l[p], r.recvd[x][t]));
         }
     }

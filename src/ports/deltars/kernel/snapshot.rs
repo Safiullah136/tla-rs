@@ -9,7 +9,7 @@ use crate::ports::deltars::logstore::LogStoreHandle;
 use crate::ports::deltars::shims::delta_kernel::table_properties::TableProperties;
 use crate::ports::deltars::errors::DeltaResult;
 use crate::ports::deltars::coupling::history::{table_files, table_proto, table_props};
-use crate::ports::deltars::coupling::store::{grows_except, StoreView};
+use crate::ports::deltars::coupling::store::{grows_except, StoreView, SAns, SAnswer, rx_grows, lemma_rx_cross}; // [DL8]
 use crate::ports::deltars::shims::bytes::Bytes;
 use vstd::prelude::*;
 
@@ -125,7 +125,8 @@ impl EagerSnapshot {
     }
 
     /// `EagerSnapshot::try_new`: the snapshot at `version` (the latest if `None`), replaying the store's versions.
-    #[verifier::external_body]
+    /// [DL8, A24] A receive wrapper: it forwards to the host (`host_snapshot_try_new`, trusted) and the receive record
+    /// gains the replay, with the history the writer then knows.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub async fn try_new(log_store: &LogStoreHandle, version: Option<Version>, sv: &mut StoreView) -> (r: DeltaResult<Self>)
         ensures
@@ -133,12 +134,22 @@ impl EagerSnapshot {
             r matches Ok(s) ==> (version matches Some(v) ==> snapshot_version(&s) == v
                 && v < final(sv).h@@.len() && snap_h(&s) == final(sv).h@@.take(v + 1)),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+            crate::protocol::ghost_log_io::recvd_gains(old(sv).recvd@@, final(sv).recvd@@, seq![SAns { answer: SAnswer::Replay { v: opt_int(version) }, known: final(sv).h@@ }]),
+            rx_grows(*old(sv), *final(sv)),
     {
-        unimplemented!("host: snapshot replay")
+        let r = host_snapshot_try_new(log_store, version, sv).await; // [DL8, port] was the trusted body `unimplemented!`
+        proof {
+            let s1 = *sv;
+            let x = SAns { answer: SAnswer::Replay { v: opt_int(version) }, known: sv.h@@ };
+            sv.recvd.borrow_mut().cross(seq![x]); // [DL8] the replay crosses
+            crate::protocol::ghost_log_io::lemma_crossed_one(s1.recvd@@, sv.recvd@@, x);
+            lemma_rx_cross(s1, *sv, x);
+        }
+        r
     }
 
-    /// `EagerSnapshot::update`: advance to `version`, replaying the store's versions up to it.
-    #[verifier::external_body]
+    /// `EagerSnapshot::update`: advance to `version`, replaying the store's versions up to it. [DL8, A24] A receive
+    /// wrapper, as `try_new`.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub async fn update(&mut self, log_store: &LogStoreHandle, version: Option<Version>, sv: &mut StoreView) -> (r: DeltaResult<()>)
         ensures
@@ -146,8 +157,18 @@ impl EagerSnapshot {
             r is Ok ==> (version matches Some(v) ==> snapshot_version(final(self)) == v
                 && v < final(sv).h@@.len() && snap_h(final(self)) == final(sv).h@@.take(v + 1)),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+            crate::protocol::ghost_log_io::recvd_gains(old(sv).recvd@@, final(sv).recvd@@, seq![SAns { answer: SAnswer::Replay { v: opt_int(version) }, known: final(sv).h@@ }]),
+            rx_grows(*old(sv), *final(sv)),
     {
-        unimplemented!("host: snapshot replay")
+        let r = host_snapshot_update(self, log_store, version, sv).await; // [DL8, port] was the trusted body `unimplemented!`
+        proof {
+            let s1 = *sv;
+            let x = SAns { answer: SAnswer::Replay { v: opt_int(version) }, known: sv.h@@ };
+            sv.recvd.borrow_mut().cross(seq![x]); // [DL8] the replay crosses
+            crate::protocol::ghost_log_io::lemma_crossed_one(s1.recvd@@, sv.recvd@@, x);
+            lemma_rx_cross(s1, *sv, x);
+        }
+        r
     }
 }
 
@@ -208,6 +229,41 @@ impl<'a> LogDataHandler<'a> {
     {
         unimplemented!("host: snapshot")
     }
+}
+
+
+/// [DL8] A version asked for, as the receive record keeps it.
+pub open spec fn opt_int(v: Option<Version>) -> Option<int> {
+    match v { Some(x) => Some(x as int), None => None }
+}
+
+/// [DL8, port] The host's snapshot replay: `EagerSnapshot::try_new` (gate class 2). Trusted; its contract is the
+/// answer and what it tells of the history; it touches neither record.
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub async fn host_snapshot_try_new(log_store: &LogStoreHandle, version: Option<Version>, sv: &mut StoreView) -> (r: DeltaResult<EagerSnapshot>)
+    ensures
+        grows_except(*old(sv), *final(sv), None),
+        final(sv).recvd == old(sv).recvd,
+        r matches Ok(s) ==> (version matches Some(v) ==> snapshot_version(&s) == v
+            && v < final(sv).h@@.len() && snap_h(&s) == final(sv).h@@.take(v + 1)),
+        r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+{
+    unimplemented!("host: snapshot replay")
+}
+
+/// [DL8, port] The host's snapshot replay: `EagerSnapshot::update` (gate class 2). Trusted, as `host_snapshot_try_new`.
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub async fn host_snapshot_update(snap: &mut EagerSnapshot, log_store: &LogStoreHandle, version: Option<Version>, sv: &mut StoreView) -> (r: DeltaResult<()>)
+    ensures
+        grows_except(*old(sv), *final(sv), None),
+        final(sv).recvd == old(sv).recvd,
+        r is Ok ==> (version matches Some(v) ==> snapshot_version(final(snap)) == v
+            && v < final(sv).h@@.len() && snap_h(final(snap)) == final(sv).h@@.take(v + 1)),
+        r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+{
+    unimplemented!("host: snapshot replay")
 }
 
 } // verus!
