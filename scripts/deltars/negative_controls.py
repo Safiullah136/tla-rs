@@ -3,7 +3,10 @@
 copy, verify it stand-alone, and report the obligations Verus rejects. Each control must FAIL; the fixed port verifies.
 
   scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1, d2, d3, nocheck, spec-d3, spec-noread,
-                                                                         dl7-norecord, dl7-version, dl7-nolands, dl7-conflict, dl7-vacuity)
+                                                                         dl7-norecord, dl7-version, dl7-nolands, dl7-conflict, dl7-vacuity,
+                                                                         dl8-put-nocross, dl8-read-nocross, dl8-replay-nocross, dl8-stale,
+                                                                         dl8-noentry, dl8-reading, dl8-lint)
+  A LINT control runs scripts/io_boundary_lint.py on the tree (mutated in place, then restored) instead of the verifier.
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -114,10 +117,77 @@ def dl7_vacuity(port):
     """Vacuity of the end-to-end theorem: its premises do not prove false."""
     _sub(port, "coupling/dist_bridge.rs", "    (sched, ds)\n}", "    assert(false);\n    (sched, ds)\n}")
 
+# --- DL8 (roadmap.md §10): the I/O boundary on the library's records ---
+
+def dl8_put_nocross(port):
+    """The send wrapper forwards the put and does not cross the request: the record does not gain it (`sent_gains`,
+    and `grows_except`'s equation on `puts`, fail at `put_opts`)."""
+    _sub(port, "shims/object_store.rs", "            sv.puts.borrow_mut().cross(seq![(h0.take(v), b)]); // [DL8, A24]\n", "")
+
+def dl8_read_nocross(port):
+    """The read wrapper returns the store's answer without crossing it (`recvd_gains`, `rx_grows` fail)."""
+    _sub(port, "logstore/mod.rs", "            sv.recvd.borrow_mut().cross(seq![x]); // [DL8] the answer crosses\n", "")
+
+def dl8_replay_nocross(port):
+    """The snapshot's `update` replays the store's versions without crossing the answer (`rx_grows` fails at `update`,
+    and the commit loop loses `rx_known` after it)."""
+    p = os.path.join(port, "kernel/snapshot.rs")
+    s = open(p).read()
+    k = s.index("host_snapshot_update(self, log_store, version, sv).await;")
+    a = "            sv.recvd.borrow_mut().cross(seq![x]); // [DL8] the replay crosses\n"
+    j = s.index(a, k)
+    open(p, "w").write(s[:j] + s[j + len(a):])
+
+def dl8_stale(port):
+    """An answer crosses with the view from before it (the put's request time): the record's last answer no longer
+    tells the view (`rx_known`), so the log cannot learn the view it acts on."""
+    _sub(port, "shims/object_store.rs", "                known: sv.h@@ };", "                known: h0 };")
+
+def dl8_noentry(port):
+    """The real entry starts the commit loop without the snapshot's answer crossing: the writer acts on a history no
+    answer told it (`lemma_wl_fresh`'s `rx_known` fails)."""
+    _sub(port, "kernel/transaction/mod.rs",
+         "            sv.recvd.borrow_mut().cross(seq![x]); // the snapshot's history crosses as the store's first answer\n", "")
+
+def dl8_reading(port):
+    """The run model reads an answer as a message that is not the history it told (the empty one): the log's receipts
+    (the views it learned) are no longer among the answers' readings (`recvs_answered` fails where the log learns)."""
+    _sub(port, "coupling/writer.rs", "    DMsg::Hist { to: i, h: dh(a.known) }", "    DMsg::Hist { to: i, h: dh(Seq::<Bytes>::empty()) }")
+
+LINT = "LINT"
+
+def dl8_lint():
+    """No way past: the receive record extended outside its wrappers (in the committer). It verifies (nothing crosses),
+    so only `scripts/io_boundary_lint.py` stands in the way: run in place on the tree, then restored."""
+    return ("src/ports/deltars/logstore/committer.rs",
+            "        match (self.strategy, payload) {\n",
+            "        proof { sv.recvd.borrow_mut().cross(Seq::<crate::ports::deltars::coupling::store::SAns>::empty()); } // control\n"
+            "        match (self.strategy, payload) {\n")
+
 CONTROLS = {"dl7-norecord": dl7_norecord, "dl7-version": dl7_version, "dl7-nolands": dl7_nolands, "dl7-conflict": dl7_conflict,
-            "dl7-vacuity": dl7_vacuity, "d1": undo_d1, "d2": undo_d2, "d3": undo_d3, "nocheck": no_check, "spec-d3": spec_d3, "spec-noread": spec_noread}
+            "dl7-vacuity": dl7_vacuity, "d1": undo_d1, "d2": undo_d2, "d3": undo_d3, "nocheck": no_check, "spec-d3": spec_d3, "spec-noread": spec_noread,
+            "dl8-put-nocross": dl8_put_nocross, "dl8-read-nocross": dl8_read_nocross, "dl8-replay-nocross": dl8_replay_nocross,
+            "dl8-stale": dl8_stale, "dl8-noentry": dl8_noentry, "dl8-reading": dl8_reading, "dl8-lint": LINT}
+
+def run_lint(name):
+    rel_path, a, b = dl8_lint()
+    p = os.path.join(ROOT, rel_path)
+    orig = open(p).read()
+    assert orig.count(a) == 1, a
+    open(p, "w").write(orig.replace(a, b))
+    try:
+        r = subprocess.run([sys.executable, "scripts/io_boundary_lint.py"], cwd=ROOT, capture_output=True, text=True)
+    finally:
+        open(p, "w").write(orig)
+    lines = r.stdout.strip().splitlines()
+    print(f"== {name}: lint exit {r.returncode}; {lines[-1] if lines else ''}")
+    for line in lines[:-1]:
+        print(f"   {line}")
+    return r.returncode != 0
 
 def run(name, verus):
+    if CONTROLS[name] == LINT:
+        return run_lint(name)
     work = tempfile.mkdtemp(prefix=f"deltars-neg-{name}-")
     shutil.copytree(os.path.join(ROOT, "src/ports/deltars"), os.path.join(work, "deltars"))
     shutil.copytree(os.path.join(ROOT, "src/protocol/Delta"), os.path.join(work, "Delta"))
@@ -125,7 +195,8 @@ def run(name, verus):
            "#![verifier::deprecated_postcondition_mut_ref_style(true)]\n#![recursion_limit = \"512\"]\n"
            "use vstd::prelude::*;\npub mod protocol {\n    #[path = \"" + work + "/Delta/mod.rs\"]\n    pub mod Delta;\n")
     # the library modules the distributed spec and the writer's log stand on (DL7)
-    for m in ["ghost_log_core", "ghost_log_local", "ghost_log_compose", "ghost_log_run", "ghost_log_exec", "ghost_log_node", "ghost_log_handle"]:
+    for m in ["ghost_log_core", "ghost_log_local", "ghost_log_compose", "ghost_log_run", "ghost_log_exec", "ghost_log_node", "ghost_log_handle",
+              "ghost_log_io"]:  # [DL8] the I/O records
         lib += "    #[path = \"" + os.path.join(ROOT, "src/protocol", m + ".rs") + "\"]\n    pub mod " + m + ";\n"
     lib += "}\npub mod ports {\n    #[path = \"" + work + "/deltars/mod.rs\"]\n    pub mod deltars;\n}\n"
     open(os.path.join(work, "lib.rs"), "w").write(lib)

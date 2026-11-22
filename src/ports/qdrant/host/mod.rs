@@ -136,7 +136,10 @@ pub struct ConsensusManager<C: CollectionContainer> {
     pub wal: ConsensusOpWal, // [QD5c] [port, QT-H1] `Mutex<ConsensusOpWal>`; [port, QT-H5] public
     /// [QD5b, port-owned] IOMatch's output record: the results the driver handed the notifier, with their operations
     /// (`notify_operation`). It is the side P4 compares with what storage did, so it is not computed from storage.
-    pub responses: Tracked<crate::protocol::ghost_log_handle::GHist<(ConsensusOperations, StorageResult<bool>)>>, // [A21-7] a history: written by `notify_operation` only
+    pub responses: Tracked<crate::protocol::ghost_log_io::IoRec<(ConsensusOperations, StorageResult<bool>)>>, // [A24] an I/O record: extended by `notify_operation` only (`scripts/io_boundary_lint.py`)
+    /// [QD14, port-owned] IOMatch's input record: the committed entries handed to the operation applier, each with the
+    /// apply layer's message the peer read it as (`agreement::QIo`, host.md §8).
+    pub recvd: Tracked<crate::protocol::ghost_log_io::IoRec<self::agreement::QIo>>, // [A24] an I/O record: extended by `apply_normal_entry` only
     /// [QD5d, QD11, port-owned] THE NODE'S LOG (paper §4): the consensus thread's writes, the environment's writes,
     /// and the applications' closes, in the order they happened; the compared part where it starts and the peer's
     /// index (constants). It is the node's one log. Its readings: the model-level history (`events::hist`, P2's
@@ -324,6 +327,35 @@ pub struct Seg {
 /// The answers the history's applications gave, in order.
 pub open spec fn resps(h: Seq<Seg>) -> Seq<(ConsensusOperations, StorageResult<bool>)> {
     h.map_values(|s: Seg| (s.op, s.r))
+}
+
+/// [QD14] The answers to the operations a history gained after `h0`: what a run of applications handed out.
+pub open spec fn answers_since(h0: Seq<Seg>, h1: Seq<Seg>) -> Seq<(ConsensusOperations, StorageResult<bool>)> {
+    resps(h1.skip(h0.len() as int))
+}
+
+/// [QD14] One more application's answer.
+pub proof fn lemma_answers_push(h0: Seq<Seg>, h: Seq<Seg>, s: Seg)
+    requires h0.is_prefix_of(h),
+    ensures answers_since(h0, h.push(s)) == answers_since(h0, h).push((s.op, s.r)),
+{
+    assert(h.push(s).skip(h0.len() as int) =~= h.skip(h0.len() as int).push(s));
+    assert(resps(h.push(s).skip(h0.len() as int)) =~= resps(h.skip(h0.len() as int)).push((s.op, s.r)));
+}
+
+/// [QD14] A record that kept its start gained what follows it.
+pub broadcast proof fn lemma_prefix_gains<M>(a: Seq<M>, b: Seq<M>)
+    requires a.is_prefix_of(b),
+    ensures #[trigger] crate::protocol::ghost_log_io::recvd_gains(a, b, b.skip(a.len() as int)),
+{
+    assert(a + b.skip(a.len() as int) =~= b);
+}
+
+/// [QD14] No application, no answer.
+pub proof fn lemma_answers_none(h: Seq<Seg>)
+    ensures answers_since(h, h) == Seq::<(ConsensusOperations, StorageResult<bool>)>::empty(),
+{
+    assert(resps(h.skip(h.len() as int)) =~= Seq::<(ConsensusOperations, StorageResult<bool>)>::empty());
 }
 
 /// The model's run of a history from `v`.

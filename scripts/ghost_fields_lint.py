@@ -127,9 +127,9 @@ TABLE = {
     ('deltars', 'coupling/store.rs', 'StoreView.h'): ('H', "the store's versions as this writer learned them"),
     ('deltars', 'coupling/store.rs', 'StoreView.me'): ('K', "the writer's transaction id"),
     ('deltars', 'coupling/store.rs', 'StoreView.puts'): ('IO', 'the PUTs this writer issued (IOMatch, output half)'),
+    ('deltars', 'coupling/store.rs', 'StoreView.recvd'): ('IO', "the store's answers, each with the history the writer then knew (IOMatch, input half)"),
     # [DL7] the writer's ghost log beside the store's view
     ('deltars', 'coupling/writer.rs', 'WLog.log'): ('H', "the writer's ghost log (a node of the distributed spec)"),
-    ('deltars', 'coupling/writer.rs', 'WLog.recvd'): ('IO', 'the histories the writer learned (IOMatch, input half)'),
     ('deltars', 'coupling/writer.rs', 'WLog.hk'): ('LOCAL', 'the bytes of the history the log last learned (its abstraction is the node\'s view)'),
     # quinn-proto (branch quinn): `coupled_ghost` has g == replay(g0, glog)
     ('quinn', 'connection/streams/state.rs', 'StreamsState.glog'): ('H', 'the ghost log'),
@@ -144,6 +144,7 @@ TABLE = {
     # ereplay(h0, ev) (qdrant/host.md §3, §4)
     ('qdrant', 'host/mod.rs', 'ConsensusManager.events'): ('H', "the node's one log (paper §4: Act, Env, Close), with its start and the peer's index; the model-level history and the agreement log are readings of it (QD11)"),
     ('qdrant', 'host/mod.rs', 'ConsensusManager.responses'): ('IO', 'the results handed to the notifier (P4)'),
+    ('qdrant', 'host/mod.rs', 'ConsensusManager.recvd'): ('IO', 'the committed entries handed to the operation applier, with their readings (QD14)'),
 }
 
 STRUCT = re.compile(r'\b(?:pub(?:\([^)]*\))?\s+)?(?:(ghost|tracked)\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)[^;{(]*\{')

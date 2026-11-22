@@ -13,7 +13,9 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd12-multi-listing, qd12-related, qd12-multi-vacuity,
                  qd12-mixed-wf, qd12-mixed-listing,
                  qd13-mv-start, qd13-mv-keys, qd13-mv-abort, qd13-mv-vacuity,
-                 qd13-w-start, qd13-w-remove, qd13-w-dead, qd13-w-deadscope, qd13-w-vacuity)
+                 qd13-w-start, qd13-w-remove, qd13-w-dead, qd13-w-deadscope, qd13-w-vacuity,
+                 qd14-nocross, qd14-sentsame, qd14-recvdsame, qd14-rxdrop, qd14-lint)
+  A control whose module is LINT runs scripts/io_boundary_lint.py instead of the verifier; it must report the mutation.
 """
 import os, re, subprocess, sys
 
@@ -27,6 +29,7 @@ DISTLOG = "src/protocol/Qdrant/dist_log.rs"
 PLAN = "src/ports/qdrant/csm/state/plan.rs"
 COUPLE = "src/ports/qdrant/couple.rs"
 MODEL = "src/protocol/Qdrant/model.rs"
+SM = "src/ports/qdrant/host/state_machine.rs"
 
 # name -> (file, text, replacement, module to verify, what the control shows)
 CONTROLS = {
@@ -177,6 +180,26 @@ CONTROLS = {
         "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@, None);\n                    assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the several-moves case's premises do not prove false"),
+    # QD14 (host.md §8): the I/O boundary on the library's records
+    "qd14-nocross": (SM, "            self.responses.borrow_mut().cross(seq![(*operation, r)]); // [A24]\n", "",
+        "ports::qdrant::host::state_machine",
+        "the send wrapper: the notifier is handed an answer the send record does not gain"),
+    "qd14-sentsame": (ENTRY, "else { crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, seq![(o, r)]) },",
+        "else { crate::protocol::ghost_log_io::sent_same(old(self).responses@@, final(self).responses@@) },",
+        "ports::qdrant::host::entry",
+        "IOMatch at the step: an application that answers states that it sent nothing"),
+    "qd14-recvdsame": (ENTRY, "crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, final(self).recvd@@, seq![QIo { entry: *entry, msg: rx_reading(*old(self), *final(self)) }]),",
+        "crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, final(self).recvd@@),",
+        "ports::qdrant::host::entry",
+        "IOMatch at the step: an application states that it was handed nothing"),
+    "qd14-rxdrop": (AGREE, "    if o1.len() > o0.len() { Some(AMsg::Entry { to: m1.events@@.me, idx: o0.len() as int, o: o1[o0.len() as int] }) } else { None }",
+        "    None",
+        "ports::qdrant::host::entry",
+        "rx_inv: the receive record drops the reading of an entry the agreement log took"),
+    "qd14-lint": (ENTRY, "        self.persistent.save_if_dirty()?; // [port, QT-H10] `.context(..)` dropped",
+        "        proof { self.recvd.borrow_mut().cross(Seq::<QIo>::empty()); } // control: a crossing outside the wrappers\n        self.persistent.save_if_dirty()?; // [port, QT-H10] `.context(..)` dropped",
+        "LINT",
+        "no way past: the receive record extended outside its wrapper (it verifies: only the lint stands in the way)"),
 }
 
 def run(name, verus):
@@ -186,10 +209,18 @@ def run(name, verus):
     assert orig.count(a) == 1, (name, orig.count(a))
     open(p, "w").write(orig.replace(a, b))
     try:
-        r = subprocess.run([verus, "--crate-type=dylib", "src/lib.rs", "--verify-module", module], cwd=ROOT,
-                           capture_output=True, text=True)
+        if module == "LINT":
+            r = subprocess.run([sys.executable, "scripts/io_boundary_lint.py"], cwd=ROOT, capture_output=True, text=True)
+        else:
+            r = subprocess.run([verus, "--crate-type=dylib", "src/lib.rs", "--verify-module", module], cwd=ROOT,
+                               capture_output=True, text=True)
     finally:
         open(p, "w").write(orig)
+    if module == "LINT":
+        print(f"== {name} ({what}): lint exit {r.returncode}; {r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''}", flush=True)
+        for line in r.stdout.splitlines()[:-1]:
+            print(f"   {line}", flush=True)
+        return r.returncode != 0
     out = r.stdout + r.stderr
     errs = re.findall(r"^error: ([^\n]*)\n\s*--> ([^\n]*)", out, re.M)
     res = re.search(r"verification results:: (\d+) verified, (\d+) errors", out)

@@ -62,7 +62,6 @@ src/ports/raftrs/raft.rs:GLog::new
 src/protocol/Qdrant/dist_log.rs:GLog::new_from
 src/ports/quinn/connection/streams/state.rs:GLog::new_from
 src/ports/deltars/coupling/writer.rs:GLog::new
-src/ports/deltars/coupling/writer.rs:GHist::new
 src/ports/deltars/coupling/store.rs:GHist::new
 src/ports/raftrs/raw_node.rs:GLog::new
 src/ports/raftrs/raw_node.rs:GLog::from_log

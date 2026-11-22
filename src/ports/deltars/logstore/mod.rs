@@ -61,9 +61,9 @@ impl LogStoreHandle {
         unimplemented!("host: listing")
     }
 
-    /// `LogStore::read_commit_entry`: the bytes of a version (host, gate class 2). Its errors are never a commit-conflict
-    /// verdict (`definitive`).
-    #[verifier::external_body]
+    /// `LogStore::read_commit_entry`: the bytes of a version. Its errors are never a commit-conflict verdict
+    /// (`definitive`). [DL8, A24] The receive wrapper: it forwards to the host's log store (`host_read_commit_entry`,
+    /// trusted, gate class 2) and the receive record gains the answer, with the history the writer then knows.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub async fn read_commit_entry(&self, version: Version, sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: DeltaResult<Option<Bytes>>)
         ensures
@@ -71,8 +71,19 @@ impl LogStoreHandle {
             r matches Ok(Some(b)) ==> version < final(sv).h@@.len() && final(sv).h@@[version as int] == b,
             version < old(sv).h@@.len() ==> !(r matches Ok(None)),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+            crate::protocol::ghost_log_io::recvd_gains(old(sv).recvd@@, final(sv).recvd@@, seq![crate::ports::deltars::coupling::store::SAns {
+                answer: crate::ports::deltars::coupling::store::SAnswer::Read { v: version as int, got: read_got(r) }, known: final(sv).h@@ }]),
+            crate::ports::deltars::coupling::store::rx_grows(*old(sv), *final(sv)),
     {
-        unimplemented!("host: object store")
+        let r = host_read_commit_entry(self, version, sv).await; // [DL8, port] was the trusted body `unimplemented!`
+        proof {
+            let s1 = *sv;
+            let x = crate::ports::deltars::coupling::store::SAns { answer: crate::ports::deltars::coupling::store::SAnswer::Read { v: version as int, got: read_got(r) }, known: sv.h@@ };
+            sv.recvd.borrow_mut().cross(seq![x]); // [DL8] the answer crosses
+            crate::protocol::ghost_log_io::lemma_crossed_one(s1.recvd@@, sv.recvd@@, x);
+            crate::ports::deltars::coupling::store::lemma_rx_cross(s1, *sv, x);
+        }
+        r
     }
 
     /// `LogStore::object_store`.
@@ -86,6 +97,27 @@ impl LogStoreHandle {
     pub fn committer(&self) -> Arc<FileSystemCommitter> {
         unimplemented!("host: log store")
     }
+}
+
+/// [DL8] The bytes a read answered with, if any.
+pub open spec fn read_got(r: DeltaResult<Option<Bytes>>) -> Option<Bytes> {
+    match r { Ok(Some(b)) => Some(b), _ => None }
+}
+
+/// [DL8, port] The host's log store: `LogStore::read_commit_entry`, the bytes of a version (gate class 2). Trusted;
+/// its contract is the answer and what it tells of the history; it touches neither record (`read_commit_entry`, the
+/// wrapper, extends the receive record).
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub async fn host_read_commit_entry(store: &LogStoreHandle, version: Version, sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: DeltaResult<Option<Bytes>>)
+    ensures
+        crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
+        final(sv).recvd == old(sv).recvd,
+        r matches Ok(Some(b)) ==> version < final(sv).h@@.len() && final(sv).h@@[version as int] == b,
+        version < old(sv).h@@.len() ==> !(r matches Ok(None)),
+        r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+{
+    unimplemented!("host: object store")
 }
 
 /// delta-rs `logstore/mod.rs:903`: rename a temporary commit file into place with rename-if-not-exists (the

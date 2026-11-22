@@ -134,13 +134,16 @@ impl DynObjectStore {
     /// is a put-if-absent register per version. `Ok`: this call put the payload at the version. `AlreadyExists`: the
     /// version is taken, possibly by this very request (object_store retries a 5xx; D1). Any answer: other writers may
     /// have added entries, and this transaction's can appear only at this version, with these bytes.
-    #[verifier::external_body]
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     /// [SB-4, DL7-2] IOMatch at the write, and the send interface of the writer's log: the put requires that the
     /// request (this version, these bytes) stands in the writer's ghost log as its last segment's send. The log's
     /// handle admits a send only in a segment certified as the writer's action (`Attempt`: under the rely of the
     /// history below the version, the commit lands there). So an execution that put and did not return (a dropped
     /// future included) wrote only a commit its transaction may land.
+    /// [DL8, A24] The send wrapper: it forwards to the host's object store (`host_put_opts`, trusted, whose contract is
+    /// the store's answer and what it tells of the history) and the send record gains the request, with the history
+    /// below its version, on every answer: a put may land after an error answer (D1's retried 5xx). Until DL8 this
+    /// function was the trusted one, and the record's growth was assumed.
     pub async fn put_opts(&self, location: &path::Path, payload: PutPayload, opts: PutOptions, sv: &mut crate::ports::deltars::coupling::store::StoreView,
         wl: &crate::ports::deltars::coupling::writer::WLog) -> (r: Result<PutResult, Error>)
         requires
@@ -150,11 +153,60 @@ impl DynObjectStore {
             crate::ports::deltars::coupling::writer::put_recorded(*wl, uri_version(*location)->0, payload_bytes(payload)),
         ensures
             crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), Some((uri_version(*location)->0, payload_bytes(payload)))),
+            // [DL8] the send wrapper's contract: the record gains exactly the request that crossed
+            crate::protocol::ghost_log_io::sent_gains(old(sv).puts@@, final(sv).puts@@,
+                seq![(old(sv).h@@.take(uri_version(*location)->0), payload_bytes(payload))]),
             r is Ok ==> uri_version(*location)->0 < final(sv).h@@.len() && final(sv).h@@[uri_version(*location)->0] == payload_bytes(payload),
             r matches Err(Error::AlreadyExists { .. }) ==> uri_version(*location)->0 < final(sv).h@@.len(),
+            // [DL8] the receive wrapper's contract: the record gains the store's answer, with the history it then knows
+            crate::protocol::ghost_log_io::recvd_gains(old(sv).recvd@@, final(sv).recvd@@, seq![crate::ports::deltars::coupling::store::SAns {
+                answer: crate::ports::deltars::coupling::store::SAnswer::Put { v: uri_version(*location)->0, landed: r is Ok,
+                    taken: r matches Err(Error::AlreadyExists { .. }) },
+                known: final(sv).h@@ }]),
+            crate::ports::deltars::coupling::store::rx_grows(*old(sv), *final(sv)),
     {
-        unimplemented!("host: object store")
+        let ghost v = uri_version(*location)->0;
+        let ghost b = payload_bytes(payload);
+        let ghost h0 = sv.h@@;
+        let r = host_put_opts(self, location, payload, opts, sv).await; // [DL8, port] was the trusted body `unimplemented!`
+        proof {
+            sv.puts.borrow_mut().cross(seq![(h0.take(v), b)]); // [DL8, A24]
+            crate::protocol::ghost_log_io::lemma_crossed_one(old(sv).puts@@, sv.puts@@, (h0.take(v), b));
+            let s1 = *sv;
+            let x = crate::ports::deltars::coupling::store::SAns {
+                answer: crate::ports::deltars::coupling::store::SAnswer::Put { v, landed: r is Ok, taken: r matches Err(Error::AlreadyExists { .. }) },
+                known: sv.h@@ };
+            sv.recvd.borrow_mut().cross(seq![x]); // [DL8] the answer crosses back
+            crate::protocol::ghost_log_io::lemma_crossed_one(s1.recvd@@, sv.recvd@@, x);
+            crate::ports::deltars::coupling::store::lemma_rx_cross(s1, *sv, x);
+            assert(old(sv).recvd@@ == s1.recvd@@);
+        }
+        r
     }
+}
+
+
+/// [DL8, port] The host's object store: `ObjectStore::put_opts` with `PutMode::Create` on a commit path (gate class 2).
+/// The store is a put-if-absent register per version. `Ok`: this call put the payload at the version.
+/// `AlreadyExists`: the version is taken, possibly by this very request (object_store retries a 5xx; D1). Any answer:
+/// other writers may have added entries, and this transaction's can appear only at this version, with these bytes.
+/// Trusted; its contract is the answer and what it tells of the history (`view_grows`); it does not touch the send
+/// record (`put_opts`, the wrapper, extends it).
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub async fn host_put_opts(store: &DynObjectStore, location: &path::Path, payload: PutPayload, opts: PutOptions,
+    sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: Result<PutResult, Error>)
+    requires
+        opts.mode is Create,
+        uri_version(*location) is Some,
+        0 <= uri_version(*location)->0 <= old(sv).h@@.len(),
+    ensures
+        crate::ports::deltars::coupling::store::view_grows(*old(sv), *final(sv), Some((uri_version(*location)->0, payload_bytes(payload)))),
+        final(sv).puts == old(sv).puts, final(sv).recvd == old(sv).recvd,
+        r is Ok ==> uri_version(*location)->0 < final(sv).h@@.len() && final(sv).h@@[uri_version(*location)->0] == payload_bytes(payload),
+        r matches Err(Error::AlreadyExists { .. }) ==> uri_version(*location)->0 < final(sv).h@@.len(),
+{
+    unimplemented!("host: object store")
 }
 
 } // verus!

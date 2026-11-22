@@ -276,3 +276,150 @@ lines and changes the two `commit` call lines, which were diff-2 lines already. 
 (`scripts/bench/delta-rs/fork/make_fork.py`) strips the store view by line patterns; it was not extended to the
 transaction argument of SB-4 or to the writer's log of DL7, so the fork must be regenerated with those patterns
 added before the next performance run (the executable code is unchanged, so the measured fork stands).
+
+## 10. DL8: the I/O boundary on the library's records (2026-11-21, the user)
+
+A24's step 2 for delta-rs (`theory/contract-framework.md` §8.5, after step 1's raft-rs, smoltcp, quinn and Qdrant): the
+writer's I/O records as the library's `IoRec`, the store's shims as verified wrappers around trusted forwarding
+calls, the steps stating both directions in the library's words, and the real entry's ghost arguments as a named
+host contract instead of `Ghost::assume_new()`. Branch `deltars-io` from origin/main `e228947f`.
+
+### 10.1 Before (read from the code at `e228947f`)
+
+- **Out.** The commit loop (`kernel/transaction/mod.rs`, `commit_with_retries`) puts each attempt through
+  `FileSystemCommitter::commit` (`logstore/committer.rs`), which calls the object store's `put_opts`
+  (`shims/object_store.rs`). `put_opts` is trusted (`external_body`, the host's object store). Its precondition is
+  the send rule (`put_recorded`: the request stands in the writer's log as its last segment's send); its
+  postcondition `grows_except(old, new, Some((v, b)))` both grows the writer's view of the store `h` and appends
+  `(h.take(v), b)` to the send record `StoreView::puts` (a `GHist`): the equation on the record is assumed.
+- **In.** `LogStoreHandle::read_commit_entry(v, sv)` (trusted) returns a version's bytes and grows `h`
+  (`grows_except(.., None)`); `get_latest_version` (trusted, listing) returns a version and touches no ghost state.
+  The receive record the run model reads is `WLog::recvd` (a `GHist<DMsg>`): the `Hist` messages the writer's log
+  receives, appended by the ghost `wl_learn` at two points (`wl_put`, before each put; `wl_finish`, at the
+  return), each the whole view the writer then has (`Hist { to: me, h: dh(sv.h) }`). No read crosses it.
+- **The view `h` is the store's prefix the writer is entitled to, not only what it read.** The put shim grows it on
+  any answer (an `AlreadyExists` gives `v < h.len()`), the read shim by other writers' entries too. The commit
+  loop's proofs (landing, the conflict loop, D1's read-back) use those growth facts throughout.
+- **IOMatch over the lifetime** (`io_ok`, inside `wl_coupled` / `wl_done`): `recvd == recv_rec(log)`, and the
+  log's sends are the puts, in order.
+- **Paths past.** `write_commit_entry` / `abort_commit_entry` (the `TmpCommit` strategy) carry no record; the
+  verified `commit` requires `ConditionalPut`, so they are unreachable from verified code. `object_store()` hands
+  out the raw store; no verified code calls it.
+- **The real entry.** `IntoFuture::into_future` (external glue) calls `into_future_body(&mut StoreView::new(),
+  &mut WLog::new(Ghost::assume_new()))`. `into_future_body`'s precondition (the log coupled to this transaction,
+  the view the history the snapshot was read at, no puts, the owner's version absent) is nobody's obligation.
+- **The run model** (`coupling/dist_bridge.rs`): `sent` is `puts` (as the spec's `Put` requests), `recvd` is
+  `WLog::recvd`. The store is a contract node (gate class 2): it serves prefixes of its log (`Serve`) and lands or
+  refuses puts.
+
+### 10.2 Decisions
+
+- **The send record: `StoreView::puts`, an `IoRec<(Seq<Bytes>, Bytes)>`** (the history below the version, and the
+  bytes; unchanged element).
+- **The send wrapper: the `put_opts` shim, verified.** Its body becomes a call of a new trusted `host_put_opts`
+  (the object store's put; its contract keeps only the view's growth and the answer, not the record), followed by
+  the crossing. The request crosses on every answer: a put may land after an error answer (D1's retried 5xx), so
+  the record gains it in every case, as today. The committer's call `self.store.put_opts(..)` is unchanged.
+- **The real entry as a host contract.** `into_future_body` builds the writer's records itself (`IoRec::new()`
+  in a listed constructor), from ghost arguments the glue passes: the history the snapshot was read at and the
+  writer's constants. The glue's obligation is then one named predicate on those ghost values (the snapshot's
+  history, this transaction's identity), stated as `into_future_body`'s precondition; `Ghost::assume_new()` stays
+  only where the glue makes them, and the predicate is listed as a host contract.
+- **The receive side: two ways** (§10.3, the user's choice).
+
+### 10.3 The receive side
+
+The spec's writer learns by `Hist` messages (the store hands a prefix); the code learns by single reads and by put
+answers, and its view also grows by what the store's contract entitles it to know. Two designs:
+
+- **(A) The store's answers cross the receive record.** `WLog::recvd` becomes an `IoRec<DMsg>` crossed by the
+  read and put shims (verified wrappers around trusted forwarding calls) at each answer, with the answer's reading
+  as the spec's message: `Hist { to: me, h: dh(view after the answer) }` (a `Serve` the store may always send).
+  `io_ok`'s receive half becomes membership (every receipt of the log is one of the record's messages: the
+  log learns at `wl_put` / `wl_finish` the view the last answer left). The run model keeps reading `recvd`; its
+  messages are now crossings. Cost: the two shims, `io_ok` and the `lemma_wl_*` family, the bridge's `bound_ok`,
+  the commit loop's call sites of the read (three). About a day on top of the send side.
+- **(B) The send side and the entry contract only.** The receive record stays the ghost learning record, named as
+  such in §8.5 (the writer's receipts are the spec's `Hist` messages; the reads are checked against the view by the
+  read shim's contract, not recorded). Cost: half a day.
+
+(A) is what "the reads against `recvd`" in §8.5's plan asks for. Neither changes the view's growth facts the
+commit loop's proofs use (making reads the only source of the view would be a rewrite of those proofs, not
+proposed).
+
+The user chose (A) (2026-11-21).
+
+### 10.4 As built
+
+- **DL8-1, the send side** (`e43afc3d`). `StoreView::puts` is an `IoRec<(Seq<Bytes>, Bytes)>`, made by
+  `IoRec::new()` in `StoreView::new` (listed as a fresh constructor in `scripts/io_boundary_lint.py`). The
+  `put_opts` shim is verified: it calls the new trusted `host_put_opts` (the store's answer and `view_grows`; the
+  record is framed) and crosses the request `(h.take(v), b)` on every answer; its contract states
+  `sent_gains(old.puts, new.puts, [(h.take(v), b)])`. `grows_except` is `view_grows` plus the old equation on
+  `puts`, now proved at the wrapper instead of assumed.
+- **DL8-2, the receive side (design A).** One deviation from §10.3: the record is on the store's view, not on the
+  writer's log, and it keeps the answers, not their readings.
+  - **The record.** `StoreView::recvd: IoRec<SAns>`. An `SAns` is the answer (`Read { v, got }`,
+    `Replay { v }`, `Put { v, landed, taken }`, and `Snapshot` for the entry, DL8-3) with `known`, the view the
+    answer left. `rx_known(sv)`: the record is not empty and its last answer's `known` is the view.
+    `rx_grows(a, n)`: the record grew (prefix) and `rx_known(n)`.
+  - **The wrappers.** Four functions that were trusted are verified wrappers around new trusted forwarding calls
+    (contract unchanged, plus `recvd` framed): `LogStoreHandle::read_commit_entry` (`host_read_commit_entry`),
+    `EagerSnapshot::try_new` and `update` (`host_snapshot_try_new`, `host_snapshot_update`; the snapshot's replay
+    reads the log too, a call site §10.3 did not count), and the `put_opts` shim (its answer). Each crosses one
+    `SAns` and states `recvd_gains(old.recvd, new.recvd, [x])` and `rx_grows(old, new)`. `get_latest_version`
+    (listing) still touches no ghost state: its answer is a number the loop reads back through the reads.
+  - **The log's side.** `WLog::recvd` is gone, and `wl_learn` (`protocol/Delta/dist_log.rs`) no longer extends a
+    record. IOMatch's receive half (`io_ok`): `rx_known(sv)`, and `recvs_answered(wl, sv)`: every receipt the
+    log names is `ans_msg(me, a) = Hist { to: me, h: dh(a.known) }` for some answer `a` of the record. The log
+    learns at `wl_put` / `wl_finish` the view the last answer left (`lemma_answered_learn`); growth keeps the
+    receipts answered (`lemma_answered_grow`, and the broadcast `lemma_answered_prefix` for the two `.await?`
+    exits of the commit loop, which return the callee's error with no proof block).
+  - **The run model** (`dist_bridge.rs`): `w_run.recvd` is `ans_msgs(me, sv.recvd)`, the answers' readings, so a
+    receipt of the log is one of the run's messages by `recvs_answered`; the run starts from an empty record.
+  - **Callers.** `committer.commit` and `WinningCommitSummary::try_new` state `rx_grows` (their callees cross);
+    the commit loop's proof blocks are unchanged except the lemma preconditions they already discharge.
+  - **Two Verus notes.** A `broadcast use` inside `commit_with_retries` (a function nested in `into_future_body`)
+    did not reach its `.await?` exits; at module level it does. The lemma's own proof needed the prefix spelled
+    out (`subrange`) to be stable.
+- **DL8-3, the real entry.** `PreparedCommit::into_future_entry(self, h0, i)` (verified) is the glue's body now. It
+  makes the view with `StoreView::new(h0, me)` (the history the transaction was prepared against, its id, empty
+  records), crosses the store's first answer (`Snapshot`, `known = h0`: the host read that snapshot before the
+  commit), makes the writer's log with `WLog::new(wconsts(i, me, K))`, proves the coupling (`lemma_wl_fresh`) and
+  runs `into_future_body`. Its precondition is one named host contract, `entry_ok(h0)`: the configuration gate
+  (`gate_ok`), the preparation against `h0` (`prepared`) and the fresh transaction id (`absent(h0, txn_owner)`).
+  Its postcondition is `into_future_body`'s theorem from `h0` (`writer_ok`, `wl_done`), with the final view and log
+  returned as ghost values. The glue (`IntoFuture::into_future`, external) passes `Ghost::assume_new()` for the
+  two erased ghost arguments: what it owes is `entry_ok`, and the writer's index is free. Until DL8-3 the glue
+  made the view and the log itself, and `into_future_body`'s whole precondition was nobody's obligation (the log's
+  constants came from `Ghost::assume_new()`). `into_future_body`'s contract is unchanged.
+  - One Verus note: a `Ghost(x)` pattern in an async fn's parameter list is an internal Verus error
+    ("ill-formed unwrap_parameter header"); the entry takes plain `Ghost<_>` values.
+- **DL8-4, the checks.** `scripts/io_boundary_lint.py` lists delta-rs's wrappers (`put_opts`,
+  `read_commit_entry`, the snapshot's `try_new` and `update`, `into_future_entry`), its fresh constructor
+  (`StoreView::new`) and record fields (`StoreView.puts`, `StoreView.recvd`). `scripts/ghost_fields_lint.py`:
+  `StoreView.recvd` is IO, `WLog.recvd` is gone. `scripts/glog_negative_controls.sh`: `writer.rs` makes no
+  `GHist` any more. **No row in `step_contracts.py` yet.** The checker's step is a `&mut self` method whose premise
+  names the invariant; delta-rs's writer has one host-facing step, the entry (by value), and the run model's steps
+  are segments inside the commit loop (between `wl_put` / `wl_finish`), not functions. Each store call states its
+  crossing in the library's words at the wrapper (`sent_gains`, `recvd_gains`); a whole transaction's gain would
+  be "what it crossed", which adds nothing to `io_ok`. Left to A24 step 4 (the checker, strict, every case), which
+  needs a notion of step for this shape.
+- **DL8-5, controls** (`scripts/deltars/negative_controls.py`, `dl8-*`): the put's crossing removed
+  (`dl8-put-nocross`), a read's (`dl8-read-nocross`), the snapshot update's (`dl8-replay-nocross`), an answer
+  crossing with the view from before it (`dl8-stale`), the entry without the snapshot's answer (`dl8-noentry`), the
+  run model reading an answer as a history it did not tell (`dl8-reading`), and a crossing outside the wrappers
+  (`dl8-lint`: it verifies, the lint reports it). All rejected (2026-11-21), and the earlier eleven still are:
+
+  | control | mutation | rejected by |
+  |---|---|---|
+  | `dl8-put-nocross` | `put_opts` does not cross the request | `grows_except` and `sent_gains` at `put_opts` |
+  | `dl8-read-nocross` | `read_commit_entry` does not cross the answer | `recvd_gains` at `read_commit_entry`; `lemma_rx_cross` |
+  | `dl8-replay-nocross` | the snapshot's `update` does not cross | `recvd_gains` at `update`; `lemma_rx_cross` |
+  | `dl8-stale` | the put's answer crosses with the view before it | `lemma_rx_cross` (`known` is not the view) |
+  | `dl8-noentry` | the entry runs without the snapshot's answer | `lemma_wl_fresh` (`rx_known`) |
+  | `dl8-reading` | an answer read as the empty history | `lemma_answered_learn` (the learned view is no answer's reading) |
+  | `dl8-lint` | a crossing in `committer.commit` | `io_boundary_lint.py` (`commit` is not a listed wrapper) |
+
+- **Gate** on `e92bf816` (the six jobs, clean pushed tree): green, 10,433 verified / 0 errors, 0 trigger notes;
+  logs in `~/gate-logs/deltars-io-dl8-e92bf816`. Not merged into main (waits for the user).
