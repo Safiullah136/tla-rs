@@ -1773,7 +1773,8 @@ run must give (TIO-5c discharges these from `Host`'s step contracts):
 
 What stays trusted, as one premise (`req_ok`, the client and the network): a request handed in at call `x` carries
 only facts that existed before `x` began: a timestamp the environment issued at a stamp before it, a commit status
-a primary handed out in a call that returned before it. The proof: the request was handed in before the segment's
+a primary handed out in a call that began before it (as built in TIO-5b: "returned before it"; corrected by
+TIO-6.0, §4.44). The proof: the request was handed in before the segment's
 call (P1: the store's calls do not overlap), the environment's segment is stamped before the request arrived, and the
 primary's `ObserveStatus` segment, whose record the reply carried (`reply_matched`), was recorded no later than the
 call that handed the reply out.
@@ -1849,6 +1850,9 @@ says nothing about it. The proof needs less: the status segment's stamp is at mo
 (`lemma_status_made`: `seg_stamp <= ts[y]`), and a reply cannot leave before the call that sends it began. Change
 the case to `ts[y] < ts[x]`; the proof gets shorter, the premise becomes one a real client and network satisfy. To do
 before anything else.
+*Done:* `req_ok` reads `ts[y] < ts[x]`; `lemma_evidence_earlier` loses one line; `run_model` 19 verified, 0 errors,
+no trigger notes; control `tio5-req` (the clause dropped) still rejected. `theorem_hosts_tikv`'s statement names
+`req_ok` and so carries the weaker premise.
 
 **What differs from `Host`.**
 1. *No call boundaries.* `Host`'s state is a value; a step relates the value before and after (`host_call`), and a

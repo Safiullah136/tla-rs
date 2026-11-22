@@ -89,9 +89,9 @@ CONTROLS = {
         M_RUNM, "lemma_seg_stamps_mono",
         "a store's calls may overlap (no P1): its segments' stamps out of order"),
     "tio5-req": (RUNM,
-        "            && runs[j].te[y] < runs[i].ts[x])\n", "            )\n",
+        "            && runs[j].ts[y] < runs[i].ts[x])\n", "            )\n",
         M_RUNM, "lemma_evidence_earlier",
-        "a request may carry a commit status before the primary's call that handed it out returned"),
+        "a request may carry a commit status before the primary's call that handed it out began"),
 }
 
 

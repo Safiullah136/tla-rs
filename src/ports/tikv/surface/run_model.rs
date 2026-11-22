@@ -101,7 +101,9 @@ pub open spec fn tx_ok(cfg: TCfg, i: int, r: TRun) -> bool {
 /// [TIO-5b] THE TRUSTED PREMISE (the client and the network): a request handed in at call `x` of a store carries only
 /// facts that existed before `x` began: a timestamp above the initial safe point; a fact the environment made at a
 /// stamp before it (the TSO issued the timestamp, and the client sent the request after it had it); a commit status a
-/// primary handed out in a call that returned before it (the reply reached the client, which then sent the request).
+/// primary handed out in a call that began before it (the reply left after the call that sent it began, reached the client,
+/// which then sent the request). [TIO-6.0] Not "returned before it": a reply leaves in the middle of its call, so a
+/// request can arrive elsewhere before that call returns; the proof reads the call's start only.
 pub open spec fn req_ok(cfg: TCfg, runs: Seq<TRun>) -> bool {
     forall|i: int, x: int, u: int, f: Fact| 0 <= i < cfg.n && #[trigger] handed_in(runs[i], x, u) && runs[i].recvd[x + 1][u] is Req
         && #[trigger] cmd_facts(cfg, runs[i].recvd[x + 1][u]->Req_0, f) ==>
@@ -109,7 +111,7 @@ pub open spec fn req_ok(cfg: TCfg, runs: Seq<TRun>) -> bool {
         || (exists|e1: int| #[trigger] made(cfg, finals(runs), cfg.n, e1, f) && seg_stamp(runs[cfg.n], e1) < runs[i].ts[x])
         || (f is Commit && exists|j: int, y: int, w: int| 0 <= j < cfg.n && #[trigger] handed_out(runs[j], y, w)
             && runs[j].sent[y + 1][w] is Rep && status_is(runs[j].sent[y + 1][w]->Rep_0, f->Commit_0, f->Commit_1)
-            && runs[j].te[y] < runs[i].ts[x])
+            && runs[j].ts[y] < runs[i].ts[x])
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -269,9 +271,8 @@ pub proof fn lemma_evidence_earlier(cfg: TCfg, runs: Seq<TRun>)
             } else {
                 let (j, y, w) = choose|j: int, y: int, w: int| 0 <= j < cfg.n && #[trigger] handed_out(runs[j], y, w)
                     && runs[j].sent[y + 1][w] is Rep && status_is(runs[j].sent[y + 1][w]->Rep_0, f->Commit_0, f->Commit_1)
-                    && runs[j].te[y] < ri.ts[x];
+                    && runs[j].ts[y] < ri.ts[x];
                 let e1 = lemma_status_made(cfg, runs, j, y, w);
-                assert(runs[j].ts[y] <= runs[j].te[y]);
                 assert(stamp[j][e1] == seg_stamp(runs[j], e1));
             }
         }
