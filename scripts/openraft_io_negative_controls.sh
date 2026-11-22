@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Negative controls for openraft's send records (A24; src/protocol/ghost_log_io.rs, docs/ghost-log/openraft/
+# roadmap.md §0.10): each control weakens one place where a record is written or stated and verifies the one
+# function that must then fail; the last checks the lint that keeps the records' writers few.
+#   scripts/openraft_io_negative_controls.sh <verus>
+# 1. The queue's wrapper pushes a command without recording its message: `hand_out` must fail (`sent_gains`).
+# 2. A returned vote reply is not recorded: `handle_vote_req` must fail.
+# 3. The heartbeats are handed to the workers unrecorded: `broadcast_heartbeat` must fail.
+# 4. A stream's request is built unrecorded: `next_request` must fail.
+# 5. A step that may start an election says it handed nothing out (`sent_same` for `sent_step`):
+#    `handle_tick_election` must fail.
+# 6. A call of a run need not state its record's gain (`or_rec_call` without `sent_step`): `lemma_rec_call`, the
+#    link from the records to the run theorem, must fail.
+# 7. A record extended outside the wrappers (in `postpone_command`): `scripts/io_boundary_lint.py` must report it.
+set -uo pipefail
+verus=$1
+cd "$(dirname "$0")/.."
+rc=0
+O=src/ports/openraft/engine/engine_output.rs
+E=src/ports/openraft/engine/engine_impl.rs
+P=src/ports/openraft/core/protocol.rs
+T=src/ports/openraft/replication/stream_protocol.rs
+B=src/ports/openraft/exec_bridge.rs
+mutate() {   # file, text to replace (once), replacement
+    python3 - "$1" "$2" "$3" <<'PY'
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+assert s.count(old) == 1, (old[:80], s.count(old))
+open(p, 'w').write(s.replace(old, new))
+PY
+}
+control() {   # name, file, text to replace, replacement, function expected to fail, its module
+    name=$1; f=$2; old=$3; new=$4; want=$5; mod=$6
+    [ -z "$(git status --porcelain "$f")" ] || { echo "$f has changes: commit them first" >&2; exit 2; }
+    mutate "$f" "$old" "$new" || { echo "NOT APPLIED: $name"; rc=1; return; }
+    out=$(timeout 2400 "$verus" --crate-type=dylib src/lib.rs --triggers-mode silent --verify-only-module "$mod" --verify-function "$want" 2>&1); st=$?
+    git checkout -q "$f"
+    if [ $st -eq 124 ]; then
+        echo "NO VERDICT (timeout): $name"; rc=1
+    elif echo "$out" | grep -qE "verification results:: [0-9]+ verified, [1-9][0-9]* errors"; then
+        echo "rejected: $name ($want fails; $(echo "$out" | grep -E -A3 '^error' | grep -m1 -- '-->' | sed 's/^ *--> *//'))"
+    else
+        echo "ACCEPTED: $name"; echo "$out" | grep "verification results\|^error" | head; rc=1
+    fi
+}
+control "the queue's wrapper records nothing" $O \
+    "        proof { self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::view::to_each(ds, m)); } // [A24]" \
+    "        proof { self.gsent.borrow_mut().cross(Seq::empty()); } // NEGATIVE CONTROL [A24]" \
+    "hand_out" ports::openraft::engine::engine_output
+control "a returned vote reply is not recorded" $E \
+    "        let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
+        vr
+    }" \
+    "        let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(Seq::empty()); Engine::lemma_inv_gsent(e_io, *self); }   // NEGATIVE CONTROL
+        vr
+    }" \
+    "handle_vote_req" ports::openraft::engine::engine_impl
+control "the heartbeats are not recorded" $P \
+    "            self.engine.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::heartbeat::hb_wires(e, events@));" \
+    "            self.engine.output.gsent.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
+    "broadcast_heartbeat" ports::openraft::core::protocol
+control "a stream's request is not recorded" $T \
+    "            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_wires(e.state.universe(), payload.vote, target, seg));" \
+    "            self.gsent.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
+    "next_request" ports::openraft::replication::stream_protocol
+control "an electing step says it handed nothing out" $P \
+    "        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room()," \
+    "        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // NEGATIVE CONTROL
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room()," \
+    "handle_tick_election" ports::openraft::core::protocol
+control "a run's call need not state its record's gain" $B \
+    "    &&& Engine::sent_step(a, b)
+    &&& outs_recorded(b.state.glog(), sw)" \
+    "    &&& outs_recorded(b.state.glog(), sw)   // NEGATIVE CONTROL: no sent_step" \
+    "lemma_rec_call" ports::openraft_exec_bridge
+# 7: the lint
+[ -z "$(git status --porcelain $O)" ] || { echo "$O has changes: commit them first" >&2; exit 2; }
+mutate $O "        crate::ports::openraft::shims::tracing::debug!(\"postpone command: {:?}\", cmd);" \
+    "        proof { self.gsent.borrow_mut().cross(Seq::empty()); } // NEGATIVE CONTROL" 2>/dev/null
+if [ -z "$(git status --porcelain $O)" ]; then
+    echo "NOT APPLIED: lint"; rc=1
+elif python3 scripts/io_boundary_lint.py >/dev/null; then echo "ACCEPTED: a record extended outside the wrappers"; rc=1
+else echo "rejected: a record extended outside the wrappers (io_boundary_lint.py reports it)"; fi
+git checkout -q $O
+exit $rc

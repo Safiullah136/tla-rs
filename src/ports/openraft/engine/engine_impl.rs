@@ -1007,7 +1007,8 @@ impl Engine
         ensures Engine::sent_step(*old(self), *self),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::snap::snap_msg(old(self).state.universe(), vote, snapshot))]),   // [A20-7] the receipts read the request
             self.inv(),
-            exists|m: crate::protocol::RaftOR::types::LRaftMessage| #[trigger] crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), m) && m is AppendResponse && m->AppendResponse_follower == self.state.gc().my_id,   // [A20-7] the reply (the refusal or the response) is recorded, to the request's leader crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
+            exists|m: crate::protocol::RaftOR::types::LRaftMessage| #[trigger] crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), m) && m is AppendResponse && m->AppendResponse_follower == self.state.gc().my_id,   // [A20-7] the reply (the refusal or the response) is recorded, to the request's leader
+            crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
     {
         proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader

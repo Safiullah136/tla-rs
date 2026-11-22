@@ -54,10 +54,22 @@ CASES = {
         ),
         'src/ports/quinn/connection/streams/couple.rs': dict(wrappers=['glog_rec']),
     },
+    # [A24] openraft: the send direction only (receipts are read off the log, openraft/roadmap.md 0.10). The Engine
+    # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them
+    # (`handle_vote_req`'s reply); the carrier's `broadcast_heartbeat` hands the heartbeat events to the workers;
+    # a replication stream builds its request in `next_request`, on its own record.
+    'openraft': {
+        'src/ports/openraft/engine/engine_output.rs': dict(
+            wrappers=['hand_out'], fresh=['default', 'new'], fields=['EngineOutput.gsent']),
+        'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req']),
+        'src/ports/openraft/core/protocol.rs': dict(wrappers=['broadcast_heartbeat']),
+        'src/ports/openraft/replication/stream_protocol.rs': dict(
+            wrappers=['next_request'], fields=['StreamProtocol.gsent']),
+    },
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'timely', 'tikv', 'qdrant', 'deltars']
+PENDING = ['kad', 'timely', 'tikv', 'qdrant', 'deltars']
 
 
 def enclosing_fn(lines, i):
