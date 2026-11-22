@@ -540,4 +540,18 @@ pub proof fn lemma_seg_past_prefix(fin: Seq<Entry>, l: Seq<Entry>, k: int)
     }
 }
 
+/// [TIO-6] A status reply matched in a store's certified history names a transaction whose primary is that store: its
+/// record closes an `ObserveStatus` segment, whose local guard says so.
+pub proof fn lemma_status_primary(cfg: TCfg, i: int, log: Seq<Entry>, rep: Reply)
+    requires crate::ports::tikv::surface::store::log_refines(cfg, i, log), reply_matched(log, rep), rep is Status,
+    ensures primary_home(cfg, rep->Status_txn) == i,
+{
+    let t = rep->Status_txn;
+    let at = rep->Status_at;
+    assert(log[at - 1] == CEntry::Close(crate::ports::tikv::surface::compose_bridge::observe_label(t)));
+    let k = lemma_close_is_seg_hi(log, at - 1);
+    gc::lemma_seg_facts::<TikvP>(proj_init(), log, (cfg, i), k);
+    assert(gc::seg_label::<TikvP>(log, k) == crate::ports::tikv::surface::compose_bridge::observe_label(t));
+}
+
 } // verus!

@@ -1710,4 +1710,15 @@ pub proof fn ghost_store_decide_for(tracked inv: &SchedInv, tracked st_half: &mu
     });
 }
 
+/// [TIO-6.3] What a state of the atomic invariant gives the run theorem: the store's value is a certified run of the spec
+/// and the run so far satisfies `run_inv`. (The rest of `sched_store::cstore_ok` is the run's premises: an empty start,
+/// the first slice, the steps' instants.)
+pub proof fn lemma_inv_run(k: SchedK, g: SchedGhost)
+    requires FinePred::inv(k, g),
+    ensures
+        super::sched_store::st_run_ok(g.store@),
+        super::sched_store::run_inv(g.store@.cfg, g.store@.log, g.ins@, g.outs@, g.hist),
+{
+}
+
 } // verus!

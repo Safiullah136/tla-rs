@@ -383,9 +383,9 @@ impl SchedulerTaskCallback {
         }
     }
 
-    /// [TIO-4, A24] The concurrent host's send wrapper: the hand-over to the client (`execute`), then the reply crosses
-    /// the send record in the atomic invariant (`ghost_store_hand_over`) with its reading; a reply the spec observes
-    /// brings the ticket of its record.
+    /// [TIO-4, A24] The concurrent host's send wrapper: the reply crosses the send record in the atomic invariant
+    /// (`ghost_store_hand_over`) with its reading, then the hand-over to the client (`execute`); a reply the spec
+    /// observes brings the ticket of its record.
     fn execute_recorded_c(self, pr: ProcessResult, Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>,
         Tracked(inv): Tracked<&super::sched_ghost::SchedInv>, Tracked(tk): Tracked<Option<vstd::resource::imap::GhostIPointsTo<nat, crate::ports::tikv::surface::store::Reply>>>)
         requires
@@ -394,9 +394,11 @@ impl SchedulerTaskCallback {
             tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == rep->Some_0,
     {
         let ghost x = crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Result { pr }, rep }; // [TIO-4c] what crosses
-        self.execute(pr);
+        // [TIO-6.2] the crossing first, then the hand-over ("record before hand-out"): the reply leaves after its
+        // crossing's instant, which the run theorem's premise on requests reads
         let Tracked(cred) = create_open_invariant_credit();
         proof { super::sched_ghost::ghost_store_hand_over(inv, x, tk, cred); } // [TIO-4]
+        self.execute(pr);
     }
 
     #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
