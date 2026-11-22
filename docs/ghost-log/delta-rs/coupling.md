@@ -268,3 +268,38 @@ history directly, which gives P2 at the store.
 4. The composition lemma in `src/protocol/Delta` (LogRefines), and the `LogProtocol` instance for Delta, so that the
    case uses the shared core like the others.
 5. DL4: the three fixes, after which everything verifies.
+
+## 6. StateMatch in the one format: inventory (phase 0, 2026-11-22)
+
+The format is `theory/contract-framework.md` §8.4 (OpenRaft, raft-rs, smoltcp, quinn, kad and Qdrant are in it).
+Measured at `main` `50a52100`.
+
+**What StateMatch is today.** The writer is a node of the distributed spec (`protocol/Delta/dist.rs`): `DNode { hist,
+puts, told }`, the replay of its log (`wnode`). The coupling is `wl_coupled(wl, K, sv)` (`coupling/writer.rs`), a
+relation, field by field:
+
+| Node field | `wl_coupled` says | What it is tied to | Kind of that state (§8.3) |
+|---|---|---|---|
+| `hist` | `hist == dh(wl.hk)`, and `wl.hk` is a prefix of `sv.h` | the bytes of the history the writer last learned, and the store's versions as the writer learned them | `hk` LOCAL, `sv.h` H (a `GHist` the store's shims extend) |
+| `puts` | `puts.len() == sv.puts.len()`, each request's history is the record's | the PUTs the writer issued | `sv.puts` IO |
+| `told` | `None` | nothing: the loop has not returned | (the loop's position) |
+
+and beside them LogRefines (`wlog_ok`, `wcert`) and IOMatch (`io_ok`).
+
+**What stands between delta-rs and the format.** No field of the node is read off executable state, and no clause of
+`wl_coupled` mentions one. The writer keeps none of the node's state itself: what it learned, what it sent and what
+it told all crossed its I/O. The one executable value near `hist` is the loop's `read_snapshot`, a prefix of `sv.h`
+(`snap_h(read_snapshot) == sv.h.take(version + 1)`), but not the node's `hist`: the writer learns the store's
+history at its puts and its return (`wl_put`, `wl_finish`, which set `hk = sv.h`), and the loop's snapshot can be
+older. So in the format the view is all `[replay]`, and by rule 4 none of `wl_coupled`'s clauses is a tie: each ties
+the replay to ghost I/O state, which is IOMatch's matter. delta-rs's StateMatch is empty.
+
+**Ways, for the user.**
+- (1) *The degenerate instance.* A view with three `[replay]` fields; three ties, each `true` with its reason (the
+  writer keeps no copy; IOMatch ties the field to what crossed); `wl_coupled`'s clauses named for what they are: an
+  IOMatch part (`hist` against the learned bytes and the store's versions, `puts` against the put record, `told`
+  against the return) beside `io_ok`. Form only. About half a day, plus the gate.
+- (2) *Not applicable, recorded.* The lint gets a delta-rs row (all `[replay]`, no ties) over a view written for it;
+  `wl_coupled` stays as it is, and §8.4 records why delta-rs's StateMatch is empty. A few hours.
+- (3) *Tie `hist` to the snapshot.* Not form only: it changes what the coupling says (the snapshot can lag `hk`).
+  Not recommended.
