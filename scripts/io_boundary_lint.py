@@ -9,7 +9,10 @@ where the messages cross and nowhere else. This lint keeps it:
     fresh one would forget what crossed;
   - a field of type `IoRec` is declared only in the structures a case lists;
   - a call that hands messages to unverified code without a record of its own (`RAW`) is made only inside its
-    wrapper.
+    wrapper;
+  - (OpenRaft, A24 phase 2 step 3) a receipt tagged as a row's reading (`PMsg::Ann(row)`, which the agreement
+    theorem takes from the named rows instead of proving it from the sender's record) is tagged so only in the
+    functions listed in `ANN`, with the rows listed there: a payload reading cannot be moved to the rows unseen.
 
 The equations at the steps (`sent_gains`, `recvd_gains`, `sent_same`, `recvd_same`) are checked by
 `scripts/locality/step_contracts.py`; together: a verified step cannot hand a message out or take one in without
@@ -102,6 +105,16 @@ RAW = {
     'openraft': [(r'\.heartbeat_handle\.broadcast\(', 'hand_heartbeats')],
 }
 
+# [A24, phase 2, step 3] OpenRaft's readings that depend on the receiver's state, and their rows: file -> function ->
+# rows (roadmap.md §0.10, exec_bridge.rs `ann_ok`). Every other tagged receipt is a payload reading, proved.
+ANN = {
+    'src/ports/openraft/coupling/recv.rs': {'snap_trx': [47], 'learn_trx': [39], 'echo_trx': [36]},
+    'src/ports/openraft/coupling/fcommit.rs': {'ghost_learn_commit': [39]},
+    'src/ports/openraft/coupling/read.rs': {'ghost_ae_echo': [36]},
+    'src/ports/openraft/engine/engine_impl.rs': {'handle_install_full_snapshot': [47]},
+    'src/ports/openraft/core/protocol.rs': {'notify_rx': [34, 44, 49], 'handle_notification': [34, 44, 49]},
+}
+
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
 PENDING = ['kad', 'timely', 'tikv']
 
@@ -109,7 +122,7 @@ PENDING = ['kad', 'timely', 'tikv']
 def enclosing_fn(lines, i):
     for k in range(i, -1, -1):
         # [DL8] `async fn` too (delta-rs's store shims are async)
-        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:async\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
+        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:open\s+|closed\s+)?(?:broadcast\s+)?(?:async\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
         if m:
             return m.group(1)
     return None
@@ -125,7 +138,7 @@ def enclosing_struct(lines, i):
 
 def main():
     allowed = {f: spec for files in CASES.values() for f, spec in files.items()}
-    bad, seen = [], dict(cross=0, fresh=0, fields=0, raw=0)
+    bad, seen = [], dict(cross=0, fresh=0, fields=0, raw=0, ann=0)
     for root, _, names in os.walk('src'):
         for n in names:
             if not n.endswith('.rs'):
@@ -156,6 +169,11 @@ def main():
                             fn = enclosing_fn(lines, i)
                             if fn != wrapper:
                                 bad.append(f'{path}:{i + 1}: messages handed out in `{fn}` past the wrapper `{wrapper}` ({case})')
+                for m in re.finditer(r'PMsg::Ann\((\d+)\)', line):
+                    seen['ann'] += 1
+                    fn = enclosing_fn(lines, i)
+                    if int(m.group(1)) not in ANN.get(path, {}).get(fn, []):
+                        bad.append(f'{path}:{i + 1}: a receipt tagged as row {m.group(1)}\'s reading in `{fn}`, which `ANN` does not list with it')
                 m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*Tracked<[^>]*\bIoRec<', line)
                 if m:
                     seen['fields'] += 1
@@ -168,7 +186,7 @@ def main():
         bad.append(f'{o}: defines a method `cross`; the lint reads every `.cross(` as the I/O record\'s (rename it)')
     for b in bad:
         print(b)
-    print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records, {seen['raw']} raw hand-overs over "
+    print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records, {seen['raw']} raw hand-overs, {seen['ann']} row-tagged readings over "
           f"{len(CASES)} case(s) ({', '.join(CASES)}); not yet on IoRec: {', '.join(PENDING)}; "
           f"{'no violation' if not bad else str(len(bad)) + ' VIOLATION(S)'}")
     sys.exit(1 if bad else 0)

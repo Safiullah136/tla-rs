@@ -357,7 +357,7 @@ impl Engine {
             !(old(self).state.commit_view() > pre.state.commit_view()) ==> crate::ports::openraft::coupling::segment::recvs_in(self.state.glog(), old(self).state.glog().len() as int, Set::empty()),   // [A24, phase 2] no receipt when the commit did not move
             self.inv(),
             // [A24, phase 2] the receive wrapper: the share joins the receive record when the commit moved
-            crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::learn_rx(pre, *old(self))),
+            crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::learn_trx(pre, *old(self))),
             Engine::recv_step(*old(self), *self),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, output: crate::ports::openraft::engine::EngineOutput { grecvd: self.output.grecvd, ..old(self).output }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
@@ -437,9 +437,12 @@ impl Engine {
         proof { if !moved { assert(e2.state.glog() == e1.state.glog()); } }   // [A24, phase 2]
         let ghost e_r = *self;
         proof {   // [port, A24, phase 2] the receive wrapper for the commit share the request taught: it joins the receive record when the commit moved
-            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_rx(pre, e1));
+            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_trx(pre, e1));
             Engine::lemma_inv_grecvd(e_r, *self);
-            crate::ports::openraft::coupling::recv::lemma_recv_step_if(e1, *self, moved, learn_recv(pre, e1));
+            let lr = learn_recv(pre, e1);
+            assert(crate::ports::openraft::coupling::recv::learn_trx(pre, e1) =~= (if moved { seq![(lr.0, lr.1, crate::ports::openraft::coupling::wire::PMsg::Ann(39))] } else { Seq::empty() }));
+            assert(set![(lr.0, lr.1)] =~= set![lr]);
+            crate::ports::openraft::coupling::recv::lemma_recv_step_if(e1, *self, moved, (lr.0, lr.1, crate::ports::openraft::coupling::wire::PMsg::Ann(39)));
         }
     }
 }

@@ -667,6 +667,7 @@ pub(crate) proof fn lemma_orc_kept(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<
         recvs_seq(st[c].state.glog(), 0, cat(ins, c)),
     decreases c,
 {
+    hide(Engine::coupled);   // [A24, phase 2, step 3] as `lemma_or_kept`: not needed here (the records' entries grew the context)
     if c > 0 {
         lemma_orc_kept(u, cfg0, i, st, ks, ins, outs, ts, te, c - 1);
         let c1 = c - 1;
@@ -1016,40 +1017,49 @@ pub(crate) proof fn theorem_exec_openraft_crash(u: Set<u64>, cfg0: Set<int>, sts
 
 /// What the call from `a` to `b` handed out through the Engine: its record's gain.
 pub(crate) open spec fn rec_out(a: Engine, b: Engine) -> Seq<Io> {
+    crate::ports::openraft::coupling::wire::proj(rec_tout(a, b))
+}
+
+/// [A24, phase 2, step 3] The same, each component with its physical message.
+pub(crate) open spec fn rec_tout(a: Engine, b: Engine) -> Seq<crate::ports::openraft::coupling::wire::TIo> {
     b.output.gsent@@.skip(a.output.gsent@@.len() as int)
 }
 
 /// [A24] One call of an Engine step over the records: it states its send record's gain and that the log holds it
 /// (`Engine::sent_step`), and that every receipt it wrote is one of the messages its receive record gained
 /// (`Engine::recv_step`, phase 2); the streams sent `sw` meanwhile.
-pub(crate) open spec fn or_rec_call(a: Engine, b: Engine, sw: Seq<Io>) -> bool {
+pub(crate) open spec fn or_rec_call(a: Engine, b: Engine, sw: Seq<crate::ports::openraft::coupling::wire::TIo>) -> bool {
     &&& b.inv()
     &&& a.state.glog().is_prefix_of(b.state.glog())
     &&& Engine::recv_step(a, b)
     &&& Engine::sent_step(a, b)
-    &&& outs_recorded(b.state.glog(), sw)
+    &&& outs_recorded(b.state.glog(), crate::ports::openraft::coupling::wire::proj(sw))
+    &&& crate::ports::openraft::coupling::wire::closed(a.state.universe(), a.state.gc().my_id, sw)   // [step 3] the streams' requests, each with every payload reading (`next_request`)
     &&& b.state.universe() == a.state.universe()
     &&& b.state.gc() == a.state.gc()
 }
 
 /// The records' gains are what the step states it was handed and handed out, so the call is the run model's.
-pub(crate) proof fn lemma_rec_call(a: Engine, b: Engine, sw: Seq<Io>)
+pub(crate) proof fn lemma_rec_call(a: Engine, b: Engine, sw: Seq<crate::ports::openraft::coupling::wire::TIo>)
     requires or_rec_call(a, b, sw),
-    ensures or_call(a, b, Engine::rx_of(a, b), rec_out(a, b) + sw),
+    ensures or_call(a, b, crate::ports::openraft::coupling::wire::proj(Engine::rx_of(a, b)), rec_out(a, b) + crate::ports::openraft::coupling::wire::proj(sw)),
 {
     reveal(Engine::recv_step);
-    let ws = choose|ws: Seq<Io>| #![trigger crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws)]
-        crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws) && outs_recorded(b.state.glog(), ws);
-    assert(rec_out(a, b) =~= ws);
-    let o = rec_out(a, b) + sw;
+    let tws = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws)]
+        crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws) && outs_recorded(b.state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
+        && crate::ports::openraft::coupling::wire::closed(a.state.universe(), a.state.gc().my_id, ws);
+    assert(rec_tout(a, b) =~= tws);
+    let ws = crate::ports::openraft::coupling::wire::proj(tws);
+    let pw = crate::ports::openraft::coupling::wire::proj(sw);
+    let o = rec_out(a, b) + pw;
     assert forall|x: int| 0 <= x < o.len() implies recorded_to(b.state.glog(), (#[trigger] o[x]).0, o[x].1) by {
-        if x < ws.len() { assert(o[x] == ws[x]); } else { assert(o[x] == sw[x - ws.len()]); }
+        if x < ws.len() { assert(o[x] == ws[x]); } else { assert(o[x] == pw[x - ws.len()]); }
     }
 }
 
 /// What each call of a node was handed: the receive record's gain (phase 2).
 pub(crate) open spec fn rec_ins(st: Seq<Engine>, n: nat) -> Seq<Seq<Io>> {
-    Seq::new(n, |c: int| Engine::rx_of(st[c], st[c + 1]))
+    Seq::new(n, |c: int| crate::ports::openraft::coupling::wire::proj(Engine::rx_of(st[c], st[c + 1])))
 }
 
 pub(crate) open spec fn rec_inss(sts: Seq<Seq<Engine>>, ts: Seq<Seq<int>>) -> Seq<Seq<Seq<Io>>> {
@@ -1057,16 +1067,16 @@ pub(crate) open spec fn rec_inss(sts: Seq<Seq<Engine>>, ts: Seq<Seq<int>>) -> Se
 }
 
 /// What each call of a node handed out: the Engine record's gain, then the streams' requests.
-pub(crate) open spec fn rec_outs(st: Seq<Engine>, sw: Seq<Seq<Io>>) -> Seq<Seq<Io>> {
-    Seq::new(sw.len(), |c: int| rec_out(st[c], st[c + 1]) + sw[c])
+pub(crate) open spec fn rec_outs(st: Seq<Engine>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>) -> Seq<Seq<Io>> {
+    Seq::new(sw.len(), |c: int| rec_out(st[c], st[c + 1]) + crate::ports::openraft::coupling::wire::proj(sw[c]))
 }
 
-pub(crate) open spec fn rec_outss(sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<Io>>>) -> Seq<Seq<Seq<Io>>> {
+pub(crate) open spec fn rec_outss(sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>) -> Seq<Seq<Seq<Io>>> {
     Seq::new(sts.len(), |i: int| rec_outs(sts[i], sws[i]))
 }
 
 /// Node `i`'s run over the records: `or_run_ok` with each call's sends read off the records.
-pub(crate) open spec fn or_rec_run_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, sw: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> bool {
+pub(crate) open spec fn or_rec_run_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>, ts: Seq<int>, te: Seq<int>) -> bool {
     &&& st.len() == ts.len() + 1
     &&& te.len() == ts.len() && sw.len() == ts.len()
     &&& or_fresh(st[0])
@@ -1079,7 +1089,7 @@ pub(crate) open spec fn or_rec_run_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: S
 
 /// [A24] openraft, end to end, for every run without a restart, with what each node sent read off its records
 /// (`theorem_exec_openraft` at `outs := rec_outss(sts, sws)`).
-pub(crate) proof fn theorem_exec_openraft_rec(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+pub(crate) proof fn theorem_exec_openraft_rec(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
     requires
         0 < u.len(),
         sts.len() == u.len(), sws.len() == u.len(), ts.len() == u.len(), te.len() == u.len(),
@@ -1109,7 +1119,7 @@ pub(crate) proof fn theorem_exec_openraft_rec(u: Set<u64>, cfg0: Set<int>, sts: 
 
 /// [A24] One call of a run with restarts over the records. A restart is handed nothing and hands nothing out; the
 /// restarted Engine's records start anew (`EngineOutput::default`).
-pub(crate) open spec fn or_rec_ccall(a: Engine, b: Engine, k: OrKind, sw: Seq<Io>) -> bool {
+pub(crate) open spec fn or_rec_ccall(a: Engine, b: Engine, k: OrKind, sw: Seq<crate::ports::openraft::coupling::wire::TIo>) -> bool {
     match k {
         OrKind::Step => or_rec_call(a, b, sw) && outs_stay(a.state.gs.tl@@, b.state.gs.tl@@),
         OrKind::Restart(io) => or_restart(a, b, io) && sw.len() == 0,
@@ -1118,7 +1128,7 @@ pub(crate) open spec fn or_rec_ccall(a: Engine, b: Engine, k: OrKind, sw: Seq<Io
 
 pub(crate) open spec fn rec_cin(a: Engine, b: Engine, k: OrKind) -> Seq<Io> {
     match k {
-        OrKind::Step => Engine::rx_of(a, b),
+        OrKind::Step => crate::ports::openraft::coupling::wire::proj(Engine::rx_of(a, b)),
         OrKind::Restart(io) => Seq::<Io>::empty(),
     }
 }
@@ -1131,23 +1141,23 @@ pub(crate) open spec fn rec_cinss(sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>) 
     Seq::new(sts.len(), |i: int| rec_cins(sts[i], kss[i]))
 }
 
-pub(crate) open spec fn rec_cout(a: Engine, b: Engine, k: OrKind, sw: Seq<Io>) -> Seq<Io> {
+pub(crate) open spec fn rec_cout(a: Engine, b: Engine, k: OrKind, sw: Seq<crate::ports::openraft::coupling::wire::TIo>) -> Seq<Io> {
     match k {
-        OrKind::Step => rec_out(a, b) + sw,
+        OrKind::Step => rec_out(a, b) + crate::ports::openraft::coupling::wire::proj(sw),
         OrKind::Restart(io) => Seq::<Io>::empty(),
     }
 }
 
-pub(crate) open spec fn rec_couts(st: Seq<Engine>, ks: Seq<OrKind>, sw: Seq<Seq<Io>>) -> Seq<Seq<Io>> {
+pub(crate) open spec fn rec_couts(st: Seq<Engine>, ks: Seq<OrKind>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>) -> Seq<Seq<Io>> {
     Seq::new(sw.len(), |c: int| rec_cout(st[c], st[c + 1], ks[c], sw[c]))
 }
 
-pub(crate) open spec fn rec_coutss(sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, sws: Seq<Seq<Seq<Io>>>) -> Seq<Seq<Seq<Io>>> {
+pub(crate) open spec fn rec_coutss(sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>) -> Seq<Seq<Seq<Io>>> {
     Seq::new(sts.len(), |i: int| rec_couts(sts[i], kss[i], sws[i]))
 }
 
 /// Node `i`'s run with restarts over the records.
-pub(crate) open spec fn or_rec_crun_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, sw: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> bool {
+pub(crate) open spec fn or_rec_crun_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>, ts: Seq<int>, te: Seq<int>) -> bool {
     &&& st.len() == ts.len() + 1
     &&& te.len() == ts.len() && sw.len() == ts.len() && ks.len() == ts.len()
     &&& or_fresh(st[0])
@@ -1159,7 +1169,7 @@ pub(crate) open spec fn or_rec_crun_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: 
 }
 
 /// The premises of the crash theorem over the records.
-pub(crate) open spec fn or_rec_crash_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, sws: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
+pub(crate) open spec fn or_rec_crash_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
     &&& 0 < u.len()
     &&& sts.len() == u.len() && kss.len() == u.len() && sws.len() == u.len() && ts.len() == u.len() && te.len() == u.len()
     &&& forall|i: int| 0 <= i < u.len() ==> or_rec_crun_ok(u, cfg0, i, #[trigger] sts[i], kss[i], sws[i], ts[i], te[i])
@@ -1168,7 +1178,7 @@ pub(crate) open spec fn or_rec_crash_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Se
 
 /// [A24] openraft, end to end, for runs with restarts, with what each node was handed and handed out read off its
 /// records (`theorem_exec_openraft_crash` at `ins := rec_cinss(sts, kss)`, `outs := rec_coutss(sts, kss, sws)`).
-pub(crate) proof fn theorem_exec_openraft_crash_rec(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, sws: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+pub(crate) proof fn theorem_exec_openraft_crash_rec(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
     requires
         or_rec_crash_ok(u, cfg0, sts, kss, sws, ts, te),
     ensures
@@ -1191,6 +1201,201 @@ pub(crate) proof fn theorem_exec_openraft_crash_rec(u: Set<u64>, cfg0: Set<int>,
         }
     }
     theorem_exec_openraft_crash(u, cfg0, sts, kss, ins, outs, ts, te)
+}
+
+// ---------------------------------------------------------------
+// [A24, phase 2, step 3] The network premise on physical messages
+// ---------------------------------------------------------------
+//
+// `theorem_exec_openraft_rec` assumes `net_ok` on components: every component a node read was handed out to it as
+// that component. Here that is a theorem. Each record entry carries the physical message it belongs to
+// (`coupling/wire.rs`): a sender's gain holds every payload reading of each message it hands out (`closed`, part of
+// `sent_step` and of the streams' premise), and a receiver's reading of a physical message is one of its payload
+// readings (`read_ok`, part of `recv_step`). So it is enough that the network delivers physical messages unchanged
+// and authenticated (`pnet_ok`), plus, for the readings that depend on the receiver's state (tagged `Ann(row)`), the
+// named rows (`ann_ok`).
+
+/// What call `c` of a node was handed, each reading with its physical message.
+pub(crate) open spec fn trx(st: Seq<Engine>, c: int) -> Seq<crate::ports::openraft::coupling::wire::TIo> {
+    Engine::rx_of(st[c], st[c + 1])
+}
+
+/// What call `c` handed out: the Engine's gain, then the streams' requests.
+pub(crate) open spec fn ttx(st: Seq<Engine>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>, c: int) -> Seq<crate::ports::openraft::coupling::wire::TIo> {
+    rec_tout(st[c], st[c + 1]) + sw[c]
+}
+
+/// Call `c2` of node `j` handed out an entry `f` accepts, to node `i`, and returned before call `c` of `i` began.
+pub(crate) open spec fn sent_before(sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>, i: int, c: int, j: int, f: spec_fn(crate::ports::openraft::coupling::wire::TIo) -> bool) -> bool {
+    exists|c2: int, k2: int| #![trigger ttx(sts[j], sws[j], c2)[k2]]
+        0 <= c2 < ts[j].len() && 0 <= k2 < ttx(sts[j], sws[j], c2).len()
+        && ttx(sts[j], sws[j], c2)[k2].0 == i && f(ttx(sts[j], sws[j], c2)[k2])
+        && te[j][c2] < ts[i][c]
+}
+
+/// P2/P3 on physical messages: a physical message a call of node `i` was handed from `src` was handed out to `i`, the
+/// same message, by a call of node `src` that returned before.
+pub(crate) open spec fn pnet_ok(sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
+    forall|i: int, c: int, k: int| #![trigger trx(sts[i], c)[k]]
+        0 <= i < sts.len() && 0 <= c < ts[i].len() && 0 <= k < trx(sts[i], c).len() && !(trx(sts[i], c)[k].2 is Ann) ==>
+            0 <= trx(sts[i], c)[k].0 < sts.len()
+            && sent_before(sts, sws, ts, te, i, c, trx(sts[i], c)[k].0, |w: crate::ports::openraft::coupling::wire::TIo| w.2 == trx(sts[i], c)[k].2)
+}
+
+/// The named rows (`PMsg::Ann`): a reading that depends on the receiver's state (a learned commit share's term, B row
+/// 39; a read context, K row 36; a stream's or a heartbeat's acknowledgement, K rows 34 and 49; a refusal's higher
+/// vote, K row 44; a snapshot, built and sent by host code, K row 47) is a component its sender handed out to it.
+pub(crate) open spec fn ann_ok(sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
+    forall|i: int, c: int, k: int| #![trigger trx(sts[i], c)[k]]
+        0 <= i < sts.len() && 0 <= c < ts[i].len() && 0 <= k < trx(sts[i], c).len() && trx(sts[i], c)[k].2 is Ann ==>
+            0 <= trx(sts[i], c)[k].0 < sts.len()
+            && sent_before(sts, sws, ts, te, i, c, trx(sts[i], c)[k].0, |w: crate::ports::openraft::coupling::wire::TIo| w.1 == trx(sts[i], c)[k].1)
+}
+
+/// A node's run over the records is a run of the model, with its sends and receipts read off the records.
+pub(crate) proof fn lemma_rec_run_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>, ts: Seq<int>, te: Seq<int>)
+    requires or_rec_run_ok(u, cfg0, i, st, sw, ts, te),
+    ensures or_run_ok(u, cfg0, i, st, rec_ins(st, ts.len()), rec_outs(st, sw), ts, te),
+{
+    let ins = rec_ins(st, ts.len());
+    let outs = rec_outs(st, sw);
+    assert forall|c: int| 0 <= c < ts.len() implies #[trigger] or_call(st[c], st[c + 1], ins[c], outs[c]) by {
+        assert(or_rec_call(st[c], st[c + 1], sw[c]));
+        lemma_rec_call(st[c], st[c + 1], sw[c]);
+    }
+}
+
+/// Along a node's run, its universe is `u` and its own rank is `i`.
+pub(crate) proof fn lemma_rec_consts(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>, ts: Seq<int>, te: Seq<int>, c: int)
+    requires or_rec_run_ok(u, cfg0, i, st, sw, ts, te), 0 <= c < st.len(),
+    ensures st[c].state.universe() == u, st[c].state.gc().my_id == i,
+{
+    lemma_rec_run_ok(u, cfg0, i, st, sw, ts, te);
+    lemma_or_kept(u, cfg0, i, st, rec_ins(st, ts.len()), rec_outs(st, sw), ts, te, c);
+    st[0].lemma_node_cert();
+}
+
+/// What a call handed out holds every payload reading of each physical message in it.
+pub(crate) proof fn lemma_ttx_closed(u: Set<u64>, cfg0: Set<int>, j: int, st: Seq<Engine>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>, ts: Seq<int>, te: Seq<int>, c: int)
+    requires or_rec_run_ok(u, cfg0, j, st, sw, ts, te), 0 <= c < ts.len(),
+    ensures crate::ports::openraft::coupling::wire::closed(u, j, ttx(st, sw, c)),
+{
+    assert(or_rec_call(st[c], st[c + 1], sw[c]));
+    let tws = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(st[c].output.gsent@@, st[c + 1].output.gsent@@, ws)]
+        crate::protocol::ghost_log_io::sent_gains(st[c].output.gsent@@, st[c + 1].output.gsent@@, ws) && outs_recorded(st[c + 1].state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
+        && crate::ports::openraft::coupling::wire::closed(st[c].state.universe(), st[c].state.gc().my_id, ws);
+    assert(rec_tout(st[c], st[c + 1]) =~= tws);
+    lemma_rec_consts(u, cfg0, j, st, sw, ts, te, c);
+    crate::ports::openraft::coupling::wire::lemma_closed_add(u, j, tws, sw[c]);
+}
+
+/// A reading a call was handed is one of its physical message's payload readings, or a row's.
+pub(crate) proof fn lemma_trx_read(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, sw: Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>, ts: Seq<int>, te: Seq<int>, c: int)
+    requires or_rec_run_ok(u, cfg0, i, st, sw, ts, te), 0 <= c < ts.len(),
+    ensures crate::ports::openraft::coupling::wire::read_ok(u, trx(st, c)),
+{
+    assert(or_rec_call(st[c], st[c + 1], sw[c]));
+    reveal(Engine::recv_step);
+    lemma_rec_consts(u, cfg0, i, st, sw, ts, te, c);
+}
+
+/// One handed-in component of the run model was handed out to its receiver, as that component, before.
+pub(crate) proof fn lemma_pnet_one(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>, i: int, c: int, t: int)
+    requires
+        sts.len() == u.len(), sws.len() == u.len(), ts.len() == u.len(), te.len() == u.len(),
+        forall|i: int| 0 <= i < u.len() ==> or_rec_run_ok(u, cfg0, i, #[trigger] sts[i], sws[i], ts[i], te[i]),
+        pnet_ok(sts, sws, ts, te), ann_ok(sts, sws, ts, te),
+        0 <= i < u.len(),
+        gx::handed_in(or_runs(sts, rec_inss(sts, ts), rec_outss(sts, sws), ts, te)[i], c, t),
+    ensures ({
+        let runs = or_runs(sts, rec_inss(sts, ts), rec_outss(sts, sws), ts, te);
+        &&& runs[i].recvd[c + 1][t].dst == i
+        &&& exists|j: int, c2: int, x0: int| 0 <= j < runs.len() && #[trigger] gx::handed_out(runs[j], c2, x0)
+            && runs[j].sent[c2 + 1][x0] == runs[i].recvd[c + 1][t]
+            && runs[j].te[c2] < runs[i].ts[c]
+    }),
+{
+    let ins = rec_inss(sts, ts);
+    let outs = rec_outss(sts, sws);
+    let runs = or_runs(sts, ins, outs, ts, te);
+    let st = sts[i];
+    assert(or_rec_run_ok(u, cfg0, i, st, sws[i], ts[i], te[i]));
+    let r = runs[i];
+    assert(r == or_run(i, st, ins[i], outs[i], ts[i], te[i]));
+    assert(ins[i] == rec_ins(st, ts[i].len()));
+    let a0 = cat(ins[i], c);
+    assert(cat(ins[i], c + 1) == a0 + ins[i][c]);
+    let k = t - a0.len();
+    assert(ins[i][c] == crate::ports::openraft::coupling::wire::proj(trx(st, c)));
+    let wt = trx(st, c)[k];
+    let w = r.recvd[c + 1][t];
+    assert((a0 + ins[i][c])[t] == ins[i][c][k]);
+    assert(w == OrWire { src: wt.0, dst: i, msg: wt.1 });
+    let j = wt.0;
+    // the sender's call, and the entry in what it handed out
+    let (c2, k2) = if wt.2 is Ann {
+        assert(sent_before(sts, sws, ts, te, i, c, j, |x: crate::ports::openraft::coupling::wire::TIo| x.1 == wt.1));
+        choose|c2: int, k2: int| #![trigger ttx(sts[j], sws[j], c2)[k2]]
+            0 <= c2 < ts[j].len() && 0 <= k2 < ttx(sts[j], sws[j], c2).len()
+            && ttx(sts[j], sws[j], c2)[k2].0 == i && ttx(sts[j], sws[j], c2)[k2].1 == wt.1 && te[j][c2] < ts[i][c]
+    } else {
+        assert(sent_before(sts, sws, ts, te, i, c, j, |x: crate::ports::openraft::coupling::wire::TIo| x.2 == wt.2));
+        let (c2, k1) = choose|c2: int, k1: int| #![trigger ttx(sts[j], sws[j], c2)[k1]]
+            0 <= c2 < ts[j].len() && 0 <= k1 < ttx(sts[j], sws[j], c2).len()
+            && ttx(sts[j], sws[j], c2)[k1].0 == i && ttx(sts[j], sws[j], c2)[k1].2 == wt.2 && te[j][c2] < ts[i][c];
+        let tx = ttx(sts[j], sws[j], c2);
+        assert(or_rec_run_ok(u, cfg0, j, sts[j], sws[j], ts[j], te[j]));
+        lemma_trx_read(u, cfg0, i, st, sws[i], ts[i], te[i], c);
+        assert(crate::ports::openraft::coupling::wire::pread(u, j, wt.2, wt.1));
+        lemma_ttx_closed(u, cfg0, j, sts[j], sws[j], ts[j], te[j], c2);
+        assert(crate::ports::openraft::coupling::wire::pread(u, j, tx[k1].2, wt.1));
+        assert(tx.contains((tx[k1].0, wt.1, tx[k1].2)));
+        let k2 = choose|k2: int| 0 <= k2 < tx.len() && tx[k2] == (i, wt.1, wt.2);
+        (c2, k2)
+    };
+    // its place in the run model's record of node j
+    let tx = ttx(sts[j], sws[j], c2);
+    assert(outs[j] == rec_outs(sts[j], sws[j]));
+    crate::ports::openraft::coupling::wire::lemma_proj_add(rec_tout(sts[j][c2], sts[j][c2 + 1]), sws[j][c2]);
+    assert(outs[j][c2] == crate::ports::openraft::coupling::wire::proj(tx));
+    let oj = outs[j];
+    let b0 = cat(oj, c2);
+    assert(cat(oj, c2 + 1) == b0 + oj[c2]);
+    let x0 = b0.len() + k2;
+    assert((b0 + oj[c2])[x0] == oj[c2][k2]);
+    assert(runs[j] == or_run(j, sts[j], ins[j], oj, ts[j], te[j]));
+    assert(runs[j].sent[c2 + 1][x0] == OrWire { src: j, dst: i, msg: wt.1 });
+    assert(gx::handed_out(runs[j], c2, x0));
+}
+
+/// [A24, phase 2, step 3] openraft, end to end, for every run without a restart: the network premise is on physical
+/// messages (`pnet_ok`), with the named rows for the readings that depend on the receiver's state (`ann_ok`); the
+/// component premise of `theorem_exec_openraft_rec` is a theorem.
+pub(crate) proof fn theorem_exec_openraft_pnet(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, sws: Seq<Seq<Seq<crate::ports::openraft::coupling::wire::TIo>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        0 < u.len(),
+        sts.len() == u.len(), sws.len() == u.len(), ts.len() == u.len(), te.len() == u.len(),
+        forall|i: int| 0 <= i < u.len() ==> or_rec_run_ok(u, cfg0, i, #[trigger] sts[i], sws[i], ts[i], te[i]),
+        pnet_ok(sts, sws, ts, te),
+        ann_ok(sts, sws, ts, te),
+    ensures
+        sched_ok(gx::finals(or_runs(sts, rec_inss(sts, ts), rec_outss(sts, sws), ts, te)), u.len() as int, cfg0, sched),
+        causal(gx::finals(or_runs(sts, rec_inss(sts, ts), rec_outss(sts, sws), ts, te)), u.len() as int, cfg0, sched),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            RaftSafetyInvariant(#[trigger] ds_at(gx::finals(or_runs(sts, rec_inss(sts, ts), rec_outss(sts, sws), ts, te)), u.len() as int, cfg0, sched, k)),
+{
+    let runs = or_runs(sts, rec_inss(sts, ts), rec_outss(sts, sws), ts, te);
+    let b = OpenraftWire {};
+    let cfg = raft_cfg(u.len() as int, cfg0);
+    assert forall|i: int, c: int, t: int| 0 <= i < runs.len() && #[trigger] gx::handed_in(runs[i], c, t) implies
+        b.dst(cfg, runs[i].recvd[c + 1][t]) == i
+        && exists|j: int, c2: int, x0: int| 0 <= j < runs.len() && #[trigger] gx::handed_out(runs[j], c2, x0)
+            && runs[j].sent[c2 + 1][x0] == runs[i].recvd[c + 1][t]
+            && runs[j].te[c2] < runs[i].ts[c] by {
+        lemma_pnet_one(u, cfg0, sts, sws, ts, te, i, c, t);
+    }
+    assert(gx::net_ok::<RaftOrP, OpenraftWire>(b, cfg, runs));
+    theorem_exec_openraft_rec(u, cfg0, sts, sws, ts, te)
 }
 
 } // verus!

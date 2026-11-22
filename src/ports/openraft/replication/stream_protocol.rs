@@ -37,7 +37,7 @@ pub struct StreamProtocol {
     pub inflight_id: Option<InflightId>,
     /// [port, A24] The stream's send record (`protocol/ghost_log_io.rs`): the components of every request it handed
     /// its task to send. Ghost; extended by `next_request` only (`scripts/io_boundary_lint.py`).
-    pub gsent: Tracked<crate::protocol::ghost_log_io::IoRec<(int, crate::protocol::RaftOR::types::LRaftMessage)>>,
+    pub gsent: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::openraft::coupling::wire::TIo>>,
 }
 
 impl StreamProtocol {
@@ -89,8 +89,12 @@ impl StreamProtocol {
                 && crate::ports::openraft::coupling::stream::stream_sent(e, req.vote, old(self).replication_context.target,
                     crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries })
                 // [A24] and those components are what the stream's send record gained (IOMatch at the hand-over)
-                && crate::protocol::ghost_log_io::sent_gains(old(self).gsent@@, self.gsent@@, crate::ports::openraft::coupling::stream::stream_menu(e, req.vote, old(self).replication_context.target,
-                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }, req.leader_commit))
+                && crate::protocol::ghost_log_io::sent_gains(old(self).gsent@@, self.gsent@@, crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::stream::stream_menu(e, req.vote, old(self).replication_context.target,
+                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }, req.leader_commit),
+                    crate::ports::openraft::coupling::stream::stream_pmsg(req.vote, crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries })))
+                && crate::ports::openraft::coupling::wire::closed(e.state.universe(), e.state.gc().my_id, crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::stream::stream_menu(e, req.vote, old(self).replication_context.target,
+                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }, req.leader_commit),
+                    crate::ports::openraft::coupling::stream::stream_pmsg(req.vote, crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries })))   // [A24, phase 2, step 3] tagged with the request, with every payload reading of it
                 && crate::ports::openraft::coupling::heartbeat::wires_sent(e.state.glog(), crate::ports::openraft::coupling::stream::stream_menu(e, req.vote, old(self).replication_context.target,
                     crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }, req.leader_commit)),   // [A24, phase 2] every one a send the leader recorded
             !(r matches Ok(Some(_))) ==> crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@),   // [A24] no request, nothing handed out
@@ -154,7 +158,8 @@ impl StreamProtocol {
             crate::ports::openraft::coupling::stream::lemma_stream_sent(e, payload.vote, target, seg);
             // [port, A24] the send wrapper for the stream: the request's components join its send record
             crate::ports::openraft::coupling::stream::lemma_stream_menu_sent(e, payload.vote, target, seg, payload.leader_commit);
-            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_menu(e, payload.vote, target, seg, payload.leader_commit));   // [A24, phase 2] the entry components, the commit shares, the read probes
+            crate::ports::openraft::coupling::stream::lemma_stream_menu_closed(e, payload.vote, target, seg, payload.leader_commit);
+            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::stream::stream_menu(e, payload.vote, target, seg, payload.leader_commit), crate::ports::openraft::coupling::stream::stream_pmsg(payload.vote, seg)));   // [A24, phase 2] the entry components, the commit shares, the read probes
         }
         if let Some(first) = payload.entries.first() {
             crate::ports::openraft::shims::verus_glue::debug_assert_eq!(

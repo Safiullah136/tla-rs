@@ -1444,6 +1444,17 @@ receipts are among them" form (`recv_step`), the receive twin of `sent_step`; an
 and a receive record are only useful together when the two ends read a message with one function, which is the
 next step (agreement of the readings).
 
+**OpenRaft phase 2, step 3 (2026-11-22): the network premise on physical messages.** Each record entry is tagged
+with the physical message it belongs to, and one function gives a physical message's payload readings, at both ends
+(`coupling/wire.rs`). A sender's gain holds every payload reading of each message it hands out (`closed`, in
+`sent_step`); a receiver's reading of a message is one of its payload readings (`read_ok`, in `recv_step`). Then the
+run model's premise on components is a theorem from one on physical messages (authenticated, unchanged delivery)
+plus named rows for the readings that depend on the receiver's state (`theorem_exec_openraft_pnet`). For the
+library: a tag rides the frames a case already has, where a second, physical record would have needed a frame at
+every step; and the rows are a list a lint can keep, so the line between "proved by construction" and "a host's
+row" is visible in the code. The theorem with restarts keeps its premise on components (its clause that a
+component left before a crash is about the component's ticket).
+
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
 (OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).

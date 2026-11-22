@@ -300,10 +300,11 @@ impl Engine {
             self.inv(),
             !crate::ports::openraft::coupling::recv::echoes(*old(self), v, x) ==> crate::ports::openraft::coupling::segment::recvs_in(self.state.glog(), old(self).state.glog().len() as int, Set::empty()),   // [A24, phase 2] no receipt when it does not echo
             // [A24] the acknowledgement rides the append reply: the send wrapper records it to the leader
-            crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, echo_out(*old(self), v, x)),
+            crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, crate::ports::openraft::coupling::wire::tg(echo_out(*old(self), v, x), crate::ports::openraft::coupling::wire::PMsg::Other)),   // [step 3] it rides the reply, which the leader reads through host rows
+            crate::ports::openraft::coupling::wire::closed(old(self).state.universe(), old(self).state.gc().my_id, crate::ports::openraft::coupling::wire::tg(echo_out(*old(self), v, x), crate::ports::openraft::coupling::wire::PMsg::Other)),
             crate::ports::openraft_exec_bridge::outs_recorded(self.state.glog(), echo_out(*old(self), v, x)),
             // [A24, phase 2] the receive wrapper: the request's read probe joins the receive record when echoed
-            crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::echo_rx(*old(self), v, x)),
+            crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::echo_trx(*old(self), v, x)),
             Engine::recv_step(*old(self), *self),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, output: crate::ports::openraft::engine::EngineOutput { gsent: self.output.gsent, grecvd: self.output.grecvd, ..old(self).output }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
@@ -347,7 +348,9 @@ impl Engine {
         }
         let ghost e_io = *self;
         proof {   // [port, A24] the send wrapper for the read acknowledgement: it joins the send record
-            self.output.gsent.borrow_mut().cross(echo_out(pre, v, x));
+            self.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::wire::tg(echo_out(pre, v, x), crate::ports::openraft::coupling::wire::PMsg::Other));
+            crate::ports::openraft::coupling::wire::lemma_closed_none(pre.state.universe(), pre.state.gc().my_id, echo_out(pre, v, x), crate::ports::openraft::coupling::wire::PMsg::Other);
+            crate::ports::openraft::coupling::wire::lemma_proj_tg(echo_out(pre, v, x), crate::ports::openraft::coupling::wire::PMsg::Other);
             Engine::lemma_inv_gsent(e_io, *self);
             if echo {
                 assert(crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), src, echo_resp(s, c, x)));
@@ -357,9 +360,10 @@ impl Engine {
         }
         let ghost e_s = *self;
         proof {   // [port, A24, phase 2] the receive wrapper for the read probe the request carried: it joins the receive record when echoed
-            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::echo_rx(pre, v, x));
+            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::echo_trx(pre, v, x));
             Engine::lemma_inv_grecvd(e_s, *self);
-            crate::ports::openraft::coupling::recv::lemma_recv_step_if(pre, *self, echo, (src, m));
+            assert(crate::ports::openraft::coupling::recv::echo_trx(pre, v, x) =~= (if echo { seq![(src, m, crate::ports::openraft::coupling::wire::PMsg::Ann(36))] } else { Seq::empty() }));
+            crate::ports::openraft::coupling::recv::lemma_recv_step_if(pre, *self, echo, (src, m, crate::ports::openraft::coupling::wire::PMsg::Ann(36)));
         }
     }
 

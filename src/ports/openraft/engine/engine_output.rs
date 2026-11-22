@@ -29,15 +29,15 @@ pub struct EngineOutput
     pub pending_responds: PendingResponds,
 
     /// [port, A24] The send record (`protocol/ghost_log_io.rs`): every spec component the Engine has handed its
-    /// runtime, with its destination. Ghost; extended only by this structure's wrappers
+    /// runtime, with its destination and the physical message it belongs to (`coupling/wire.rs`). Ghost; extended only by this structure's wrappers
     /// (`scripts/io_boundary_lint.py`). The host's draining of `commands` leaves it.
-    pub gsent: Tracked<crate::protocol::ghost_log_io::IoRec<(int, crate::protocol::RaftOR::types::LRaftMessage)>>,
+    pub gsent: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::openraft::coupling::wire::TIo>>,
 
     /// [port, A24] The receive record: every message the Engine (or its carrier) has been handed, as the spec
-    /// components it reads it as, with their senders (`coupling/recv.rs`). Ghost; extended only where a message is
+    /// components it reads it as, with their senders and the physical message (`coupling/recv.rs`, `wire.rs`). Ghost; extended only where a message is
     /// handed in (`scripts/io_boundary_lint.py`). Kept here, beside the send record, so that every frame of the
     /// output keeps it.
-    pub grecvd: Tracked<crate::protocol::ghost_log_io::IoRec<(int, crate::protocol::RaftOR::types::LRaftMessage)>>,
+    pub grecvd: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::openraft::coupling::wire::TIo>>,
 }
 
 impl Default for EngineOutput
@@ -94,11 +94,12 @@ impl EngineOutput
                 _ => ds.len() == 0,
             },
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
-            crate::protocol::ghost_log_io::sent_gains(old(self).gsent@@, self.gsent@@, crate::ports::openraft::coupling::view::to_each(ds, m)), // [A24] the wrapper's contract
+            crate::protocol::ghost_log_io::sent_gains(old(self).gsent@@, self.gsent@@, crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::view::to_each(ds, m), crate::ports::openraft::coupling::wire::cmd_pmsg(cmd))), // [A24] the wrapper's contract
+            crate::ports::openraft::coupling::wire::closed(state.universe(), state.gc().my_id, crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::view::to_each(ds, m), crate::ports::openraft::coupling::wire::cmd_pmsg(cmd))),   // [A24, phase 2] every payload reading of the message, to each destination
             self.grecvd == old(self).grecvd,
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
-        proof { self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::view::to_each(ds, m)); } // [A24]
+        proof { self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::view::to_each(ds, m), crate::ports::openraft::coupling::wire::cmd_pmsg(cmd))); crate::ports::openraft::coupling::wire::lemma_cmd_closed(*state, cmd, m, ds); } // [A24]
         self.commands.push_back(cmd)
     }
 

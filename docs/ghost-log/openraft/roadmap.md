@@ -842,6 +842,50 @@ it (they check that a wrapper records what it says, not that it says all its rec
   unrecorded, a run's call without `recv_step`.
 
 
+**Phase 2, step 3 as built (2026-11-22): agreement.**
+
+- *Tags, not a second record.* Each entry of the three records is `(peer, component, PMsg)`
+  (`coupling/wire.rs`): the component with the physical message it belongs to. A physical record beside the
+  component one would have needed a frame at every step and helper that keeps the records; a tag rides the frames
+  that are there. The run model still reads the components (`proj`).
+- *One reading function for both ends.* `pread(u, src, pm, r)`: a vote request is read as `vote_req_view`, a vote
+  response with its voter's rank, a Pre-Vote reply as the share at 0/0, an AppendEntries request (a stream's, or a
+  heartbeat's: no entries, at the event's matching, K row 58) as its components (`seg_comps`; the follower's
+  `ae_comps` is the same function, `lemma_ae_comps_seg`). Anything else (an AppendEntries reply, a snapshot reply, a
+  Pre-Vote request) has no payload reading (`PMsg::Other`).
+- *The sender's half.* `sent_step` now also states that the gain is `closed`: for each message handed out, every
+  payload reading of it is in the gain, to the same destination. The wrappers prove it: `lemma_cmd_closed` (the
+  queue: a command's message is its one reading), `lemma_closed_one` (the returned vote and Pre-Vote replies),
+  `lemma_stream_menu_closed` (a stream's request: its menu begins with the entry components), `lemma_hb_twires`
+  (each heartbeat event: its entry-less component). The streams' premise in `or_rec_call` states the same of `sw`.
+- *The receiver's half.* `recv_step` now also states `read_ok`: each reading of a physical message is one of its
+  payload readings (`lemma_ae_trx_ok`, `lemma_recv_step_tg1`).
+- *The rows.* A reading that depends on the receiver's own state is tagged with the row that ties it to its sender
+  (`PMsg::Ann(row)`): the learned commit share (B row 39), the echoed read probe (K row 36), a stream's progress and
+  a heartbeat's acknowledgement, which host code turns into notifications (K rows 34, 49), a refusal's higher vote
+  (K row 44), a snapshot, built and sent by host code (K row 47). `scripts/io_boundary_lint.py` keeps the list
+  (`ANN`: file, function, rows), so a payload reading cannot be moved to the rows unseen.
+- *The theorem.* `theorem_exec_openraft_pnet` (`exec_bridge.rs`) is `theorem_exec_openraft_rec` with the premise on
+  components (`net_ok`) replaced by `pnet_ok`: a physical message a call of node `i` was handed from `src` was
+  handed out to `i`, the same message, by a call of `src` that returned before; and `ann_ok`: a row's reading is a
+  component its sender handed out to it before. `lemma_pnet_one` proves `net_ok` from them: the receiver's reading
+  is a payload reading of the message (`read_ok`), the sender's gain holds every payload reading of it (`closed`), so
+  the same component was handed out, by the same call.
+- *What `pnet_ok` asks of the host and the network*: authenticated delivery of the values unchanged (a
+  `VoteRequest`, a `VoteResponse` with the responder the host names, an AppendEntries request's vote, previous id
+  and entries), and the heartbeat worker's request built from its event (K row 58).
+- *Not done*: the theorem with restarts (`theorem_exec_openraft_crash_rec`) keeps its premise on components. Its
+  network clause also asks that the component left before a crash (`or_left`, about that component's ticket), which
+  a premise on physical messages does not name.
+- *What it cost.* `handle_install_full_snapshot` 40 to 60, with `lemma_sent_step_one` on both of its paths;
+  `lemma_orc_kept` (the crash bridge) hides `Engine::coupled`, as `lemma_or_kept` does (the records' entry type grew
+  its context).
+- *Controls* (`scripts/openraft_io_negative_controls.sh`, 16 verified and 3 lint): a stream's request with no
+  entry components, a heartbeat with no entry-less component, a run's streams without closure, `recv_step` without
+  `read_ok`, and the lint: an AppendEntries request's components tagged as a row's. Found on the way: two receive
+  controls (8, 10) ended their replacement with a line comment that cut off the rest of the line; the syntax error
+  was reported as ACCEPTED. They use a block comment now.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**

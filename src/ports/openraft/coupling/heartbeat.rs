@@ -129,6 +129,55 @@ pub(crate) open spec fn hb_wires_one(e: Engine, target: u64, ev: HeartbeatEvent)
     }
 }
 
+/// [A24, phase 2, step 3] The physical message an event stands for: the entry-less AppendEntries request at the
+/// target's matching, at the leader's vote (the worker builds it from the event: K row 58).
+pub(crate) open spec fn hb_pmsg(e: Engine, ev: HeartbeatEvent) -> crate::ports::openraft::coupling::wire::PMsg {
+    crate::ports::openraft::coupling::wire::PMsg::AppendReq(e.state.vote.data, ev.matching, Seq::empty())
+}
+
+/// The components of a batch of events, each tagged with its event's request.
+pub(crate) open spec fn hb_twires(e: Engine, evs: Seq<(u64, HeartbeatEvent)>) -> Seq<crate::ports::openraft::coupling::wire::TIo>
+    decreases evs.len(),
+{
+    if evs.len() == 0 { Seq::empty() } else {
+        hb_twires(e, evs.drop_last()) + crate::ports::openraft::coupling::wire::tg(hb_wires_one(e, evs.last().0, evs.last().1), hb_pmsg(e, evs.last().1))
+    }
+}
+
+/// The tagged batch is the batch's components, and it holds every payload reading of each event's request: the
+/// entry-less component, to the event's target.
+pub(crate) proof fn lemma_hb_twires(e: Engine, evs: Seq<(u64, HeartbeatEvent)>)
+    ensures
+        crate::ports::openraft::coupling::wire::proj(hb_twires(e, evs)) == hb_wires(e, evs),
+        crate::ports::openraft::coupling::wire::closed(e.state.universe(), e.state.gc().my_id, hb_twires(e, evs)),
+    decreases evs.len(),
+{
+    let u = e.state.universe();
+    let me = e.state.gc().my_id;
+    if evs.len() == 0 {
+        assert(crate::ports::openraft::coupling::wire::proj(hb_twires(e, evs)) =~= hb_wires(e, evs));
+        crate::ports::openraft::coupling::wire::lemma_closed_empty(u, me);
+    } else {
+        let (t, ev) = evs.last();
+        lemma_hb_twires(e, evs.drop_last());
+        let ws = hb_wires_one(e, t, ev);
+        let pm = hb_pmsg(e, ev);
+        crate::ports::openraft::coupling::wire::lemma_proj_add(hb_twires(e, evs.drop_last()), crate::ports::openraft::coupling::wire::tg(ws, pm));
+        crate::ports::openraft::coupling::wire::lemma_proj_tg(ws, pm);
+        let c0 = comp_msg(u, e.state.vote.data, ev.matching, None);
+        assert(crate::ports::openraft::coupling::wire::seg_comps(u, e.state.vote.data, ev.matching, Seq::empty()) =~= seq![c0, c0]);
+        assert forall|k: int, r: LRaftMessage| #![trigger ws[k], crate::ports::openraft::coupling::wire::pread(u, me, pm, r)] 0 <= k < ws.len() && crate::ports::openraft::coupling::wire::pread(u, me, pm, r) implies ws.contains((ws[k].0, r)) by {
+            assert(seq![c0, c0].contains(r));
+            assert(r == c0);
+            assert(u.contains(t));
+            assert(ws[0] == (rank(u, t), c0));
+            assert(ws[k].0 == rank(u, t));
+        }
+        crate::ports::openraft::coupling::wire::lemma_closed_tg(u, me, ws, pm);
+        crate::ports::openraft::coupling::wire::lemma_closed_add(u, me, hb_twires(e, evs.drop_last()), crate::ports::openraft::coupling::wire::tg(ws, pm));
+    }
+}
+
 /// The components of a batch of events, in order.
 pub(crate) open spec fn hb_wires(e: Engine, evs: Seq<(u64, HeartbeatEvent)>) -> Seq<(int, LRaftMessage)>
     decreases evs.len(),

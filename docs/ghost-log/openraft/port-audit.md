@@ -1085,3 +1085,14 @@ No executable statement changed but the rewrite in the first row.
 | `core/protocol.rs` | `handle_notification`: in the vote and Pre-Vote response arms, the four `if`s (two nested in each) that had no `else` gain an `else` whose body is a `proof` block (the response the Engine is not handed is recorded there); the other arms extend the record in `proof` blocks; `handle_append_entries_request` states the receive half | ghost (an `else` with only a `proof` block is erased), spec |
 | `coupling/fcommit.rs`, `coupling/read.rs` (port-own) | `ghost_learn_commit` and `ghost_ae_echo` extend `grecvd` with the commit share and the read probe they record | ghost |
 | `replication/stream_protocol.rs` | `next_request` records `stream_menu` (the entry components, the commit shares, the read probes) | ghost |
+
+**Phase 2, step 3 (2026-11-22): each record entry tagged with its physical message.** No executable statement
+changed.
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_output.rs`, `replication/stream_protocol.rs` | the records' element type is `(int, LRaftMessage, PMsg)` (`coupling/wire.rs`, port-own); `hand_out` and `next_request` cross the tagged menu and state its closure | ghost field type, spec |
+| `engine/engine_impl.rs` | the crossings and the step statements are tagged; `handle_install_full_snapshot` gives `sent_step` on both paths (`lemma_sent_step_one`) and its rlimit is 60 | ghost, spec, verifier attribute |
+| `engine/handler/vote_handler/mod.rs` | `accept_vote`'s refusal gain is tagged with the reply's command and states its closure | spec |
+| `core/protocol.rs` | the heartbeats are tagged per event (`hb_twires`); the notifications' readings are tagged (a payload reading, or a row's) | ghost, spec |
+| `exec_bridge.rs` (port-own) | the streams' sends are tagged; `theorem_exec_openraft_pnet`; `lemma_orc_kept` hides `Engine::coupled` | proof |

@@ -272,6 +272,42 @@ pub open spec fn commit_top(c: Option<LogIdOf>) -> int {
     match c { None => 0, Some(x) => x.index as int }
 }
 
+/// [A24, phase 2, step 3] A stream's request, as the physical message the follower is handed.
+pub(crate) open spec fn stream_pmsg(v: VoteOf, seg: LogSegment) -> crate::ports::openraft::coupling::wire::PMsg {
+    crate::ports::openraft::coupling::wire::PMsg::AppendReq(v, seg.prev_log_id, seg.entries@)
+}
+
+/// The request's menu holds every payload reading of the request (its entry components, read with the follower's
+/// function), to its target.
+pub(crate) proof fn lemma_stream_menu_closed(e: Engine, v: VoteOf, target: u64, seg: LogSegment, c: Option<LogIdOf>)
+    ensures crate::ports::openraft::coupling::wire::closed(e.state.universe(), e.state.gc().my_id,
+        crate::ports::openraft::coupling::wire::tg(stream_menu(e, v, target, seg, c), stream_pmsg(v, seg))),
+{
+    let u = e.state.universe();
+    let me = e.state.gc().my_id;
+    let f = rank(u, target);
+    let ws = stream_menu(e, v, target, seg, c);
+    let sw = stream_wires(u, v, target, seg);
+    let cs = crate::ports::openraft::coupling::recv::ae_comps(u, v, seg);
+    crate::ports::openraft::coupling::recv::lemma_ae_comps_seg(u, v, seg);
+    assert(sw.len() == cs.len());
+    assert forall|j: int| 0 <= j < sw.len() implies #[trigger] sw[j] == (f, cs[j]) by {}
+    assert forall|k: int| 0 <= k < ws.len() implies (#[trigger] ws[k]).0 == f by {
+        let sh = share_wires(e, target, commit_top(c));
+        let pw = probe_wires(e, target);
+        if k < sw.len() { assert(ws[k] == sw[k]); }
+        else if k < sw.len() + sh.len() { assert(ws[k] == sh[k - sw.len()]); }
+        else { assert(ws[k] == pw[k - sw.len() - sh.len()]); }
+    }
+    assert forall|k: int, r: LRaftMessage| #![trigger ws[k], crate::ports::openraft::coupling::wire::pread(u, me, stream_pmsg(v, seg), r)] 0 <= k < ws.len() && crate::ports::openraft::coupling::wire::pread(u, me, stream_pmsg(v, seg), r) implies ws.contains((ws[k].0, r)) by {
+        assert(cs.contains(r));
+        let j = choose|j: int| 0 <= j < cs.len() && cs[j] == r;
+        assert(ws[j] == sw[j]);
+        assert(ws[k].0 == f);
+    }
+    crate::ports::openraft::coupling::wire::lemma_closed_tg(u, me, ws, stream_pmsg(v, seg));
+}
+
 /// [K row 57, phase 2] The commit a stream's request carries lies within the commit of the state it was read from.
 pub(crate) open spec fn stream_commit_in(e: Engine, c: Option<LogIdOf>) -> bool {
     commit_top(c) <= replay(e.state.glog()).commit_index
