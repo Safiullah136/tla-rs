@@ -1704,3 +1704,48 @@ lines). Logs `~/gate-logs/tikv-io-463a2c16`. Not merged into main.
 **Merged into main on 2026-11-22 (the user asked):** origin/main (`139a00f6`, quinn's StateMatch format) merged in
 without conflict (`c3c58d6c`); the gate on the merged tree green: 10,446 verified, 0 errors, no trigger note, step
 contracts no new gap, the harness identical (logs `~/gate-logs/merge-tikv-io-c3c58d6c`).
+
+### 4.43 [TIO-5] The run theorem (2026-11-22, the user: "继续做run theorem")
+
+TIO-0.3 proposed the run model; the user chose to build the records first (§4.42) and now to go on. Branch
+`tikv-run` from origin/main `b80ac422`.
+
+**What it changes.** Today each store's run is composed with its own ghost views of the world (`env()`,
+`others()`, `sched()`): `store_composed` per store, kept by the store's proof from its host contracts (the
+arrival's `cmd_ready`, the environment hooks' premises, `other_step_ok`). Two stores' views of a third are never
+compared. The run theorem composes the stores' **real** logs and the environment's into one run, ordered by the
+calls' start times (stamps), and proves that order causal (`admits` at every position) from what the code records
+and a few physical facts. The views stop being part of the end-to-end statement.
+
+**The evidence is monotone under the port's own contracts.** A segment's label carries the facts outside its store
+that its action needs (`Ev`). Some spec fields can move back (a ticket can be re-issued, `lower` is pushed, the safe
+point advances), but the port already excludes that where evidence is read: the environment's log only grows in the
+fields evidence reads (`env_grows`: tickets set once, no cancellation, the safe point fixed during host events) and
+another store's evidence only grows (`evidence_grows`: commit and abort authority, decisions, fences). So every
+evidence fact, once made by some segment, holds at every later position. The argument is then one shape for all
+kinds: *a segment's evidence was made by a segment with a smaller stamp*.
+
+**Where "smaller stamp" comes from.**
+- The command a segment acts for was handed in (`ins`, TIO-2/4) at an arrival that returned before the call that
+  records the segment began (one call at a time per store; for `CHost`, the atomic steps).
+- The client sent it after the evidence existed (the client contract): a timestamp after the TSO issued it (the
+  environment node's segment, stamped at the issue); a secondary's commit after the primary's committed status
+  reached the client.
+- That status reply crossed the primary's send record (TIO-4c: `Out { handed: Result { pr: Committed(c) }, rep:
+  Some(Status { t, c, at }) }`) with its record in the primary's log at `at` (`reply_matched`), so the commit
+  authority was made by a segment the primary recorded no later than the call that handed the reply out.
+- The network delivers only what was sent, after it was sent.
+
+**What stays trusted.** The physical facts (one call at a time; the network); the client contract (it sends a
+request only with evidence it has obtained, as above); the environment contract as today (`env_grows`, the claims
+at the environment's own actions: `issue_premises`). What becomes a theorem: the cross-node half of `cmd_ready` at
+every arrival, `other_step_ok`, and one composed behaviour of the spec over all stores' real logs.
+
+**Plan (first slice, then widen).**
+1. *The core, in the library's terms* (`ghost_log_compose`): for a `ComposeProtocol` whose evidence is monotone, a
+   schedule by stamps is causal if every segment's evidence holds in the state of the segments stamped before it.
+2. *TiKV, the sequential host, the classic commit path*: the evidence kinds `begun`, `ticket`, `commit` (the
+   environment's issues and the primary's status reply), from the records and the contracts above;
+   `theorem_exec_tikv` for runs of `Host` steps.
+3. Then the other kinds (abort and resolve evidence, fences, async decisions), and `CHost` (stamps at the atomic
+   steps).
