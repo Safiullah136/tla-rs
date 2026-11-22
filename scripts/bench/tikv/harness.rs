@@ -1079,10 +1079,10 @@ mod scenarios {
                 let (cell, h) = host.e.acquire_write();
                 let mut cell = cell;
                 host.env_snapshot_ts(&mut cell, Ghost::assume_new());
-                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                let s = host.read_snap(&mut cell, &cm, &kk, t, Tracked::assume_new()); // [TIO-4] the read reply's ticket (ghost)
                 h.release_write(cell);
                 match s {
-                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t, Tracked::assume_new(), Tracked::assume_new()).map_err(|x| format!("{}", x)),
                     Err(x) => Err(format!("{}", x)),
                 }
             };
@@ -1133,10 +1133,10 @@ mod scenarios {
                 let (cell, h) = host.e.acquire_write();
                 let mut cell = cell;
                 host.env_snapshot_ts(&mut cell, Ghost::assume_new());
-                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                let s = host.read_snap(&mut cell, &cm, &kk, t, Tracked::assume_new()); // [TIO-4] the read reply's ticket (ghost)
                 h.release_write(cell);
                 match s {
-                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t, Tracked::assume_new(), Tracked::assume_new()).map_err(|x| format!("{}", x)),
                     Err(x) => Err(format!("{}", x)),
                 }
             };
@@ -1203,10 +1203,10 @@ mod scenarios {
                 let (cell, h) = host.e.acquire_write();
                 let mut cell = cell;
                 host.env_snapshot_ts(&mut cell, Ghost::assume_new());
-                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                let s = host.read_snap(&mut cell, &cm, &kk, t, Tracked::assume_new()); // [TIO-4] the read reply's ticket (ghost)
                 h.release_write(cell);
                 match s {
-                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t, Tracked::assume_new(), Tracked::assume_new()).map_err(|x| format!("{}", x)),
                     Err(x) => Err(format!("{}", x)),
                 }
             };
@@ -1442,10 +1442,10 @@ mod scenarios {
                 let (cell, h) = host.e.acquire_write();
                 let mut cell = cell;
                 host.env_snapshot_ts(&mut cell, Ghost::assume_new());
-                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                let s = host.read_snap(&mut cell, &cm, &kk, t, Tracked::assume_new()); // [TIO-4] the read reply's ticket (ghost)
                 h.release_write(cell);
                 match s {
-                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t, Tracked::assume_new(), Tracked::assume_new()).map_err(|x| format!("{}", x)),
                     Err(x) => Err(format!("{}", x)),
                 }
             };
@@ -1563,10 +1563,10 @@ mod scenarios {
                 let (cell, h) = host.e.acquire_write();
                 let mut cell = cell;
                 host.env_snapshot_ts(&mut cell, Ghost::assume_new());
-                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                let s = host.read_snap(&mut cell, &cm, &kk, t, Tracked::assume_new()); // [TIO-4] the read reply's ticket (ghost)
                 h.release_write(cell);
                 match s {
-                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t, Tracked::assume_new(), Tracked::assume_new()).map_err(|x| format!("{}", x)),
                     Err(x) => Err(format!("{}", x)),
                 }
             };
@@ -1974,10 +1974,10 @@ mod scenarios {
                 let (cell, h) = host.e.acquire_write();
                 let mut cell = cell;
                 host.env_snapshot_ts(&mut cell, Ghost::assume_new());
-                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                let s = host.read_snap(&mut cell, &cm, &kk, t, Tracked::assume_new()); // [TIO-4] the read reply's ticket (ghost)
                 h.release_write(cell);
                 match s {
-                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t, Tracked::assume_new(), Tracked::assume_new()).map_err(|x| format!("{}", x)),
                     Err(x) => Err(format!("{}", x)),
                 }
             };

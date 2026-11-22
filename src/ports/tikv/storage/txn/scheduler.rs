@@ -380,11 +380,19 @@ impl SchedulerTaskCallback {
         }
     }
 
-    /// [TIO-1] The concurrent host's hand-over, until TIO-4 gives `CHost` its record: the interface as it was.
-    fn execute_recorded_c(self, pr: ProcessResult, Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>)
-        requires crate::ports::tikv::surface::store::reply_says(pr, rep),
+    /// [TIO-4, A24] The concurrent host's send wrapper: the hand-over to the client (`execute`), then the reply crosses
+    /// the send record in the atomic invariant (`ghost_store_hand_over`) with its reading; a reply the spec observes
+    /// brings the ticket of its record.
+    fn execute_recorded_c(self, pr: ProcessResult, Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>,
+        Tracked(inv): Tracked<&super::sched_ghost::SchedInv>, Tracked(tk): Tracked<Option<vstd::resource::imap::GhostIPointsTo<nat, crate::ports::tikv::surface::store::Reply>>>)
+        requires
+            crate::ports::tikv::surface::store::reply_says(pr, rep),
+            (rep is Some) == (tk is Some),
+            tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == rep->Some_0,
     {
-        self.execute(pr)
+        self.execute(pr);
+        let Tracked(cred) = create_open_invariant_credit();
+        proof { super::sched_ghost::ghost_store_hand_over(inv, rep, tk, cred); } // [TIO-4]
     }
 
     #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
@@ -2463,8 +2471,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         // It won't release locks here until write finished.
     }
 
-    /// [TIO-1] `early_response` for the concurrent host's pipelined path, until TIO-4 gives `CHost` its record: the
-    /// interface as it was.
+    /// [TIO-4] `early_response` for the concurrent host's pipelined path: the hand-over through the concurrent wrapper.
     fn early_response_c(
         cid: u64,
         cb: SchedulerTaskCallback,
@@ -2472,12 +2479,16 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         tag: CommandKind,
         stage: CommandStageKind,
         Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>,
+        Tracked(inv): Tracked<&super::sched_ghost::SchedInv>, Tracked(tk): Tracked<Option<vstd::resource::imap::GhostIPointsTo<nat, crate::ports::tikv::surface::store::Reply>>>, // [TIO-4]
     )
-        requires crate::ports::tikv::surface::store::reply_says(pr, rep),
+        requires
+            crate::ports::tikv::surface::store::reply_says(pr, rep),
+            (rep is Some) == (tk is Some),
+            tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == rep->Some_0,
     {
         debug!("early return response"; "cid" => cid);
         SCHED_STAGE_COUNTER_VEC.get(tag).get(stage).inc();
-        cb.execute_recorded_c(pr, Ghost(rep));
+        cb.execute_recorded_c(pr, Ghost(rep), Tracked(inv), Tracked(tk));
     }
 
     /// If the task has expired, return `true` and call the callback of
@@ -3853,14 +3864,12 @@ impl CParts {
 /// The concurrent parts, with the store's token map: every slot empty, the allocator at zero, the pool empty, the
 /// authorities reading them and satisfying the fine invariant.
 pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>)
-    -> (r: (CParts, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<Seq<Option<crate::ports::tikv::surface::store::Reply>>>>))
+    -> (r: (CParts, Tracked<GhostVar<StoreSt>>))
     requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
     ensures
         r.0.wf(), r.0.k().tok_id == all.id(),
         // [T2-4c] the store's half, for the engine's cell
         r.1@.id() == r.0.k().st_id, r.1@@ == st0,
-        // [CS-3] the replies' half, for the engine's cell: none sent yet
-        r.2@.id() == r.0.k().out_id, r.2@@ == Seq::<Option<crate::ports::tikv::surface::store::Reply>>::empty(),
 {
     let (latches, Tracked(lat_auths)) = CLatches::new(latch_size, Tracked(all));
     let ghost lat_v = latches.abs(lat_auths);
@@ -3914,11 +3923,11 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     // [T2-4c] the store's value, the transactions in use, the arrivals
     let tracked (st_auth, st_var) = GhostVarAuth::<StoreSt>::new(st0);
     let tracked (arr, _as) = GhostIMapAuth::<nat, Command>::new(IMap::empty());
-    let tracked (out_auth, out_var) = GhostVarAuth::<Seq<Option<crate::ports::tikv::surface::store::Reply>>>::new(Seq::empty()); // [CS-3]
+    let tracked (pend, _ps) = GhostIMapAuth::<nat, crate::ports::tikv::surface::store::Reply>::new(IMap::empty()); // [TIO-4] the pending replies
     let ghost k = SchedK {
         size: latches.size, tok_id: latches.tok_id@, lat_ids: latches.var_ids@, slot_ids,
         alloc_id, pool_id, cmd_id: cmd.id(),
-        st_id: st_var.id(), arr_id: arr.id(), out_id: out_var.id(),
+        st_id: st_var.id(), arr_id: arr.id(), pend_id: pend.id(),
     };
     let ghost ppred = PoolPred { pool_id, cmd_id: k.cmd_id };
     let pool = SchedPool::new_for_port();
@@ -3935,7 +3944,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
     // [TG-1] the store's history so far, taken behind the library's handle (it is a legal closed log: `st_run_ok`)
     let tracked glog = super::sched_store::glog_start(st0);
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, outs: out_auth, glog };
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog }; // [TIO-4] fresh records
     proof {
         lemma_slots_num();
         assert(g.wf(k));
@@ -3960,7 +3969,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
         assert(store_ok(k.tok_id, v, g.sview()));
     }
     let tracked inv = AtomicInvariant::<SchedK, SchedGhost, FinePred>::new(k, g, SCHED_NS);
-    (CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }, Tracked(st_var), Tracked(out_var))
+    (CParts { task_slots, id_alloc, latches, sched_worker_pool, inv: Tracked(inv) }, Tracked(st_var))
 }
 
 
@@ -4707,7 +4716,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             debug!("write command finished with error"; "cid" => cid, "pr" => ?&pr, "req_info" => ?req_info);
         }
         if let Some(cb) = cb {
-            cb.execute_recorded_c(pr, Ghost(None)); // [port, SR] `execute`: an error, no reply recorded
+            cb.execute_recorded_c(pr, Ghost(None), Tracked(self.inv.borrow()), Tracked(None)); // [port, SR] `execute`: an error, no reply recorded
         }
 
         if !woken_up_resumable_lock_requests.is_empty() {
@@ -4847,7 +4856,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             let tracked arr = proof_from_false::<GhostIPointsTo<nat, Command>>();
             self.schedule_command(task, cb.unwrap(), None, Tracked(itok), Tracked(arr));
         } else {
-            cb.unwrap().execute_recorded_c(pr, Ghost(None)); // [port, SR] `execute`: a read command's result, no reply recorded here
+            cb.unwrap().execute_recorded_c(pr, Ghost(None), Tracked(self.inv.borrow()), Tracked(None)); // [port, SR] `execute`: a read command's result, no reply recorded here
         }
         self.release_latches(lock, cid, None, toks, Tracked(rel));
     }
@@ -4871,10 +4880,14 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         sched_details: &SchedulerDetails,
         Tracked(tok): Tracked<CmdTok>,
         Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>, // [port, SR] the reply the step recorded, if any
+        Tracked(tk): Tracked<Option<vstd::resource::imap::GhostIPointsTo<nat, crate::ports::tikv::surface::store::Reply>>>, // [TIO-4] its ticket, if it is still to be handed out
     )
         requires
             // [SR] a recorded reply goes with a successful write; its result, if given here, says what the reply says
             rep is Some ==> (result is Ok && (pr is Some ==> crate::ports::tikv::surface::store::reply_says(pr.unwrap(), rep))),
+            // [TIO-4] a result still to be handed out goes with its reply's ticket
+            pr is Some ==> (rep is Some) == (tk is Some),
+            tk is Some ==> rep is Some && tk->Some_0.id() == self.k().pend_id && tk->Some_0.value() == rep->Some_0,
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
             (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some) || tok.value() is Done,
             result is Err ==> !undetermined(result->Err_0),
@@ -4954,7 +4967,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                     tracker.metrics.scheduler_throttle_nanos =
                         sched_details.flow_control_nanos.saturating_add(sched_details.quota_limit_delay_nanos);
                 });
-                cb.execute_recorded_c(pr, Ghost(rep)); // [port, SR] `execute`: the result is what the recorded reply says
+                cb.execute_recorded_c(pr, Ghost(rep), Tracked(self.inv.borrow()), Tracked(tk)); // [port, SR] `execute`: the result is what the recorded reply says
             }
         } else {
             assert_cb_taken_early(pipelined, async_apply_prewrite); // [port, PL-7, T9-call] upstream's `assert!`
@@ -5073,14 +5086,13 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// The concurrent scheduler over the store's token map: the concurrent parts verified (`cnew_parts`: the fine
     /// invariant holds of the initial value), the rest the shims' values.
     pub(crate) fn cnew_for_port(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>)
-        -> (r: (Self, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<Seq<Option<crate::ports::tikv::surface::store::Reply>>>>))
+        -> (r: (Self, Tracked<GhostVar<StoreSt>>))
         requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
         ensures
             r.0.wf(), r.0.k().tok_id == all.id(),
             r.1@.id() == r.0.k().st_id, r.1@@ == st0,
-            r.2@.id() == r.0.k().out_id, // [CS-3]
     {
-        let (parts, st_var, out_var) = cnew_parts(latch_size, Tracked(all), Ghost(st0));
+        let (parts, st_var) = cnew_parts(latch_size, Tracked(all), Ghost(st0));
         let CParts { task_slots, id_alloc, latches, sched_worker_pool, inv } = parts;
         let m = cmisc_fields::<L>(lock_mgr, concurrency_manager, txn_status_cache);
         let CMisc {
@@ -5097,7 +5109,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             txn_status_cache, memory_quota, in_memory_peer_size_limit, in_memory_instance_size_limit,
         };
         proof { assert(r.k() == parts.k()); }
-        (r, st_var, out_var)
+        (r, st_var)
     }
 
     /// `try_own` by the executing thread (upstream `process_write`, after the snapshot arrives), holding the task's
@@ -5193,7 +5205,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         if let Some(cb) = cb {
             cb.execute_recorded_c(ProcessResult::Failed {   // [port, SR] `execute`: an error, no reply recorded
                 err: StorageError::from(StorageErrorInner::DeadlineExceeded), // [port, T2-3b, T3] `.into()` as `from`
-            }, Ghost(None))
+            }, Ghost(None), Tracked(self.inv.borrow()), Tracked(None))
         }
     }
 }
@@ -5515,16 +5527,16 @@ verus! {
 pub struct ECell<E: Engine> {
     pub e: E,
     pub st_half: Tracked<GhostVar<StoreSt>>,
-    pub out_half: Tracked<GhostVar<Seq<Option<crate::ports::tikv::surface::store::Reply>>>>, // [CS-3] the replies sent
+    // [TIO-4] the replies' half is gone: the send record is the atomic invariant's (`SchedGhost::outs`), crossed at the
+    // hand-over, with no lock held
 }
 
 /// The cell's predicate: the halves are the invariant's, the store's half reads the engine.
-pub struct EPred { pub st_id: Loc, pub out_id: Loc }
+pub struct EPred { pub st_id: Loc }
 
 impl<E: Engine> RwLockPredicate<ECell<E>> for EPred {
     open spec fn inv(self, c: ECell<E>) -> bool {
         &&& c.st_half@.id() == self.st_id && c.st_half@@ == st_of(&c.e)
-        &&& c.out_half@.id() == self.out_id // [CS-3]
     }
 }
 
@@ -5557,7 +5569,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 
     pub(crate) open spec fn wf(&self) -> bool {
         &&& self.sched.wf()
-        &&& self.e.pred() == (EPred { st_id: self.k().st_id, out_id: self.k().out_id })
+        &&& self.e.pred() == (EPred { st_id: self.k().st_id })
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; the store's value
@@ -5570,9 +5582,9 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         let mut e1 = e;
         let toks = e1.fresh_tokens();
         let ghost st0 = st_of(&e1);
-        let (sched, st_half, out_half) = CTxnSchedulerInner::<L>::cnew_for_port(latch_size, toks, Ghost(st0), lock_mgr, concurrency_manager, txn_status_cache);
-        let ghost pred = EPred { st_id: sched.k().st_id, out_id: sched.k().out_id };
-        let cell = ECell { e: e1, st_half, out_half };
+        let (sched, st_half) = CTxnSchedulerInner::<L>::cnew_for_port(latch_size, toks, Ghost(st0), lock_mgr, concurrency_manager, txn_status_cache);
+        let ghost pred = EPred { st_id: sched.k().st_id };
+        let cell = ECell { e: e1, st_half };
         CHost { e: RwLock::new(cell, Ghost(pred)), sched }
     }
 
@@ -5761,7 +5773,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// segment on the history, which keeps every live command's stable facts (the store's half follows: a read touches
     /// the recorded reads alone). The getter runs off the lock (`read_get`). The read's timestamp is the TSO's
     /// (`snapshotted`) and its key hosted: the caller's premises (the environment's).
-    pub(crate) fn read_snap(&self, cell: &mut ECell<E>, cm: &ConcurrencyManager, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp)
+    pub(crate) fn read_snap(&self, cell: &mut ECell<E>, cm: &ConcurrencyManager, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp,
+        Tracked(tk_out): Tracked<&mut super::sched_ghost::ReplyTicket>) // [TIO-4] the read reply's ticket
         -> (r: crate::ports::tikv::storage::txn::Result<E::Snap>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
@@ -5776,6 +5789,10 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 && crate::ports::tikv::surface::views::mem_ok(r.unwrap().mvcc_view(), r.unwrap().mem_keys()) // [PL-8]
                 && cell.e.log() == crate::ports::tikv::surface::store::read_log(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.view(), *key, ts),
             r is Err ==> cell.e.log() == old(cell).e.log(),
+            // [TIO-4] an admitted read's reply is recorded: its ticket, for the getter's hand-over (`read_get`)
+            r is Ok && crate::ports::tikv::surface::store::read_admitted(old(cell).e.view(), *key, ts) ==> (tk_out.tk is Some
+                && tk_out.tk->Some_0.id() == self.k().pend_id
+                && tk_out.tk->Some_0.value() == (crate::ports::tikv::surface::store::Reply::Read { key: *key, ts, view: old(cell).e.view(), at: cell.e.log().len() as int })),
     {
         let Tracked(cred0) = create_open_invariant_credit();
         let Tracked(cred) = create_open_invariant_credit();
@@ -5832,7 +5849,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 assert(l1[l1.len() - 1] == crate::protocol::TiKV::ghost_log::Entry::Close(label));
                 let r = crate::ports::tikv::surface::store::Reply::Read { key: *key, ts, view: st0.view, at: l1.len() as int };
                 assert(crate::ports::tikv::surface::store::reply_matched(l1, r));
-                ghost_store_reply(self.sched.inv.borrow(), cell.st_half.borrow(), cell.out_half.borrow_mut(), r, cred2);
+                let tracked t = ghost_store_reply(self.sched.inv.borrow(), cell.st_half.borrow(), r, cred2);
+                tk_out.tk = Some(t); // [TIO-4] the ticket out
             }
         }
         Ok(s)
@@ -5840,20 +5858,51 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 
     /// The getter on a read's snapshot, off the lock: the value at the newest data version at or below `ts`, or
     /// `KeyIsLocked` when the record in CF_LOCK blocks the read (`PointGetter::get`).
-    pub(crate) fn read_get(snap: E::Snap, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp) -> (r: crate::ports::tikv::storage::txn::Result<Option<crate::ports::tikv::txn_types::Value>>)
+    /// [TIO-4, A24] The read's send wrapper: the value (or the error) is handed to the client by
+    /// the return, and the reply crosses the send record (`ghost_store_hand_over`) before it, with its reading: the
+    /// admitted read's `Read` reply, whose ticket `read_snap` gave, or `None` for an error.
+    pub(crate) fn read_get(snap: E::Snap, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp,
+        Tracked(inv): Tracked<&super::sched_ghost::SchedInv>, Tracked(rt): Tracked<super::sched_ghost::ReplyTicket>) // [TIO-4]
+        -> (r: crate::ports::tikv::storage::txn::Result<Option<crate::ports::tikv::txn_types::Value>>)
         requires crate::ports::tikv::surface::views::view_ok(snap.mvcc_view()), crate::ports::tikv::surface::codec::is_encoded(key.0@), ts.0 < 0xffff_ffff_ffff_ffffu64, // `u64::MAX` (this module's `u64` is the legacy module: the literal)
             crate::ports::tikv::surface::views::mem_ok(snap.mvcc_view(), snap.mem_keys()), // [PL-8] the snapshot's in-memory table holds pessimistic locks
+            // [TIO-4] the read's ticket, from `read_snap` at this snapshot
+            crate::ports::tikv::surface::store::read_admitted(snap.mvcc_view(), *key, ts) ==> rt.tk is Some,
+            rt.tk is Some ==> (rt.tk->Some_0.id() == inv.constant().pend_id
+                && (rt.tk->Some_0.value() matches crate::ports::tikv::surface::store::Reply::Read { key: k2, ts: t2, view: v2, .. }
+                    && k2 == *key && t2 == ts && v2 == snap.mvcc_view())),
         ensures r is Ok ==> crate::ports::tikv::surface::store::read_out(snap.mvcc_view(), *key, ts, r.unwrap()), // [CS-2] IOMatch's output half
     {
         let ghost v0 = snap.mvcc_view();
         let builder = crate::ports::tikv::storage::mvcc::reader::PointGetterBuilder::new(snap, ts);
-        let mut getter = builder.build()?;
-        let val = getter.get(key)?;
+        // [port, T3] the two `?` spelled out: the error reply crosses the send record before it leaves (TIO-4)
+        let mut getter = match builder.build() {
+            Ok(g) => g,
+            Err(e) => {
+                let Tracked(cred) = create_open_invariant_credit();
+                proof { super::sched_ghost::ghost_store_hand_over(inv, None, None, cred); }
+                return Err(From::from(e));
+            }
+        };
+        let val = match getter.get(key) {
+            Ok(v) => v,
+            Err(e) => {
+                let Tracked(cred) = create_open_invariant_credit();
+                proof { super::sched_ghost::ghost_store_hand_over(inv, None, None, cred); }
+                return Err(From::from(e));
+            }
+        };
         proof {
             if crate::ports::tikv::surface::views::lock_at(v0, key.0@) is Some {
                 crate::ports::tikv::surface::store::lemma_lets_through_unbypassed(crate::ports::tikv::surface::views::lock_at(v0, key.0@).unwrap(), *key, ts, getter.bypass_locks);
             }
             assert(crate::ports::tikv::surface::store::read_admitted(v0, *key, ts));
+        }
+        let Tracked(cred) = create_open_invariant_credit();
+        proof {
+            let tracked super::sched_ghost::ReplyTicket { tk } = rt;
+            let rep = Some(tk->Some_0.value());
+            super::sched_ghost::ghost_store_hand_over(inv, rep, tk, cred); // [TIO-4] the read's reply crossed
         }
         Ok(val)
     }
@@ -5969,7 +6018,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 // the write under the engine's lock: the certificate re-based onto the then-current history (the held keys
                 // look as at the snapshot — the latches), then `write_held` with the context's tokens
                 let (cell, wh) = self.e.acquire_write();
-                let ECell { e: mut e, st_half: Tracked(mut st_half), out_half: Tracked(mut out_half) } = cell;
+                let ECell { e: mut e, st_half: Tracked(mut st_half) } = cell;
                 let ghost cfg = e.cfg();
                 let ghost si = e.id(); // [MS-2]
                 let ghost h = e.log();
@@ -6038,6 +6087,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let refused = if in_mem { None } else { e.proposal_refused() };
                 let proposed_first = match &refused { None => true, Some(r) => r.1 };
                 let ghost mut rep_g: Option<crate::ports::tikv::surface::store::Reply> = None; // [SR] the reply recorded for this step, if any
+                let tracked mut tk: Option<GhostIPointsTo<nat, crate::ports::tikv::surface::store::Reply>> = None; // [TIO-4] its ticket
                 let result: crate::ports::tikv::storage::kv::Result<()> = match refused {
                     None => {
                 if !in_mem {
@@ -6063,7 +6113,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                             crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
                             ghost_store_decide(self.sched.inv.borrow(), &mut st_half, st_of(&e), cred_o);
                             let r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: e.log().len() as int };
-                            ghost_store_reply(self.sched.inv.borrow(), &st_half, &mut out_half, r, cred_r);
+                            let tracked t = ghost_store_reply(self.sched.inv.borrow(), &st_half, r, cred_r);
+                            tk = Some(t); // [TIO-4] the reply's ticket, for the hand-over
                             rep_g = Some(r); // [SR]
                         }
                     }
@@ -6075,7 +6126,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         Err(err)
                     },
                 };
-                wh.release_write(ECell { e, st_half: Tracked(st_half), out_half: Tracked(out_half) });
+                wh.release_write(ECell { e, st_half: Tracked(st_half) });
                 // [PL-7] upstream's `handle_async_write`: a pipelined command's `OnProposed` policy subscribes the proposal,
                 // whose event replies at once (`early_response`); the context and the latches go at the write's finish
                 // (`on_write_finished`, with no result left). [port, PL-7, T3] the event loop as the write's two stages
@@ -6084,11 +6135,14 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let proposed = match response_policy { ResponsePolicy::OnProposed => pipelined && proposed_first, _ => false };
                 if proposed {
                     let cb = self.sched.take_task_cb(cid, Tracked(&mut tok));
-                    TxnScheduler::<E, L>::early_response_c(cid, cb.unwrap(), final_pr.take().unwrap(), tag, CommandStageKind::pipelined_write, Ghost(rep_g)); // [TIO-1] until TIO-4
+                    let tracked mut tk_e: Option<GhostIPointsTo<nat, crate::ports::tikv::surface::store::Reply>> = None;
+                    proof { vstd::modes::tracked_swap(&mut tk, &mut tk_e); } // [TIO-4] the ticket goes with the early reply
+                    TxnScheduler::<E, L>::early_response_c(cid, cb.unwrap(), final_pr.take().unwrap(), tag, CommandStageKind::pipelined_write, Ghost(rep_g),
+                        Tracked(self.sched.inv.borrow()), Tracked(tk_e));
                 }
                 let details = SchedulerDetails::new(tracker);
                 self.sched.on_write_finished(cid, final_pr, result, lock_guards, pipelined, false, new_acquired_locks, known_txn_status,
-                    tag, wctx.request_source.as_str(), metadata, &details, Tracked(tok), Ghost(rep_g));
+                    tag, wctx.request_source.as_str(), metadata, &details, Tracked(tok), Ghost(rep_g), Tracked(tk));
             }
         }
     }

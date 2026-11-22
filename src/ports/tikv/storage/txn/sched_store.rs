@@ -117,6 +117,8 @@ pub open spec fn live_cmd(v: SchedView, c: u64) -> Option<Command> {
 pub ghost struct StoreView {
     pub st: StoreSt,
     pub arr: IMap<nat, Command>,
+    /// [TIO-4] the receive record's messages: every request the environment delivered, in order
+    pub ins: Seq<Command>,
 }
 
 /// [T4c-H3j] What the concurrent host (`CHost`) admits: the stable part of a command's readiness. [PL-3] The acquire too:
@@ -133,6 +135,9 @@ pub open spec fn store_ok(tok_id: Loc, v: SchedView, sv: StoreView) -> bool {
     &&& st_run_ok(sv.st) && sv.st.toks_id == tok_id
     &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> fine_stable(sv.st.cfg, sv.st.id, sv.st.log, sv.st.env, sv.st.others, live_cmd(v, c).unwrap())
     &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> fine_stable(sv.st.cfg, sv.st.id, sv.st.log, sv.st.env, sv.st.others, sv.arr[a])
+    // [TIO-4] IOMatch's input half: every live command and every pending arrival was handed in (the receive record)
+    &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> sv.ins.contains(live_cmd(v, c).unwrap())
+    &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> sv.ins.contains(sv.arr[a])
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -168,9 +173,23 @@ pub proof fn lemma_store_ok_arrive(tok_id: Loc, v: SchedView, sv0: StoreView, sv
         store_ok(tok_id, v, sv0),
         !sv0.arr.dom().contains(a),
         fine_stable(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, cmd), // [T4c-H3j]
-        sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), st: sv0.st }),
+        sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), ins: sv0.ins.push(cmd), st: sv0.st }), // [TIO-4] the request crossed
     ensures store_ok(tok_id, v, sv1),
 {
+    // [TIO-4] what was handed in stays; the new arrival is the record's last message
+    assert(sv1.ins[sv0.ins.len() as int] == cmd);
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies sv1.ins.contains(live_cmd(v, c).unwrap()) by {
+        let k = choose|k: int| 0 <= k < sv0.ins.len() && sv0.ins[k] == live_cmd(v, c).unwrap();
+        assert(sv1.ins[k] == sv0.ins[k]);
+    }
+    assert forall|a2: nat| #[trigger] sv1.arr.dom().contains(a2) implies sv1.ins.contains(sv1.arr[a2]) by {
+        if a2 == a {
+            assert(sv1.ins[sv0.ins.len() as int] == cmd);
+        } else {
+            let k = choose|k: int| 0 <= k < sv0.ins.len() && sv0.ins[k] == sv0.arr[a2];
+            assert(sv1.ins[k] == sv0.ins[k]);
+        }
+    }
 }
 
 /// The effect of the live command `c` (its token `Taken`, owned): the history extended by its segments
@@ -189,7 +208,7 @@ pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv
         log_frame(replay(sv0.st.log), replay(sv1.st.log), live_cmd(v0, c).unwrap()),
         live_cmd(v1, c) is None,
         forall|c2: u64| c2 != c && (#[trigger] live_cmd(v1, c2)) is Some ==> live_cmd(v1, c2) == live_cmd(v0, c2),
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v1, sv1),
 {
     let e = live_cmd(v0, c).unwrap();
@@ -248,7 +267,7 @@ pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: 
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.toks_id == sv0.st.toks_id,
         sv1.st.others == sv0.st.others, sv1.st.id == sv0.st.id, // [MS-1c] [MS-2]
         env_grows(sv0.st.env, sv1.st.env),
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v, sv1),
 {
     assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
@@ -321,7 +340,7 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
         forall|t: int, c: int| #[trigger] authorized(sv0.st.log, t, c) ==> authorized(sv1.st.log, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(sv0.st.log), t, c) ==> decided_at(replay(sv1.st.log), t, c),
         replay(sv1.st.log).fence == replay(sv0.st.log).fence, replay(sv1.st.log).mins == replay(sv0.st.log).mins, replay(sv1.st.log).locks == replay(sv0.st.log).locks, // [T3b-4 step 2b-3]
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v, sv1),
 {
     assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
@@ -342,7 +361,7 @@ pub proof fn lemma_store_ok_other(tok_id: Loc, v: SchedView, sv0: StoreView, sv1
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
         sv1.st.id == sv0.st.id,
         crate::ports::tikv::surface::compose_bridge::others_grow(sv0.st.cfg, sv0.st.id, sv0.st.others, sv1.st.others),
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v, sv1),
 {
     assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies

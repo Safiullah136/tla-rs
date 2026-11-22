@@ -147,6 +147,26 @@ pub proof fn lemma_io_out_extends(log: Seq<Entry>, log2: Seq<Entry>, outs: Seq<O
     }
 }
 
+/// [TIO-4] One reply keeps its record as the history grows.
+pub proof fn lemma_reply_matched_extends(log: Seq<Entry>, log2: Seq<Entry>, r: Reply)
+    requires reply_matched(log, r), crate::ports::tikv::surface::segments::extends(log, log2),
+    ensures reply_matched(log2, r),
+{
+    lemma_io_out_extends(log, log2, seq![Some(r)]);
+    assert(seq![Some(r)][0] == Some(r));
+}
+
+/// [TIO-4] A reply crosses: if the spec observes it, its record is in the history.
+pub proof fn lemma_io_out_cross(log: Seq<Entry>, outs: Seq<Option<Reply>>, x: Option<Reply>)
+    requires io_out(log, outs), x is Some ==> reply_matched(log, x->Some_0),
+    ensures io_out(log, outs.push(x)),
+{
+    assert forall|j: int| 0 <= j < outs.push(x).len() && (#[trigger] outs.push(x)[j]) is Some implies
+        reply_matched(log, outs.push(x)[j]->Some_0) by {
+        if j < outs.len() { assert(outs.push(x)[j] == outs[j]); }
+    }
+}
+
 /// [CS-3] A new reply whose record closes the history: the replies before it keep theirs.
 pub proof fn lemma_io_out_push(log: Seq<Entry>, outs: Seq<Option<Reply>>, r: Reply)
     requires io_out(log, outs), reply_matched(log, r),

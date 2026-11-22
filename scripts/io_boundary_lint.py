@@ -67,12 +67,19 @@ CASES = {
         'src/ports/deltars/kernel/transaction/mod.rs': dict(wrappers=['into_future_entry']),
         'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts', 'StoreView.recvd']),
     },
-    # [A24, TIO-1] TiKV, the sequential host: every reply to a client leaves through the reply interface
-    # (`SchedulerTaskCallback::execute_recorded`, which forwards to the client's callback); the host makes its records
-    # (`Host::new`). The concurrent host (`CHost`) keeps its record in the atomic invariant until TIO-4
-    # (tikv/coupling.md §4.42)
+    # [A24, TIO-1..4] TiKV (tikv/coupling.md §4.42): every reply to a client leaves through a reply interface
+    # (`execute_recorded`, `execute_recorded_c`, `read_get`, each forwarding to the client), every request comes in at
+    # an arrival
     'tikv': {
-        'src/ports/tikv/storage/txn/scheduler.rs': dict(wrappers=['execute_recorded'], fresh=['new'], fields=['Host.outs']),
+        # the sequential host: the reply interface (send) and the arrival (receive); `Host::new` makes the records.
+        # [TIO-4] the concurrent host: its records are the atomic invariant's (`SchedGhost`), made in `cnew_parts`
+        'src/ports/tikv/storage/txn/scheduler.rs': dict(wrappers=['execute_recorded', 'arrive'], fresh=['new', 'cnew_parts'],
+                                                        fields=['Host.outs', 'Host.ins']),
+        # [TIO-4] the concurrent host's crossings, inside the invariant: the request delivered (`ghost_store_arrive`, the
+        # arrival event) and the reply handed over (`ghost_store_hand_over`, called by `execute_recorded_c` and
+        # `read_get` after the hand-over)
+        'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over'],
+                                                         fields=['SchedGhost.outs', 'SchedGhost.ins']),
     },
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
@@ -83,7 +90,7 @@ CASES = {
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'timely', 'tikv']
+PENDING = ['openraft', 'kad', 'timely']
 
 
 def enclosing_fn(lines, i):
@@ -129,7 +136,8 @@ def main():
                     fn = enclosing_fn(lines, i)
                     if fn not in spec.get('fresh', []):
                         bad.append(f'{path}:{i + 1}: a fresh I/O record is made in `{fn}`, which is not a listed constructor')
-                m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*Tracked<[^>]*\bIoRec<', line)
+                # a `Tracked<..IoRec<..>>` field, or (a tracked struct's, [TIO-4]) a plain `IoRec<..>` one
+                m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(?:Tracked<[^>]*\b|(?:[A-Za-z_][A-Za-z0-9_]*::)*)IoRec<', line)
                 if m:
                     seen['fields'] += 1
                     st = enclosing_struct(lines, i)

@@ -1633,3 +1633,48 @@ into main until the user asks.
   reply and the woken commands' errors (`exists rep. replied(.., rep)`) and takes nothing. The receive gaps
   accepted until now as "the host contract on arrival" are gone from `KNOWN_GAPS`.
 - No executable line changed. Verified: `scheduler`, 119 / 0, no trigger note.
+
+**TIO-4 as built: the concurrent host's records, in the atomic invariant.**
+- *Receive.* `SchedGhost::ins` (`IoRec<Command>`) is crossed at the arrival event, inside the invariant
+  (`ghost_store_arrive`, called by `CHost::env_arrive`: the environment delivers a request). The store layer of the
+  fine invariant (`store_ok`) gains IOMatch's input half: every live command and every pending arrival stands in the
+  record (`StoreView::ins`); `lemma_store_ok_arrive` shows it for the new arrival, the other keeping lemmas take the
+  record as it was.
+- *Send.* `SchedGhost::outs` is an `IoRec<Option<Reply>>`. The engine cell's half of the replies (`ECell::out_half`,
+  `EPred::out_id`) is gone: a reply is handed over after the engine's lock is released, so the record cannot sit
+  behind that lock. Instead a reply the spec observes is recorded with a ticket: `ghost_store_reply` (under the
+  engine's lock, the reply's record in the history) puts it in the invariant's pending map (`SchedGhost::pend`,
+  `pend_ok`: every pending reply has its record, kept as the history grows by `lemma_pend_extends`) and gives the
+  recording thread its ticket. The hand-over takes it: `ghost_store_hand_over` (inside the invariant) removes the
+  pending entry and crosses `Some(r)`; any other reply crosses as `None`. `io_out` over the record is in `wf`.
+- *The hand-overs.* `execute_recorded_c` (the callback) and `early_response_c` take the invariant and the ticket and
+  call `ghost_store_hand_over` after `execute`; the scheduler's reply paths pass `Tracked(None)` for their errors,
+  `CHost::effect` passes the status reply's ticket to `on_write_finished` (or, for a pipelined command, to the early
+  reply). A read: `read_snap` records the read's reply and puts its ticket in a `ReplyTicket` (a tracked struct; a
+  plain `&mut Option<..>` is an exec place in Verus), and `read_get` hands the value out and crosses the reply; its
+  two `?` exits are spelled out so that the error reply crosses too (`[port, T3]`, port-audit.md §4.140).
+- *Lint.* `io_boundary_lint.py`: TiKV's wrappers `execute_recorded`, `arrive` (`scheduler.rs`),
+  `ghost_store_arrive`, `ghost_store_hand_over` (`sched_ghost.rs`); the record fields `Host.outs`, `Host.ins`,
+  `SchedGhost.outs`, `SchedGhost.ins` (the lint now also reads a tracked struct's plain `IoRec<..>` field); fresh
+  records in `Host::new` and `cnew_parts`. TiKV is off the lint's pending list.
+- Verified: `sched_store`, `sched_ghost`, `scheduler`, `surface::store`: 179 / 0, no trigger note. The harness
+  passes the new ghost arguments as `Tracked::assume_new()` (it is compiled without verification, as it passes
+  `Ghost::assume_new()` to `env_arrive`).
+- *What the concurrent form does not state.* In the sequential host each step says what its record gained. In
+  `CHost` no thread holds the record's value (it is the invariant's, with no half), so the invariant says that every
+  reply that crossed as observed has its record and that every live command was handed in, but not that a hand-over
+  crossed the reply it handed over: crossing an observed reply as `None` would not be caught. The run model (TIO-5)
+  would need it ruled out; a fractional view of the record, or a ticket that carries the record's position, would
+  state it.
+
+**TIO controls** (`scripts/tikv/negative_controls.py`; each verifies its one function in a scratch copy of `src/`,
+three at a time; 2026-11-22, all six rejected):
+
+| control | mutation | rejected by |
+|---|---|---|
+| `tio-send` | the sequential reply interface does not cross | `execute_recorded`'s postcondition (`sent_gains`) |
+| `tio-recv` | `Host::arrive` does not cross | `lemma_ins_cross`'s precondition; `arrive`'s postcondition (`recvd_gains`) |
+| `tio-c-recv` | `ghost_store_arrive` does not cross | the arrival's view (`StoreView { ins: .. }`) |
+| `tio-c-unrecorded` | the hand-over's ticket need not be the reply's | `lemma_io_out_cross` (the reply has no record) |
+| `tio-c-noticket` | `CHost::effect` hands the status reply over without its ticket | `on_write_finished`'s precondition |
+| `tio-lint` | a crossing in `Host::run_next` | `io_boundary_lint.py` (`run_next` is not a listed wrapper) |
