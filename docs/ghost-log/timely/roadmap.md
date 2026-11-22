@@ -1229,3 +1229,7 @@ Negative controls (each mutant of `progress/subgraph.rs`, all Timely modules ver
 | `lview`'s `temp` read as the empty multiset | 3 errors | `activate_child`, `send_progress`, `step` |
 | `lview`'s `prop` without the post-exchange buffer | 4 errors | `accept_frontier`, `propagate_pointstamps`, `lemma_inject_initial_end`, `step` |
 | `scope_out_ok`'s first clause replaced by `true` | 2 errors | `lemma_out_propagate`, `lemma_scope_output` |
+
+**Gate (2026-11-22).** On `2eb67966`, clean and pushed (`main` `d025b77f` is in it): format, lint, test, rolling,
+mako, drift all pass; rolling 10,489 verified, 0 errors (as on `main`); 0 trigger notes; the audit surface matches
+every index. Logs in `~/gate-logs/timely-statematch-2eb67966`. Not merged into `main`.
