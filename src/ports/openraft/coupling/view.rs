@@ -1904,6 +1904,21 @@ impl Engine {
         Engine::lemma_inv_out(pre, post);
     }
 
+    /// [A24] A change of the receive record alone keeps the invariant.
+    pub(crate) proof fn lemma_inv_grecvd(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: EngineOutput { grecvd: post.output.grecvd, ..pre.output }, ..pre }),
+        ensures
+            post.inv(),
+    {
+        assert(out_frame0(pre.output, post.output)) by {
+            assert forall|i: int| #![trigger post.output.commands@[i]] 0 <= i < post.output.commands@.len() implies
+                0 <= i < pre.output.commands@.len() && pre.output.commands@[i] == post.output.commands@[i] by {}
+        }
+        Engine::lemma_inv_out(pre, post);
+    }
+
     /// A change of the ghost state alone keeps the code's invariant.
     /// [O4-7] A step that outputs no message command and changes nothing else keeps the invariant.
     pub(crate) proof fn lemma_inv_out(pre: Engine, post: Engine)

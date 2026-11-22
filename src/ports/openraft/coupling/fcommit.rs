@@ -354,6 +354,7 @@ impl Engine {
         requires Engine::learn_req(pre, *old(self), v, c),
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![learn_recv(pre, *old(self))]), // [O11] the log only grows; [A20-7] its receipt reads the message
+            !(old(self).state.commit_view() > pre.state.commit_view()) ==> crate::ports::openraft::coupling::segment::recvs_in(self.state.glog(), old(self).state.glog().len() as int, Set::empty()),   // [A24, phase 2] no receipt when the commit did not move
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
@@ -430,6 +431,7 @@ impl Engine {
             if self.leader is None { RaftState::lemma_moved_same(e2.state, self.state); }   // [O10-13] else `ghost_send_all` moved the history
             Engine::lemma_resp_ok_kept(e2, *self);
         }
+        proof { if !moved { assert(e2.state.glog() == e1.state.glog()); } }   // [A24, phase 2]
     }
 }
 

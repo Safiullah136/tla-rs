@@ -58,6 +58,7 @@ TABLE = {
     # OpenRaft: `coupled` is replay(glog) == alpha, and alpha reads the eleven fields the code does not determine from the replay (StateMatch 1b, no mirror left)
     ('openraft', 'coupling/gstate.rs', 'GhostState.tl'): ('H', 'the ticket log: history, ledger, open tickets'),
     ('openraft', 'engine/engine_output.rs', 'EngineOutput.gsent'): ('IO', 'the components handed out (A24)'),
+    ('openraft', 'engine/engine_output.rs', 'EngineOutput.grecvd'): ('IO', 'the components handed in, with their senders (A24, phase 2)'),
     ('openraft', 'replication/stream_protocol.rs', 'StreamProtocol.gsent'): ('IO', "the components a replication stream's requests hand out (A24)"),
     ('openraft', 'coupling/gstate.rs', 'GhostState.c'): ('K', 'the spec constants'),
     ('openraft', 'coupling/gstate.rs', 'GhostState.universe'): ('K', 'the static node set'),

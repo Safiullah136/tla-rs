@@ -54,10 +54,10 @@ control "the queue's wrapper records nothing" $O \
     "        proof { self.gsent.borrow_mut().cross(Seq::empty()); } // NEGATIVE CONTROL [A24]" \
     "hand_out" ports::openraft::engine::engine_output
 control "a returned vote reply is not recorded" $E \
-    "        let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))]); Engine::lemma_inv_gsent(e_io, *self); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
+    "self.output.gsent.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))]); Engine::lemma_inv_gsent(e_io, *self); crate::ports::openraft::coupling::recv::lemma_recv_step_one(e_rx, *self, (crate::ports::openraft::coupling::rank::rank(e_rx.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(e_rx.state.universe(), req))); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
         vr
     }" \
-    "        let ghost e_io = *self; proof { self.output.gsent.borrow_mut().cross(Seq::empty()); Engine::lemma_inv_gsent(e_io, *self); }   // NEGATIVE CONTROL
+    "self.output.gsent.borrow_mut().cross(Seq::empty()); Engine::lemma_inv_gsent(e_io, *self); crate::ports::openraft::coupling::recv::lemma_recv_step_one(e_rx, *self, (crate::ports::openraft::coupling::rank::rank(e_rx.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(e_rx.state.universe(), req))); }   // NEGATIVE CONTROL: the reply is not recorded
         vr
     }" \
     "handle_vote_req" ports::openraft::engine::engine_impl
@@ -78,15 +78,36 @@ control "a stream's request is not recorded" $T \
     "            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_wires(e.state.universe(), payload.vote, target, seg)); // NEGATIVE CONTROL: the entries only (the phase-1 record)" \
     "next_request" ports::openraft::replication::stream_protocol
 control "an electing step says it handed nothing out" $P \
-    "        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+    "            Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room()," \
-    "        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // NEGATIVE CONTROL
+    "            crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // NEGATIVE CONTROL
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room()," \
     "handle_tick_election" ports::openraft::core::protocol
 control "a run's call need not state its record's gain" $B \
     "    &&& Engine::sent_step(a, b)
     &&& outs_recorded(b.state.glog(), sw)" \
     "    &&& outs_recorded(b.state.glog(), sw)   // NEGATIVE CONTROL: no sent_step" \
+    "lemma_rec_call" ports::openraft_exec_bridge
+# receive (phase 2)
+V=src/ports/openraft/coupling/recv.rs
+control "a vote request handed in is not recorded" $E \
+    "self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::vote_req_rx(self.state.universe(), req));" \
+    "self.output.grecvd.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
+    "handle_vote_req" ports::openraft::engine::engine_impl
+control "a vote response recorded narrower than it is read (always as a refusal)" $V \
+    "    seq![(rank(u, target), vote_resp_view(u, resp, rank(u, target)))]
+}" \
+    "    seq![(rank(u, target), vote_resp_view(u, VoteResponse { vote_granted: false, ..resp }, rank(u, target)))]   // NEGATIVE CONTROL
+}" \
+    "handle_vote_resp" ports::openraft::engine::engine_impl
+control "an AppendEntries request handed in is not recorded" $E \
+    "self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::ae_rx(self.state.universe(), *vote, segment));" \
+    "self.output.grecvd.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
+    "append_entries" ports::openraft::engine::engine_impl
+control "a run's call need not state its receive half" $B \
+    "    &&& Engine::recv_step(a, b)
+    &&& Engine::sent_step(a, b)" \
+    "    &&& Engine::sent_step(a, b)   // NEGATIVE CONTROL: no recv_step" \
     "lemma_rec_call" ports::openraft_exec_bridge
 # 7: the lint
 [ -z "$(git status --porcelain $O)" ] || { echo "$O has changes: commit them first" >&2; exit 2; }

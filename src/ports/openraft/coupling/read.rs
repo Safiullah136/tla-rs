@@ -298,6 +298,7 @@ impl Engine {
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(old(self).state.universe(), v.leader_id.node_id), echo_msg(old(self).state.universe(), v, x))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
+            !crate::ports::openraft::coupling::recv::echoes(*old(self), v, x) ==> crate::ports::openraft::coupling::segment::recvs_in(self.state.glog(), old(self).state.glog().len() as int, Set::empty()),   // [A24, phase 2] no receipt when it does not echo
             // [A24] the acknowledgement rides the append reply: the send wrapper records it to the leader
             crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, echo_out(*old(self), v, x)),
             crate::ports::openraft_exec_bridge::outs_recorded(self.state.glog(), echo_out(*old(self), v, x)),

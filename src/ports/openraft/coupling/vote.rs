@@ -1019,8 +1019,7 @@ impl Engine {
 /// [A20-7] What a vote response from `target` is read as: its view, which for a grant of this candidacy is the
 /// granted response at the vote's term.
 pub open spec fn vote_resp_reads(u: Set<u64>, target: u64, resp: VoteResponse) -> Set<(int, LRaftMessage)> {
-    set![(rank(u, target), vote_resp_view(u, resp, rank(u, target))),
-         (rank(u, target), LRaftMessage::VoteResponse { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: true, voter: rank(u, target) })]
+    set![(rank(u, target), vote_resp_view(u, resp, rank(u, target)))]   // [A24, phase 2] one reading: a grant is read as the response's view (it says granted)
 }
 
 pub open spec fn higher_msg(u: Set<u64>, target: u64, higher: crate::ports::openraft::type_config::alias::VoteOf) -> LRaftMessage {

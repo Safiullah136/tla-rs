@@ -314,7 +314,8 @@ impl CoreProtocol
         tx: ProgressResponder<ClientWriteResult>,
     )
         requires self.engine.inv(), self.engine.state.has_room(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
@@ -462,7 +463,8 @@ impl CoreProtocol
         requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*self.engine.state.membership_state.effective).log_id == (*self.engine.state.membership_state.committed).log_id,   // [O8-3d] a membership payload comes after `ensure_committed` (`change_membership`, `append_membership`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); if self.engine.leader is Some { Engine::lemma_leader_append_ok(*self.engine.leader.unwrap(), self.engine.state); } }
@@ -564,7 +566,8 @@ impl CoreProtocol
     /// IOMatch's (coupling.md §2.14). [T] `pub(crate)` (private upstream) so the host can call it.
     pub(crate) fn broadcast_heartbeat(&mut self, session_id: crate::ports::openraft::replication::replication_session_id::ReplicationSessionId, bypass_min_interval: bool)
         requires old(self).engine.inv(), old(self).id == old(self).engine.config.id,   // [O10-15] the core's id is its Engine's (the host builds them so)
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
             // [A24] the Engine is as it was but for its send record, which gained the heartbeats handed to the workers:
             // the components the events stand for, each a send the log holds (IOMatch at the step)
             self.engine == (Engine { output: crate::ports::openraft::engine::EngineOutput { gsent: self.engine.output.gsent, ..old(self).engine.output }, ..old(self).engine }),
@@ -663,7 +666,8 @@ impl CoreProtocol
     /// Send a heartbeat message to every follower/learners.
     pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool
         requires self.engine.inv(), self.engine.state.has_room(),   // [O3 contract]
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
@@ -712,7 +716,8 @@ impl CoreProtocol
 
     fn process_pending_reads(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
@@ -756,7 +761,8 @@ impl CoreProtocol
 
     fn fail_pending_reads(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
@@ -809,11 +815,64 @@ impl CoreProtocol
             .insert((src, crate::ports::openraft::coupling::read::echo_msg(u, req.vote, x)))
     }
 
-    #[verifier::rlimit(200)]   // [A20-7] the growth now states the view too
+    /// [A24, phase 2] The receive half of an AppendEntries request at the carrier: the Engine's step recorded the
+    /// request's components; the carrier records the commit share it learned (when the commit moved) and the read probe
+    /// it echoed (when it echoes); every receipt the request's steps wrote is one of them.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_ae_request_recv(p0: Engine, e_a: Engine, pre_c: Engine, e_b: Engine, e_c: Engine, e_f: Engine, e_g: Engine, rq: AppendEntriesRequest, x: int)
+        requires
+            Engine::recv_step(p0, e_a),
+            crate::protocol::ghost_log_io::recvd_gains(p0.output.grecvd@@, e_a.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_rx(p0.state.universe(), rq.vote, crate::ports::openraft::raft::message::LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries })),
+            e_a == pre_c,
+            pre_c.state.commit_view() == p0.state.commit_view(),
+            crate::ports::openraft::raft_state::RaftState::log_grows(&e_a.state, &e_b.state),
+            e_b.output.grecvd == e_a.output.grecvd,
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)]),
+            !(e_b.state.commit_view() > pre_c.state.commit_view()) ==> crate::ports::openraft::coupling::segment::recvs_in(e_c.state.glog(), e_b.state.glog().len() as int, Set::empty()),
+            e_c.output.grecvd == e_b.output.grecvd,
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &e_f.state, set![(crate::ports::openraft::coupling::rank::rank(e_c.state.universe(), rq.vote.leader_id.node_id), crate::ports::openraft::coupling::read::echo_msg(e_c.state.universe(), rq.vote, x))]),
+            !crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) ==> crate::ports::openraft::coupling::segment::recvs_in(e_f.state.glog(), e_c.state.glog().len() as int, Set::empty()),
+            e_f.output.grecvd == e_c.output.grecvd,
+            e_f.state.commit_view() == e_b.state.commit_view(),
+            crate::ports::openraft::coupling::recv::echoes(e_f, rq.vote, x) == crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x),
+            e_c.state.universe() == p0.state.universe() && e_f.state.universe() == p0.state.universe(),
+            crate::ports::openraft::coupling::fcommit::learn_recv(p0, e_f) == crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b),
+            e_g == (Engine { output: e_g.output, ..e_f }),
+            p0.state.glog().is_prefix_of(e_a.state.glog()),
+            crate::protocol::ghost_log_io::recvd_gains(e_f.output.grecvd@@, e_g.output.grecvd@@, crate::ports::openraft::coupling::recv::learn_rx(p0, e_f) + crate::ports::openraft::coupling::recv::echo_rx(e_f, rq.vote, x)),
+        ensures
+            Engine::recv_step(p0, e_g),
+            crate::protocol::ghost_log_io::recvd_gains(p0.output.grecvd@@, e_g.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_request_rx(p0, e_g, rq, x)),
+    {
+        let u = p0.state.universe();
+        let lr = crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b);
+        let moved = e_b.state.commit_view() > pre_c.state.commit_view();
+        let x1: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)> = if moved { set![lr] } else { Set::empty() };
+        let em = (crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id), crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x));
+        let x2: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)> = if crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) { set![em] } else { Set::empty() };
+        let l1 = crate::ports::openraft::coupling::recv::learn_rx(p0, e_f);
+        let l2 = crate::ports::openraft::coupling::recv::echo_rx(e_f, rq.vote, x);
+        assert(e_g.state.commit_view() == e_f.state.commit_view());
+        if !moved { assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, x1)); }
+        crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(e_a.state, e_b.state, x1);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(e_a.state, e_b.state, e_c.state, x1);
+        if !crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) { assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &e_f.state, x2)); }
+        assert(forall|w: (int, crate::protocol::RaftOR::types::LRaftMessage)| #[trigger] x1.contains(w) ==> l1.contains(w)) by { if moved { assert(l1[0] == lr); } }
+        assert(forall|w: (int, crate::protocol::RaftOR::types::LRaftMessage)| #[trigger] x2.contains(w) ==> l2.contains(w)) by { if crate::ports::openraft::coupling::recv::echoes(e_c, rq.vote, x) { assert(l2[0] == em); } }
+        crate::ports::openraft::coupling::recv::lemma_recv_two(e_a, e_c, e_f, x1, l1, x2, l2);
+        crate::ports::openraft::coupling::recv::lemma_recv_step_of(e_a, e_g, l1 + l2);
+        crate::ports::openraft::coupling::recv::lemma_recv_step_trans(p0, e_a, e_g);
+        let seg = crate::ports::openraft::raft::message::LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries };
+        crate::protocol::ghost_log_io::lemma_crossed_then(p0.output.grecvd@@, e_a.output.grecvd@@, e_g.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_rx(u, rq.vote, seg), l1 + l2);
+        assert(crate::ports::openraft::coupling::recv::ae_request_rx(p0, e_g, rq, x) =~= crate::ports::openraft::coupling::recv::ae_rx(u, rq.vote, seg) + (l1 + l2));
+    }
+
+    #[verifier::rlimit(400)]   // [A20-7] the growth now states the view too; [A24] both records
     pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx, Ghost(x): Ghost<int>)   // [O4-7] the request's read context (ghost, from the host: K row 36)
         requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
-        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: the Engine's reply, then the read acknowledgement
+        ensures crate::protocol::ghost_log_io::recvd_gains(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_request_rx(old(self).engine, self.engine, req, x)), Engine::recv_step(old(self).engine, self.engine),   // [A24, phase 2] IOMatch's receive half: the request's components, the share it taught, the probe it carried
+            Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: the Engine's reply, then the read acknowledgement
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::ae_request_reads(old(self).engine, self.engine, req, x)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the request
             exists|sr: crate::ports::openraft::raft::stream_append::StreamAppendResult| #[trigger] crate::ports::openraft::coupling::sends::sent_from(self.engine.state.glog(), old(self).engine.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).engine.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(old(self).engine.state.universe(), old(self).engine.state.gc().my_id, req.vote, sr)),   // [A20-7] the queued reply is recorded, to the request's leader
     {
@@ -884,12 +943,35 @@ impl CoreProtocol
             Engine::lemma_sent_step_of(e_c, self.engine, crate::ports::openraft::coupling::read::echo_out(e_c, rq.vote, x));
             Engine::lemma_sent_step_trans(p0, e_c, self.engine);
         }
+        let ghost e_f = self.engine;   // [A24, phase 2]
+        proof {   // [port, A24, phase 2] the receive wrapper for what the carrier read of the request: the commit share it learned, the probe it echoed
+            self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_rx(p0, e_f) + crate::ports::openraft::coupling::recv::echo_rx(e_f, rq.vote, x));
+            Engine::lemma_inv_grecvd(e_f, self.engine);
+        }
+        proof { Self::lemma_ae_request_recv(p0, e_a, pre_c, e_b, e_c, e_f, self.engine, rq, x); }   // [A24, phase 2] the receipts: the Engine's step, then the share when the commit moved, then the probe when echoed
     }
 
     /// [A20-7] What a notification is read as: a vote or pre-vote response as its view, a stream's refusal as the
     /// failed `AppendResponse` at the higher vote, a stream's match as the follower's acknowledgement, a heartbeat's
     /// progress as the acknowledgement of the newest read it covers; the others (the tick, the local io, the state
     /// machine, the read deadline, a storage error) carry no message.
+    /// [A24, phase 2] What a notification stands for, as the receive record holds it: a vote response or a Pre-Vote
+    /// reply, its view (recorded by the Engine's handler it is passed to, or here when it is dropped); a stream's
+    /// refusal, the failed `AppendResponse` at the higher vote; a stream's progress or a heartbeat's, the
+    /// acknowledgement the leader read (these two are produced by host code, the stream's response handling and the
+    /// heartbeat worker: what the follower's reply was is the host's row, K rows 34 and 49); the others, nothing.
+    pub(crate) open spec fn notify_rx(e0: Engine, e2: Engine, notify: Notification) -> Seq<(int, crate::protocol::RaftOR::types::LRaftMessage)> {
+        let u = e0.state.universe();
+        match notify {
+            Notification::VoteResponse { target, resp, .. } => crate::ports::openraft::coupling::recv::vote_resp_rx(u, target, resp),
+            Notification::PreVoteResponse { target, resp, .. } => crate::ports::openraft::coupling::recv::prevote_resp_rx(u, target, resp),
+            Notification::HigherVote { target, higher, .. } => seq![(crate::ports::openraft::coupling::rank::rank(u, target), crate::ports::openraft::coupling::vote::higher_msg(u, target, higher))],
+            Notification::ReplicationProgress { .. } => crate::ports::openraft_exec_bridge::new_recvs(e2.state.glog(), e0.state.glog().len() as int),
+            Notification::HeartbeatProgress { .. } => crate::ports::openraft_exec_bridge::new_recvs(e2.state.glog(), e0.state.glog().len() as int),
+            _ => Seq::empty(),
+        }
+    }
+
     pub(crate) open spec fn notify_reads(e0: Engine, notify: Notification) -> Set<(int, crate::protocol::RaftOR::types::LRaftMessage)> {
         let u = e0.state.universe();
         match notify {
@@ -904,10 +986,11 @@ impl CoreProtocol
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+        ensures crate::protocol::ghost_log_io::recvd_gains(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@, Self::notify_rx(old(self).engine, self.engine, notify)), Engine::recv_step(old(self).engine, self.engine),   // [A24, phase 2] IOMatch's receive half
+            Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::notify_reads(old(self).engine, notify)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the notification
     {
-        proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
+        proof { broadcast use Engine::lemma_sent_step_same, crate::ports::openraft::coupling::recv::lemma_recv_step_same, crate::ports::openraft::coupling::recv::lemma_gains_none; }   // [A24]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let ghost e0 = self.engine;   // [A20-7]
         proof { crate::ports::openraft::coupling::grows::lemma_log_grows_refl(e0.state); }   // [A20-7] nothing recorded yet
@@ -936,8 +1019,8 @@ impl CoreProtocol
                     if Self::does_vote_match("Candidate", &candidate_vote, my_vote, "VoteResponse") {
                         proof { crate::ports::openraft::shims::verus_glue::boundary_row(32, self.engine.vote_resp_ok(target, resp)); }   // [O4, K row 32] the host hands in a well-formed vote response
                         self.engine.handle_vote_resp(target, resp);
-                    }
-                }
+                    } else { proof { let ghost e_x = self.engine; self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::vote_resp_rx(self.engine.state.universe(), target, resp)); Engine::lemma_inv_grecvd(e_x, self.engine); crate::ports::openraft::coupling::recv::lemma_recv_step_of(e_x, self.engine, crate::ports::openraft::coupling::recv::vote_resp_rx(e_x.state.universe(), target, resp)); } }   // [port, A24] the receive wrapper: a response the Engine is not handed is recorded here
+                } else { proof { let ghost e_x = self.engine; self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::vote_resp_rx(self.engine.state.universe(), target, resp)); Engine::lemma_inv_grecvd(e_x, self.engine); crate::ports::openraft::coupling::recv::lemma_recv_step_of(e_x, self.engine, crate::ports::openraft::coupling::recv::vote_resp_rx(e_x.state.universe(), target, resp)); } }   // [port, A24] the receive wrapper: a response the Engine is not handed is recorded here
             }
 
             Notification::PreVoteResponse {
@@ -957,8 +1040,8 @@ impl CoreProtocol
                     if Self::does_vote_match("Pre-Candidate", &candidate_vote, my_vote, "PreVoteResponse") {
                         proof { crate::ports::openraft::shims::verus_glue::boundary_row(32, self.engine.vote_resp_ok(target, resp)); }   // [O4, K row 32] the host hands in a well-formed reply
                         self.engine.handle_pre_vote_resp(target, resp);
-                    }
-                }
+                    } else { proof { let ghost e_x = self.engine; self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::prevote_resp_rx(self.engine.state.universe(), target, resp)); Engine::lemma_inv_grecvd(e_x, self.engine); crate::ports::openraft::coupling::recv::lemma_recv_step_of(e_x, self.engine, crate::ports::openraft::coupling::recv::prevote_resp_rx(e_x.state.universe(), target, resp)); } }   // [port, A24] the receive wrapper: a reply the Engine is not handed is recorded here
+                } else { proof { let ghost e_x = self.engine; self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::prevote_resp_rx(self.engine.state.universe(), target, resp)); Engine::lemma_inv_grecvd(e_x, self.engine); crate::ports::openraft::coupling::recv::lemma_recv_step_of(e_x, self.engine, crate::ports::openraft::coupling::recv::prevote_resp_rx(e_x.state.universe(), target, resp)); } }   // [port, A24] the receive wrapper: a reply the Engine is not handed is recorded here
             }
 
             Notification::HigherVote {
@@ -974,6 +1057,8 @@ impl CoreProtocol
                     leader_vote
                 );
 
+                let ghost e_h = self.engine;   // [A24, phase 2]
+                proof { let ghost e_x = self.engine; self.engine.output.grecvd.borrow_mut().cross(seq![(crate::ports::openraft::coupling::rank::rank(self.engine.state.universe(), target), crate::ports::openraft::coupling::vote::higher_msg(self.engine.state.universe(), target, higher))]); Engine::lemma_inv_grecvd(e_x, self.engine); }   // [port, A24] the receive wrapper: the refusal's higher vote joins the receive record
                 let my_vote = match self.engine.leader.as_ref() { Some(x) => Some(&x.committed_vote), None => None };
                 if Self::does_vote_match("Leader", &leader_vote, my_vote, "HigherVote") {
                     // Rejected vote change is ok.
@@ -986,6 +1071,7 @@ impl CoreProtocol
                     self.engine.ghost_higher_vote(Ghost(pre), Ghost(target), Ghost(higher));   // [O4-7] LStepDown on the refusal
                     proof { let xs = set![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), target), crate::ports::openraft::coupling::vote::higher_msg(pre.state.universe(), target, higher))]; crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.engine.state, xs); }   // [A20-7] the vote's update, then the recording
                 }
+                proof { crate::ports::openraft::coupling::recv::lemma_recv_step_one(e_h, self.engine, (crate::ports::openraft::coupling::rank::rank(e_h.state.universe(), target), crate::ports::openraft::coupling::vote::higher_msg(e_h.state.universe(), target, higher))); }   // [A24, phase 2]
             }
 
             Notification::Tick { i } => self.handle_tick(i),
@@ -1013,6 +1099,14 @@ impl CoreProtocol
                     };
                     ReplicationHandler::update_progress(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, progress.target, stream_id, progress.result, inflight_id);
                     proof { self.engine.lemma_inv_from_leader(self.engine.config, *self.engine.leader.unwrap(), self.engine.state, self.engine.output); }   // [O4-7]
+                    let ghost e_p = self.engine;   // [A24, phase 2]
+                    proof { let ghost e_x = self.engine; self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft_exec_bridge::new_recvs(e_p.state.glog(), e0.state.glog().len() as int)); Engine::lemma_inv_grecvd(e_x, self.engine); }   // [port, A24] the receive wrapper: the acknowledgement as the leader read it (host-produced: K row 34)
+                    proof {
+                        crate::ports::openraft_exec_bridge::lemma_new_recvs(self.engine.state.glog(), e0.state.glog().len() as int, crate::ports::openraft::coupling::commit::progress_reads(e0.state, progress.target, progress.result));
+                        crate::protocol::ghost_log_io::lemma_crossed_grows(e0.output.grecvd@@, self.engine.output.grecvd@@, crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int));
+                        assert(Engine::rx_of(e0, self.engine) =~= crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int));
+                        reveal(Engine::recv_step);
+                    }
                 }
             }
 
@@ -1035,6 +1129,14 @@ impl CoreProtocol
                     let ghost mid = self.engine;   // [A20-7]
                     self.engine.ghost_read_ack(Ghost(pre), Ghost(target), Ghost(sending_time));   // [O4-7] LReadRecvAck when the clock moved
                     proof { let xs = set![crate::ports::openraft::coupling::read::ack_recv(pre, target, sending_time)]; assert(mid.state.gs == pre.state.gs); crate::ports::openraft::coupling::grows::lemma_log_grows_refl(pre.state); assert(crate::ports::openraft::raft_state::RaftState::log_grows(&pre.state, &mid.state)); crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.engine.state, xs); }   // [A20-7] the clock's update, then the recording
+                    let ghost e_t = self.engine;   // [A24, phase 2]
+                    proof { let ghost e_x = self.engine; self.engine.output.grecvd.borrow_mut().cross(crate::ports::openraft_exec_bridge::new_recvs(e_t.state.glog(), e0.state.glog().len() as int)); Engine::lemma_inv_grecvd(e_x, self.engine); }   // [port, A24] the receive wrapper: the acknowledgement as the leader read it (host-produced: K row 49)
+                    proof {
+                        crate::ports::openraft_exec_bridge::lemma_new_recvs(self.engine.state.glog(), e0.state.glog().len() as int, set![crate::ports::openraft::coupling::read::ack_recv(pre, target, sending_time)]);
+                        crate::protocol::ghost_log_io::lemma_crossed_grows(e0.output.grecvd@@, self.engine.output.grecvd@@, crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int));
+                        assert(Engine::rx_of(e0, self.engine) =~= crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int));
+                        reveal(Engine::recv_step);
+                    }
                 }
             }
 
@@ -1047,7 +1149,8 @@ impl CoreProtocol
     /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
     fn handle_local_io(&mut self, io_id: IOId)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
             // [O10-13] IOMatch at the flush report: the owed sends of every ticket whose release io the flushed io
             // covers are in the raw history now (the host releases the replies waiting on it), and no closable
@@ -1094,7 +1197,8 @@ impl CoreProtocol
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
     fn handle_state_machine_result(&mut self, command_result: sm::CommandResult) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
@@ -1148,7 +1252,8 @@ impl CoreProtocol
     /// timer.
     fn handle_tick(&mut self, i: u64)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
@@ -1182,7 +1287,8 @@ impl CoreProtocol
 
     fn handle_tick_election(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+        ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
+            Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room(),
     {
         proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]

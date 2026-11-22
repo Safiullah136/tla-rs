@@ -75,15 +75,20 @@ CASES = {
         'src/ports/qdrant/host/entry.rs': dict(wrappers=['apply_normal_entry']),
         'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses', 'ConsensusManager.recvd']),
     },
-    # [A24] openraft: the send direction only (receipts are read off the log, openraft/roadmap.md 0.10). The Engine
+    # [A24] openraft (openraft/roadmap.md 0.10; the receive record since phase 2). The Engine
     # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them
     # (`handle_vote_req`'s reply); the carrier's `broadcast_heartbeat` hands the heartbeat events to the workers;
     # a replication stream builds its request in `next_request`, on its own record.
     'openraft': {
         'src/ports/openraft/engine/engine_output.rs': dict(
-            wrappers=['hand_out'], fresh=['default', 'new'], fields=['EngineOutput.gsent']),
-        'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req', 'handle_pre_vote_req']),
-        'src/ports/openraft/core/protocol.rs': dict(wrappers=['hand_heartbeats']),
+            wrappers=['hand_out'], fresh=['default', 'new'], fields=['EngineOutput.gsent', 'EngineOutput.grecvd']),
+        # send: the two returned replies; receive (phase 2): the handlers that are handed a message
+        'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req', 'handle_pre_vote_req', 'handle_vote_resp',
+                                                                   'handle_pre_vote_resp', 'handle_install_full_snapshot', 'append_entries']),
+        # send: the heartbeats; receive: what the carrier reads of a notification and of an AppendEntries request
+        'src/ports/openraft/core/protocol.rs': dict(wrappers=['hand_heartbeats', 'handle_notification', 'handle_append_entries_request']),
+        # send: the read acknowledgement that rides the append reply
+        'src/ports/openraft/coupling/read.rs': dict(wrappers=['ghost_ae_echo']),
         'src/ports/openraft/replication/stream_protocol.rs': dict(
             wrappers=['next_request'], fields=['StreamProtocol.gsent']),
     },

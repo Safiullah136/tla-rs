@@ -84,12 +84,17 @@ STEPS = {
                                ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
                                 'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
                      crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'],
-                     # [A24] the send direction on the library's record (`EngineOutput::gsent`), strict: every step
-                     # states `sent_gains`, `sent_same`, or `sent_step` (a gain whose messages the log holds). Receipts are read off the log (openraft/roadmap.md 0.10)
-                     send=['sent_gains', 'sent_same', 'sent_step'], send_io=['sent_gains', 'sent_step'], strict_io=['send'],
+                     # [A24] both directions on the library's records (`EngineOutput::gsent`, `grecvd`), strict: every
+                     # step states `sent_gains`, `sent_same`, or `sent_step` (a gain whose messages the log holds), and
+                     # `recvd_gains` (with `recv_step`, every receipt one of the gain) or `recvd_same` (roadmap.md 0.10)
+                     send=['sent_gains', 'sent_same', 'sent_step'], send_io=['sent_gains', 'sent_step'], strict_io=True,
                      emit=['elect', 'elect_by_leadership_transfer', 'handle_vote_req', 'handle_append_entries',
                            'handle_install_full_snapshot', 'broadcast_heartbeat'],
-                     recv=['recvs_of', 'recvs_in']),
+                     recv=['recvd_gains', 'recvd_same'], recv_io=['recvd_gains'],
+                     # handed a message: the Engine's handlers and the carrier's notification entry (a Pre-Vote request
+                     # stands for no message of the specification: `handle_pre_vote_req` states `recvd_same`)
+                     take=['handle_vote_req', 'handle_vote_resp', 'handle_pre_vote_resp', 'handle_install_full_snapshot',
+                           'append_entries', 'handle_append_entries', 'handle_notification']),
     # quinn: the core's steps (`StreamsState`, crate-visible) and the application handles (`streams/mod.rs`); the
     # coupling is stated as `coupled_live ==> coupled_live && logged_*` (it starts at `set_params`), so a step is a
     # method requiring the structural invariant (`wf`, `writing_ok`, a handle's `ok`), quinn/coupling.md §4
