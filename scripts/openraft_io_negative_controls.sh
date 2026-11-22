@@ -126,7 +126,7 @@ control "a vote response recorded narrower than it is read (always as a refusal)
 control "an AppendEntries request handed in is not recorded" $E \
     "self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::ae_trx(self.state.universe(), *vote, segment));" \
     "self.output.grecvd.borrow_mut().cross(Seq::empty()); /* NEGATIVE CONTROL */" \
-    "append_entries" ports::openraft::engine::engine_impl
+    "*append_entries" ports::openraft::engine::engine_impl
 F=src/ports/openraft/coupling/fcommit.rs
 control "the commit share a request taught is not recorded" $F \
     "            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_trx(pre, e1));" \

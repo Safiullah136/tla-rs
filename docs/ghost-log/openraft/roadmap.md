@@ -879,7 +879,11 @@ it (they check that a wrapper records what it says, not that it says all its rec
   a premise on physical messages does not name.
 - *What it cost.* `handle_install_full_snapshot` 40 to 60, with `lemma_sent_step_one` on both of its paths;
   `lemma_orc_kept` (the crash bridge) hides `Engine::coupled`, as `lemma_or_kept` does (the records' entry type grew
-  its context).
+  its context). The first gate run failed on one function this step did not touch, `ghost_vote_req` (rlimit 200,
+  not met at 800 either): the ticket library's `canonical`, a quantifier with two triggers over the log's entries,
+  was instantiated 2.4M times there, as in the carrier's AppendEntries entry in step 2. The function hides
+  `canonical` and verifies at 200 again. `canonical` is open in the library and can do this to any step that
+  records several segments; making it opaque there is the durable fix (not done: it is shared by every case).
 - *Controls* (`scripts/openraft_io_negative_controls.sh`, 16 verified and 3 lint): a stream's request with no
   entry components, a heartbeat with no entry-less component, a run's streams without closure, `recv_step` without
   `read_ok`, and the lint: an AppendEntries request's components tagged as a row's. Found on the way: two receive
