@@ -876,3 +876,8 @@ Negative controls (each mutant, all kad and Kademlia modules verified):
 | A clause of a tie replaced by `true`: `tie_table`'s equation | 20 errors | `get_record`, `remove_peer`, `remove_address`, `add_address`, ... |
 
 Unlike quinn's, they fail downstream: kad's proofs read the ties themselves.
+
+**Gate (2026-11-22).** On `4b3b02a1` (this branch with `origin/main` `b80ac422` merged in), clean and pushed: format,
+lint, test, rolling, mako, drift all pass; rolling 10,446 verified, 0 errors (the same count as `main`'s last gate:
+kad's proofs are as many as before); 0 trigger notes; the audit surface matches every index. Logs in
+`~/gate-logs/kad-statematch-4b3b02a1`. Not merged into `main`.
