@@ -886,8 +886,10 @@ impl CoreProtocol
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::notify_reads(old(self).engine, notify)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the notification
+        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::notify_reads(old(self).engine, notify)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the notification
     {
+        proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let ghost e0 = self.engine;   // [A20-7]
         proof { crate::ports::openraft::coupling::grows::lemma_log_grows_refl(e0.state); }   // [A20-7] nothing recorded yet
@@ -1027,13 +1029,15 @@ impl CoreProtocol
     /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
     fn handle_local_io(&mut self, io_id: IOId)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
             // [O10-13] IOMatch at the flush report: the owed sends of every ticket whose release io the flushed io
             // covers are in the raw history now (the host releases the replies waiting on it), and no closable
             // ticket stays open (a follower's or candidate's; a leader's own flush runs its progress step after)
             RaftState::released(&old(self).engine.state, &self.engine.state),
             old(self).engine.leader is None ==> self.engine.state.quiet(),
     {
+        proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let ghost pre = self.engine;   // [O4-7]
         self.engine.state.io_state.log_progress.try_flush(io_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
@@ -1126,15 +1130,19 @@ impl CoreProtocol
     /// timer.
     fn handle_tick(&mut self, i: u64)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
+        proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // check every timer
 
         let now = crate::ports::openraft::shims::verus_glue::now();
         crate::ports::openraft::shims::tracing::debug!("received tick: {}, now: {}", i, now.display());
 
+        let ghost e0 = self.engine;   // [A24]
         self.handle_tick_election();
+        let ghost e1 = self.engine;   // [A24] the rest hands nothing out
 
         // Leader send heartbeat
         let heartbeat_at = match self.engine.leader_ref() { Some(l) => Some(l.next_heartbeat), None => None };
@@ -1156,8 +1164,10 @@ impl CoreProtocol
 
     fn handle_tick_election(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room(),
+        ensures Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room(),
     {
+        proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
 
