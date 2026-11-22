@@ -1678,3 +1678,9 @@ three at a time; 2026-11-22, all six rejected):
 | `tio-c-unrecorded` | the hand-over's ticket need not be the reply's | `lemma_io_out_cross` (the reply has no record) |
 | `tio-c-noticket` | `CHost::effect` hands the status reply over without its ticket | `on_write_finished`'s precondition |
 | `tio-lint` | a crossing in `Host::run_next` | `io_boundary_lint.py` (`run_next` is not a listed wrapper) |
+
+**Gate (2026-11-22):** green on `2b3bbd6a`, the six jobs: 10,444 verified, 0 errors, no trigger note; the four steps
+of `tikv` strict in `step_contracts.py` (`arrive` `sent_same` / `recvd_gains`; `run_next`, `effect`, `deadline`
+`sent_gains` / `recvd_same`), no new gap; the TiKV harness identical (671 lines). Logs
+`~/gate-logs/tikv-io-2b3bbd6a`. Not merged into main (waits for the user). TIO-5, the run model: to revisit with
+the user.
