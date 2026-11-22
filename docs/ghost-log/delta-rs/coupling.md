@@ -337,3 +337,7 @@ Negative controls (each mutant of `coupling/writer.rs`, all delta-rs modules ver
 
 The first shows that the equation is checked although it holds of every node by construction: a view that differs
 from the replay fails where the log grows. The other two show that the IOMatch part carries the load.
+
+**Gate (2026-11-22).** On `09d84d4b` (this branch with `origin/main` `9a5a8ff9` merged in), clean and pushed: format,
+lint, test, rolling, mako, drift all pass; rolling 10,489 verified, 0 errors (as on `main`); 0 trigger notes. Logs
+in `~/gate-logs/deltars-statematch-09d84d4b`. Not merged into `main`.
