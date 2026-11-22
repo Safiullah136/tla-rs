@@ -5,6 +5,7 @@
 use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::*;
 use crate::protocol::TiKV::run::*;
+use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::compose::DState;
 use crate::protocol::ghost_log_core::{Entry as CEntry, boundaries, is_close, replay_from};
 use crate::protocol::ghost_log_compose as gc;
@@ -273,6 +274,191 @@ pub proof fn lemma_evidence_earlier(cfg: TCfg, runs: Seq<TRun>)
                 assert(runs[j].ts[y] <= runs[j].te[y]);
                 assert(stamp[j][e1] == seg_stamp(runs[j], e1));
             }
+        }
+    }
+}
+
+/// [TIO-5b] THE RUN THEOREM (first slice): `n` stores' runs and the environment's, the stores recording what their step
+/// contracts say (`rx_seg`, `tx_ok`), the calls of each node not overlapping (P1, in `run_shape`), requests carrying
+/// only facts that existed before they arrived (`req_ok`, the client and the network), the environment's segments
+/// admitted where they fall (the environment contract), all of the first slice: the nodes' final logs, ordered by the
+/// stamps of the calls that recorded them, form a composed run of the spec.
+pub proof fn theorem_exec_tikv(cfg: TCfg, runs: Seq<TRun>) -> (sched: Seq<int>)
+    requires
+        tcfg_ok(cfg),
+        runs.len() == cfg.n + 1,
+        forall|i: int| 0 <= i < runs.len() ==> run_shape(#[trigger] runs[i]),
+        gc::certs_ok::<TikvP>(cfg, finals(runs)),
+        forall|i: int| 0 <= i < cfg.n ==> rx_seg(cfg, #[trigger] runs[i]),
+        forall|i: int| 0 <= i < cfg.n ==> tx_ok(cfg, i, #[trigger] runs[i]),
+        req_ok(cfg, runs),
+        slice_run(cfg, finals(runs)),
+        env_admitted(cfg, finals(runs), crate::protocol::ghost_log_run::stamp_sched(nseg_seq::<TikvP>(cfg, finals(runs)), exec_stamp(runs))),
+    ensures
+        gc::sched_ok::<TikvP>(cfg, finals(runs), sched),
+        gc::causal::<TikvP>(cfg, finals(runs), sched),
+        forall|i: int| 0 <= i < cfg.n + 1 ==> #[trigger] gc::count(sched, i, sched.len() as int) == gc::nsegs::<TikvP>(finals(runs)[i]),
+{
+    lemma_exec_stamps_ok(cfg, runs);
+    lemma_evidence_earlier(cfg, runs);
+    theorem_stamp_causal(cfg, finals(runs), exec_stamp(runs))
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [TIO-5c] The receive half per segment, at the effect: every segment a command's effect adds claims only facts the
+// command carries
+// ---------------------------------------------------------------------------------------------------
+
+/// [TIO-5c] Every segment of `l1` past those of `l0` claims only facts the command carries.
+pub open spec fn segs_claim(cfg: TCfg, l0: Seq<Entry>, l1: Seq<Entry>, cmd: Command) -> bool {
+    forall|k: int, f: Fact| gc::nsegs::<TikvP>(l0) <= k < gc::nsegs::<TikvP>(l1)
+        && #[trigger] claimed(gc::seg_label::<TikvP>(l1, k), f) ==> cmd_facts(cfg, cmd, f)
+}
+
+/// [TIO-5c] The label claims only facts the command carries.
+pub open spec fn label_of_cmd(cfg: TCfg, label: TLabel, cmd: Command) -> bool {
+    forall|f: Fact| #[trigger] claimed(label, f) ==> cmd_facts(cfg, cmd, f)
+}
+
+pub proof fn lemma_segs_claim_refl(cfg: TCfg, l: Seq<Entry>, cmd: Command)
+    ensures segs_claim(cfg, l, l, cmd),
+{
+}
+
+/// [TIO-5c] A segment appended (`action_seg`) whose label claims only the command's facts keeps the property: the
+/// segments before it keep their labels, the new one is the label's.
+pub proof fn lemma_segs_claim_push(cfg: TCfg, l0: Seq<Entry>, l: Seq<Entry>, label: TLabel, cmd: Command)
+    requires segs_claim(cfg, l0, l, cmd), gc::nsegs::<TikvP>(l0) <= gc::nsegs::<TikvP>(l), label_of_cmd(cfg, label, cmd),
+    ensures
+        segs_claim(cfg, l0, action_seg(cfg, l, label), cmd),
+        gc::nsegs::<TikvP>(l0) <= gc::nsegs::<TikvP>(action_seg(cfg, l, label)),
+{
+    let l2 = action_seg(cfg, l, label);
+    crate::protocol::TiKV::t0_instance::lemma_action_seg_boundaries(cfg, l, label);
+    crate::protocol::TiKV::t0_instance::lemma_action_seg_prefix(cfg, l, label);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TikvP>(l);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TikvP>(l0);
+    assert forall|k: int, f: Fact| gc::nsegs::<TikvP>(l0) <= k < gc::nsegs::<TikvP>(l2)
+        && #[trigger] claimed(gc::seg_label::<TikvP>(l2, k), f) implies cmd_facts(cfg, cmd, f) by {
+        if k < gc::nsegs::<TikvP>(l) {
+            gc::lemma_boundaries_adjacent::<TikvP>(l, k);
+            assert(boundaries::<TikvP>(l2)[k + 1] == boundaries::<TikvP>(l)[k + 1]);
+            assert(0 < gc::seg_hi::<TikvP>(l, k) <= l.len());
+            assert(l2[gc::seg_hi::<TikvP>(l, k) - 1] == l[gc::seg_hi::<TikvP>(l, k) - 1]);
+            assert(gc::seg_label::<TikvP>(l2, k) == gc::seg_label::<TikvP>(l, k));
+        } else {
+            assert(gc::seg_hi::<TikvP>(l2, k) == l2.len());
+            assert(gc::seg_label::<TikvP>(l2, k) == label);
+            assert(claimed(label, f));
+        }
+    }
+}
+
+/// [TIO-5c] A commit's label at one of the command's keys, for a transaction this store has not decided: the primary's
+/// `CommitPrimary` claims the transaction begun and its ticket, a secondary's `ResolveCommit` the primary's status.
+pub proof fn lemma_commit_label_of_cmd(cfg: TCfg, s: Proj, c: crate::ports::tikv::storage::txn::commands::Commit, j: int)
+    requires 0 <= j < c.keys@.len(), !s.decided.dom().contains(c.lock_ts.0 as int),
+    ensures label_of_cmd(cfg, crate::ports::tikv::surface::couple::commit_label(cfg, s, kid(c.keys@[j].0@), c.lock_ts.0 as int,
+        c.commit_ts.0 as int), Command::Commit(c)),
+{
+    let t = c.lock_ts.0 as int;
+    let cts = c.commit_ts.0 as int;
+    let k = kid(c.keys@[j].0@);
+    let label = crate::ports::tikv::surface::couple::commit_label(cfg, s, k, t, cts);
+    assert forall|f: Fact| #[trigger] claimed(label, f) implies cmd_facts(cfg, Command::Commit(c), f) by {
+        if k != cfg.c[t].primary {
+            assert(kid((c.keys@[j]).0@) != cfg.c[t].primary);
+        }
+    }
+}
+
+/// [TIO-5c] A commit's `ObserveStatus` claims the transaction begun.
+pub proof fn lemma_observe_label_of_cmd(cfg: TCfg, c: crate::ports::tikv::storage::txn::commands::Commit)
+    ensures label_of_cmd(cfg, crate::ports::tikv::surface::compose_bridge::observe_label(c.lock_ts.0 as int), Command::Commit(c)),
+{
+}
+
+/// [TIO-5c] A prewrite's classic label claims the transaction begun and above the safe point.
+pub proof fn lemma_prewrite_label_of_cmd(cfg: TCfg, p: crate::ports::tikv::storage::txn::commands::Prewrite, k: int)
+    ensures label_of_cmd(cfg, crate::ports::tikv::surface::couple::prewrite_label(k, p.start_ts.0 as int), Command::Prewrite(p)),
+{
+}
+
+/// [TIO-5c] An action of none of the slice's kinds claims nothing (`claimed`): an async prewrite, a pessimistic rollback.
+pub open spec fn claims_nothing(a: Action) -> bool {
+    !(a is Prewrite || a is CommitPrimary || a is ResolveCommit || a is ObserveStatus || a is ReadKey)
+}
+
+pub proof fn lemma_other_label_of_cmd(cfg: TCfg, label: TLabel, cmd: Command)
+    requires claims_nothing(label.action),
+    ensures label_of_cmd(cfg, label, cmd),
+{
+}
+
+/// [TIO-5c] The effects the first slice reads: a classic commit of a TSO-ticketed transaction, a classic prewrite (not
+/// one-phase, not async).
+pub open spec fn slice_eff(env: Seq<Entry>, cmd: Command) -> bool {
+    match cmd {
+        Command::Commit(c) => crate::ports::tikv::surface::compose_bridge::ticketed(env, c.lock_ts.0 as int, c.commit_ts.0 as int),
+        Command::Prewrite(p) => !p.try_one_pc && p.secondary_keys is None,
+        _ => false,
+    }
+}
+
+/// [TIO-5c] A commit chain's log claims only the command's facts, the transaction undecided at the store throughout.
+pub proof fn lemma_commit_log_claims(cfg: TCfg, h: Seq<Entry>, c: crate::ports::tikv::storage::txn::commands::Commit,
+    outs: Seq<Option<crate::ports::tikv::storage::mvcc::ReleasedLock>>, j: int)
+    requires
+        0 <= j <= c.keys@.len(),
+        forall|j2: int| 0 <= j2 <= j ==> !(#[trigger] replay(crate::ports::tikv::surface::segments::commit_log(cfg, h, c.keys@,
+            c.lock_ts.0 as int, c.commit_ts.0 as int, outs, j2))).decided.dom().contains(c.lock_ts.0 as int),
+    ensures
+        segs_claim(cfg, h, crate::ports::tikv::surface::segments::commit_log(cfg, h, c.keys@, c.lock_ts.0 as int, c.commit_ts.0 as int, outs, j), Command::Commit(c)),
+        gc::nsegs::<TikvP>(h) <= gc::nsegs::<TikvP>(crate::ports::tikv::surface::segments::commit_log(cfg, h, c.keys@, c.lock_ts.0 as int, c.commit_ts.0 as int, outs, j)),
+    decreases j,
+{
+    let t = c.lock_ts.0 as int;
+    let cts = c.commit_ts.0 as int;
+    if j == 0 {
+        lemma_segs_claim_refl(cfg, h, Command::Commit(c));
+    } else {
+        lemma_commit_log_claims(cfg, h, c, outs, j - 1);
+        let l = crate::ports::tikv::surface::segments::commit_log(cfg, h, c.keys@, t, cts, outs, j - 1);
+        assert(!replay(l).decided.dom().contains(t));
+        if outs[j - 1] is Some {
+            if outs[j - 1].unwrap().commit_ts.0 == 0 {
+                let label = crate::ports::tikv::surface::couple::pess_rollback_label(kid(c.keys@[j - 1].0@), t);
+                lemma_other_label_of_cmd(cfg, label, Command::Commit(c));
+                lemma_segs_claim_push(cfg, h, l, label, Command::Commit(c));
+            } else {
+                let label = crate::ports::tikv::surface::couple::commit_label(cfg, replay(l), kid(c.keys@[j - 1].0@), t, cts);
+                lemma_commit_label_of_cmd(cfg, replay(l), c, j - 1);
+                lemma_segs_claim_push(cfg, h, l, label, Command::Commit(c));
+            }
+        }
+    }
+}
+
+/// [TIO-5c] A classic prewrite chain's log claims only the command's facts (each segment a classic prewrite label).
+pub proof fn lemma_prewrite_log_claims(cfg: TCfg, h: Seq<Entry>, v: crate::ports::tikv::surface::views::MvccView,
+    ms: Seq<crate::ports::tikv::txn_types::Mutation>, p: crate::ports::tikv::storage::txn::commands::Prewrite,
+    outs: Seq<crate::ports::tikv::storage::mvcc::Result<(crate::ports::tikv::txn_types::TimeStamp, crate::ports::tikv::txn_types::OldValue)>>, j: int)
+    requires 0 <= j,
+    ensures
+        segs_claim(cfg, h, crate::ports::tikv::surface::segments::prewrite_log(cfg, h, v, ms, p.start_ts, outs, j), Command::Prewrite(p)),
+        gc::nsegs::<TikvP>(h) <= gc::nsegs::<TikvP>(crate::ports::tikv::surface::segments::prewrite_log(cfg, h, v, ms, p.start_ts, outs, j)),
+    decreases j,
+{
+    if j == 0 {
+        lemma_segs_claim_refl(cfg, h, Command::Prewrite(p));
+    } else {
+        lemma_prewrite_log_claims(cfg, h, v, ms, p, outs, j - 1);
+        let l = crate::ports::tikv::surface::segments::prewrite_log(cfg, h, v, ms, p.start_ts, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        if crate::ports::tikv::surface::segments::prewrite_writes(v, kb, ms[j - 1], p.start_ts, outs[j - 1]) {
+            let label = crate::ports::tikv::surface::couple::prewrite_label(kid(kb), p.start_ts.0 as int);
+            lemma_prewrite_label_of_cmd(cfg, p, kid(kb));
+            lemma_segs_claim_push(cfg, h, l, label, Command::Prewrite(p));
         }
     }
 }
