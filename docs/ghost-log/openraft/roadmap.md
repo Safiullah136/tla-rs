@@ -889,6 +889,9 @@ it (they check that a wrapper records what it says, not that it says all its rec
   `read_ok`, and the lint: an AppendEntries request's components tagged as a row's. Found on the way: two receive
   controls (8, 10) ended their replacement with a line comment that cut off the rest of the line; the syntax error
   was reported as ACCEPTED. They use a block comment now.
+- *Gate.* `1cc021e4`: all green, 10,491 verified, 0 errors, 0 trigger notes; the 19 controls all rejected. Merged
+  with `origin/main` (TiKV's records, the StateMatch formats) at `577d5a6b`: all green, 10,560 verified, 0 errors,
+  0 trigger notes (`io_boundary_lint` keeps TiKV's listed crossings beside OpenRaft's raw hand-overs and row tags).
 
 ## 0. Claims and the structure of the artifacts
 
