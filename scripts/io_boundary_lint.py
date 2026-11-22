@@ -7,7 +7,9 @@ where the messages cross and nowhere else. This lint keeps it:
   - `.cross(` (the record's one extension) is called only inside the functions a case lists as its I/O wrappers;
   - `IoRec::new(` (a fresh record) is called only inside the constructors a case lists: a record replaced by a
     fresh one would forget what crossed;
-  - a field of type `IoRec` is declared only in the structures a case lists.
+  - a field of type `IoRec` is declared only in the structures a case lists;
+  - a call that hands messages to unverified code without a record of its own (`RAW`) is made only inside its
+    wrapper.
 
 The equations at the steps (`sent_gains`, `recvd_gains`, `sent_same`, `recvd_same`) are checked by
 `scripts/locality/step_contracts.py`; together: a verified step cannot hand a message out or take one in without
@@ -62,10 +64,16 @@ CASES = {
         'src/ports/openraft/engine/engine_output.rs': dict(
             wrappers=['hand_out'], fresh=['default', 'new'], fields=['EngineOutput.gsent']),
         'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req']),
-        'src/ports/openraft/core/protocol.rs': dict(wrappers=['broadcast_heartbeat']),
+        'src/ports/openraft/core/protocol.rs': dict(wrappers=['hand_heartbeats']),
         'src/ports/openraft/replication/stream_protocol.rs': dict(
             wrappers=['next_request'], fields=['StreamProtocol.gsent']),
     },
+}
+
+# Calls that hand messages to code outside the proof without touching a record: each may appear only inside the
+# listed wrapper (anywhere in `src`), so the record is extended where the messages leave.
+RAW = {
+    'openraft': [(r'\.heartbeat_handle\.broadcast\(', 'hand_heartbeats')],
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
@@ -90,7 +98,7 @@ def enclosing_struct(lines, i):
 
 def main():
     allowed = {f: spec for files in CASES.values() for f, spec in files.items()}
-    bad, seen = [], dict(cross=0, fresh=0, fields=0)
+    bad, seen = [], dict(cross=0, fresh=0, fields=0, raw=0)
     for root, _, names in os.walk('src'):
         for n in names:
             if not n.endswith('.rs'):
@@ -114,6 +122,13 @@ def main():
                     fn = enclosing_fn(lines, i)
                     if fn not in spec.get('fresh', []):
                         bad.append(f'{path}:{i + 1}: a fresh I/O record is made in `{fn}`, which is not a listed constructor')
+                for case, pats in RAW.items():
+                    for pat, wrapper in pats:
+                        if re.search(pat, line):
+                            seen['raw'] += 1
+                            fn = enclosing_fn(lines, i)
+                            if fn != wrapper:
+                                bad.append(f'{path}:{i + 1}: messages handed out in `{fn}` past the wrapper `{wrapper}` ({case})')
                 m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*Tracked<[^>]*\bIoRec<', line)
                 if m:
                     seen['fields'] += 1
@@ -126,7 +141,7 @@ def main():
         bad.append(f'{o}: defines a method `cross`; the lint reads every `.cross(` as the I/O record\'s (rename it)')
     for b in bad:
         print(b)
-    print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records over "
+    print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records, {seen['raw']} raw hand-overs over "
           f"{len(CASES)} case(s) ({', '.join(CASES)}); not yet on IoRec: {', '.join(PENDING)}; "
           f"{'no violation' if not bad else str(len(bad)) + ' VIOLATION(S)'}")
     sys.exit(1 if bad else 0)

@@ -78,6 +78,13 @@ impl EngineOutput
     /// for a Pre-Vote request, which is not a message of the specification).
     pub(crate) fn hand_out(&mut self, state: &crate::ports::openraft::raft_state::RaftState, cmd: Command, Ghost(m): Ghost<crate::protocol::RaftOR::types::LRaftMessage>, Ghost(ds): Ghost<Seq<int>>)
         requires crate::ports::openraft::coupling::view::msg_cert(*state, cmd, m),
+            // [A24] the destinations are the command's: every rank for a vote request, one for a reply (the log holds
+            // its send to it, `sent_step`), none for a Pre-Vote request
+            match cmd {
+                Command::SendVote { .. } => ds == crate::ports::openraft::coupling::view::all_ranks(state.universe()),
+                Command::Respond { .. } => ds.len() == 1,
+                _ => ds.len() == 0,
+            },
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
             crate::protocol::ghost_log_io::sent_gains(old(self).gsent@@, self.gsent@@, crate::ports::openraft::coupling::view::to_each(ds, m)), // [A24] the wrapper's contract
     {

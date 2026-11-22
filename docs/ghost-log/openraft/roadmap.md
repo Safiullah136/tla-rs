@@ -749,7 +749,7 @@ index, the gate.
 - *Records.* `EngineOutput::gsent` and `StreamProtocol::gsent`, both `IoRec<(int, LRaftMessage)>`. Four functions
   extend one (`scripts/io_boundary_lint.py`): `EngineOutput::hand_out` (a queued command's message, to each of its
   destinations: a vote request to every rank, a reply to its asker, a Pre-Vote request to none, it is not a spec
-  message), `Engine::handle_vote_req` (the reply it returns), `CoreProtocol::broadcast_heartbeat` (`hb_wires`, what
+  message), `Engine::handle_vote_req` (the reply it returns), `CoreProtocol::hand_heartbeats` (`hb_wires`, what
   the heartbeat events stand for), `StreamProtocol::next_request` (`stream_wires`, the components the follower may
   read the request as).
 - *The steps.* All 28 state the send direction, checked strictly (`step_contracts.py`, `strict_io=['send']`): 12
@@ -767,7 +767,14 @@ index, the gate.
   state it read). (ii) The host drains the queue and sends what the commands say, nothing else. (iii) Snapshots:
   built and sent by host code. (iv) Receipts: `ins` is still a parameter of the run, bounded per call by
   `recvs_seq`; there is no receive record (decision 4).
-- *Negative controls.* `scripts/openraft_io_negative_controls.sh`: seven, see its header.
+- *Negative controls.* `scripts/openraft_io_negative_controls.sh`, nine (see its header). The first run found one
+  statement too weak: the heartbeats' record was extended inside `broadcast_heartbeat`, whose contract said "the
+  record gained the wires of *some* batch, each recorded in the log"; the empty batch meets that, so a record left
+  unchanged verified while heartbeats went out. Fixed by a wrapper, `CoreProtocol::hand_heartbeats(events, e)`,
+  whose equation names the batch it hands to the workers, and by the lint's `RAW` check: the workers' `broadcast`
+  is called only there. The same kind of gap was closed in `hand_out`: its destinations were a free ghost argument
+  (an empty list would record nothing); they are now fixed by the command's kind (every rank for a vote request,
+  one for a reply, none for a Pre-Vote request).
 
 ## 0. Claims and the structure of the artifacts
 

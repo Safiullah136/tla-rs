@@ -5,13 +5,18 @@
 #   scripts/openraft_io_negative_controls.sh <verus>
 # 1. The queue's wrapper pushes a command without recording its message: `hand_out` must fail (`sent_gains`).
 # 2. A returned vote reply is not recorded: `handle_vote_req` must fail.
-# 3. The heartbeats are handed to the workers unrecorded: `broadcast_heartbeat` must fail.
+# 3. The heartbeats are handed to the workers unrecorded: `hand_heartbeats` must fail. (First run, 2026-11-22: the
+#    record was extended in `broadcast_heartbeat`, whose statement "some batch's wires were recorded" the empty batch
+#    met, and this control was ACCEPTED; the wrapper now names the batch it hands over.)
+# 3b. A reply handed out with no destination (`ds` empty): `handle_append_entries` must fail (`hand_out` pins the
+#    destinations by the command's kind).
 # 4. A stream's request is built unrecorded: `next_request` must fail.
 # 5. A step that may start an election says it handed nothing out (`sent_same` for `sent_step`):
 #    `handle_tick_election` must fail.
 # 6. A call of a run need not state its record's gain (`or_rec_call` without `sent_step`): `lemma_rec_call`, the
 #    link from the records to the run theorem, must fail.
 # 7. A record extended outside the wrappers (in `postpone_command`): `scripts/io_boundary_lint.py` must report it.
+# 8. The heartbeats handed to the workers past the wrapper: the lint must report it (`RAW`).
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -57,9 +62,17 @@ control "a returned vote reply is not recorded" $E \
     }" \
     "handle_vote_req" ports::openraft::engine::engine_impl
 control "the heartbeats are not recorded" $P \
-    "            self.engine.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::heartbeat::hb_wires(e, events@));" \
-    "            self.engine.output.gsent.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
-    "broadcast_heartbeat" ports::openraft::core::protocol
+    "        proof { self.engine.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::heartbeat::hb_wires(e, events@)); }   // [A24]" \
+    "        proof { self.engine.output.gsent.borrow_mut().cross(Seq::empty()); }   // NEGATIVE CONTROL" \
+    "hand_heartbeats" ports::openraft::core::protocol
+control "a reply is handed out to no one" $E \
+    "        let ghost ds = seq![crate::ports::openraft::coupling::rank::rank(self.state.universe(), vote.leader_id.node_id)];   // [A24] to the leader
+        self.output.hand_out(&self.state, Command::Respond {   // [port, O14] \`push_command\`
+            when: condition," \
+    "        let ghost ds = Seq::<int>::empty();   // NEGATIVE CONTROL
+        self.output.hand_out(&self.state, Command::Respond {   // [port, O14] \`push_command\`
+            when: condition," \
+    "handle_append_entries" ports::openraft::engine::engine_impl
 control "a stream's request is not recorded" $T \
     "            self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::stream::stream_wires(e.state.universe(), payload.vote, target, seg));" \
     "            self.gsent.borrow_mut().cross(Seq::empty()); // NEGATIVE CONTROL" \
@@ -84,4 +97,12 @@ if [ -z "$(git status --porcelain $O)" ]; then
 elif python3 scripts/io_boundary_lint.py >/dev/null; then echo "ACCEPTED: a record extended outside the wrappers"; rc=1
 else echo "rejected: a record extended outside the wrappers (io_boundary_lint.py reports it)"; fi
 git checkout -q $O
+# 8: the lint, a raw hand-over past the wrapper (the heartbeats handed to the workers in `broadcast_heartbeat`)
+[ -z "$(git status --porcelain $P)" ] || { echo "$P has changes: commit them first" >&2; exit 2; }
+mutate $P "        self.hand_heartbeats(events, Ghost(e));" "        self.heartbeat_handle.broadcast(events, Ghost(e)); // NEGATIVE CONTROL" 2>/dev/null
+if [ -z "$(git status --porcelain $P)" ]; then
+    echo "NOT APPLIED: lint (raw)"; rc=1
+elif python3 scripts/io_boundary_lint.py >/dev/null; then echo "ACCEPTED: heartbeats handed out past the wrapper"; rc=1
+else echo "rejected: heartbeats handed out past the wrapper (io_boundary_lint.py reports it)"; fi
+git checkout -q $P
 exit $rc

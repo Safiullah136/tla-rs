@@ -643,11 +643,20 @@ impl CoreProtocol
                 crate::ports::openraft::coupling::heartbeat::lemma_hb_sent(e, events@[i].0, events@[i].1);
             }
         }
-        proof {   // [port, A24] the send wrapper for the heartbeats: what the events stand for joins the send record
-            crate::ports::openraft::coupling::heartbeat::lemma_hb_wires_sent(e, events@);
-            self.engine.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::heartbeat::hb_wires(e, events@));
-            Engine::lemma_inv_gsent(e, self.engine);
-        }
+        proof { crate::ports::openraft::coupling::heartbeat::lemma_hb_wires_sent(e, events@); }
+        let ghost evs = events@;   // [A24] the batch handed to the workers: the witness of the step's statement
+        self.hand_heartbeats(events, Ghost(e));
+        proof { Engine::lemma_inv_gsent(e, self.engine); }
+    }
+
+    /// [A24] The send wrapper for the heartbeats: `events` go to the workers, and what they stand for joins the send
+    /// record. The equation names the batch handed over (a step-level "some batch" would admit the empty one).
+    fn hand_heartbeats(&mut self, events: Vec<(u64, crate::ports::openraft::core::heartbeat::HeartbeatEvent)>, Ghost(e): Ghost<Engine>)
+        requires crate::ports::openraft::coupling::heartbeat::hb_events_sent(e, events@),
+        ensures self.engine == (Engine { output: crate::ports::openraft::engine::EngineOutput { gsent: self.engine.output.gsent, ..old(self).engine.output }, ..old(self).engine }),
+            crate::protocol::ghost_log_io::sent_gains(old(self).engine.output.gsent@@, self.engine.output.gsent@@, crate::ports::openraft::coupling::heartbeat::hb_wires(e, events@)),   // [A24] the wrapper's contract
+    {
+        proof { self.engine.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::heartbeat::hb_wires(e, events@)); }   // [A24]
         self.heartbeat_handle.broadcast(events, Ghost(e));
     }
 
