@@ -1749,3 +1749,31 @@ every arrival, `other_step_ok`, and one composed behaviour of the spec over all 
    `theorem_exec_tikv` for runs of `Host` steps.
 3. Then the other kinds (abort and resolve evidence, fences, async decisions), and `CHost` (stamps at the atomic
    steps).
+
+**TIO-5a as built (`940a1132`).** `protocol/TiKV/run.rs`: `theorem_stamp_causal`. The nodes' real logs ordered by
+stamps (`ghost_log_run::stamp_sched`) are causal, every segment once, each node's in order, given
+`evidence_earlier` (every store segment's claimed fact was made, in its holder's projection, by a segment stamped
+before it), `env_admitted` (the environment contract at the stamps' positions) and `slice_run` (the classic commit
+path; no safe-point advance, no async decision, a ticket issued once). The proof is an induction along the schedule
+(`prefix_ok`): a fact made by a segment already run holds in the composed state (`lemma_holds_of_node`, through
+`lemma_global_chars`) and the spec's steps keep it (`lemma_step_keeps_fact`), so the next segment is admitted
+(`lemma_admits_at`). The library gained `ghost_log_compose::lemma_ds_step_at` (one step, with this segment's admission
+in place of the whole schedule's). 40 verified, 0 errors.
+
+**TIO-5b, the plan: `evidence_earlier` from the runs.** A run per node in the library's shape
+(`ghost_log_exec::NodeRun`: the log and both records at each call boundary, each call's start and return), the
+stamps the library's (`exec_stamp`: a segment's stamp is the start of the call that recorded it). What each store's
+run must give (TIO-5c discharges these from `Host`'s step contracts):
+- *the receive half per segment* (`rx_seg`): a segment recorded in call `z` serves a request handed in at an earlier
+  call, and the facts its label claims are among the facts that request carries (`cmd_facts`: a commit carries its
+  transaction begun, its ticket, and for a secondary key the primary's commit status; a prewrite its transaction
+  begun);
+- *the send half at every boundary* (`tx_ok`): every status reply handed out has its record in the log then
+  (`io_out`), for a transaction whose primary is this store.
+
+What stays trusted, as one premise (`req_ok`, the client and the network): a request handed in at call `x` carries
+only facts that existed before `x` began: a timestamp the environment issued at a stamp before it, a commit status
+a primary handed out in a call that returned before it. The proof: the request was handed in before the segment's
+call (P1: the store's calls do not overlap), the environment's segment is stamped before the request arrived, and the
+primary's `ObserveStatus` segment, whose record the reply carried (`reply_matched`), was recorded no later than the
+call that handed the reply out.
