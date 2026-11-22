@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Negative controls of TiKV's I/O records (docs/ghost-log/tikv/coupling.md §4.42, TIO): one mutation of the port at a
-time; each must FAIL. A verifier control copies `src/` to a scratch directory (under /dev/shm), mutates the copy and
+"""Negative controls of TiKV's I/O records (docs/ghost-log/tikv/coupling.md §4.42, TIO) and of its run theorem (§4.43,
+TIO-5): one mutation of the port at a time; each must FAIL. A verifier control copies `src/` to a scratch directory (under /dev/shm), mutates the copy and
 verifies the one function the mutation is in (in the full crate, at the default rlimit), so the checkout is never
 touched and up to `--jobs` controls run at once. A LINT control mutates the checkout in place, runs
 scripts/io_boundary_lint.py, and restores the file; it must report the mutation.
 
   scripts/tikv/negative_controls.py [--verus PATH] [--jobs N] [CONTROL ...]
-      (controls: tio-send, tio-content, tio-recv, tio-c-recv, tio-c-unrecorded, tio-c-noticket, tio-c-caller, tio-lint)
+      (controls: tio-send, tio-content, tio-recv, tio-c-recv, tio-c-unrecorded, tio-c-noticket, tio-c-caller, tio-lint,
+       tio5-ticket, tio5-fresh, tio5-handed, tio5-home, tio5-p1, tio5-req)
 """
 import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
 
@@ -16,6 +17,9 @@ SCHED = "src/ports/tikv/storage/txn/scheduler.rs"
 GHOST = "src/ports/tikv/storage/txn/sched_ghost.rs"
 M_SCHED = "ports::tikv::storage::txn::scheduler"
 M_GHOST = "ports::tikv::storage::txn::sched_ghost"
+RUNM = "src/ports/tikv/surface/run_model.rs"
+M_RUNM = "ports::tikv::surface::run_model"
+GLOG = "src/protocol/TiKV/ghost_log.rs"
 
 # name: (file, text, replacement, module or "LINT", function, what)
 CONTROLS = {
@@ -61,6 +65,33 @@ CONTROLS = {
         "        let r = self.sched.next_ready();",
         "LINT", None,
         "no way past: the send record extended outside its wrappers (in `run_next`; it verifies, the lint stands in the way)"),
+    # [TIO-5] the run theorem: what the stores record and the premises it rests on
+    "tio5-ticket": (RUNM,
+        "            ||| f == Fact::Ticket(t, cts)\n", "",
+        M_RUNM, "lemma_commit_label_of_cmd",
+        "a commit request without its ticket: the primary's commit segment claims a fact the request does not carry"),
+    "tio5-fresh": (SCHED,
+        "    h.e.log().len() == 0 && h.ins@@.len() == 0\n", "    h.e.log().len() == 0\n",
+        M_SCHED, "lemma_seg_served",
+        "a host run from a store handed requests before it: a segment may serve a request no call of the run was handed"),
+    "tio5-handed": (SCHED,
+        "exists|cmd: Command| #[trigger] h0.ins@@.contains(cmd) && cmd_ticketed(h0.e.env(), cmd)",
+        "exists|cmd: Command| #[trigger] cmd_ticketed(h0.e.env(), cmd)",
+        M_SCHED, "lemma_seg_served",
+        "a host call whose new segments serve a request it was never handed"),
+    "tio5-home": (GLOG,
+        "            // the primary's store replies with the status it holds\n            &&& !is_env(cfg, i) && c.dom().contains(t) && primary_home(cfg, t) == i\n",
+        "            // the primary's store replies with the status it holds\n            &&& !is_env(cfg, i) && c.dom().contains(t)\n",
+        M_SCHED, "lemma_status_home",
+        "any store may record a transaction's status: a status reply from a store that is not the primary's"),
+    "tio5-p1": (RUNM,
+        "    &&& timing_ok(r)\n", "",
+        M_RUNM, "lemma_seg_stamps_mono",
+        "a store's calls may overlap (no P1): its segments' stamps out of order"),
+    "tio5-req": (RUNM,
+        "            && runs[j].te[y] < runs[i].ts[x])\n", "            )\n",
+        M_RUNM, "lemma_evidence_earlier",
+        "a request may carry a commit status before the primary's call that handed it out returned"),
 }
 
 

@@ -1704,3 +1704,133 @@ lines). Logs `~/gate-logs/tikv-io-463a2c16`. Not merged into main.
 **Merged into main on 2026-11-22 (the user asked):** origin/main (`139a00f6`, quinn's StateMatch format) merged in
 without conflict (`c3c58d6c`); the gate on the merged tree green: 10,446 verified, 0 errors, no trigger note, step
 contracts no new gap, the harness identical (logs `~/gate-logs/merge-tikv-io-c3c58d6c`).
+
+### 4.43 [TIO-5] The run theorem (2026-11-22, the user: "继续做run theorem")
+
+TIO-0.3 proposed the run model; the user chose to build the records first (§4.42) and now to go on. Branch
+`tikv-run` from origin/main `b80ac422`.
+
+**What it changes.** Today each store's run is composed with its own ghost views of the world (`env()`,
+`others()`, `sched()`): `store_composed` per store, kept by the store's proof from its host contracts (the
+arrival's `cmd_ready`, the environment hooks' premises, `other_step_ok`). Two stores' views of a third are never
+compared. The run theorem composes the stores' **real** logs and the environment's into one run, ordered by the
+calls' start times (stamps), and proves that order causal (`admits` at every position) from what the code records
+and a few physical facts. The views stop being part of the end-to-end statement.
+
+**The evidence is monotone under the port's own contracts.** A segment's label carries the facts outside its store
+that its action needs (`Ev`). Some spec fields can move back (a ticket can be re-issued, `lower` is pushed, the safe
+point advances), but the port already excludes that where evidence is read: the environment's log only grows in the
+fields evidence reads (`env_grows`: tickets set once, no cancellation, the safe point fixed during host events) and
+another store's evidence only grows (`evidence_grows`: commit and abort authority, decisions, fences). So every
+evidence fact, once made by some segment, holds at every later position. The argument is then one shape for all
+kinds: *a segment's evidence was made by a segment with a smaller stamp*.
+
+**Where "smaller stamp" comes from.**
+- The command a segment acts for was handed in (`ins`, TIO-2/4) at an arrival that returned before the call that
+  records the segment began (one call at a time per store; for `CHost`, the atomic steps).
+- The client sent it after the evidence existed (the client contract): a timestamp after the TSO issued it (the
+  environment node's segment, stamped at the issue); a secondary's commit after the primary's committed status
+  reached the client.
+- That status reply crossed the primary's send record (TIO-4c: `Out { handed: Result { pr: Committed(c) }, rep:
+  Some(Status { t, c, at }) }`) with its record in the primary's log at `at` (`reply_matched`), so the commit
+  authority was made by a segment the primary recorded no later than the call that handed the reply out.
+- The network delivers only what was sent, after it was sent.
+
+**What stays trusted.** The physical facts (one call at a time; the network); the client contract (it sends a
+request only with evidence it has obtained, as above); the environment contract as today (`env_grows`, the claims
+at the environment's own actions: `issue_premises`). What becomes a theorem: the cross-node half of `cmd_ready` at
+every arrival, `other_step_ok`, and one composed behaviour of the spec over all stores' real logs.
+
+**Plan (first slice, then widen).**
+1. *The core, in the library's terms* (`ghost_log_compose`): for a `ComposeProtocol` whose evidence is monotone, a
+   schedule by stamps is causal if every segment's evidence holds in the state of the segments stamped before it.
+2. *TiKV, the sequential host, the classic commit path*: the evidence kinds `begun`, `ticket`, `commit` (the
+   environment's issues and the primary's status reply), from the records and the contracts above;
+   `theorem_exec_tikv` for runs of `Host` steps.
+3. Then the other kinds (abort and resolve evidence, fences, async decisions), and `CHost` (stamps at the atomic
+   steps).
+
+**TIO-5a as built (`940a1132`).** `protocol/TiKV/run.rs`: `theorem_stamp_causal`. The nodes' real logs ordered by
+stamps (`ghost_log_run::stamp_sched`) are causal, every segment once, each node's in order, given
+`evidence_earlier` (every store segment's claimed fact was made, in its holder's projection, by a segment stamped
+before it), `env_admitted` (the environment contract at the stamps' positions) and `slice_run` (the classic commit
+path; no safe-point advance, no async decision, a ticket issued once). The proof is an induction along the schedule
+(`prefix_ok`): a fact made by a segment already run holds in the composed state (`lemma_holds_of_node`, through
+`lemma_global_chars`) and the spec's steps keep it (`lemma_step_keeps_fact`), so the next segment is admitted
+(`lemma_admits_at`). The library gained `ghost_log_compose::lemma_ds_step_at` (one step, with this segment's admission
+in place of the whole schedule's). 40 verified, 0 errors.
+
+**TIO-5b, the plan: `evidence_earlier` from the runs.** A run per node in the library's shape
+(`ghost_log_exec::NodeRun`: the log and both records at each call boundary, each call's start and return), the
+stamps the library's (`exec_stamp`: a segment's stamp is the start of the call that recorded it). What each store's
+run must give (TIO-5c discharges these from `Host`'s step contracts):
+- *the receive half per segment* (`rx_seg`): a segment recorded in call `z` serves a request handed in at an earlier
+  call, and the facts its label claims are among the facts that request carries (`cmd_facts`: a commit carries its
+  transaction begun, its ticket, and for a secondary key the primary's commit status; a prewrite its transaction
+  begun);
+- *the send half at every boundary* (`tx_ok`): every status reply handed out has its record in the log then
+  (`io_out`), for a transaction whose primary is this store.
+
+What stays trusted, as one premise (`req_ok`, the client and the network): a request handed in at call `x` carries
+only facts that existed before `x` began: a timestamp the environment issued at a stamp before it, a commit status
+a primary handed out in a call that returned before it. The proof: the request was handed in before the segment's
+call (P1: the store's calls do not overlap), the environment's segment is stamped before the request arrived, and the
+primary's `ObserveStatus` segment, whose record the reply carried (`reply_matched`), was recorded no later than the
+call that handed the reply out.
+
+**TIO-5b as built (`e20e34fd`).** `surface/run_model.rs`. A store's run is a `NodeRun` over `TWire` (`Req(Command)`
+handed in, `Rep(Out)` handed out); `run_shape` is its shape with every boundary's log a prefix of the last and P1
+(`timing_ok`); `rx_seg` is `seg_served` at every segment of the final log; `tx_ok` and `req_ok` as planned. The facts a
+request carries (`cmd_facts`) also include the transaction above the safe point, which a request may claim when its
+timestamp is above the initial one. `lemma_evidence_earlier` derives TIO-5a's `evidence_earlier`: the fact comes from
+the request the segment serves, handed in at a call `x` before the segment's call `z` (so `ts[x] <= ts[z]`, P1), and
+`req_ok` places its maker before `x` began: the environment's segment, or the primary's status reply, whose
+`ObserveStatus` Close ends a segment of the primary's final log (`lemma_close_is_seg_hi`) recorded no later than the
+call that handed the reply out (`lemma_status_made`). `theorem_exec_tikv` chains it with the stamps' order
+(`lemma_exec_stamps_ok`, C1) into `theorem_stamp_causal`. 7 verified, 0 errors.
+
+**TIO-5c as built: `rx_seg` and `tx_ok` from `Host`'s step contracts.**
+- *The effect* (`bc88f6f1`). `effects::effect_ok` gained one clause: a first-slice effect (`slice_eff`: a classic
+  commit of a TSO-ticketed transaction, a classic prewrite) adds only segments whose labels claim facts its command
+  carries (`segs_claim`). Proved along the commit chain (`run_model::lemma_commit_log_claims`; the transaction is
+  undecided at the store at every prefix, `run_wf`, through `compose_bridge::lemma_commit_log_claims_eff`; a
+  pessimistic rollback inside a commit claims nothing) and along the prewrite chain (`lemma_prewrite_log_claims`).
+  `Host::effect` adds the status segment (`ObserveStatus` claims the transaction begun, a fact the commit carries) and
+  now ensures the clause for its in-flight command, with the store's index kept.
+- *One call.* `host_call(h0, h1)` (in `scheduler.rs`): the invariant at both ends; configuration, index and
+  environment kept; the history extended; both records grown; and a changed history serves a request in the receive
+  record, TSO-ticketed, whose facts the new segments claim when it is a first-slice effect. All four steps (`arrive`,
+  `run_next`, `effect`, `deadline`) ensure `host_call(*old(self), *self)`.
+- *A run.* `theorem_host_run`: a sequence of hosts related by `host_call` (`host_run`), from a fresh store
+  (`host_fresh`: empty history, nothing handed in), handed only first-slice requests (`slice_reqs`, a client premise),
+  its times satisfying P1, read as a `NodeRun` (`host_trun`), satisfies `run_shape`, `rx_seg` and `tx_ok`. For
+  `rx_seg` (`lemma_seg_served`): the call that recorded a segment's first record changed the history; the history after
+  any call is closed (`log_refines`), so it holds the whole segment (`ghost_log_exec::lemma_closed_cut`), and the
+  history before the call ends before it; so the segment is one the call added (`run_model::lemma_seg_in_prefix`,
+  `lemma_seg_past_prefix`), and the request it serves was handed in at an earlier call (the store started with none).
+  For `tx_ok` (`lemma_status_home`): the reply's record closes a certified `ObserveStatus` segment (`log_refines` is
+  `node_cert_from`), whose local guard says the transaction's primary is this store. No new invariant.
+- *n hosts.* `theorem_hosts_tikv`: `n` stores each running the host from a fresh store at its index
+  (`store_run_ok`), and the environment's run, give a schedule by stamps that is causal, every segment once. The store
+  certificates come from the host invariant; what the stores record is no premise. Premises left: P1 (in
+  `store_run_ok`), `req_ok` (the client and the network), the environment's run (its certificate, shape and contract,
+  `env_admitted`), and the first slice (`slice_run`, `slice_reqs`).
+- *Where.* The run lemmas sit in `scheduler.rs`, not a module of their own: a function naming `Host` outside its file
+  panics Verus (`vir/context.rs:233`, as for `TaskContext`, 2026-10-22).
+- *Verified* at the default rlimit: `run_model` 19, the `scheduler` module 133, 0 errors, no trigger notes. The first
+  gate (on `cfd8ce0b`) ran `theorem_hosts_tikv` out of rlimit in the full crate, though it passed alone; it is now split
+  (`lemma_store_run` per store, `lemma_hosts_runs` collecting them), and these, `theorem_hosts_tikv` and
+  `lemma_seg_served` each pass at half the rlimit (5). The regression harness's crate
+  (`scripts/bench/tikv/protocol/mod.rs`) now names the two library modules the run theorem reads (`ghost_log_run`,
+  `ghost_log_exec`); its trace is unchanged (671 lines).
+- *Controls* (`scripts/tikv/negative_controls.py`, `tio5-*`), each rejected: a commit request without its ticket
+  (`tio5-ticket`); a run from a store already handed requests (`tio5-fresh`); a call serving a request it was never
+  handed (`tio5-handed`); any store recording a transaction's status (`tio5-home`); overlapping calls (`tio5-p1`); a
+  request carrying a status before the reply's call returned (`tio5-req`).
+
+Not yet: `CHost` (stamps at its atomic steps), and the slice widened (abort and resolve evidence, fences, async
+decisions, reads).
+
+**Gate (TIO-5a–5c).** Green on `8c347625` (origin/main `50a52100` merged in), six jobs: 10,489 verified, 0 errors, 0
+trigger notes; step contracts no new gap; harness 671 lines identical; controls `tio5-*` 6/6 rejected. Logs:
+`~/gate-logs/tikv-run-8c347625`.

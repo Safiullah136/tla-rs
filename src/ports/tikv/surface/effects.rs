@@ -98,6 +98,9 @@ pub open spec fn effect_ok(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env:
     // [T2-4g] (the `new_acquired_locks` clause gone: the lock-wait queues are the gate's empty shim, so the scheduler's
     // pessimistic finish returns at once whatever the list — and a prewrite's list is its new locks)
     &&& !(wr.pr is NextCommand)
+    // [TIO-5c] the receive half per segment: a classic commit (of a ticketed transaction) or prewrite adds only segments
+    // that claim facts the command carries
+    &&& (crate::ports::tikv::surface::run_model::slice_eff(env, cmd) ==> crate::ports::tikv::surface::run_model::segs_claim(cfg, h, log1, cmd))
 }
 
 /// The command's keys look the same at the two views and their hashes are held.
@@ -617,6 +620,9 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                         crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
                         crate::ports::tikv::surface::compose_bridge::lemma_commit_log_composed_m(cfg, si, h, env, others, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
+                        if crate::ports::tikv::surface::run_model::slice_eff(env, cmdg) { // [TIO-5c]
+                            crate::ports::tikv::surface::compose_bridge::lemma_commit_log_claims_eff(cfg, si, h, env, others, sch, vn, cg, sB, oB);
+                        }
                         assert(sB.last() == sB[n]);
                         lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
@@ -888,6 +894,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                 // nothing written (roadmap §3.5, the second branch): the history and the view as they were
                 assert(view_after(vn, wr.to_be_write.modifies@) == vn);
                 assert(batch_held(wr.to_be_write.modifies@, dom));
+                crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(cfg, h, cmdg); // [TIO-5c]
                 (h, sch)
             } else if pp.try_one_pc {
                 // [1PC-4c] a one-phase request (`lemma_effect_certify_1pc`)
@@ -922,6 +929,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                 lemma_prewrite_chain_held(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, dom, np);
                 let log1 = prewrite_log(cfg, h, vn, ms, t, oP, np);
                 let sch1 = prewrite_sched(sch, vn, ms, t, oP, np);
+                crate::ports::tikv::surface::run_model::lemma_prewrite_log_claims(cfg, h, vn, ms, cg, oP, np); // [TIO-5c]
                 assert(sP.last() == sP[np]);
                 // the frame: a prewrite installs and rolls back nothing, the evidence fields are untouched
                 lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg);
