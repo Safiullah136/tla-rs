@@ -22,19 +22,18 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         let st = self.store.records_view();
         let pv = self.store.providers_view();
         snode::Node {
-            id: id,
-            store: Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec_of()[k])),
-            providers: Map::new(pv.dom(), |kp: (spec::Key, spec::PeerId)| provider_view(pv[kp])),
-            provided: Map::new(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).map(|kp: (spec::Key, spec::PeerId)| kp.0),
-                |k: spec::Key| provider_view(pv[(k, id)]).addrs),
-            next_seq: self.gnext_seq(),
-            pending: self.gpending(),
-            issued: self.gissued(),
-            next_query: self.queries.spec_next_id(),
-            queries: queries_view(self.queries, self.gqueries_of()),
-            outputs: self.goutputs(),
-            table: table_of(self.gtouched(), self.gtab@),
-            manual: self.gmanual(),
+            id: id,   // [code]
+            store: Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec_of()[k])),   // [mixed: the record from the code's store; `origin`, `hops` from the replay]
+            providers: Map::new(pv.dom(), |kp: (spec::Key, spec::PeerId)| provider_view(pv[kp])),   // [code]
+            provided: Map::new(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).map(|kp: (spec::Key, spec::PeerId)| kp.0), |k: spec::Key| provider_view(pv[(k, id)]).addrs),   // [code]
+            next_seq: self.gnext_seq(),   // [replay]
+            pending: self.gpending(),   // [replay]
+            issued: self.gissued(),   // [replay]
+            next_query: self.queries.spec_next_id(),   // [code]
+            queries: queries_view(self.queries, self.gqueries_of()),   // [mixed: a pool query's candidates, paths, owner and acknowledgements from the pool; the rest from the replay]
+            outputs: self.goutputs(),   // [replay]
+            table: self.gtable(),   // [replay]
+            manual: self.gmanual(),   // [replay]
         }
     }
 }

@@ -372,6 +372,49 @@ pub proof fn lemma_ds_step_next<Q: ComposeProtocol>(cfg: Q::Cfg, logs: Seq<Seq<E
     }
 }
 
+/// [TIO-5] The same step, with the environment's admission of this one segment in place of the whole schedule's: what
+/// a run theorem needs when it proves `causal` along the schedule, one position at a time.
+pub proof fn lemma_ds_step_at<Q: ComposeProtocol>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>, k: int)
+    requires
+        certs_ok::<Q>(cfg, logs), sched_ok::<Q>(cfg, logs, sched),
+        0 <= k < sched.len(),
+        ds_props::<Q>(cfg, logs, sched, k, ds_at::<Q>(cfg, logs, sched, k)),
+        Q::admits(cfg, ds_at::<Q>(cfg, logs, sched, k), sched[k], logs[sched[k]], count(sched, sched[k], k)),
+    ensures
+        Q::dnext(cfg, ds_at::<Q>(cfg, logs, sched, k), ds_at::<Q>(cfg, logs, sched, k + 1)),
+        ds_props::<Q>(cfg, logs, sched, k + 1, ds_at::<Q>(cfg, logs, sched, k + 1)),
+{
+    let ds = ds_at::<Q>(cfg, logs, sched, k);
+    let i = sched[k];
+    assert(0 <= sched[k] < Q::n(cfg) && count(sched, sched[k], k) < nsegs::<Q>(logs[sched[k]]));
+    let seg = count(sched, i, k);
+    lemma_count_nonneg(sched, i, k);
+    let log = logs[i];
+    let s0 = Q::init_of(cfg, i);
+    let ds_ = ds_at::<Q>(cfg, logs, sched, k + 1);
+    assert(ds_ == Q::dstep(cfg, ds, i, log, seg));
+    assert(node_cert_from::<Q>(s0, log, Q::consts(cfg, i)));
+    Q::lemma_step(cfg, ds, i, log, seg);
+    assert forall|j: int| 0 <= j < Q::n(cfg) implies #[trigger] count(sched, j, k + 1) <= nsegs::<Q>(logs[j]) by {
+        if j == i {
+            assert(count(sched, i, k + 1) == seg + 1);
+        } else {
+            assert(count(sched, j, k + 1) == count(sched, j, k));
+        }
+    }
+    assert forall|j: int| 0 <= j < Q::n(cfg) implies
+        #[trigger] Q::node_of(ds_, j) == replay_from::<Q>(Q::init_of(cfg, j), logs[j].take(seg_lo::<Q>(logs[j], count(sched, j, k + 1)))) by {
+        if j == i {
+            assert(count(sched, i, k + 1) == seg + 1);
+            assert(seg_lo::<Q>(log, seg + 1) == seg_hi::<Q>(log, seg));
+            assert(Q::node_of(ds_, i) == seg_post_from::<Q>(s0, log, seg));
+        } else {
+            assert(count(sched, j, k + 1) == count(sched, j, k));
+            assert(Q::node_of(ds_, j) == Q::node_of(ds, j));
+        }
+    }
+}
+
 pub proof fn lemma_ds_at_props<Q: ComposeProtocol>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, sched: Seq<int>, k: int)
     requires
         certs_ok::<Q>(cfg, logs), sched_ok::<Q>(cfg, logs, sched), causal::<Q>(cfg, logs, sched),

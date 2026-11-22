@@ -268,3 +268,76 @@ history directly, which gives P2 at the store.
 4. The composition lemma in `src/protocol/Delta` (LogRefines), and the `LogProtocol` instance for Delta, so that the
    case uses the shared core like the others.
 5. DL4: the three fixes, after which everything verifies.
+
+## 6. StateMatch in the one format: inventory (phase 0, 2026-11-22)
+
+The format is `theory/contract-framework.md` §8.4 (OpenRaft, raft-rs, smoltcp, quinn, kad and Qdrant are in it).
+Measured at `main` `50a52100`.
+
+**What StateMatch is today.** The writer is a node of the distributed spec (`protocol/Delta/dist.rs`): `DNode { hist,
+puts, told }`, the replay of its log (`wnode`). The coupling is `wl_coupled(wl, K, sv)` (`coupling/writer.rs`), a
+relation, field by field:
+
+| Node field | `wl_coupled` says | What it is tied to | Kind of that state (§8.3) |
+|---|---|---|---|
+| `hist` | `hist == dh(wl.hk)`, and `wl.hk` is a prefix of `sv.h` | the bytes of the history the writer last learned, and the store's versions as the writer learned them | `hk` LOCAL, `sv.h` H (a `GHist` the store's shims extend) |
+| `puts` | `puts.len() == sv.puts.len()`, each request's history is the record's | the PUTs the writer issued | `sv.puts` IO |
+| `told` | `None` | nothing: the loop has not returned | (the loop's position) |
+
+and beside them LogRefines (`wlog_ok`, `wcert`) and IOMatch (`io_ok`).
+
+**What stands between delta-rs and the format.** No field of the node is read off executable state, and no clause of
+`wl_coupled` mentions one. The writer keeps none of the node's state itself: what it learned, what it sent and what
+it told all crossed its I/O. The one executable value near `hist` is the loop's `read_snapshot`, a prefix of `sv.h`
+(`snap_h(read_snapshot) == sv.h.take(version + 1)`), but not the node's `hist`: the writer learns the store's
+history at its puts and its return (`wl_put`, `wl_finish`, which set `hk = sv.h`), and the loop's snapshot can be
+older. So in the format the view is all `[replay]`, and by rule 4 none of `wl_coupled`'s clauses is a tie: each ties
+the replay to ghost I/O state, which is IOMatch's matter. delta-rs's StateMatch is empty.
+
+**Ways, for the user.**
+- (1) *The degenerate instance.* A view with three `[replay]` fields; three ties, each `true` with its reason (the
+  writer keeps no copy; IOMatch ties the field to what crossed); `wl_coupled`'s clauses named for what they are: an
+  IOMatch part (`hist` against the learned bytes and the store's versions, `puts` against the put record, `told`
+  against the return) beside `io_ok`. Form only. About half a day, plus the gate.
+- (2) *Not applicable, recorded.* The lint gets a delta-rs row (all `[replay]`, no ties) over a view written for it;
+  `wl_coupled` stays as it is, and §8.4 records why delta-rs's StateMatch is empty. A few hours.
+- (3) *Tie `hist` to the snapshot.* Not form only: it changes what the coupling says (the snapshot can lag `hk`).
+  Not recommended.
+
+### 6.1 As built (2026-11-22, way (1), the user's choice)
+
+In `coupling/writer.rs`:
+- `wview(r)`: the node as the code holds it, every field `[replay]`. `tie_hist`, `tie_puts`, `tie_told`: each `true`,
+  with its reason. `replay_fields_inv(s)` is the three.
+- `wl_io(wl, sv)`: the six clauses `wl_coupled` held about the node's fields, unchanged and in their order, named for
+  what they are: IOMatch for the node (nothing told while the loop runs; the history is the bytes last learned, a
+  prefix of the store's versions; the requests are the put record's).
+- `wl_coupled` = LogRefines (`wlog_ok`), StateMatch (`wview(n) == n`, `replay_fields_inv(n)`: both hold of every
+  node), IOMatch (`wl_io`, `io_ok`), the handle's guarantee (`wcert`).
+- The lint has a `delta-rs` row; its forbidden pattern keeps the view off `hk`, the store's view and the log handle.
+
+The field table, generated (`python3 scripts/statematch_lint.py delta-rs --table`):
+
+| `DNode` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `hist` | replay | `r.hist` | `tie_hist`: `true` | when: -; relation: true. reason: the code keeps no history of its own; the history the writer learned is tied to the store's answers and to the bytes it learned by IOMatch (`wl_io`, `io_ok`). The loop's `read_snapshot` is a prefix of the store's versions but can be older than what the writer learned, so it is not this field. |
+| `puts` | replay | `r.puts` | `tie_puts`: `true` | when: -; relation: true. reason: the code keeps no list of its requests; they are tied to the put record by IOMatch (`wl_io`, `io_ok`). |
+| `told` | replay | `r.told` | `tie_told`: `true` | when: -; relation: true. reason: what the writer told is its return value, tied by IOMatch (`wl_io` while the loop runs: nothing told; `wl_finish` at the return). |
+
+Verified: the delta-rs modules, 261 verified, 0 errors, as at `main` (6 min 57 s against 6 min 53 s). No proof
+changed.
+
+Negative controls (each mutant of `coupling/writer.rs`, all delta-rs modules verified):
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| A field of the view read wrong: `hist: Seq::empty()` | 1 error | `lemma_wl_push` (`wview(n) == n` after a step) |
+| `wl_io`'s `hist == dh(hk)` dropped | 2 errors | `wl_put`, `wl_finish` |
+| `wl_io`'s "nothing told" dropped | 2 errors | `wl_put`, `wl_finish` |
+
+The first shows that the equation is checked although it holds of every node by construction: a view that differs
+from the replay fails where the log grows. The other two show that the IOMatch part carries the load.
+
+**Gate (2026-11-22).** On `09d84d4b` (this branch with `origin/main` `9a5a8ff9` merged in), clean and pushed: format,
+lint, test, rolling, mako, drift all pass; rolling 10,489 verified, 0 errors (as on `main`); 0 trigger notes. Logs
+in `~/gate-logs/deltars-statematch-09d84d4b`. Not merged into `main`.

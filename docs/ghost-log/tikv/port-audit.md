@@ -2932,3 +2932,14 @@ two new functions), at the default rlimit, no trigger notes. `surface/trusted.tx
 note now names the deferred errors (the claim is unchanged: the cell is taken with `acquire_write` only).
 Gate (a36789de, 2026-11-03): the six jobs green; rolling 8,697 verified, 0 errors (8,695 at the merge of `tikv-txn`),
 no trigger notes; the TiKV harness passes.
+
+### 4.140 [TIO-1..4] The I/O records on the library's `IoRec` (2026-11-22; coupling.md §4.42)
+
+| tag | edit | why |
+|---|---|---|
+| ghost | the reply paths of both schedulers take the send record (or the invariant and a reply's ticket) as tracked arguments: `execute_recorded`, `finish_with_err`, `release_latches`, `try_to_wake_up`, `on_read_finished`, `on_write_finished`, `early_response`, `check_task_deadline_exceeded`, `host_deadline_exceeded`, `wake_pessimistic_port`; `execute_recorded_c`, `early_response_c`, `read_snap`, `read_get` | the wrapper crosses the record at the hand-over |
+| T3 | `CHost::read_get`: `builder.build()?` and `getter.get(key)?` spelled out as `match` with `Err(e) => return Err(From::from(e))` | the error reply crosses the send record before it leaves (a `?` exit runs no proof block) |
+| ghost | `ECell::out_half` and `EPred::out_id` removed; `cnew_parts` / `cnew_for_port` return the store's half only | the replies' record is the atomic invariant's, crossed with no lock held |
+
+No other executable change. The harness (`scripts/bench/tikv/harness.rs`, compiled without verification) passes the
+new ghost arguments as `Tracked::assume_new()`.

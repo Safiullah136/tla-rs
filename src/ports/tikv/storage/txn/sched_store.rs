@@ -117,6 +117,8 @@ pub open spec fn live_cmd(v: SchedView, c: u64) -> Option<Command> {
 pub ghost struct StoreView {
     pub st: StoreSt,
     pub arr: IMap<nat, Command>,
+    /// [TIO-4] the receive record's messages: every request the environment delivered, in order
+    pub ins: Seq<Command>,
 }
 
 /// [T4c-H3j] What the concurrent host (`CHost`) admits: the stable part of a command's readiness. [PL-3] The acquire too:
@@ -133,6 +135,9 @@ pub open spec fn store_ok(tok_id: Loc, v: SchedView, sv: StoreView) -> bool {
     &&& st_run_ok(sv.st) && sv.st.toks_id == tok_id
     &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> fine_stable(sv.st.cfg, sv.st.id, sv.st.log, sv.st.env, sv.st.others, live_cmd(v, c).unwrap())
     &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> fine_stable(sv.st.cfg, sv.st.id, sv.st.log, sv.st.env, sv.st.others, sv.arr[a])
+    // [TIO-4] IOMatch's input half: every live command and every pending arrival was handed in (the receive record)
+    &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> sv.ins.contains(live_cmd(v, c).unwrap())
+    &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> sv.ins.contains(sv.arr[a])
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -168,9 +173,23 @@ pub proof fn lemma_store_ok_arrive(tok_id: Loc, v: SchedView, sv0: StoreView, sv
         store_ok(tok_id, v, sv0),
         !sv0.arr.dom().contains(a),
         fine_stable(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, cmd), // [T4c-H3j]
-        sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), st: sv0.st }),
+        sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), ins: sv0.ins.push(cmd), st: sv0.st }), // [TIO-4] the request crossed
     ensures store_ok(tok_id, v, sv1),
 {
+    // [TIO-4] what was handed in stays; the new arrival is the record's last message
+    assert(sv1.ins[sv0.ins.len() as int] == cmd);
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies sv1.ins.contains(live_cmd(v, c).unwrap()) by {
+        let k = choose|k: int| 0 <= k < sv0.ins.len() && sv0.ins[k] == live_cmd(v, c).unwrap();
+        assert(sv1.ins[k] == sv0.ins[k]);
+    }
+    assert forall|a2: nat| #[trigger] sv1.arr.dom().contains(a2) implies sv1.ins.contains(sv1.arr[a2]) by {
+        if a2 == a {
+            assert(sv1.ins[sv0.ins.len() as int] == cmd);
+        } else {
+            let k = choose|k: int| 0 <= k < sv0.ins.len() && sv0.ins[k] == sv0.arr[a2];
+            assert(sv1.ins[k] == sv0.ins[k]);
+        }
+    }
 }
 
 /// The effect of the live command `c` (its token `Taken`, owned): the history extended by its segments
@@ -189,7 +208,7 @@ pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv
         log_frame(replay(sv0.st.log), replay(sv1.st.log), live_cmd(v0, c).unwrap()),
         live_cmd(v1, c) is None,
         forall|c2: u64| c2 != c && (#[trigger] live_cmd(v1, c2)) is Some ==> live_cmd(v1, c2) == live_cmd(v0, c2),
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v1, sv1),
 {
     let e = live_cmd(v0, c).unwrap();
@@ -248,7 +267,7 @@ pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: 
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.toks_id == sv0.st.toks_id,
         sv1.st.others == sv0.st.others, sv1.st.id == sv0.st.id, // [MS-1c] [MS-2]
         env_grows(sv0.st.env, sv1.st.env),
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v, sv1),
 {
     assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
@@ -321,7 +340,7 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
         forall|t: int, c: int| #[trigger] authorized(sv0.st.log, t, c) ==> authorized(sv1.st.log, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(sv0.st.log), t, c) ==> decided_at(replay(sv1.st.log), t, c),
         replay(sv1.st.log).fence == replay(sv0.st.log).fence, replay(sv1.st.log).mins == replay(sv0.st.log).mins, replay(sv1.st.log).locks == replay(sv0.st.log).locks, // [T3b-4 step 2b-3]
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v, sv1),
 {
     assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
@@ -342,7 +361,7 @@ pub proof fn lemma_store_ok_other(tok_id: Loc, v: SchedView, sv0: StoreView, sv1
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
         sv1.st.id == sv0.st.id,
         crate::ports::tikv::surface::compose_bridge::others_grow(sv0.st.cfg, sv0.st.id, sv0.st.others, sv1.st.others),
-        sv1.arr == sv0.arr,
+        sv1.arr == sv0.arr, sv1.ins == sv0.ins, // [TIO-4]
     ensures store_ok(tok_id, v, sv1),
 {
     assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
@@ -484,6 +503,385 @@ pub proof fn lemma_store_ok_step(tok_id: Loc, v0: SchedView, v1: SchedView, sv: 
 {
     lemma_live_cmd_frame(v0, v1, ex);
     lemma_store_ok_shrink(tok_id, v0, v1, sv);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [TIO-6] The concurrent host's run, as ghost state (docs/ghost-log/tikv/coupling.md §4.44): the lengths of the history
+// and of the two records at every atomic step that changed one of them
+// ---------------------------------------------------------------------------------------------------
+
+/// [TIO-6] A boundary of the run: how long the history, the receive record and the send record were after the step;
+/// and, for a step that updated the history, the request it served (its index in the receive record), if it names one,
+/// and whether that request was a first-slice effect at the step (`run_model::slice_eff` at the environment then).
+pub ghost struct Bound {
+    pub log: nat,
+    pub ins: nat,
+    pub outs: nat,
+    pub served: Option<nat>,
+    pub sl: bool,
+}
+
+pub open spec fn bound_le(a: Bound, b: Bound) -> bool {
+    a.log <= b.log && a.ins <= b.ins && a.outs <= b.outs
+}
+
+/// [TIO-6] Step `c` of the run only grows the three.
+pub open spec fn hist_step(hist: Seq<Bound>, c: int) -> bool {
+    bound_le(hist[c], hist[c + 1])
+}
+
+/// [TIO-6] At boundary `c`: the history then was closed, and every reply handed out by then had its record in it
+/// (IOMatch's output half, at the boundary).
+pub open spec fn bound_ok(log: Seq<Entry>, ins: Seq<Command>, outs: Seq<crate::ports::tikv::surface::store::Out>, hist: Seq<Bound>, c: int) -> bool {
+    let b = hist[c];
+    &&& b.log <= log.len() && b.ins <= ins.len() && b.outs <= outs.len()
+    &&& crate::protocol::TiKV::ghost_log::fully_closed(log.take(b.log as int))
+    &&& crate::ports::tikv::surface::store::io_out(log.take(b.log as int), outs.take(b.outs as int))
+}
+
+/// [TIO-6] The receive half at step `c`: the request the step served had been handed in before it, and, a first-slice
+/// effect, the segments the step added claim only the facts that request carries.
+pub open spec fn recv_ok(cfg: TCfg, log: Seq<Entry>, ins: Seq<Command>, hist: Seq<Bound>, c: int) -> bool {
+    let b0 = hist[c];
+    let b1 = hist[c + 1];
+    b1.served is Some ==> {
+        &&& b1.served->Some_0 < b0.ins
+        &&& (b1.sl ==> crate::ports::tikv::surface::run_model::segs_claim(cfg, log.take(b0.log as int), log.take(b1.log as int),
+                ins[b1.served->Some_0 as int]))
+    }
+}
+
+/// [TIO-6] The run's invariant: it starts with nothing handed in or out, ends at the current lengths, only grows, every
+/// boundary is `bound_ok` and every step `recv_ok`. Opaque: only the events that extend the run open it.
+#[verifier::opaque]
+pub open spec fn run_inv(cfg: TCfg, log: Seq<Entry>, ins: Seq<Command>, outs: Seq<crate::ports::tikv::surface::store::Out>, hist: Seq<Bound>) -> bool {
+    &&& hist.len() >= 1 && hist[0].ins == 0 && hist[0].outs == 0
+    &&& hist[hist.len() - 1].log == log.len() && hist[hist.len() - 1].ins == ins.len() && hist[hist.len() - 1].outs == outs.len()
+    &&& forall|c: int| 0 <= c < hist.len() - 1 ==> #[trigger] hist_step(hist, c)
+    &&& forall|c: int| 0 <= c < hist.len() ==> #[trigger] bound_ok(log, ins, outs, hist, c)
+    &&& forall|c: int| 0 <= c < hist.len() - 1 ==> #[trigger] recv_ok(cfg, log, ins, hist, c)
+}
+
+/// [TIO-6] The run of a host just made: one boundary, the store's history so far, nothing handed in or out.
+pub proof fn lemma_run_start(cfg: TCfg, log: Seq<Entry>)
+    requires crate::protocol::TiKV::ghost_log::fully_closed(log),
+    ensures run_inv(cfg, log, Seq::<Command>::empty(), Seq::<crate::ports::tikv::surface::store::Out>::empty(),
+        seq![Bound { log: log.len(), ins: 0, outs: 0, served: None, sl: false }]),
+{
+    reveal(run_inv);
+    let hist = seq![Bound { log: log.len(), ins: 0, outs: 0, served: None, sl: false }];
+    let outs = Seq::<crate::ports::tikv::surface::store::Out>::empty();
+    assert(log.take(log.len() as int) =~= log);
+    assert(bound_ok(log, Seq::<Command>::empty(), outs, hist, 0));
+}
+
+/// [TIO-6] An atomic step that grew the history or a record extends the run by its boundary: the history closed and
+/// the replies matched after it; the request it names handed in before it, its new segments claiming that request's
+/// facts when it is a first-slice effect.
+pub proof fn lemma_run_push(cfg: TCfg, log0: Seq<Entry>, ins0: Seq<Command>, outs0: Seq<crate::ports::tikv::surface::store::Out>, hist: Seq<Bound>,
+    log1: Seq<Entry>, ins1: Seq<Command>, outs1: Seq<crate::ports::tikv::surface::store::Out>, served: Option<nat>, sl: bool)
+    requires
+        run_inv(cfg, log0, ins0, outs0, hist),
+        crate::ports::tikv::surface::segments::extends(log0, log1),
+        ins0.len() <= ins1.len(), ins1.take(ins0.len() as int) == ins0,
+        outs0.len() <= outs1.len(), outs1.take(outs0.len() as int) == outs0,
+        crate::protocol::TiKV::ghost_log::fully_closed(log1),
+        crate::ports::tikv::surface::store::io_out(log1, outs1),
+        served is Some ==> served->Some_0 < ins0.len()
+            && (sl ==> crate::ports::tikv::surface::run_model::segs_claim(cfg, log0, log1, ins0[served->Some_0 as int])),
+    ensures run_inv(cfg, log1, ins1, outs1, hist.push(Bound { log: log1.len(), ins: ins1.len(), outs: outs1.len(), served, sl })),
+{
+    reveal(run_inv);
+    let h1 = hist.push(Bound { log: log1.len(), ins: ins1.len(), outs: outs1.len(), served, sl });
+    let n = hist.len() as int;
+    assert forall|c: int| 0 <= c < h1.len() - 1 implies #[trigger] hist_step(h1, c) by {
+        if c < n - 1 { assert(hist_step(hist, c)); }
+    }
+    assert forall|c: int| 0 <= c < h1.len() implies #[trigger] bound_ok(log1, ins1, outs1, h1, c) by {
+        if c < n {
+            assert(bound_ok(log0, ins0, outs0, hist, c));
+            let b = hist[c];
+            assert(log1.take(b.log as int) =~= log0.take(b.log as int));
+            assert(outs1.take(b.outs as int) =~= outs0.take(b.outs as int)) by {
+                assert forall|j: int| 0 <= j < b.outs implies outs1[j] == outs0[j] by {
+                    assert(outs1.take(outs0.len() as int)[j] == outs0[j]);
+                }
+            }
+        } else {
+            assert(log1.take(log1.len() as int) =~= log1);
+            assert(outs1.take(outs1.len() as int) =~= outs1);
+        }
+    }
+    assert forall|c: int| 0 <= c < h1.len() - 1 implies #[trigger] recv_ok(cfg, log1, ins1, h1, c) by {
+        let b0 = h1[c];
+        let b1 = h1[c + 1];
+        assert(bound_ok(log0, ins0, outs0, hist, c));
+        if b1.served is Some {
+            let u = b1.served->Some_0 as int;
+            if c < n - 1 {
+                assert(recv_ok(cfg, log0, ins0, hist, c));
+                assert(bound_ok(log0, ins0, outs0, hist, c + 1));
+                assert(log1.take(b0.log as int) =~= log0.take(b0.log as int));
+                assert(log1.take(b1.log as int) =~= log0.take(b1.log as int));
+            } else {
+                assert(log1.take(b0.log as int) =~= log0);
+                assert(log1.take(b1.log as int) =~= log1);
+            }
+            assert(ins1.take(ins0.len() as int)[u] == ins0[u]);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [TIO-6.3] The concurrent host's run, as the run model reads it
+// ---------------------------------------------------------------------------------------------------
+
+/// [TIO-6.3] A concurrent store's run: its value, its two records, its run so far (what the atomic invariant holds),
+/// and the instants of its atomic steps.
+pub ghost struct CStore {
+    pub st: StoreSt,
+    pub ins: Seq<Command>,
+    pub outs: Seq<crate::ports::tikv::surface::store::Out>,
+    pub hist: Seq<Bound>,
+    pub ts: Seq<int>,
+}
+
+/// [TIO-6.3] The run as a `NodeRun`: a call is an atomic step (it begins and returns at its instant); boundary `c` holds
+/// the history and the records as long as they were then.
+pub open spec fn chost_trun(x: CStore) -> crate::ports::tikv::surface::run_model::TRun {
+    crate::protocol::ghost_log_exec::NodeRun {
+        logs: Seq::new(x.hist.len(), |c: int| x.st.log.take(x.hist[c].log as int)),
+        sent: Seq::new(x.hist.len(), |c: int| Seq::new(x.hist[c].outs, |w: int| crate::ports::tikv::surface::run_model::TWire::Rep(x.outs[w]))),
+        recvd: Seq::new(x.hist.len(), |c: int| Seq::new(x.hist[c].ins, |u: int| crate::ports::tikv::surface::run_model::TWire::Req(x.ins[u]))),
+        ts: x.ts,
+        te: x.ts,
+    }
+}
+
+/// [TIO-6.3] The scope premise, on the run: every step that updated the history served a first-slice request (no read's
+/// segment, no async decision).
+pub open spec fn slice_updates(hist: Seq<Bound>) -> bool {
+    forall|c: int| 0 <= c < hist.len() - 1 && hist[c].log < (#[trigger] hist[c + 1]).log ==> hist[c + 1].served is Some && hist[c + 1].sl
+}
+
+/// [TIO-6.3] Store `i`'s concurrent run: what the atomic invariant gives (`st_run_ok`, `run_inv`); from an empty history;
+/// of the first slice; the instants of its atomic steps in the run's order (atomicity: the trusted physical fact, in
+/// place of P1).
+pub open spec fn cstore_ok(cfg: TCfg, i: int, x: CStore) -> bool {
+    &&& st_run_ok(x.st) && x.st.cfg == cfg && x.st.id == i
+    &&& crun_ok(cfg, x)
+}
+
+/// [TIO-6.3] `cstore_ok` but the store's certificate: the run's own facts (what the run lemmas read).
+pub open spec fn crun_ok(cfg: TCfg, x: CStore) -> bool {
+    &&& run_inv(cfg, x.st.log, x.ins, x.outs, x.hist)
+    &&& x.hist.len() >= 2 && x.hist[0].log == 0
+    &&& slice_updates(x.hist)
+    &&& x.ts.len() + 1 == x.hist.len()
+    &&& crate::protocol::ghost_log_exec::timing_ok(chost_trun(x))
+}
+
+pub proof fn lemma_chost_shape(cfg: TCfg, x: CStore)
+    requires crun_ok(cfg, x),
+    ensures crate::ports::tikv::surface::run_model::run_shape(chost_trun(x)), crate::protocol::ghost_log_exec::final_log(chost_trun(x)) == x.st.log,
+{
+    reveal(run_inv);
+    let r = chost_trun(x);
+    let n = x.hist.len() - 1;
+    assert(crate::protocol::ghost_log_exec::ncalls(r) == n);
+    assert(bound_ok(x.st.log, x.ins, x.outs, x.hist, n));
+    assert(x.st.log.take(x.st.log.len() as int) =~= x.st.log);
+    assert(crate::protocol::ghost_log_exec::final_log(r) == x.st.log);
+    assert forall|c: int| 0 <= c <= crate::protocol::ghost_log_exec::ncalls(r) implies (#[trigger] r.logs[c]).is_prefix_of(crate::protocol::ghost_log_exec::final_log(r)) by {
+        assert(bound_ok(x.st.log, x.ins, x.outs, x.hist, c));
+        assert(x.st.log.take(x.hist[c].log as int) =~= x.st.log.subrange(0, x.hist[c].log as int));
+    }
+}
+
+/// [TIO-6.3] The step that recorded segment `k`'s first record updated the history, and the segment is one of those it
+/// added, with its label: the history after the step is closed, so it holds the whole segment; the history before it
+/// ends before the segment's first record.
+pub proof fn lemma_chost_seg_step(cfg: TCfg, x: CStore, k: int) -> (z: int)
+    requires crun_ok(cfg, x), 0 <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(x.st.log),
+    ensures
+        z == crate::protocol::ghost_log_exec::call_of(chost_trun(x), crate::protocol::ghost_log_exec::first_pos::<TikvP>(x.st.log, k)),
+        0 <= z < x.hist.len() - 1,
+        x.hist[z].log < x.hist[z + 1].log <= x.st.log.len(),
+        crate::protocol::ghost_log_compose::nsegs::<TikvP>(x.st.log.take(x.hist[z].log as int)) <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(x.st.log.take(x.hist[z + 1].log as int)),
+        crate::protocol::ghost_log_compose::seg_label::<TikvP>(x.st.log.take(x.hist[z + 1].log as int), k) == crate::protocol::ghost_log_compose::seg_label::<TikvP>(x.st.log, k),
+{
+    lemma_chost_shape(cfg, x);
+    reveal(run_inv);
+    let r = chost_trun(x);
+    let fin = x.st.log;
+    let hist = x.hist;
+    let lo = crate::protocol::ghost_log_compose::seg_lo::<TikvP>(fin, k);
+    let hi = crate::protocol::ghost_log_compose::seg_hi::<TikvP>(fin, k);
+    let p = crate::protocol::ghost_log_exec::first_pos::<TikvP>(fin, k);
+    crate::protocol::ghost_log_exec::lemma_first_pos::<TikvP>(fin, k);
+    crate::protocol::ghost_log_compose::lemma_boundaries_adjacent::<TikvP>(fin, k);
+    crate::protocol::ghost_log_exec::lemma_first_from::<TikvP>(fin, lo, hi);
+    crate::ports::tikv::surface::run_model::lemma_call_of_basic(r, p);
+    let z = crate::protocol::ghost_log_exec::call_of(r, p);
+    assert(bound_ok(fin, x.ins, x.outs, hist, z));
+    assert(bound_ok(fin, x.ins, x.outs, hist, z + 1));
+    let l0 = fin.take(hist[z].log as int);
+    let l1 = fin.take(hist[z + 1].log as int);
+    assert(r.logs[z + 1] == l1);
+    if z > 0 && p < l0.len() {
+        assert(r.logs[(z - 1) + 1] == l0);
+        assert(p < r.logs[(z - 1) + 1].len());
+    }
+    assert(l0.len() <= p);
+    assert(fin.take(l1.len() as int) =~= l1);
+    assert(!crate::protocol::ghost_log_core::is_mark::<TikvP>(fin[p])) by {
+        if p + 1 >= hi { assert(p == hi - 1); assert(crate::protocol::ghost_log_core::is_close::<TikvP>(fin[hi - 1])); }
+    }
+    crate::protocol::ghost_log_exec::lemma_closed_cut::<TikvP>(fin, l1.len() as int, p, hi);
+    crate::ports::tikv::surface::run_model::lemma_seg_in_prefix(fin, l1, k);
+    crate::ports::tikv::surface::run_model::lemma_seg_past_prefix(fin, l0, k);
+    z
+}
+
+/// [TIO-6.3] A request in the receive record before step `z` was handed in at an earlier step (the store started with
+/// nothing handed in).
+pub proof fn lemma_chost_handed(cfg: TCfg, x: CStore, z: int, u: int) -> (y: int)
+    requires crun_ok(cfg, x), 0 <= z < x.hist.len() - 1, 0 <= u < x.hist[z].ins,
+    ensures
+        crate::protocol::ghost_log_exec::handed_in(chost_trun(x), y, u), y < z,
+        chost_trun(x).recvd[y + 1][u] == crate::ports::tikv::surface::run_model::TWire::Req(x.ins[u]),
+{
+    reveal(run_inv);
+    let r = chost_trun(x);
+    let n = x.hist.len() - 1;
+    let hist = x.hist;
+    assert(bound_ok(x.st.log, x.ins, x.outs, hist, z));
+    let lens = crate::protocol::ghost_log_exec::rcv_lens(r);
+    crate::protocol::ghost_log_exec::lemma_reach(lens, u, 0);
+    let y = crate::protocol::ghost_log_exec::reach_from(lens, u, 0);
+    assert(z >= 1) by { if z == 0 { assert(hist[0].ins == 0); } }
+    assert(lens[(z - 1) + 1] == hist[z].ins);
+    assert(y <= z - 1);
+    assert(lens[lens.len() - 1] == hist[n].ins);
+    assert(u < lens[y + 1]);
+    assert(lens[y] <= u) by { if y == 0 { assert(lens[0] == hist[0].ins); } }
+    assert(lens[y] == r.recvd[y].len() && lens[y + 1] == r.recvd[y + 1].len());
+    y
+}
+
+/// [TIO-6.3] Segment `k` of the store's history serves a request handed in at an earlier step: the step that recorded
+/// it names a request handed in before it (`recv_ok`) whose facts its segments claim.
+pub proof fn lemma_chost_seg_served(cfg: TCfg, x: CStore, k: int)
+    requires crun_ok(cfg, x), 0 <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(x.st.log),
+    ensures crate::ports::tikv::surface::run_model::seg_served(cfg, chost_trun(x), k),
+{
+    lemma_chost_shape(cfg, x);
+    let r = chost_trun(x);
+    let z = lemma_chost_seg_step(cfg, x, k);
+    assert(x.hist[z + 1].served is Some && x.hist[z + 1].sl);
+    let u = x.hist[z + 1].served->Some_0 as int;
+    assert(recv_ok(cfg, x.st.log, x.ins, x.hist, z)) by { reveal(run_inv); }
+    let y = lemma_chost_handed(cfg, x, z, u);
+    let l1 = x.st.log.take(x.hist[z + 1].log as int);
+    assert forall|f: crate::protocol::TiKV::run::Fact| #[trigger] crate::protocol::TiKV::run::claimed(crate::protocol::ghost_log_compose::seg_label::<TikvP>(crate::protocol::ghost_log_exec::final_log(r), k), f) implies
+        crate::ports::tikv::surface::run_model::cmd_facts(cfg, r.recvd[y + 1][u]->Req_0, f) by {
+        assert(crate::protocol::TiKV::run::claimed(crate::protocol::ghost_log_compose::seg_label::<TikvP>(l1, k), f));
+    }
+}
+
+/// [TIO-6.3] THE CONCURRENT HOST'S RUN: the run the atomic invariant holds (`run_inv`, kept by every atomic step of
+/// `CHost`), from an empty history, of the first slice, its steps' instants in order, records what the run model asks
+/// of a store (its shape, `rx_seg`, `tx_ok`), and its history is certified.
+pub proof fn theorem_chost_run(cfg: TCfg, i: int, x: CStore)
+    requires cstore_ok(cfg, i, x),
+    ensures
+        crate::ports::tikv::surface::run_model::run_shape(chost_trun(x)),
+        crate::protocol::ghost_log_exec::final_log(chost_trun(x)) == x.st.log,
+        crate::ports::tikv::surface::run_model::rx_seg(cfg, chost_trun(x)),
+        crate::ports::tikv::surface::run_model::tx_ok(cfg, i, chost_trun(x)),
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(chost_trun(x)), (cfg, i)),
+{
+    lemma_chost_shape(cfg, x);
+    let r = chost_trun(x);
+    assert forall|k: int| 0 <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(crate::protocol::ghost_log_exec::final_log(r)) implies #[trigger] crate::ports::tikv::surface::run_model::seg_served(cfg, r, k) by {
+        lemma_chost_seg_served(cfg, x, k);
+    }
+    assert(crate::ports::tikv::surface::store::log_refines(cfg, i, x.st.log));
+    assert forall|c: int, w: int| 0 <= c <= crate::protocol::ghost_log_exec::ncalls(r) && 0 <= w < r.sent[c].len() && (#[trigger] r.sent[c][w]) is Rep
+        && crate::ports::tikv::surface::run_model::is_status(r.sent[c][w]->Rep_0) implies
+        crate::ports::tikv::surface::store::reply_matched(r.logs[c], r.sent[c][w]->Rep_0.rep->Some_0)
+        && crate::protocol::TiKV::ghost_log::primary_home(cfg, r.sent[c][w]->Rep_0.rep->Some_0->Status_txn) == i by {
+        reveal(run_inv);
+        assert(bound_ok(x.st.log, x.ins, x.outs, x.hist, c));
+        let b = x.hist[c];
+        let rep = x.outs[w].rep->Some_0;
+        assert(r.sent[c][w] == crate::ports::tikv::surface::run_model::TWire::Rep(x.outs[w]));
+        assert(x.outs.take(b.outs as int)[w] == x.outs[w]);
+        assert(crate::ports::tikv::surface::store::reply_matched(x.st.log.take(b.log as int), rep));
+        assert(crate::ports::tikv::surface::segments::extends(x.st.log.take(b.log as int), x.st.log));
+        crate::ports::tikv::surface::store::lemma_reply_matched_extends(x.st.log.take(b.log as int), x.st.log, rep);
+        crate::ports::tikv::surface::run_model::lemma_status_primary(cfg, i, x.st.log, rep);
+    }
+}
+
+/// [TIO-6.3] The concurrent stores' runs and the environment's, as the run model's node runs.
+pub open spec fn chost_runs(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::tikv::surface::run_model::TRun) -> Seq<crate::ports::tikv::surface::run_model::TRun> {
+    Seq::new((cfg.n + 1) as nat, |i: int| if i < cfg.n { chost_trun(xs[i]) } else { env })
+}
+
+pub proof fn lemma_chosts_runs(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::tikv::surface::run_model::TRun)
+    requires
+        crate::protocol::TiKV::ghost_log::tcfg_ok(cfg), xs.len() == cfg.n,
+        forall|i: int| 0 <= i < cfg.n ==> cstore_ok(cfg, i, #[trigger] xs[i]),
+        crate::ports::tikv::surface::run_model::run_shape(env),
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(env), (cfg, cfg.n)),
+    ensures
+        chost_runs(cfg, xs, env).len() == cfg.n + 1,
+        forall|i: int| 0 <= i < cfg.n + 1 ==> crate::ports::tikv::surface::run_model::run_shape(#[trigger] chost_runs(cfg, xs, env)[i]),
+        forall|i: int| 0 <= i < cfg.n ==> crate::ports::tikv::surface::run_model::rx_seg(cfg, #[trigger] chost_runs(cfg, xs, env)[i]),
+        forall|i: int| 0 <= i < cfg.n ==> crate::ports::tikv::surface::run_model::tx_ok(cfg, i, #[trigger] chost_runs(cfg, xs, env)[i]),
+        crate::protocol::ghost_log_compose::certs_ok::<TikvP>(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))),
+{
+    let runs = chost_runs(cfg, xs, env);
+    let logs = crate::protocol::ghost_log_exec::finals(runs);
+    assert forall|i: int| 0 <= i < cfg.n + 1 implies
+        crate::ports::tikv::surface::run_model::run_shape(#[trigger] runs[i]) && (i < cfg.n ==> crate::ports::tikv::surface::run_model::rx_seg(cfg, runs[i]) && crate::ports::tikv::surface::run_model::tx_ok(cfg, i, runs[i]))
+        && crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(runs[i]), (cfg, i)) by {
+        if i < cfg.n {
+            assert(cstore_ok(cfg, i, xs[i]));
+            theorem_chost_run(cfg, i, xs[i]);
+        }
+    }
+    assert forall|i: int| 0 <= i < cfg.n + 1 implies
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), #[trigger] logs[i], (cfg, i)) by {
+        assert(logs[i] == crate::protocol::ghost_log_exec::final_log(runs[i]));
+        assert(crate::ports::tikv::surface::run_model::run_shape(runs[i]));
+    }
+}
+
+/// [TIO-6.3] THE RUN THEOREM FOR THE CONCURRENT HOSTS (first slice): `n` concurrent stores, each with the run its atomic
+/// invariant holds (`cstore_ok`), and the environment's run; requests carrying only facts that existed before they
+/// arrived (`req_ok`): the stores' histories and the environment's, ordered by the instants of the atomic steps that
+/// recorded them, form a composed run of the spec.
+pub proof fn theorem_chosts_tikv(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::tikv::surface::run_model::TRun) -> (sched: Seq<int>)
+    requires
+        crate::protocol::TiKV::ghost_log::tcfg_ok(cfg), xs.len() == cfg.n,
+        forall|i: int| 0 <= i < cfg.n ==> cstore_ok(cfg, i, #[trigger] xs[i]),
+        crate::ports::tikv::surface::run_model::run_shape(env),
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(env), (cfg, cfg.n)),
+        crate::ports::tikv::surface::run_model::req_ok(cfg, chost_runs(cfg, xs, env)),
+        crate::protocol::TiKV::run::slice_run(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))),
+        crate::protocol::TiKV::run::env_admitted(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)),
+            crate::protocol::ghost_log_run::stamp_sched(crate::protocol::ghost_log_run::nseg_seq::<TikvP>(cfg,
+                crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))), crate::protocol::ghost_log_exec::exec_stamp(chost_runs(cfg, xs, env)))),
+    ensures
+        crate::protocol::ghost_log_compose::sched_ok::<TikvP>(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)), sched),
+        crate::protocol::ghost_log_compose::causal::<TikvP>(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)), sched),
+        forall|i: int| 0 <= i < cfg.n + 1 ==> #[trigger] crate::protocol::ghost_log_compose::count(sched, i, sched.len() as int)
+            == crate::protocol::ghost_log_compose::nsegs::<TikvP>(crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))[i]),
+{
+    lemma_chosts_runs(cfg, xs, env);
+    crate::ports::tikv::surface::run_model::theorem_exec_tikv(cfg, chost_runs(cfg, xs, env))
 }
 
 } // verus!

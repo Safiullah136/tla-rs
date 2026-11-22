@@ -1067,6 +1067,39 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env:
     lemma_commit_log_composed_m(cfg, si, log, env, others, sched, v, keys, start_ts, cts, states, outs, j);
 }
 
+/// [TIO-5c] A classic commit's effect, of a TSO-ticketed transaction, adds only segments that claim the facts the command
+/// carries (`run_model::segs_claim`): every prefix of the chain is composed (`lemma_commit_log_composed_m`), so the
+/// ticketed transaction is undecided at the store throughout (`run_wf`), and the chain's labels are the command's.
+pub proof fn lemma_commit_log_claims_eff(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView,
+    c: crate::ports::tikv::storage::txn::commands::Commit, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
+    requires
+        store_composed(cfg, si, log, env, others, sched),
+        view_ok(v), couple(cfg, si, v, replay(log)), store_facts(cfg, si, replay(log)),
+        commit_chain(v, c.keys@, c.lock_ts, c.commit_ts, states, outs),
+        keys_hosted(cfg, si, c.keys@, c.lock_ts.0 as int), tx_known(cfg, c.lock_ts.0 as int),
+        forall|j2: int| 0 <= j2 < c.keys@.len() && outs[j2] is Some ==> crate::ports::tikv::surface::segments::commit_key_ok(replay(log), v, (#[trigger] c.keys@[j2]).0@, c.commit_ts.0 as int),
+        c.lock_ts.0 < c.commit_ts.0,
+        begun(env, c.lock_ts.0 as int), commit_evidence_at(cfg, si, log, env, others, c.lock_ts.0 as int, c.commit_ts.0 as int),
+        forall|j2: int| 0 <= j2 < c.keys@.len() && kid((#[trigger] c.keys@[j2]).0@) != cfg.c[c.lock_ts.0 as int].primary ==>
+            prim_authorized(cfg, si, log, env, others, c.lock_ts.0 as int, c.commit_ts.0 as int),
+        !replay(log).gave_up.contains(c.lock_ts.0 as int),
+        ticketed(env, c.lock_ts.0 as int, c.commit_ts.0 as int),
+    ensures
+        crate::ports::tikv::surface::run_model::segs_claim(cfg, log,
+            commit_log(cfg, log, c.keys@, c.lock_ts.0 as int, c.commit_ts.0 as int, outs, c.keys@.len() as int),
+            crate::ports::tikv::storage::txn::commands::Command::Commit(c)),
+{
+    let t = c.lock_ts.0 as int;
+    let cts = c.commit_ts.0 as int;
+    let keys = c.keys@;
+    assert forall|j2: int| 0 <= j2 <= keys.len() implies
+        !(#[trigger] replay(commit_log(cfg, log, keys, t, cts, outs, j2))).decided.dom().contains(t) by {
+        lemma_commit_log_composed_m(cfg, si, log, env, others, sched, v, keys, c.lock_ts, c.commit_ts, states, outs, j2);
+        lemma_run_wf(cfg, si, commit_log(cfg, log, keys, t, cts, outs, j2), env, others, commit_sched(sched, outs, j2));
+    }
+    crate::ports::tikv::surface::run_model::lemma_commit_log_claims(cfg, log, c, outs, keys.len() as int);
+}
+
 pub proof fn lemma_commit_log_composed_m(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
     start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int)
     requires

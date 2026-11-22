@@ -64,8 +64,15 @@ STEPS = {
     'timely': dict(inv=r'subgraph::impl&%\d+::wf$', growth=['is_prefix_of'], send=['outputs_ok'], recv=['received']),
     # the sequential host (the concurrent `CHost`'s steps are critical sections under its atomic invariant, not
     # function boundaries: outside this table)
+    # [A24, TIO-3] strict (tikv/coupling.md §4.42): the arrival takes a request (`recvd_gains`, no reply); the other three
+    # steps hand out replies (`replied`: the step's own reply first, then the woken commands' errors, as the send
+    # record's gain) and take nothing (`recvd_same`). Until TIO-3: `io_out` / `io_in` (the history and the evidence,
+    # not the records), the receive half accepted as the host contract on arrival
     'tikv': dict(entries=[('lib::ports::tikv::storage::txn::scheduler', 'src/ports/tikv/storage/txn/scheduler.rs', [])],
-                 crate_visible=True, inv=r'scheduler::impl&%\d+::host_inv$', growth=['extends'], send=['io_out'], recv=['io_in']),
+                 crate_visible=True, inv=r'scheduler::impl&%\d+::host_inv$', growth=['extends'],
+                 send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
+                 send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                 emit=['run_next', 'effect', 'deadline'], take=['arrive']),
     # smoltcp [A24] (smoltcp/coupling.md §13): IOMatch at the step in the library's words, on the socket's I/O records.
     # `process` is handed a segment and returns a reply (`process_io`: `sent_gains` and `recvd_gains`), `dispatch`
     # hands `emit` a packet (`emitted`: `sent_gains` or `sent_same`; `recvd_same`); the application calls state
@@ -150,10 +157,9 @@ for n in KAD_API:
                                       'and with the growth every step states the lifetime property follows')
 for n in ['arrive', 'run_next', 'deadline']:
     KNOWN_GAPS[('tikv', n, 'growth')] = ('accepted', 'the store is unchanged (`self.e == old(self).e`), so is its log')
-for n in ['arrive', 'run_next', 'deadline', 'effect']:
-    KNOWN_GAPS[('tikv', n, 'recv')] = ('accepted', "IOMatch's input half is the host contract on arrival: `arrive` requires "
-                                       '`cmd_ready` / `cmd_ticketed` (the evidence a command carries is in the history), a premise, '
-                                       'not a postcondition')
+# [TIO-3] the receive half is stated at every step (`recvd_gains` at the arrival, `recvd_same` elsewhere): the gaps
+# accepted until 2026-11-22 as "the host contract on arrival" are no longer listed. The evidence a request carries
+# (`cmd_ready`) stays the arrival's premise until the run model (tikv/coupling.md §4.42, TIO-5).
 # [A20-7] openraft's receive half is stated at every step: the growth says which receipts the view gained
 # (`recvs_in`: none in `log_grows`, the readings of the step's parameters in `log_grows_in`).
 

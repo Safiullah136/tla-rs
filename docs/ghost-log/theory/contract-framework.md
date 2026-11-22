@@ -1163,7 +1163,11 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 The ten cases write StateMatch in ten ways, so a reviewer cannot read them the same way. They are moving to one
 format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
 field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
-(`raftrs/coupling.md` §1.2). This section is the format.
+(`raftrs/coupling.md` §1.2), quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
+section), libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below), Qdrant
+(`qdrant/host.md` §9: every field of its views is code, so it has no tie), delta-rs (`delta-rs/coupling.md` §6:
+the opposite, every field is the replay's and every tie `true`), and Timely (`timely/roadmap.md` §12: no tie, as
+Qdrant; its equation's condition reads premise flags). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
@@ -1211,6 +1215,35 @@ A reviewer reads two definitions, `view` and `replay_fields_inv`.
 
 The name `replay_fields_inv` is kept. No existing name covers it: raft-rs's `role_inv` and OpenRaft's `inv_g1` hold
 other clauses as well.
+
+**What quinn added (2026-11-22).** quinn's spec state is nested, its StateMatch holds only while the connection is
+open, and it was a relation, not an equation. Four extensions; the other cases need none of them.
+- *Nested records.* A field that is a sequence of records (quinn's `Rx`, `Tx`) is `[mixed]` and maps every position
+  through a view function of the record. That function carries the marks per sub-field. The record has one tie
+  (`tie_rx`), whose doc comment has an item per non-code sub-field, with `when:` and `relation:`. The sequence's own
+  tie applies it at every position, plus the clauses over all positions (a sum of the parts against a code counter).
+  The lint checks a record as its own row (`quinn-rx`, `quinn-tx`).
+- *`[mixed]` by the code's state.* Besides ranges of a sequence, a sub-field may take its source by a condition on
+  the code's state: `hw` is the code's until a reset and the replay's after. The annotation names the condition.
+- *A condition on the equation.* quinn's top level is `g().closed is None ==> state_match(..)`. After a stream-layer
+  error the code's state is not compared, and the host closes the connection.
+- *The working relation kept.* The proofs still use quinn's relation `rel`. A lemma (`lemma_rel_format`) proves it
+  equal to `ep_view == g && replay_fields_inv && code_inv`, and the definition of the coupling states the latter.
+  `code_inv` holds the clauses of the code alone, as in smoltcp (rule 4 on the code's side).
+
+**kad's exception (2026-11-22).** One MIRROR stays: `ClosestDisjointPeersIter::glearned`, the peers a disjoint lookup
+learned from recorded replies. It lives in a code object of the query pool, which does not see the log, and `queries`
+reaches it through the pool's reading of a lookup (`ucands`), not by name. Removing it means passing the replay's
+query into the iterator's spec functions (45 uses of `ucands`); the user chose to keep it for now (`libp2p/coupling.md`
+§20.3, G1). The lint names it in kad's forbidden pattern, so the view cannot read it directly. kad also moved one
+field off AUX state: `table` read the logged table `gtab`; it now reads the replay, and the equation moved into
+`tie_table` (rule 2).
+
+**delta-rs, the degenerate instance (2026-11-22).** A writer keeps none of its node's state: what it learned, what it
+sent and what it told all crossed its I/O. So its view is the replay (every field `[replay]`), its three ties are
+`true`, and the clauses that tie the node to the loop are IOMatch's (`wl_io`, `delta-rs/coupling.md` §6). Its
+StateMatch is empty, and says so in the format's terms. Qdrant is the other end: every field code, no tie.
+
 ### 8.5 The I/O boundary across the cases (2026-11-21)
 
 The statements about messages (IOMatch, the run theorem's network premise) are over the log or over ghost I/O
@@ -1454,6 +1487,37 @@ library: a tag rides the frames a case already has, where a second, physical rec
 every step; and the rows are a list a lint can keep, so the line between "proved by construction" and "a host's
 row" is visible in the code. The theorem with restarts keeps its premise on components (its clause that a
 component left before a crash is about the component's ticket).
+
+**TiKV as built (A24 step 3, TIO-1..4, 2026-11-22; `tikv/coupling.md` §4.42).** Both hosts, both directions, on
+`IoRec`.
+- *The sequential host.* `Host::outs` holds every reply handed to a client with its reading (`Some(r)` for a reply
+  the spec observes, `None` otherwise), crossed by the reply interface (`execute_recorded`, forwarding to the
+  client's callback) at the hand-over; the record reaches it through every reply path of the scheduler as a tracked
+  argument. What a path hands out is `replied(o0, o1, rep)`: its own reply first, then the errors of the commands it
+  wakes, the gain stated with `sent_gains`. `Host::ins` holds the requests, crossed at `arrive`; `rx_ok` (every live
+  command was handed in) joins `host_inv`. The four steps are strict in the checker. Until TIO the status reply was
+  pushed in a proof block before the hand-over, other replies were not recorded, and nothing recorded the requests.
+- *The concurrent host.* The records are the atomic invariant's (`SchedGhost::outs`, `::ins`). The request crosses
+  at the arrival event; IOMatch's input half joins the store layer of the fine invariant. A reply leaves after the
+  engine's lock is released, so the record cannot be behind that lock: a reply the spec observes is recorded with a
+  ticket (a pending entry in the invariant whose record is in the history), and the hand-over takes the ticket and
+  crosses the reply inside the invariant (`ghost_store_hand_over`). A read's value leaves by `read_get`'s return,
+  which crosses the read's reply (its two `?` exits spelled out, so that the error reply crosses too).
+- *Controls* (`scripts/tikv/negative_controls.py`, `tio-*`, eight).
+
+**Is the library's interface enough? (TiKV's answer.)** For the sequential host, yes, with one addition the case
+writes itself: a step that hands out several messages, the last ones decided inside it (the woken commands'
+errors), states its gain as the record's new suffix with a shape (`replied`), not as a list fixed in advance. For
+the concurrent host the library has no form yet:
+- *A record shared by threads.* `IoRec` is a single-owner handle; in `CHost` it lives in the atomic invariant, and the
+  crossings open the invariant, so no step can state what its record gained. What keeps the record exact there is
+  the record's content (TIO-4c): an entry is what was handed over (the callback's argument, the getter's return),
+  written by the wrapper from its own argument, with the spec's reading checked against it; only the wrappers cross,
+  and the lint checks who calls the two crossing proof functions. Until TIO-4c an entry was the caller's reading
+  alone, checked one way, so an observed reply could be recorded as unobserved. A library form would give `IoRec`
+  per-thread knowledge (a fractional view) for steps that want to state their gain.
+- *Tickets for a send whose record is made before the hand-over.* The pattern (record under the lock, hand over
+  after it, the ticket in between) is OpenRaft's ticket reading in another form; a library version would serve both.
 
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`

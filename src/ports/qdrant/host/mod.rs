@@ -201,7 +201,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     }
 
     /// The driver's invariant: storage is inside the first slice, and a cache not marked for reloading is coupled with
-    /// it and carries this node's context.
+    /// it and carries this node's context. [StateMatch] The code's own invariant (`code_inv` in the format): it reads
+    /// no replay field.
     pub open spec fn host_inv(self) -> bool {
         &&& gate_w(self.storage())
         &&& !self.state_machine.needs_reload ==> coupled(self.cache(), self.storage())
@@ -418,6 +419,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     ///   admits.
     pub open spec fn node_inv(self) -> bool {
         &&& known(self.history()) ==> self.host_inv() && view(self.storage()) == run(self.view0(), self.history())
+            && replay_fields_inv(self.storage(), run(self.view0(), self.history())) // [StateMatch] the ties (none)
         &&& log_refines(self.view0(), self.history())
         &&& self.io_inv()
         &&& forall|i: int| 0 <= i < self.history().len() ==> reads((#[trigger] self.history()[i]).label, self.history()[i].r)
@@ -470,6 +472,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         self::events::ev_ok(e.ev) ==> {
             &&& self.host_inv()
             &&& hview(self.storage()) == self::events::ereplay(e.h0, e.ev)
+            &&& replay_fields_inv(self.storage(), self::events::ereplay(e.h0, e.ev).0) // [StateMatch] the ties (none)
             &&& self::events::ev_idle(e.h0, e.ev)
             &&& self::events::ev_tick_ok(e.h0, e.ev)
         }

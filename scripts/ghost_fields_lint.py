@@ -68,9 +68,9 @@ TABLE = {
         ('AUX', "each read context's key: the code instant its read was queued at"),
     # TiKV: the store's history, view and run are the `Engine` trait's spec accessors (surface/store.rs), not fields
     ('tikv', 'storage/txn/scheduler.rs', 'ECell.st_half'): ('H', "the store's state, its history included (a GhostVar half)"),
-    ('tikv', 'storage/txn/scheduler.rs', 'Host.outs'): ('IO', 'the replies sent that the spec observes (CS-3)'),
+    ('tikv', 'storage/txn/scheduler.rs', 'Host.outs'): ('IO', 'every reply handed to a client, with its reading (CS-3; IoRec since TIO-1)'),
     ('tikv', 'storage/txn/scheduler.rs', 'Host.glog'): ('H', "the store's history behind the library's log handle (TG-1)"),
-    ('tikv', 'storage/txn/scheduler.rs', 'ECell.out_half'): ('IO', 'the replies sent (CS-3; a GhostVar half)'),
+    ('tikv', 'storage/txn/scheduler.rs', 'Host.ins'): ('IO', 'every request handed to the host, as it came in (TIO-2; IoRec)'),
     ('tikv', 'storage/txn/scheduler.rs', 'InFlight.v'):
         ('AUX', "the snapshot's view: the state a command read, which its later certificate is computed at"),
     ('tikv', 'shims/concurrency_manager.rs', 'KeyHandleGuard.key'): ('COMP', 'the key a guard holds'),
@@ -139,7 +139,6 @@ TABLE = {
     # [Q8] the start endpoint and the constants are the log handle's (`GLog::start`, `GLog::consts`), no longer fields
     ('quinn', 'connection/streams/state.rs', 'StreamsState.gsent'): ('IO', 'the frames written through the send interfaces'),
     ('quinn', 'connection/streams/state.rs', 'StreamsState.grecvd'): ('IO', 'the frames handed to the receive entry points'),
-    ('quinn', 'connection/streams/state.rs', 'StreamsState.g'): ('MIRROR', 'the spec endpoint: replay(g0, glog)'),
     ('quinn', 'connection/streams/state.rs', 'StreamsState.gon'): ('PREMISE', 'the coupling has started (set_params)'),
     ('quinn', 'range_set/btree_range_set.rs', 'Replace.m0'): ('LOCAL', 'the set the replace started from'),
     ('quinn', 'range_set/btree_range_set.rs', 'Replace.r0'): ('LOCAL', 'the range the replace started from'),
