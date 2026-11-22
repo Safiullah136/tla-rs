@@ -1834,3 +1834,94 @@ decisions, reads).
 **Gate (TIO-5a–5c).** Green on `8c347625` (origin/main `50a52100` merged in), six jobs: 10,489 verified, 0 errors, 0
 trigger notes; step contracts no new gap; harness 671 lines identical; controls `tio5-*` 6/6 rejected. Logs:
 `~/gate-logs/tikv-run-8c347625`.
+
+### 4.44 [TIO-6] The run theorem for the concurrent host: design (2026-11-22, the user: "先写设计")
+
+Branch `tikv-crun` from origin/main `9a5a8ff9`. Design only; nothing built. Goal: `CHost` runs satisfy what
+`theorem_exec_tikv` asks of a store (`run_shape`, `rx_seg`, `tx_ok`, its certificate), so the theorem of §4.43 holds
+with concurrent stores, unchanged.
+
+**TIO-6.0, a correction to §4.43 first (`req_ok` is stronger than a real client gives).** `req_ok`'s third case says
+the primary's call that handed the status out *returned* before the request arrived (`te[y] < ts[x]`). A reply leaves
+in the middle of a call (`Host::effect` sends, then finishes its bookkeeping), so a fast client can deliver the next
+request to another store before that call returns: the premise can be false on a legal run, and the theorem then
+says nothing about it. The proof needs less: the status segment's stamp is at most the *start* of that call
+(`lemma_status_made`: `seg_stamp <= ts[y]`), and a reply cannot leave before the call that sends it began. Change
+the case to `ts[y] < ts[x]`; the proof gets shorter, the premise becomes one a real client and network satisfy. To do
+before anything else.
+
+**What differs from `Host`.**
+1. *No call boundaries.* `Host`'s state is a value; a step relates the value before and after (`host_call`), and a
+   run is a sequence of values. `CHost`'s log and records live in the atomic invariant (`SchedGhost`: `store`,
+   `ins`, `outs`, `pend`, `glog`), which states one-state facts only. Threads interleave; a function's pre/post
+   brackets no state of the store.
+2. *No P1 for calls.* Worker calls overlap. What is ordered is the atomic steps (each opening of the invariant).
+3. *The send is recorded after it left.* `execute_recorded_c` and `read_get` hand over, then cross the record
+   (`ghost_store_hand_over`). The crossing's time is no bound on when the reply left.
+
+**The idea: the run is ghost state, its requirements are invariant clauses.** The three sequences are append-only and
+all in the invariant, so a boundary is three lengths. Add to `SchedGhost` a ghost history of events
+`hist: Seq<Bound>`, `Bound { log: nat, ins: nat, outs: nat, served: Option<nat> }`, one entry appended by each
+atomic step that changes one of the three:
+- the arrival (`ghost_store_arrive`): `ins + 1`;
+- a history update (`ghost_ctx_effect`, `ghost_store_decide`, and whichever of `ghost_store_env` /
+  `ghost_store_other` change `st.log`; to be listed from the code): `log` grows, `served = Some(u)` the index in
+  `ins` of the command it acts for (the token's command is live, so it is in `ins`: `store_ok`'s TIO-4 clause);
+- the hand-over (`ghost_store_hand_over`): `outs + 1`.
+
+The run the model reads is `logs[c] = log.take(hist[c].log)`, and so for the records (`chost_trun`). The invariant
+gains `run_inv(st, ins, outs, hist)`, every clause one-state:
+- *shape*: `hist[0]` is all zero; lengths non-decreasing; the last entry is the current lengths; consecutive entries
+  differ in one field; the log is closed at every `hist[c].log` (it is: updates add closed segments,
+  `GLog::extend_closed`);
+- *receive half*: at a history update `c`, `served[c] = Some(u)` with `u < hist[c].ins`, and, when the command is a
+  first-slice effect, the segments in `[hist[c].log, hist[c+1].log)` claim only `cmd_facts(ins[u])` (`segs_claim`,
+  which `effect_ok` already gives: TIO-5c-1);
+- *send half*: `io_out(log.take(hist[c].log), outs.take(hist[c].outs))` at every `c` (today's `io_out` clause, at
+  every boundary instead of the last).
+
+`theorem_chost_run`: from `run_inv` at any state of the invariant, the run `chost_trun` satisfies `run_shape` (but
+P1), `rx_seg` and `tx_ok`. The proof is §4.43's `lemma_seg_served` and `lemma_status_home` with the induction over
+calls replaced by reading the clauses; the segment-alignment lemmas of `run_model` are reused as they are. The
+certificate is `st_run_ok` (in `store_ok`), as for `Host`.
+
+**Time.** An event is atomic, so `ts[c] == te[c]` is the instant of the step, and P1 reads: the instants are in
+the order of `hist`. That is the meaning of atomicity (the steps of one invariant are totally ordered); it replaces
+"a store's calls do not overlap" and is the trusted physical fact for `CHost`.
+
+**The send order.** With the crossing after the hand-over, `ts[y]` of the crossing can be later than the moment the
+reply left, and (TIO-6.0's) `ts[y] < ts[x]` is again more than a client gives. Move the crossing before the
+hand-over in `execute_recorded_c` and `read_get` (ghost statements only; the send rule's "record before hand-out",
+already the rule of the other cases). Then the reply left after its crossing, and the premise is honest. The ticket
+(`pend`) still shows the status segment was recorded before the crossing.
+Known limit, unchanged: `CHost` holds no half of the send record, so "crossed exactly this reply and no other" is
+the lint's (`callers`), not the verifier's.
+
+**The first slice for `CHost`, and what it leaves out.**
+- A commit's readiness in `CHost` is `commit_evidence` (not `cmd_ticketed`): `slice_eff` must be restated at the
+  environment of the update, or shown monotone under `env_grows` (a ticket is set once). To settle in step 1.
+- Reads: a `ReadKey` segment is a slice label and claims `Snap`, but a read is no `Command` in `ins` and `cmd_facts`
+  has no case for it. First cut: runs without reads (a premise on the final log); reads as a later step (the read
+  request as a wire message, `Snap` from the environment).
+- Async decisions (`ghost_store_decide` adding `DecideAsync`): not slice labels, so `slice_run` excludes them; the
+  invariant clause must still be kept there (`served` of such an update names its command; no claim clause).
+
+**What stays trusted after it.** The instants' order (above); `req_ok` (TIO-6.0's form); the environment's run and
+contract; the slice (`slice_run`, first-slice requests, no reads); a store that starts empty (`hist[0]`; `CHost::new`
+must start the records and the history empty, to check).
+
+**Steps.**
+0. TIO-6.0: `req_ok` with `ts[y]`; `Host` unaffected otherwise. Controls `tio5-req` re-aimed.
+1. `hist` and `run_inv` in `SchedGhost::wf`; each event keeps it (the arrival, the updates, the hand-over). The
+   expensive part: `ghost_ctx_effect` needs `segs_claim` from its callers (`effect_c` and the in-memory variant), the
+   decide and environment events their own clause.
+2. The crossing before the hand-over.
+3. `theorem_chost_run`, then `theorem_chosts_tikv` (n concurrent stores and the environment).
+4. Controls (an update serving no handed-in request; a crossing after the hand-over; `hist` not extended at an
+   event; the instants' order dropped), lint row, gate.
+
+**Risks.** (a) `SchedGhost::wf` is in every opening of the invariant: a new quantified clause can cost rlimit across
+`sched_ghost.rs` (keep `run_inv` closed behind a spec fn, opened only in the three events). (b) The module is large;
+functions naming scheduler datatypes must stay in their file (the `vir/context.rs:233` panic). (c) If an
+environment event changes `st.log`, its segments need a reading in the run (an update that serves no request);
+to read from the code before step 1.
