@@ -356,7 +356,10 @@ impl StreamsState {
 
     pub(super) open spec fn coupled_open(&self) -> bool {
         &&& couple::coupled_ghost(self.gon@, self.glog@.start(), self.glog@.consts(), self.glog@@, self.g())
-        &&& self.g().closed is None ==> couple::rel(*self, self.g(), self.glog@.consts())
+        // [StateMatch] while the connection is open, the view is the replay (`couple::ep_view`), with the ties
+        // (`replay_fields_inv`) and the code's own invariant; `couple::lemma_rel_format`: this is `couple::rel`,
+        // which the proofs work with (`lemma_coupled_parts`, `lemma_coupled_intro`, `lemma_log_recv` convert)
+        &&& self.g().closed is None ==> couple::state_match(*self, self.recv@, self.local_max_data as nat, self.g(), self.glog@.consts())
         &&& couple::io_rec(self.glog@@, self.gsent@@, self.grecvd@@) // [Q8-2] IOMatch: the records are the log's sends and receipts
     }
 
@@ -497,6 +500,7 @@ impl StreamsState {
             s.g().closed is None, couple::io_rec(s.glog@@, s.gsent@@, s.grecvd@@),
     {
         reveal(couple::coupled_ghost);
+        couple::lemma_rel_format(s, s.recv@, s.local_max_data as nat, s.g(), s.glog@.consts());
     }
 
     /// [port, Q3] The ghost fields are `o`'s (open, for the forall lemmas below).
@@ -510,9 +514,16 @@ impl StreamsState {
         ensures forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
             && s2.recv@ == s0.recv@ && s2.send@ == s0.send@ ==> #[trigger] s2.coupled_live(),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         Self::lemma_coupled_parts(s0);
         couple::lemma_rel_same_forall(s0, s0.g(), s0.glog@.consts());
         reveal(couple::coupled_ghost);
+        // [StateMatch] the helper gives `rel` (its trigger); `coupled_live` states the format
+        assert forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+                && s2.recv@ == s0.recv@ && s2.send@ == s0.send@
+            implies #[trigger] s2.coupled_live() by {
+            assert(couple::rel(s2, s0.g(), s0.glog@.consts()));
+        }
     }
 
     /// [port, Q3] Before a `?` whose error leaves `id`'s send slot holding `v`, a part that reads as the spec's: every
@@ -523,6 +534,7 @@ impl StreamsState {
         ensures forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
             && s2.recv@ == s0.recv@ && s2.send@ == s0.send@.insert(id, v) ==> #[trigger] s2.coupled_live(),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         Self::lemma_coupled_parts(s0);
         let g = s0.g();
         let x = couple::sid(id);
@@ -530,6 +542,12 @@ impl StreamsState {
         couple::lemma_with_tx_same(g, x);
         couple::lemma_rel_tx_forall(s0, id, g, s0.glog@.consts(), v, qe::tx_of(g, x));
         reveal(couple::coupled_ghost);
+        // [StateMatch] the helper gives `rel` (its trigger); `coupled_live` states the format
+        assert forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+                && s2.recv@ == s0.recv@ && s2.send@ == s0.send@.insert(id, v)
+            implies #[trigger] s2.coupled_live() by {
+            assert(couple::rel(s2, qe::with_tx(s0.g(), couple::sid(id), qe::tx_of(s0.g(), couple::sid(id))), s0.glog@.consts()));
+        }
     }
 
     /// [port, Q3] Before an exit that leaves `id`'s send slot reading as its spec part: every such state is coupled.
@@ -540,9 +558,17 @@ impl StreamsState {
             && couple::tx_view_ok(s2.send@.get(id), qe::tx_of(s0.g(), couple::sid(id)), couple::init_credit(s0, id))
             ==> #[trigger] s2.coupled_live(),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         Self::lemma_coupled_parts(s0);
         couple::lemma_rel_tx_view_forall(s0, id, s0.g(), s0.glog@.consts());
         reveal(couple::coupled_ghost);
+        // [StateMatch] the helper gives `rel` (its trigger); `coupled_live` states the format
+        assert forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+                && s2.recv@ == s0.recv@ && s2.send@.contains_key(id) && s2.send@ == s0.send@.insert(id, s2.send@[id])
+                && couple::tx_view_ok(s2.send@.get(id), qe::tx_of(s0.g(), couple::sid(id)), couple::init_credit(s0, id))
+            implies #[trigger] s2.coupled_live() by {
+            assert(couple::rel(s2, s0.g(), s0.glog@.consts()));
+        }
     }
 
     /// [port, Q3] Before a `?` whose error leaves `id`'s receive slot reading as its spec part: every such state is
@@ -554,9 +580,17 @@ impl StreamsState {
             && couple::rx_view_ok(s2.recv@.get(id), qe::rx_of(s0.g(), couple::sid(id)), s0.stream_receive_window)
             ==> #[trigger] s2.coupled_live(),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         Self::lemma_coupled_parts(s0);
         couple::lemma_rel_rx_forall(s0, id, s0.g(), s0.glog@.consts());
         reveal(couple::coupled_ghost);
+        // [StateMatch] the helper gives `rel` (its trigger); `coupled_live` states the format
+        assert forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+                && s2.send@ == s0.send@ && s2.recv@.contains_key(id) && s2.recv@ == s0.recv@.insert(id, s2.recv@[id])
+                && couple::rx_view_ok(s2.recv@.get(id), qe::rx_of(s0.g(), couple::sid(id)), s0.stream_receive_window)
+            implies #[trigger] s2.coupled_live() by {
+            assert(couple::rel(s2, s0.g(), s0.glog@.consts()));
+        }
     }
 
     /// [port, Q3] `coupled` from its parts, for the handles.
@@ -566,6 +600,7 @@ impl StreamsState {
             couple::io_rec(s.glog@@, s.gsent@@, s.grecvd@@),
         ensures s.coupled(), s.g().closed is None ==> s.coupled_live(),
     {
+        couple::lemma_rel_format(s, s.recv@, s.local_max_data as nat, s.g(), s.glog@.consts());
     }
 
     /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
@@ -618,6 +653,7 @@ impl StreamsState {
         }),
     {
         reveal(couple::coupled_ghost);
+        couple::lemma_rel_format(s, s.recv@, s.local_max_data as nat, s.g(), s.glog@.consts());
         reveal(couple::recv_post);
         let g1 = couple::recv_post(s.glog@.consts(), s.g(), f);
         assert(qe::endpoint_step(s.glog@.consts(), s.g(), g1, Some(f), None, qe::Step::Recv));
@@ -1139,6 +1175,7 @@ impl StreamsState {
             // [A24] and the I/O records with it: empty (nothing has crossed since the coupling began)
             crate::protocol::ghost_log_io::sent_same(Seq::<qt::Frame>::empty(), self.sent_rec()), crate::protocol::ghost_log_io::recvd_same(Seq::<qt::Frame>::empty(), self.recvd_rec()),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         let ghost start = old(self).pristine_off();
         self.initial_max_stream_data_uni = params.initial_max_stream_data_uni;
         self.initial_max_stream_data_bidi_local = params.initial_max_stream_data_bidi_local;
@@ -1387,6 +1424,7 @@ impl StreamsState {
             }),
             !old(self).coupled_live() ==> self.gsame(old(self)),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         let id = frame.id;
         // [port, Q3, ghost] the step, logged first (coupling.md §4)
         let ghost live = old(self).coupled_live();
@@ -1530,6 +1568,7 @@ impl StreamsState {
             }),
             !old(self).coupled_live() ==> self.gsame(old(self)),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         let frame::ResetStream {
             id,
             error_code,
@@ -1677,6 +1716,7 @@ impl StreamsState {
                 ==> self.coupled_live() && self.logged_recv(old(self), qt::Frame::StopSending { id: couple::sid(id) }),
             !old(self).coupled_live() ==> self.gsame(old(self)),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         // [port, Q3, ghost] the step, logged first (coupling.md §4)
         let ghost live = old(self).coupled_live();
         let ghost ok = live && old(self).stop_sending_checked(id) && old(self).peer_id_ok(id);
@@ -2678,6 +2718,7 @@ impl StreamsState {
                 && (r is Err <==> self.conn_err() is Some) && (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e))),
             !old(self).coupled_live() ==> self.gsame(old(self)),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         proof { crate::ports::quinn::lemma_max_stream_count(); }
         // [port, Q3, ghost] the step, logged first (coupling.md §4)
         let ghost live = old(self).coupled_live();
@@ -2714,6 +2755,7 @@ impl StreamsState {
             old(self).coupled_live() ==> self.coupled_live()
                 && self.logged_recv(old(self), qt::Frame::MaxData { max: vi(n) as nat }),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         // [port, Q3, ghost] the step, logged first (coupling.md §4)
         let ghost live = old(self).coupled_live();
         let ghost f = qt::Frame::MaxData { max: vi(n) as nat };
@@ -2744,6 +2786,7 @@ impl StreamsState {
                 && (r is Err <==> self.conn_err() is Some) && (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e))),
             !old(self).coupled_live() ==> self.gsame(old(self)),
     {
+        broadcast use couple::lemma_rel_format; // [StateMatch] `coupled` in the format <==> `rel`
         // [port, Q3, ghost] the step, logged first (coupling.md §4)
         let ghost live = old(self).coupled_live();
         let ghost f = qt::Frame::MaxStreamData { id: couple::sid(id), max: offset as nat };

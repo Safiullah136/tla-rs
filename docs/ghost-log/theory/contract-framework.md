@@ -1163,7 +1163,8 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 The ten cases write StateMatch in ten ways, so a reviewer cannot read them the same way. They are moving to one
 format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
 field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
-(`raftrs/coupling.md` §1.2). This section is the format.
+(`raftrs/coupling.md` §1.2), and quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
+section). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
@@ -1211,6 +1212,22 @@ A reviewer reads two definitions, `view` and `replay_fields_inv`.
 
 The name `replay_fields_inv` is kept. No existing name covers it: raft-rs's `role_inv` and OpenRaft's `inv_g1` hold
 other clauses as well.
+
+**What quinn added (2026-11-22).** quinn's spec state is nested, its StateMatch holds only while the connection is
+open, and it was a relation, not an equation. Four extensions; the other cases need none of them.
+- *Nested records.* A field that is a sequence of records (quinn's `Rx`, `Tx`) is `[mixed]` and maps every position
+  through a view function of the record. That function carries the marks per sub-field. The record has one tie
+  (`tie_rx`), whose doc comment has an item per non-code sub-field, with `when:` and `relation:`. The sequence's own
+  tie applies it at every position, plus the clauses over all positions (a sum of the parts against a code counter).
+  The lint checks a record as its own row (`quinn-rx`, `quinn-tx`).
+- *`[mixed]` by the code's state.* Besides ranges of a sequence, a sub-field may take its source by a condition on
+  the code's state: `hw` is the code's until a reset and the replay's after. The annotation names the condition.
+- *A condition on the equation.* quinn's top level is `g().closed is None ==> state_match(..)`. After a stream-layer
+  error the code's state is not compared, and the host closes the connection.
+- *The working relation kept.* The proofs still use quinn's relation `rel`. A lemma (`lemma_rel_format`) proves it
+  equal to `ep_view == g && replay_fields_inv && code_inv`, and the definition of the coupling states the latter.
+  `code_inv` holds the clauses of the code alone, as in smoltcp (rule 4 on the code's side).
+
 ### 8.5 The I/O boundary across the cases (2026-11-21)
 
 The statements about messages (IOMatch, the run theorem's network premise) are over the log or over ghost I/O

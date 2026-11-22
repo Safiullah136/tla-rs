@@ -412,10 +412,7 @@ pub(super) open spec fn rx_view(slot: Option<Option<StreamRecv>>, r: qe::Rx, w: 
                 stopped: rs.stopped,   // [code]
                 read: if rs.state is Recv && !rs.stopped && asm_ordered(&rs.assembler) { asm_read(&rs.assembler) as nat } else { r.read },   // [mixed: code for a live ordered part; replay otherwise]
                 delivered: r.delivered,   // [replay]
-                consumed: (match rs.state {
-                    RecvState::ResetRecvd { size, .. } => size as nat,
-                    RecvState::Recv { .. } => if rs.stopped { rs.end as nat } else { asm_read(&rs.assembler) as nat },
-                }),   // [code]
+                consumed: (match rs.state { RecvState::ResetRecvd { size, .. } => size as nat, RecvState::Recv { .. } => if rs.stopped { rs.end as nat } else { asm_read(&rs.assembler) as nat } }),   // [code]
                 credit: rs.sent_max_stream_data as nat,   // [code]
                 freed: false,   // [code]
             }
@@ -427,7 +424,9 @@ pub(super) open spec fn rx_view(slot: Option<Option<StreamRecv>>, r: qe::Rx, w: 
 /// - `hw` after a reset: within the final size. when: ResetRecvd; relation: bound.
 /// - `data`, `delivered`: the assembler holds the received bytes apart from the delivered ones (`asm_dview`).
 ///   when: a live, unstopped part; relation: window-eq.
-/// A freed part: none. reason: the code keeps nothing of it.
+/// - `read` outside a live, unstopped, ordered part: none. when: -; relation: true. reason: the code keeps no read
+///   index there (a stopped or reset part takes no reads; an unordered part's reads are tied through `delivered`).
+/// - a freed part: none. reason: the code keeps nothing of it.
 pub(super) open spec fn tie_rx(slot: Option<Option<StreamRecv>>, r: qe::Rx) -> bool {
     match slot {
         Some(Some(sr)) => {
@@ -463,6 +462,8 @@ pub(super) open spec fn tx_view(slot: Option<Option<Box<Send>>>, t: qe::Tx, c: u
 /// - `peer_credit`: the code's limit is at most it (the code raises its own only while `Ready`). when: a live part;
 ///   relation: le.
 /// - a freed part: nothing past the bytes written was sent. when: freed; relation: le (replay against replay).
+/// - `fin`, `sent_hw`, `reset` after a reset: none beyond the view (`sent_hw` and the final size are `|out|`, `fin` is
+///   the replay's). when: ResetSent; relation: true. reason: the code keeps no FIN or sent offset once reset.
 pub(super) open spec fn tie_tx(slot: Option<Option<Box<Send>>>, t: qe::Tx) -> bool {
     match slot {
         None => t.sent_hw <= t.out.len(),
@@ -580,7 +581,8 @@ pub(super) open spec fn code_inv(s: StreamsState, c: qe::Config) -> bool {
 }
 
 /// StateMatch in the format, at a receive map and a credit: the view is the replay, with the ties and the code's
-/// own invariant.
+/// own invariant. Opaque, as `rel_v` is: a step's proof sees it through `lemma_rel_format`.
+#[verifier::opaque]
 pub(super) open spec fn state_match(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, g: qe::Endpoint, c: qe::Config) -> bool {
     &&& ep_view(s, recv, g) == g
     &&& replay_fields_inv(s, recv, local, g)
@@ -600,10 +602,12 @@ pub(super) proof fn lemma_tx_format(slot: Option<Option<Box<Send>>>, t: qe::Tx, 
 }
 
 /// The relation the proofs work with is StateMatch in the format.
-pub(super) proof fn lemma_rel_format(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, g: qe::Endpoint, c: qe::Config)
-    ensures rel_v(s, recv, local, g, c) <==> state_match(s, recv, local, g, c),
+pub(super) broadcast proof fn lemma_rel_format(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, g: qe::Endpoint, c: qe::Config)
+    ensures #![trigger rel_v(s, recv, local, g, c)] #![trigger state_match(s, recv, local, g, c)]
+        rel_v(s, recv, local, g, c) <==> state_match(s, recv, local, g, c),
 {
     reveal(rel_v);
+    reveal(state_match);
     let me = s.side;
     let peer = peer_of(s.side);
     let w = s.stream_receive_window;
