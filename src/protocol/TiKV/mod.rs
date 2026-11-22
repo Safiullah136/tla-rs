@@ -7,4 +7,5 @@ pub mod compose; // [T0] the composition: stores + the environment node, the com
 pub mod t0_instance; // [T0] the pure-spec composition instance: two out-of-order Begins and one Prewrite (roadmap §5, T0's acceptance)
 pub mod compose_ext; // [T-slice] extending a composed run one segment at a time (acceptance point 1)
 pub mod t3a_instance; // [T3a] a positive witness: one behaviour through PrewriteAsync / DecideAsync / FenceSecondary
+pub mod run; // [TIO-5] the run theorem's spec-level core: the facts evidence claims, kept by the spec's steps
 pub mod gc_instance; // [GC-2] a positive witness: one behaviour through AdvanceSafePoint / GcVersion / GcNeutral / GcDelete / GcFence
