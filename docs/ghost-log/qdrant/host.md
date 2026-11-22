@@ -617,3 +617,7 @@ the three views read wrong, and the code's own invariant weakened:
 | `coll_view`'s `auto` negated | 3 errors | `couple.rs` (`lemma_new_coll`), `csm/state/plan.rs` |
 | `hview`'s metadata read as the empty map | 5 errors | `replay.rs`, `couple.rs` (`lemma_same_hview`), `host/mod.rs` |
 | `host_inv`'s cache coupling replaced by `true` | 2 errors | `host/state_machine.rs` |
+
+**Gate (2026-11-22).** On `7a6bc4e7`, clean and pushed (`main` `c9981aab` is in it): format, lint, test, rolling,
+mako, drift all pass; rolling 10,446 verified, 0 errors (as on `main`); 0 trigger notes. Logs in
+`~/gate-logs/qdrant-statematch-7a6bc4e7`. Not merged into `main`.
