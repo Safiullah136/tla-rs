@@ -7,7 +7,9 @@ where the messages cross and nowhere else. This lint keeps it:
   - `.cross(` (the record's one extension) is called only inside the functions a case lists as its I/O wrappers;
   - `IoRec::new(` (a fresh record) is called only inside the constructors a case lists: a record replaced by a
     fresh one would forget what crossed;
-  - a field of type `IoRec` is declared only in the structures a case lists.
+  - a field of type `IoRec` is declared only in the structures a case lists;
+  - a crossing that is a proof function (`callers`) is called only from the functions listed for it: the place where
+    the message really crosses (TiKV's concurrent host, whose records are in an atomic invariant).
 
 The equations at the steps (`sent_gains`, `recvd_gains`, `sent_same`, `recvd_same`) are checked by
 `scripts/locality/step_contracts.py`; together: a verified step cannot hand a message out or take one in without
@@ -79,7 +81,11 @@ CASES = {
         # arrival event) and the reply handed over (`ghost_store_hand_over`, called by `execute_recorded_c` and
         # `read_get` after the hand-over)
         'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over'],
-                                                         fields=['SchedGhost.outs', 'SchedGhost.ins']),
+                                                         fields=['SchedGhost.outs', 'SchedGhost.ins'],
+                                                         # [TIO-4c] the two crossings are proof functions: each may be
+                                                         # called only where the message really crosses
+                                                         callers={'ghost_store_hand_over': ['execute_recorded_c', 'read_get'],
+                                                                  'ghost_store_arrive': ['env_arrive']}),
     },
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
@@ -112,7 +118,10 @@ def enclosing_struct(lines, i):
 
 def main():
     allowed = {f: spec for files in CASES.values() for f, spec in files.items()}
-    bad, seen = [], dict(cross=0, fresh=0, fields=0)
+    callers = {}
+    for spec in allowed.values():
+        callers.update(spec.get('callers', {}))
+    bad, seen = [], dict(cross=0, fresh=0, fields=0, calls=0)
     for root, _, names in os.walk('src'):
         for n in names:
             if not n.endswith('.rs'):
@@ -137,6 +146,12 @@ def main():
                     if fn not in spec.get('fresh', []):
                         bad.append(f'{path}:{i + 1}: a fresh I/O record is made in `{fn}`, which is not a listed constructor')
                 # a `Tracked<..IoRec<..>>` field, or (a tracked struct's, [TIO-4]) a plain `IoRec<..>` one
+                for callee, ok in callers.items():
+                    if re.search(r'\b' + callee + r'\s*\(', line) and not re.search(r'\bfn\s+' + callee + r'\b', line):
+                        seen['calls'] += 1
+                        fn = enclosing_fn(lines, i)
+                        if fn not in ok:
+                            bad.append(f'{path}:{i + 1}: the crossing `{callee}` is called in `{fn}`, which may not call it')
                 m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(?:Tracked<[^>]*\b|(?:[A-Za-z_][A-Za-z0-9_]*::)*)IoRec<', line)
                 if m:
                     seen['fields'] += 1
@@ -149,7 +164,8 @@ def main():
         bad.append(f'{o}: defines a method `cross`; the lint reads every `.cross(` as the I/O record\'s (rename it)')
     for b in bad:
         print(b)
-    print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records over "
+    print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records, "
+          f"{seen['calls']} calls of listed crossings over "
           f"{len(CASES)} case(s) ({', '.join(CASES)}); not yet on IoRec: {', '.join(PENDING)}; "
           f"{'no violation' if not bad else str(len(bad)) + ' VIOLATION(S)'}")
     sys.exit(1 if bad else 0)

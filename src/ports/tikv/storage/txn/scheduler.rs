@@ -366,17 +366,20 @@ impl SchedulerTaskCallback {
     /// [TIO-1, A24] The send wrapper: the hand-over to the client (`execute`, trusted), then the reply crosses the send
     /// record with its reading (`rep`: the recorded reply, or `None` for one the spec does not observe).
     fn execute_recorded(self, pr: ProcessResult, Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>,
-        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>)
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>)
         requires crate::ports::tikv::surface::store::reply_says(pr, rep),
         ensures
-            crate::protocol::ghost_log_io::sent_gains(old(outs)@, outs@, seq![rep]),
+            // [TIO-4c] the record gained what crossed: this result, with its reading
+            crate::protocol::ghost_log_io::sent_gains(old(outs)@, outs@,
+                seq![crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Result { pr }, rep }]),
             crate::ports::tikv::surface::store::replied(old(outs)@, outs@, rep),
     {
+        let ghost x = crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Result { pr }, rep }; // [TIO-4c] what crosses
         self.execute(pr);
         proof {
-            outs.cross(seq![rep]); // [TIO-1] the reply crossed
-            crate::protocol::ghost_log_io::lemma_crossed_one(old(outs)@, outs@, rep);
-            crate::ports::tikv::surface::store::lemma_replied_cross(old(outs)@, rep);
+            outs.cross(seq![x]); // [TIO-1] the reply crossed
+            crate::protocol::ghost_log_io::lemma_crossed_one(old(outs)@, outs@, x);
+            crate::ports::tikv::surface::store::lemma_replied_cross(old(outs)@, x);
         }
     }
 
@@ -390,9 +393,10 @@ impl SchedulerTaskCallback {
             (rep is Some) == (tk is Some),
             tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == rep->Some_0,
     {
+        let ghost x = crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Result { pr }, rep }; // [TIO-4c] what crosses
         self.execute(pr);
         let Tracked(cred) = create_open_invariant_credit();
-        proof { super::sched_ghost::ghost_store_hand_over(inv, rep, tk, cred); } // [TIO-4]
+        proof { super::sched_ghost::ghost_store_hand_over(inv, x, tk, cred); } // [TIO-4]
     }
 
     #[verifier::external_body] // [port, T2-3b] verified in T2-3b (iii)
@@ -1562,7 +1566,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         cid: u64,
         keep_latches_for_next_cmd: Option<(u64, &Lock)>,
         toks: Tracked<Toks>,
-        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1] the send record: a woken command may fail
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>, // [TIO-1] the send record: a woken command may fail
     )
         requires
             old(self).inner.sched_inv_except(cid, lock), keep_latches_for_next_cmd is None,
@@ -1876,7 +1880,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract of a wake-up: the woken context (`ready_ctx`) re-acquires and runs, is parked again, or is
     /// finished with a deadline error; the invariant holds afterwards, the other ready contexts are untouched, the pool
     /// only grew, no context was added.
-    fn try_to_wake_up(&mut self, cid: u64, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>)
+    fn try_to_wake_up(&mut self, cid: u64, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>)
         requires old(self).inner.sched_inv(), old(self).inner.ready_ctx(cid),
         ensures
             crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), // [TIO-1]
@@ -2012,7 +2016,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// command holding all its latches, or a woken one whose deadline passed with the pending hash taken); afterwards it
     /// is gone, the invariant holds, the other ready contexts are untouched, the pool only grew.
     pub(crate) fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>,
-        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>) // [TIO-1]
         requires
             old(self).inner.sched_inv(), old(self).inner.slotted(cid),
             forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
@@ -2076,7 +2080,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             cb.execute_recorded(pr, Ghost(None), Tracked(outs)); // [port, SR] `execute`: an error, no reply recorded
         }
         let ghost o1 = outs@; // [TIO-1]
-        proof { if had_cb { crate::ports::tikv::surface::store::lemma_replied_cross(o0, None); } else { crate::ports::tikv::surface::store::lemma_replied_refl(o0, None); } }
+        proof { if !had_cb { crate::ports::tikv::surface::store::lemma_replied_refl(o0, None); } } // [TIO-1] with a callback, the wrapper's `replied`
 
         if !woken_up_resumable_lock_requests.is_empty() {
             self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
@@ -2118,7 +2122,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract of a read's finish: `cid` executing (slotted, its task taken, so all its latches held;
     /// not in the pool; its callback owned by this path), a cid left to generate; afterwards `cid` is gone and the
     /// invariant holds (a chained command may have been scheduled).
-    pub(crate) fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
+    pub(crate) fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>) // [TIO-1]
         requires
             old(self).inner.sched_inv(), old(self).inner.slotted(cid),
             old(self).inner.ctx_of(cid).task is None, old(self).inner.ctx_of(cid).cb is Some,
@@ -2256,7 +2260,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         metadata: TaskMetadata<'_>,
         sched_details: &SchedulerDetails,
         Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>, // [port, SR] the reply the step recorded, if any
-        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1] the send record
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>, // [TIO-1] the send record
     )
         requires
             // [SR] a recorded reply goes with a successful write whose result is given here and says what it says
@@ -2418,7 +2422,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// (`woken_up_resumable_lock_requests` is empty, the invariant's `ctx_ok`)
     #[verifier::external_body]
     fn wake_pessimistic_port(&mut self, lock: Lock, cid: u64, toks: Tracked<Toks>, woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>,
-        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>) // [TIO-1]
         requires false,
     {
         let next_cid = self.inner.gen_id();
@@ -2460,10 +2464,12 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         tag: CommandKind,
         stage: CommandStageKind,
         Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>, // [port, SR] the reply the step recorded, if any
-        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1]
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>, // [TIO-1]
     )
         requires crate::ports::tikv::surface::store::reply_says(pr, rep),
-        ensures crate::protocol::ghost_log_io::sent_gains(old(outs)@, outs@, seq![rep]), // [TIO-1]
+        ensures // [TIO-1], [TIO-4c] the record gained what crossed
+            crate::protocol::ghost_log_io::sent_gains(old(outs)@, outs@,
+                seq![crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Result { pr }, rep }]),
     {
         debug!("early return response"; "cid" => cid);
         SCHED_STAGE_COUNTER_VEC.get(tag).get(stage).inc();
@@ -2500,7 +2506,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         &mut self,
         task: &Task,
         sched_details: Option<&SchedulerDetails>,
-        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1]
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>, // [TIO-1]
     ) -> (r: bool)
         requires
             old(self).inner.sched_inv(), task.has_cmd(), old(self).inner.slotted(task.spec_cid()),
@@ -2860,7 +2866,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// command stays queued and finishes with the same error when woken (`acquire_lock_on_wakeup`)
     /// [T2-3b] The contract: the invariant holds afterwards; the slots' keys, the latches, the allocator and the pool
     /// are as they were (only `cid`'s context, if any, is marked owned with its callback taken).
-    pub(crate) fn host_deadline_exceeded(&mut self, cid: u64, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
+    pub(crate) fn host_deadline_exceeded(&mut self, cid: u64, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>) // [TIO-1]
         requires old(self).inner.sched_inv(),
         ensures
             crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), // [TIO-1] the deadline error, if the event owned the context
@@ -3005,7 +3011,7 @@ pub struct Host<E: Engine, L: LockManager> {
     pub snaps: Vec<E::Snap>,
     /// [TIO-1, A24] The send record: every reply handed to a client, with its reading (`Some`: one the spec observes),
     /// crossed by the reply interface (`SchedulerTaskCallback::execute_recorded`) only.
-    pub outs: Tracked<crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [CS-3] the replies sent
+    pub outs: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>, // [CS-3] the replies sent
     /// [TG-1] the store's history behind the library's log handle: the host adds to it through `glog_record` alone
     pub glog: Tracked<crate::protocol::ghost_log_handle::GLog<crate::protocol::TiKV::ghost_log::TikvP>>,
     /// [TIO-2, A24] The receive record: every request handed to the host, as it came in, crossed at the arrival
@@ -3539,7 +3545,6 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                         if primary_here {
                             crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
                             crate::ports::tikv::surface::store::lemma_io_out_extends(log1, log2, outs1);
-                            crate::ports::tikv::surface::store::lemma_io_out_push(log2, outs1, r);
                             assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
                                 cmd_ready(cfg, si, log2, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
                                 crate::ports::tikv::surface::replies::lemma_ready_observe(cfg, si, log1, log2, env0, oth, h0.live(c2).unwrap());
@@ -5880,7 +5885,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             Ok(g) => g,
             Err(e) => {
                 let Tracked(cred) = create_open_invariant_credit();
-                proof { super::sched_ghost::ghost_store_hand_over(inv, None, None, cred); }
+                proof { super::sched_ghost::ghost_store_hand_over(inv, crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Value { v: None }, rep: None }, None, cred); }
                 return Err(From::from(e));
             }
         };
@@ -5888,7 +5893,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             Ok(v) => v,
             Err(e) => {
                 let Tracked(cred) = create_open_invariant_credit();
-                proof { super::sched_ghost::ghost_store_hand_over(inv, None, None, cred); }
+                proof { super::sched_ghost::ghost_store_hand_over(inv, crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Value { v: None }, rep: None }, None, cred); }
                 return Err(From::from(e));
             }
         };
@@ -5901,8 +5906,9 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         let Tracked(cred) = create_open_invariant_credit();
         proof {
             let tracked super::sched_ghost::ReplyTicket { tk } = rt;
-            let rep = Some(tk->Some_0.value());
-            super::sched_ghost::ghost_store_hand_over(inv, rep, tk, cred); // [TIO-4] the read's reply crossed
+            assert(crate::ports::tikv::surface::store::read_out(v0, *key, ts, val));
+            let x = crate::ports::tikv::surface::store::Out { handed: crate::ports::tikv::surface::store::Handed::Value { v: Some(val) }, rep: Some(tk->Some_0.value()) }; // [TIO-4c]
+            super::sched_ghost::ghost_store_hand_over(inv, x, tk, cred); // [TIO-4] the read's reply crossed
         }
         Ok(val)
     }

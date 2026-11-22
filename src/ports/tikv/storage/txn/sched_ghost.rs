@@ -25,7 +25,7 @@ use crate::ports::tikv::surface::ready::{cmd_stable, log_frame};
 use crate::protocol::TiKV::ghost_log::{replay, TikvP};
 use super::sched_store::{glog_is, glog_record}; // [TG-1]
 use crate::protocol::ghost_log_handle::GLog; // [TG-1] the store's history behind the library's handle
-use crate::ports::tikv::surface::store::{Reply, io_out, reply_matched, lemma_io_out_extends, lemma_io_out_push}; // [CS-3]
+use crate::ports::tikv::surface::store::{Reply, io_out, reply_matched, lemma_io_out_extends}; // [CS-3]
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num, cmd_covers};
 use super::task::Task;
 
@@ -71,7 +71,7 @@ pub tracked struct SchedGhost {
     /// output half — every one has its record in the store's history
     /// [TIO-4, A24] The send record: every reply handed to a client, with its reading, crossed at the hand-over
     /// (`ghost_store_hand_over`, called by the reply interfaces) only.
-    pub outs: crate::protocol::ghost_log_io::IoRec<Option<Reply>>,
+    pub outs: crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>,
     /// [TIO-4] The replies the spec observes that are recorded in the history (`ghost_store_reply`, under the engine's
     /// lock) and not yet handed out: the recording thread holds the ticket, the hand-over takes it.
     pub pend: GhostIMapAuth<nat, Reply>,
@@ -1557,13 +1557,15 @@ pub proof fn ghost_store_reply(tracked inv: &SchedInv, tracked st_half: &GhostVa
 /// (`Some(r)`) brings the ticket its recording made, which gives its record in the history (IOMatch's output half);
 /// any other reply crosses as `None`. Called by the reply interfaces after the hand-over only
 /// (`execute_recorded_c`, `read_get`).
-pub proof fn ghost_store_hand_over(tracked inv: &SchedInv, rep: Option<Reply>, tracked tk: Option<GhostIPointsTo<nat, Reply>>,
-    tracked cred: OpenInvariantCredit)
+pub proof fn ghost_store_hand_over(tracked inv: &SchedInv, x: crate::ports::tikv::surface::store::Out,
+    tracked tk: Option<GhostIPointsTo<nat, Reply>>, tracked cred: OpenInvariantCredit)
     requires
-        (rep is Some) == (tk is Some),
-        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == rep->Some_0,
+        (x.rep is Some) == (tk is Some),
+        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == x.rep->Some_0,
+        crate::ports::tikv::surface::store::out_fits(x), // [TIO-4c] the reading fits what crossed
     opens_invariants [ inv.namespace() ]
 {
+    let rep = x.rep;
     let k = inv.constant();
     open_atomic_invariant_in_proof!(cred => inv => g => {
         let ghost outs0 = g.outs@;
@@ -1574,9 +1576,9 @@ pub proof fn ghost_store_hand_over(tracked inv: &SchedInv, rep: Option<Reply>, t
             assert(reply_matched(log, g.pend@[t.key()]));
             g.pend.delete_points_to(t);
         }
-        g.outs.cross(seq![rep]); // [TIO-4] the reply crossed
-        crate::protocol::ghost_log_io::lemma_crossed_one(outs0, g.outs@, rep);
-        crate::ports::tikv::surface::store::lemma_io_out_cross(log, outs0, rep);
+        g.outs.cross(seq![x]); // [TIO-4] the reply crossed: what was handed over, with its reading
+        crate::protocol::ghost_log_io::lemma_crossed_one(outs0, g.outs@, x);
+        crate::ports::tikv::surface::store::lemma_io_out_cross(log, outs0, x);
         assert(g.sview() == g.sview());
         assert(g.wf(k));
     });

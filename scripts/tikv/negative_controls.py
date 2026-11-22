@@ -6,7 +6,7 @@ touched and up to `--jobs` controls run at once. A LINT control mutates the chec
 scripts/io_boundary_lint.py, and restores the file; it must report the mutation.
 
   scripts/tikv/negative_controls.py [--verus PATH] [--jobs N] [CONTROL ...]
-      (controls: tio-send, tio-recv, tio-c-recv, tio-c-unrecorded, tio-c-noticket, tio-lint)
+      (controls: tio-send, tio-content, tio-recv, tio-c-recv, tio-c-unrecorded, tio-c-noticket, tio-c-caller, tio-lint)
 """
 import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
 
@@ -20,9 +20,14 @@ M_GHOST = "ports::tikv::storage::txn::sched_ghost"
 # name: (file, text, replacement, module or "LINT", function, what)
 CONTROLS = {
     "tio-send": (SCHED,
-        "            outs.cross(seq![rep]); // [TIO-1] the reply crossed\n", "",
+        "            outs.cross(seq![x]); // [TIO-1] the reply crossed\n", "",
         M_SCHED, "*execute_recorded*",
         "the sequential reply interface hands the reply over without crossing the send record"),
+    "tio-content": (SCHED,
+        "Handed::Result { pr }, rep }; // [TIO-4c] what crosses\n        self.execute(pr);\n        proof {\n            outs.cross",
+        "Handed::Result { pr: ProcessResult::Res }, rep }; // [TIO-4c] what crosses\n        self.execute(pr);\n        proof {\n            outs.cross",
+        M_SCHED, "*execute_recorded*",
+        "the sequential reply interface records another result than the one it handed over"),
     "tio-recv": (SCHED,
         "            self.ins.borrow_mut().cross(seq![cg]);\n", "",
         M_SCHED, "Host::arrive",
@@ -32,16 +37,20 @@ CONTROLS = {
         M_GHOST, "ghost_store_arrive",
         "the concurrent arrival event: a pending arrival the receive record does not hold"),
     "tio-c-unrecorded": (GHOST,
-        "        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == rep->Some_0,\n"
-        "    opens_invariants [ inv.namespace() ]",
-        "        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id,\n"
-        "    opens_invariants [ inv.namespace() ]",
+        "        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id && tk->Some_0.value() == x.rep->Some_0,\n",
+        "        tk is Some ==> tk->Some_0.id() == inv.constant().pend_id,\n",
         M_GHOST, "ghost_store_hand_over",
         "the concurrent hand-over crosses a reply the ticket is not for: a reply with no record in the history"),
     "tio-c-noticket": (SCHED,
         "&details, Tracked(tok), Ghost(rep_g), Tracked(tk));", "&details, Tracked(tok), Ghost(rep_g), Tracked(None));",
         M_SCHED, "CHost::effect",
         "the concurrent effect hands its status reply over without the ticket of its record"),
+    "tio-c-caller": (SCHED,
+        "        requires self.wf(),\n    {\n        self.sched.host_deadline_exceeded(cid);\n",
+        "        requires self.wf(),\n    {\n        self.sched.host_deadline_exceeded(cid);\n"
+        "        proof { super::sched_ghost::ghost_store_hand_over(self.sched.inv.borrow(), arbitrary(), None, arbitrary()); } // control\n",
+        "LINT", None,
+        "no way past: the concurrent hand-over's crossing called where no reply is handed over (`CHost::deadline`)"),
     "tio-lint": (SCHED,
         "        proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]\n"
         "        let ghost h0 = *self;\n        let ghost s0 = self.sched.inner;\n        proof { lemma_slots_num(); }\n"

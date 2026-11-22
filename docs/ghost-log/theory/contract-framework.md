@@ -1435,19 +1435,19 @@ things the case met:
   ticket (a pending entry in the invariant whose record is in the history), and the hand-over takes the ticket and
   crosses the reply inside the invariant (`ghost_store_hand_over`). A read's value leaves by `read_get`'s return,
   which crosses the read's reply (its two `?` exits spelled out, so that the error reply crosses too).
-- *Controls* (`scripts/tikv/negative_controls.py`, `tio-*`, six).
+- *Controls* (`scripts/tikv/negative_controls.py`, `tio-*`, eight).
 
 **Is the library's interface enough? (TiKV's answer.)** For the sequential host, yes, with one addition the case
 writes itself: a step that hands out several messages, the last ones decided inside it (the woken commands'
 errors), states its gain as the record's new suffix with a shape (`replied`), not as a list fixed in advance. For
 the concurrent host the library has no form yet:
-- *A record shared by threads.* `IoRec` is a single-owner handle; in `CHost` it lives in the atomic invariant, and
-  the crossings open the invariant. The invariant then says what the library's predicates say per step in the
-  sequential case only in part: every reply that crossed as observed has its record (`io_out`), and every live
-  command was handed in. What no thread can state is "the record gained exactly this reply": no thread holds the
-  record's value, so a hand-over that crossed an observed reply as `None` would not be caught by the proof (it would
-  under-report, which the run model would have to rule out). A library form would pair the record with per-thread
-  knowledge (a fractional view, or the ticket carrying the record's position).
+- *A record shared by threads.* `IoRec` is a single-owner handle; in `CHost` it lives in the atomic invariant, and the
+  crossings open the invariant, so no step can state what its record gained. What keeps the record exact there is
+  the record's content (TIO-4c): an entry is what was handed over (the callback's argument, the getter's return),
+  written by the wrapper from its own argument, with the spec's reading checked against it; only the wrappers cross,
+  and the lint checks who calls the two crossing proof functions. Until TIO-4c an entry was the caller's reading
+  alone, checked one way, so an observed reply could be recorded as unobserved. A library form would give `IoRec`
+  per-thread knowledge (a fractional view) for steps that want to state their gain.
 - *Tickets for a send whose record is made before the hand-over.* The pattern (record under the lock, hand over
   after it, the ticket in between) is OpenRaft's ticket reading in another form; a library version would serve both.
 

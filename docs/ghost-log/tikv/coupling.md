@@ -1660,15 +1660,25 @@ into main until the user asks.
 - Verified: `sched_store`, `sched_ghost`, `scheduler`, `surface::store`: 179 / 0, no trigger note. The harness
   passes the new ghost arguments as `Tracked::assume_new()` (it is compiled without verification, as it passes
   `Ghost::assume_new()` to `env_arrive`).
-- *What the concurrent form does not state.* In the sequential host each step says what its record gained. In
-  `CHost` no thread holds the record's value (it is the invariant's, with no half), so the invariant says that every
-  reply that crossed as observed has its record and that every live command was handed in, but not that a hand-over
-  crossed the reply it handed over: crossing an observed reply as `None` would not be caught. The run model (TIO-5)
-  would need it ruled out; a fractional view of the record, or a ticket that carries the record's position, would
-  state it.
+- *What the concurrent form did not state (closed by TIO-4c, below).* The record held the reading the caller passed
+  (`rep`), checked one way only (`reply_says`: a status reading is the result handed out), so a hand-over could
+  record an observed reply as `None`; in `CHost` no step could even state what its record gained.
+
+**TIO-4c: the record holds what crossed (2026-11-22, the user).** An entry of the send record is now
+`Out { handed, rep }`: `handed` is the real thing handed to the client, written by the wrapper from its own argument
+(`Handed::Result { pr }`, the callback's argument; `Handed::Value { v }`, the getter's return, `None` for an
+error), and `rep` the spec's reading of it. `out_fits` ties the two: a status reading is the result handed out
+(`reply_says`, which now also refuses a read's reading for a command's result), a read's reading is the value
+returned, the right one at the read's view (`read_out`). `io_out` requires `out_fits` of every entry, `replied` of
+every new one. So "what was sent is what the record says" holds by construction in both hosts: only the wrappers
+cross (the lint), and they cross their argument. Whether a reply the client got is one the spec observes is now
+readable off the record (`handed`), which is what the run model will need. The two crossings of `CHost` are proof
+functions; the lint now also checks their callers (`callers`: `ghost_store_hand_over` from `execute_recorded_c`
+and `read_get` only, `ghost_store_arrive` from `env_arrive` only). Verified: the four modules, 178 / 0, no
+trigger note.
 
 **TIO controls** (`scripts/tikv/negative_controls.py`; each verifies its one function in a scratch copy of `src/`,
-three at a time; 2026-11-22, all six rejected):
+three at a time; 2026-11-22, all rejected):
 
 | control | mutation | rejected by |
 |---|---|---|
@@ -1678,6 +1688,8 @@ three at a time; 2026-11-22, all six rejected):
 | `tio-c-unrecorded` | the hand-over's ticket need not be the reply's | `lemma_io_out_cross` (the reply has no record) |
 | `tio-c-noticket` | `CHost::effect` hands the status reply over without its ticket | `on_write_finished`'s precondition |
 | `tio-lint` | a crossing in `Host::run_next` | `io_boundary_lint.py` (`run_next` is not a listed wrapper) |
+| `tio-content` (TIO-4c) | the sequential wrapper records another result than the one it handed over | `execute_recorded`'s postcondition (`sent_gains` with the real result) |
+| `tio-c-caller` (TIO-4c) | `CHost`'s hand-over crossing called in `CHost::deadline` | `io_boundary_lint.py` (`deadline` may not call it) |
 
 **Gate (2026-11-22):** green on `2b3bbd6a`, the six jobs: 10,444 verified, 0 errors, no trigger note; the four steps
 of `tikv` strict in `step_contracts.py` (`arrive` `sent_same` / `recvd_gains`; `run_next`, `effect`, `deadline`
