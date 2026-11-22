@@ -1830,3 +1830,7 @@ call that handed the reply out (`lemma_status_made`). `theorem_exec_tikv` chains
 
 Not yet: `CHost` (stamps at its atomic steps), and the slice widened (abort and resolve evidence, fences, async
 decisions, reads).
+
+**Gate (TIO-5a–5c).** Green on `8c347625` (origin/main `50a52100` merged in), six jobs: 10,489 verified, 0 errors, 0
+trigger notes; step contracts no new gap; harness 671 lines identical; controls `tio5-*` 6/6 rejected. Logs:
+`~/gate-logs/tikv-run-8c347625`.
