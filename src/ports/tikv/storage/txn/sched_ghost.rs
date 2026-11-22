@@ -69,7 +69,7 @@ pub tracked struct SchedGhost {
     pub ghost arr_next: nat,
     /// [CS-3] the replies the host sent that the spec observes (its half in the engine's cell): the paper's IOMatch, the
     /// output half — every one has its record in the store's history
-    pub outs: GhostVarAuth<Seq<Reply>>,
+    pub outs: GhostVarAuth<Seq<Option<Reply>>>, // [TIO-1] every reply handed out, with its reading
     /// [TG-1] the store's history, behind the common library's log handle (`GLog`): the only way to add to it is the
     /// handle's record operation (`extend_closed`: whole closed segments shown legal together), in the critical
     /// section that opens this invariant. The store's value (`store`) names the same history.
@@ -1491,12 +1491,12 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
 }
 
 /// [CS-3] A reply leaves the host: it joins the replies, its record in the store's history (`reply_matched`).
-pub proof fn ghost_store_reply(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, tracked out_half: &mut GhostVar<Seq<Reply>>,
+pub proof fn ghost_store_reply(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, tracked out_half: &mut GhostVar<Seq<Option<Reply>>>,
     r: Reply, tracked cred: OpenInvariantCredit)
     requires
         st_half.id() == inv.constant().st_id, old(out_half).id() == inv.constant().out_id,
         reply_matched(st_half@.log, r),
-    ensures out_half.id() == old(out_half).id(), out_half@ == old(out_half)@.push(r),
+    ensures out_half.id() == old(out_half).id(), out_half@ == old(out_half)@.push(Some(r)),
     opens_invariants [ inv.namespace() ]
 {
     let k = inv.constant();
@@ -1505,7 +1505,7 @@ pub proof fn ghost_store_reply(tracked inv: &SchedInv, tracked st_half: &GhostVa
         g.outs.agree(out_half);
         let ghost outs0 = g.outs@;
         lemma_io_out_push(g.store@.log, outs0, r);
-        g.outs.update(out_half, outs0.push(r));
+        g.outs.update(out_half, outs0.push(Some(r)));
         assert(g.sview() == g.sview());
         assert(g.wf(k));
     });

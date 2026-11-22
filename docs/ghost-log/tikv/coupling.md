@@ -1593,5 +1593,28 @@ composed state. In the real system that evidence travels in messages, and the ru
   (the receive half, per segment); every `Some` reply has its record (`io_out`, as now).
 
 **Plan.** TIO-1 `Host` send; TIO-2 `Host` receive; TIO-3 the steps strict; TIO-4 `CHost` (both records in the
-atomic invariant, the read's reply through a wrapper); TIO-5 the run model (after the user confirms TIO-0.3); TIO-6
-checker, lints, controls, docs, gate. Not merged into main until the user asks.
+atomic invariant, the read's reply through a wrapper); TIO-6 checker, lints, controls, docs, gate. TIO-5, the run
+model: the user chose (2026-11-21) to do the records first and to revisit TIO-0.3 once they are built. Not merged
+into main until the user asks.
+
+**TIO-1 as built: the sequential host's send record.**
+- `Host::outs` is an `IoRec<Option<Reply>>`, made empty in `Host::new`. `SchedulerTaskCallback::execute_recorded`
+  is the send wrapper: it forwards to the trusted `execute` (the client's callback), then the reply crosses with
+  its reading, `sent_gains(old.outs, outs, [rep])`. The record is passed to it as a tracked argument
+  (`Tracked<&mut IoRec<..>>`, as smoltcp's `emit_recorded`) through every sequential reply path:
+  `finish_with_err`, `release_latches` and `try_to_wake_up` (their recursion: a woken command can fail),
+  `on_read_finished`, `on_write_finished`, `early_response`, `check_task_deadline_exceeded`,
+  `host_deadline_exceeded`, and the unreachable `wake_pessimistic_port`.
+- What a reply path hands out is `replied(o0, o1, rep)` (`surface/store.rs`): the record gained its new suffix
+  (`sent_gains`), in which only the first entry may be `rep` (the path's own reply) and every other is `None` (the
+  errors of the commands it wakes). Lemmas: `lemma_replied_refl`, `_cross`, `_trans`, and `lemma_io_out_replied`
+  (the replies keep IOMatch's output half when the path's own reply has its record).
+- `io_out` reads the `Some` entries. `Host::effect` no longer pushes the status reply in a proof block: the reply
+  is recorded in the history before the hand-over, as before, and crosses the send record at the hand-over
+  (`on_write_finished` with `Ghost(rep)`). `lemma_gone_live` takes "the finish handed out errors only" in place
+  of "the replies are unchanged".
+- `CHost`'s record holds `Option<Reply>` too (`ghost_store_reply` pushes `Some(r)`); its hand-overs use
+  `execute_recorded_c` / `early_response_c`, the interface as it was, until TIO-4.
+- Lint: `io_boundary_lint.py` lists TiKV (wrapper `execute_recorded`, constructor `new`, field `Host.outs`).
+- No executable line changed: the extra arguments are tracked (ghost). Verified: `scheduler`, `sched_ghost`,
+  `surface::store`, 159 / 0.

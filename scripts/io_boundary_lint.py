@@ -67,6 +67,13 @@ CASES = {
         'src/ports/deltars/kernel/transaction/mod.rs': dict(wrappers=['into_future_entry']),
         'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts', 'StoreView.recvd']),
     },
+    # [A24, TIO-1] TiKV, the sequential host: every reply to a client leaves through the reply interface
+    # (`SchedulerTaskCallback::execute_recorded`, which forwards to the client's callback); the host makes its records
+    # (`Host::new`). The concurrent host (`CHost`) keeps its record in the atomic invariant until TIO-4
+    # (tikv/coupling.md §4.42)
+    'tikv': {
+        'src/ports/tikv/storage/txn/scheduler.rs': dict(wrappers=['execute_recorded'], fresh=['new'], fields=['Host.outs']),
+    },
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
         # committed entries come in at `apply_normal_entry`, which records each with its reading at its returns

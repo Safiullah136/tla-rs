@@ -363,7 +363,25 @@ impl SchedulerTaskCallback {
     /// [port, SR] The reply interface: every reply to a client leaves through here. `rep` (ghost) is the reply the
     /// step recorded for the specification, if any (`ghost_store_reply`, which requires its record in the store's
     /// history); the result handed to the client must be what that reply says (`reply_says`). The body is the call.
-    fn execute_recorded(self, pr: ProcessResult, Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>)
+    /// [TIO-1, A24] The send wrapper: the hand-over to the client (`execute`, trusted), then the reply crosses the send
+    /// record with its reading (`rep`: the recorded reply, or `None` for one the spec does not observe).
+    fn execute_recorded(self, pr: ProcessResult, Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>,
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>)
+        requires crate::ports::tikv::surface::store::reply_says(pr, rep),
+        ensures
+            crate::protocol::ghost_log_io::sent_gains(old(outs)@, outs@, seq![rep]),
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, rep),
+    {
+        self.execute(pr);
+        proof {
+            outs.cross(seq![rep]); // [TIO-1] the reply crossed
+            crate::protocol::ghost_log_io::lemma_crossed_one(old(outs)@, outs@, rep);
+            crate::ports::tikv::surface::store::lemma_replied_cross(old(outs)@, rep);
+        }
+    }
+
+    /// [TIO-1] The concurrent host's hand-over, until TIO-4 gives `CHost` its record: the interface as it was.
+    fn execute_recorded_c(self, pr: ProcessResult, Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>)
         requires crate::ports::tikv::surface::store::reply_says(pr, rep),
     {
         self.execute(pr)
@@ -1536,6 +1554,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         cid: u64,
         keep_latches_for_next_cmd: Option<(u64, &Lock)>,
         toks: Tracked<Toks>,
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1] the send record: a woken command may fail
     )
         requires
             old(self).inner.sched_inv_except(cid, lock), keep_latches_for_next_cmd is None,
@@ -1553,10 +1572,13 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
             TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
             TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), // [TIO-1] the woken commands' errors only
         // the release / wake-up / finish recursion: a finish drops a context, the phases order the three
         decreases old(self).inner.ctx_count(), 2int,
     {
         let ghost s0 = self.inner;
+        let ghost o0 = outs@; // [TIO-1]
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(o0, None); }
         let wakeup_list = self
             .inner
             .latches
@@ -1577,6 +1599,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         while i < wakeup_list.len()
             invariant
                 s0 == old(self).inner, // the measure of the recursion is read off the entry state
+                o0 == old(outs)@, crate::ports::tikv::surface::store::replied(o0, outs@, None), // [TIO-1]
                 i <= wakeup_list@.len(),
                 self.inner.sched_inv(), !self.inner.slotted(cid),
                 self.inner.ctx_count() <= s0.ctx_count(),
@@ -1599,8 +1622,10 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         {
             let wcid = wakeup_list[i];
             let ghost before = self.inner;
-            self.try_to_wake_up(wcid);
+            let ghost ob = outs@; // [TIO-1]
+            self.try_to_wake_up(wcid, Tracked(outs));
             proof {
+                crate::ports::tikv::surface::store::lemma_replied_trans(o0, ob, outs@, None, None); // [TIO-1]
                 lemma_slots_num();
                 // the later entries are distinct from `wcid`: ready before the wake-up, untouched by it
                 assert forall|k: int| i + 1 <= k < wakeup_list@.len() implies
@@ -1843,9 +1868,10 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract of a wake-up: the woken context (`ready_ctx`) re-acquires and runs, is parked again, or is
     /// finished with a deadline error; the invariant holds afterwards, the other ready contexts are untouched, the pool
     /// only grew, no context was added.
-    fn try_to_wake_up(&mut self, cid: u64)
+    fn try_to_wake_up(&mut self, cid: u64, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>)
         requires old(self).inner.sched_inv(), old(self).inner.ready_ctx(cid),
         ensures
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), // [TIO-1]
             self.inner.sched_inv(),
             self.inner.ctx_count() <= old(self).inner.ctx_count(),
             self.inner.id_alloc == old(self).inner.id_alloc,
@@ -1858,6 +1884,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         decreases old(self).inner.ctx_count(), 1int,
     {
         let ghost s0 = self.inner;
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(outs@, None); } // [TIO-1]
         proof {
             lemma_slots_num();
             assert(s0.ctx_ok(cid, s0.ctx_of(cid)));
@@ -1916,7 +1943,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                     assert(s1.cmd_of(cid) == s0.cmd_of(cid));
                     assert(TxnSchedulerInner::<L>::cmds_kept(s0, s1));
                 }
-                self.finish_with_err(cid, err, None);
+                self.finish_with_err(cid, err, None, Tracked(outs));
                 proof {
                     assert forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) implies self.inner.ready_ctx(c) && self.inner.ctx_of(c) == s0.ctx_of(c) by {
                         assert(s1.ready_ctx(c) && s1.ctx_of(c) == s0.ctx_of(c));
@@ -1976,7 +2003,8 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract: `cid` is slotted, not in the pool, and queued nowhere from its `owned_count` on (an executing
     /// command holding all its latches, or a woken one whose deadline passed with the pending hash taken); afterwards it
     /// is gone, the invariant holds, the other ready contexts are untouched, the pool only grew.
-    pub(crate) fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>)
+    pub(crate) fn finish_with_err(&mut self, cid: u64, err: StorageError, sched_details: Option<&SchedulerDetails>,
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
         requires
             old(self).inner.sched_inv(), old(self).inner.slotted(cid),
             forall|i: int| 0 <= i < old(self).inner.sched_worker_pool.ready@.len() ==> (#[trigger] old(self).inner.sched_worker_pool.ready@[i]).spec_cid() != cid,
@@ -1992,9 +2020,11 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             TxnSchedulerInner::no_new_ctx(old(self).inner, self.inner),
             TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
             TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), // [TIO-1] the error, and the woken commands' errors
         decreases old(self).inner.ctx_count(), 0int,
     {
         debug!("write command finished with error"; "cid" => cid);
+        let ghost o0 = outs@; // [TIO-1]
         let ghost s0 = self.inner;
         let ghost c0 = s0.ctx_of(cid);
         proof { lemma_slots_num(); assert(s0.ctx_ok(cid, c0)); }
@@ -2033,15 +2063,19 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             });
             debug!("write command finished with error"; "cid" => cid, "pr" => ?&pr, "req_info" => ?req_info);
         }
+        let ghost had_cb = cb is Some; // [TIO-1]
         if let Some(cb) = cb {
-            cb.execute_recorded(pr, Ghost(None)); // [port, SR] `execute`: an error, no reply recorded
+            cb.execute_recorded(pr, Ghost(None), Tracked(outs)); // [port, SR] `execute`: an error, no reply recorded
         }
+        let ghost o1 = outs@; // [TIO-1]
+        proof { if had_cb { crate::ports::tikv::surface::store::lemma_replied_cross(o0, None); } else { crate::ports::tikv::surface::store::lemma_replied_refl(o0, None); } }
 
         if !woken_up_resumable_lock_requests.is_empty() {
             self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
         }
-        self.release_latches(lock, cid, None, toks);
+        self.release_latches(lock, cid, None, toks, Tracked(outs));
         proof {
+            crate::ports::tikv::surface::store::lemma_replied_trans(o0, o1, outs@, None, None); // [TIO-1]
             // a context ready before is untouched by the dequeue (its context and the latches are as they were) and by the release
             assert forall|c: u64| c != cid && #[trigger] s0.ready_ctx(c) implies self.inner.ready_ctx(c) && self.inner.ctx_of(c) == s0.ctx_of(c) by {
                 if id_index_spec(c) != id_index_spec(cid) { assert(s1.task_slots@[id_index_spec(c)] == s0.task_slots@[id_index_spec(c)]); }
@@ -2076,7 +2110,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [T2-3b] The contract of a read's finish: `cid` executing (slotted, its task taken, so all its latches held;
     /// not in the pool; its callback owned by this path), a cid left to generate; afterwards `cid` is gone and the
     /// invariant holds (a chained command may have been scheduled).
-    pub(crate) fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind)
+    pub(crate) fn on_read_finished(&mut self, cid: u64, pr: ProcessResult, tag: CommandKind, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
         requires
             old(self).inner.sched_inv(), old(self).inner.slotted(cid),
             old(self).inner.ctx_of(cid).task is None, old(self).inner.ctx_of(cid).cb is Some,
@@ -2090,8 +2124,11 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             TxnSchedulerInner::pool_grew(old(self).inner, self.inner),
             !(pr is NextCommand) ==> TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
             TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), // [TIO-1] a read command's result (no reply the spec observes here)
     {
         SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
+        let ghost o0 = outs@; // [TIO-1]
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(o0, None); }
 
         debug!("read command finished"; "cid" => cid);
         let ghost s0 = self.inner;
@@ -2117,12 +2154,14 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                 TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.inner, cid);
             }
         } else {
-            cb.unwrap().execute_recorded(pr, Ghost(None)); // [port, SR] `execute`: a read command's result, no reply recorded here
+            cb.unwrap().execute_recorded(pr, Ghost(None), Tracked(outs)); // [port, SR] `execute`: a read command's result, no reply recorded here
         }
+        let ghost o1 = outs@; // [TIO-1]
         let ghost s2 = self.inner;
         proof { Self::lemma_release_ready(s0, s1, s2, cid, lock); }
-        self.release_latches(lock, cid, None, toks);
+        self.release_latches(lock, cid, None, toks, Tracked(outs));
         proof {
+            crate::ports::tikv::surface::store::lemma_replied_trans(o0, o1, outs@, None, None); // [TIO-1]
             TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner);
             TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s2, self.inner, cid);
             if !(pr is NextCommand) {
@@ -2209,6 +2248,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         metadata: TaskMetadata<'_>,
         sched_details: &SchedulerDetails,
         Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>, // [port, SR] the reply the step recorded, if any
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1] the send record
     )
         requires
             // [SR] a recorded reply goes with a successful write whose result is given here and says what it says
@@ -2229,7 +2269,10 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             ((pr is Some ==> !(pr.unwrap() is NextCommand)) && (old(self).inner.ctx_of(cid).pr is Some ==> !(old(self).inner.ctx_of(cid).pr.unwrap() is NextCommand)))
                 ==> TxnSchedulerInner::cmds_kept(old(self).inner, self.inner) && self.inner.id_alloc == old(self).inner.id_alloc,
             TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, rep), // [TIO-1] its reply (none if it chains a command), then the woken commands' errors
     {
+        let ghost o0 = outs@; // [TIO-1]
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(o0, rep); }
         // TODO: Does async apply prewrite worth a special metric here?
         if pipelined {
             SCHED_STAGE_COUNTER_VEC
@@ -2329,7 +2372,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                     tracker.metrics.scheduler_throttle_nanos =
                         sched_details.flow_control_nanos.saturating_add(sched_details.quota_limit_delay_nanos);
                 });
-                cb.execute_recorded(pr, Ghost(rep)); // [port, SR] `execute`: the result is what the recorded reply says
+                cb.execute_recorded(pr, Ghost(rep), Tracked(outs)); // [port, SR] `execute`: the result is what the recorded reply says
             }
         } else {
             // [port, T2-3b, T3] `assert!(pipelined || async_apply_prewrite)` as the unreachable helper
@@ -2341,15 +2384,17 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         if do_wake_up {
             // [port, T2-3b, T3] the pessimistic wake-up (a chained lock-wait command scheduled under `cid`'s latches),
             // as one call: unreachable under the gate (the list is empty)
-            self.wake_pessimistic_port(lock, cid, toks, woken_up_resumable_lock_requests);
+            self.wake_pessimistic_port(lock, cid, toks, woken_up_resumable_lock_requests, Tracked(outs));
         } else {
             if !woken_up_resumable_lock_requests.is_empty() {
                 self.put_back_lock_wait_entries(woken_up_resumable_lock_requests);
             }
             let ghost s2 = self.inner;
+            let ghost o1 = outs@; // [TIO-1]
             proof { Self::lemma_release_ready(s0, s1, s2, cid, lock); }
-            self.release_latches(lock, cid, None, toks);
+            self.release_latches(lock, cid, None, toks, Tracked(outs));
             proof {
+                crate::ports::tikv::surface::store::lemma_replied_trans(o0, o1, outs@, rep, None); // [TIO-1]
                 TxnSchedulerInner::<L>::lemma_pool_grew_trans(s0, s2, self.inner);
                 TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s2, self.inner, cid);
                 if (pr_in is Some ==> !(pr_in.unwrap() is NextCommand)) && (c0.pr is Some ==> !(c0.pr.unwrap() is NextCommand)) {
@@ -2364,14 +2409,15 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// [port, T2-3b, T9-stub] the pessimistic wake-up branch of `on_write_finished`, verbatim: unreachable under the gate
     /// (`woken_up_resumable_lock_requests` is empty, the invariant's `ctx_ok`)
     #[verifier::external_body]
-    fn wake_pessimistic_port(&mut self, lock: Lock, cid: u64, toks: Tracked<Toks>, woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>)
+    fn wake_pessimistic_port(&mut self, lock: Lock, cid: u64, toks: Tracked<Toks>, woken_up_resumable_lock_requests: SVec<Box<LockWaitEntry>>,
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
         requires false,
     {
         let next_cid = self.inner.gen_id();
         let mut next_latches =
             Self::gen_latches_for_lock_wait_entries(woken_up_resumable_lock_requests.iter());
 
-        self.release_latches(lock, cid, Some((next_cid, &next_latches)), toks);
+        self.release_latches(lock, cid, Some((next_cid, &next_latches)), toks, Tracked(outs));
 
         next_latches.force_assume_acquired();
         self.schedule_awakened_pessimistic_locks(
@@ -2406,13 +2452,32 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         tag: CommandKind,
         stage: CommandStageKind,
         Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>, // [port, SR] the reply the step recorded, if any
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1]
+    )
+        requires crate::ports::tikv::surface::store::reply_says(pr, rep),
+        ensures crate::protocol::ghost_log_io::sent_gains(old(outs)@, outs@, seq![rep]), // [TIO-1]
+    {
+        debug!("early return response"; "cid" => cid);
+        SCHED_STAGE_COUNTER_VEC.get(tag).get(stage).inc();
+        cb.execute_recorded(pr, Ghost(rep), Tracked(outs)); // [port, SR] `execute`
+        // It won't release locks here until write finished.
+    }
+
+    /// [TIO-1] `early_response` for the concurrent host's pipelined path, until TIO-4 gives `CHost` its record: the
+    /// interface as it was.
+    fn early_response_c(
+        cid: u64,
+        cb: SchedulerTaskCallback,
+        pr: ProcessResult,
+        tag: CommandKind,
+        stage: CommandStageKind,
+        Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>,
     )
         requires crate::ports::tikv::surface::store::reply_says(pr, rep),
     {
         debug!("early return response"; "cid" => cid);
         SCHED_STAGE_COUNTER_VEC.get(tag).get(stage).inc();
-        cb.execute_recorded(pr, Ghost(rep)); // [port, SR] `execute`
-        // It won't release locks here until write finished.
+        cb.execute_recorded_c(pr, Ghost(rep));
     }
 
     /// If the task has expired, return `true` and call the callback of
@@ -2424,6 +2489,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         &mut self,
         task: &Task,
         sched_details: Option<&SchedulerDetails>,
+        Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [TIO-1]
     ) -> (r: bool)
         requires
             old(self).inner.sched_inv(), task.has_cmd(), old(self).inner.slotted(task.spec_cid()),
@@ -2438,14 +2504,16 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             !r ==> *self == *old(self),
             TxnSchedulerInner::cmds_kept(old(self).inner, self.inner),
             TxnSchedulerInner::exec_kept(old(self).inner, self.inner, task.spec_cid()),
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), !r ==> outs@ == old(outs)@, // [TIO-1] the deadline error, and the woken commands'
     {
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(outs@, None); } // [TIO-1]
         if let Err(e) = task.cmd().deadline().check() {
             proof {
                 lemma_slots_num();
                 let c0 = self.inner.ctx_of(task.spec_cid());
                 assert(self.inner.ctx_ok(task.spec_cid(), c0));
             }
-            self.finish_with_err(task.cid(), StorageError::from(e), sched_details); // [port, T2-3b, T3] the conversion at the caller
+            self.finish_with_err(task.cid(), StorageError::from(e), sched_details, Tracked(outs)); // [port, T2-3b, T3] the conversion at the caller
             true
         } else {
             proof {
@@ -2781,9 +2849,10 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
     /// command stays queued and finishes with the same error when woken (`acquire_lock_on_wakeup`)
     /// [T2-3b] The contract: the invariant holds afterwards; the slots' keys, the latches, the allocator and the pool
     /// are as they were (only `cid`'s context, if any, is marked owned with its callback taken).
-    pub(crate) fn host_deadline_exceeded(&mut self, cid: u64)
+    pub(crate) fn host_deadline_exceeded(&mut self, cid: u64, Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>) // [TIO-1]
         requires old(self).inner.sched_inv(),
         ensures
+            crate::ports::tikv::surface::store::replied(old(outs)@, outs@, None), // [TIO-1] the deadline error, if the event owned the context
             self.inner.sched_inv(),
             self.inner.ctx_count() == old(self).inner.ctx_count(),
             forall|c: u64| #[trigger] self.inner.slotted(c) == old(self).inner.slotted(c),
@@ -2845,10 +2914,11 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             }
             TxnSchedulerInner::<L>::lemma_count_same(s0.task_slots@, self.inner.task_slots@, TASKS_SLOTS_NUM as int);
         }
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(outs@, None); } // [TIO-1]
         if let Some(cb) = cb {
             cb.execute_recorded(ProcessResult::Failed {   // [port, SR] `execute`: an error, no reply recorded
                 err: StorageError::from(StorageErrorInner::DeadlineExceeded), // [port, T2-3b, T3] `.into()` as `from`
-            }, Ghost(None))
+            }, Ghost(None), Tracked(outs))
         }
     }
 
@@ -2922,7 +2992,9 @@ pub struct Host<E: Engine, L: LockManager> {
     pub sched: TxnScheduler<E, L>,
     pub inflight: InFlights,
     pub snaps: Vec<E::Snap>,
-    pub outs: Tracked<crate::protocol::ghost_log_handle::GHist<crate::ports::tikv::surface::store::Reply>>, // [A21-7] a history // [CS-3] the replies sent that the spec observes
+    /// [TIO-1, A24] The send record: every reply handed to a client, with its reading (`Some`: one the spec observes),
+    /// crossed by the reply interface (`SchedulerTaskCallback::execute_recorded`) only.
+    pub outs: Tracked<crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [CS-3] the replies sent
     /// [TG-1] the store's history behind the library's log handle: the host adds to it through `glog_record` alone
     pub glog: Tracked<crate::protocol::ghost_log_handle::GLog<crate::protocol::TiKV::ghost_log::TikvP>>,
 }
@@ -2987,7 +3059,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let latches = Latches::new(latch_size, toks);
         let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
         let tracked glog = super::sched_store::glog_start(super::sched_store::st_of(&e1)); // [TG-1]
-        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), glog: Tracked(glog) };
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_io::IoRec::new()), glog: Tracked(glog) }; // [TIO-1] a fresh record
         proof {
             h.sched.lemma_new_inv();
             assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
@@ -3142,7 +3214,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     // the pool pop leaves the slots: the executing contexts untouched
                     assert(TxnSchedulerInner::<L>::exec_kept(s0, s1, cid));
                 }
-                if self.sched.check_task_deadline_exceeded(&task, None) {
+                if self.sched.check_task_deadline_exceeded(&task, None, Tracked(self.outs.borrow_mut())) {
                     proof {
                         TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
                         TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.sched.inner, cid);
@@ -3165,7 +3237,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 if !owned {
                     // [port, T2-3c] upstream `process_write`: the deadline event owned the context first
                     proof { assert(s2.ctx_ok(cid, s2.ctx_of(cid))); }
-                    self.sched.finish_with_err(cid, StorageError::from(StorageErrorInner::DeadlineExceeded), None);
+                    self.sched.finish_with_err(cid, StorageError::from(StorageErrorInner::DeadlineExceeded), None, Tracked(self.outs.borrow_mut()));
                     proof {
                         TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s2, self.sched.inner);
                         TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s2, self.sched.inner, cid);
@@ -3255,7 +3327,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// the executing contexts kept, the engine untouched: the invariant holds again.
     proof fn lemma_gone_live(h0: Self, h1: Self, cid: u64)
         requires
-            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps, h1.outs == h0.outs, h1.glog == h0.glog, // [CS-3], [TG-1]
+            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps, h1.glog == h0.glog, // [TG-1]
+            crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, None), // [TIO-1] the finish handed out errors only
             h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
             h1.sched.inner.id_alloc == h0.sched.inner.id_alloc,
             !h1.sched.inner.slotted(cid), !h0.executing(cid),
@@ -3264,6 +3337,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         ensures h1.host_inv(),
     {
         lemma_slots_num();
+        crate::ports::tikv::surface::store::lemma_io_out_replied(h0.e.log(), h0.outs@@, h1.outs@@, None); // [TIO-1]
         let s0 = h0.sched.inner;
         let s1 = h1.sched.inner;
         Self::lemma_kept_live(h0, h1, cid);
@@ -3348,8 +3422,12 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let rc = crate::ports::tikv::surface::effects::run_effect::<E, L>(&self.e, cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(oth), Ghost(sch0), Ghost(toks_dom)); // [T3b-6c-2] the engine in hand
         match rc {
             Err(err) => {
-                self.sched.finish_with_err(cid, StorageError::from(err), None); // [port, T2-3c, T3] the conversion at the caller
-                proof { Self::lemma_effect_done(h0, *self, cid, idx as int); }
+                let ghost o0 = self.outs@@; // [TIO-1]
+                self.sched.finish_with_err(cid, StorageError::from(err), None, Tracked(self.outs.borrow_mut())); // [port, T2-3c, T3] the conversion at the caller
+                proof {
+                    crate::ports::tikv::surface::store::lemma_io_out_replied(self.e.log(), o0, self.outs@@, None); // [TIO-1]
+                    Self::lemma_effect_done(h0, *self, cid, idx as int);
+                }
             }
             Ok(res) => {
                 let (wr, log1g, sch1g) = res;
@@ -3396,17 +3474,19 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                             }
                         }
                     }
-                    proof { if primary_here { self.outs.borrow_mut().push(r); } } // [A21-7]
-                    proof { if primary_here { rep_g = Some(r); } } // [SR]
+                    proof { if primary_here { rep_g = Some(r); } } // [SR]; [TIO-1] it crosses at the hand-over
                 }
                 let ghost s1 = self.sched.inner;
                 let details = SchedulerDetails::new(tracker);
                 proof {
                     assert(s1.ctx_of(cid).cb is Some);
                 }
+                let ghost o1 = self.outs@@; // [TIO-1]
+                let ghost log_r = self.e.log();
                 self.sched.on_write_finished(cid, Some(pr), Ok(()), lock_guards, false, false, new_acquired_locks, known_txn_status,
-                    tag, wctx.request_source.as_str(), metadata, &details, Ghost(rep_g));
+                    tag, wctx.request_source.as_str(), metadata, &details, Ghost(rep_g), Tracked(self.outs.borrow_mut()));
                 proof {
+                    crate::ports::tikv::surface::store::lemma_io_out_replied(log_r, o1, self.outs@@, rep_g); // [TIO-1] the reply's record is in the history
                     TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
                     TxnSchedulerInner::<L>::lemma_exec_kept_trans(s0, s1, self.sched.inner, cid);
                     // [TG-1] the command's segments (and the status reply's), recorded through the handle
@@ -3504,8 +3584,9 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     {
         let ghost h0 = *self;
         let ghost s0 = self.sched.inner;
-        self.sched.host_deadline_exceeded(cid);
+        self.sched.host_deadline_exceeded(cid, Tracked(self.outs.borrow_mut()));
         proof {
+            crate::ports::tikv::surface::store::lemma_io_out_replied(self.e.log(), h0.outs@@, self.outs@@, None); // [TIO-1]
             let s1 = self.sched.inner;
             assert(s1.sched_worker_pool == s0.sched_worker_pool);
             assert forall|c: u64| #[trigger] s1.cmd_of(c) == s0.cmd_of(c) by {
@@ -3703,14 +3784,14 @@ impl CParts {
 /// The concurrent parts, with the store's token map: every slot empty, the allocator at zero, the pool empty, the
 /// authorities reading them and satisfying the fine invariant.
 pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>)
-    -> (r: (CParts, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<Seq<crate::ports::tikv::surface::store::Reply>>>))
+    -> (r: (CParts, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<Seq<Option<crate::ports::tikv::surface::store::Reply>>>>))
     requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
     ensures
         r.0.wf(), r.0.k().tok_id == all.id(),
         // [T2-4c] the store's half, for the engine's cell
         r.1@.id() == r.0.k().st_id, r.1@@ == st0,
         // [CS-3] the replies' half, for the engine's cell: none sent yet
-        r.2@.id() == r.0.k().out_id, r.2@@ == Seq::<crate::ports::tikv::surface::store::Reply>::empty(),
+        r.2@.id() == r.0.k().out_id, r.2@@ == Seq::<Option<crate::ports::tikv::surface::store::Reply>>::empty(),
 {
     let (latches, Tracked(lat_auths)) = CLatches::new(latch_size, Tracked(all));
     let ghost lat_v = latches.abs(lat_auths);
@@ -3764,7 +3845,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     // [T2-4c] the store's value, the transactions in use, the arrivals
     let tracked (st_auth, st_var) = GhostVarAuth::<StoreSt>::new(st0);
     let tracked (arr, _as) = GhostIMapAuth::<nat, Command>::new(IMap::empty());
-    let tracked (out_auth, out_var) = GhostVarAuth::<Seq<crate::ports::tikv::surface::store::Reply>>::new(Seq::empty()); // [CS-3]
+    let tracked (out_auth, out_var) = GhostVarAuth::<Seq<Option<crate::ports::tikv::surface::store::Reply>>>::new(Seq::empty()); // [CS-3]
     let ghost k = SchedK {
         size: latches.size, tok_id: latches.tok_id@, lat_ids: latches.var_ids@, slot_ids,
         alloc_id, pool_id, cmd_id: cmd.id(),
@@ -4557,7 +4638,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             debug!("write command finished with error"; "cid" => cid, "pr" => ?&pr, "req_info" => ?req_info);
         }
         if let Some(cb) = cb {
-            cb.execute_recorded(pr, Ghost(None)); // [port, SR] `execute`: an error, no reply recorded
+            cb.execute_recorded_c(pr, Ghost(None)); // [port, SR] `execute`: an error, no reply recorded
         }
 
         if !woken_up_resumable_lock_requests.is_empty() {
@@ -4697,7 +4778,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             let tracked arr = proof_from_false::<GhostIPointsTo<nat, Command>>();
             self.schedule_command(task, cb.unwrap(), None, Tracked(itok), Tracked(arr));
         } else {
-            cb.unwrap().execute_recorded(pr, Ghost(None)); // [port, SR] `execute`: a read command's result, no reply recorded here
+            cb.unwrap().execute_recorded_c(pr, Ghost(None)); // [port, SR] `execute`: a read command's result, no reply recorded here
         }
         self.release_latches(lock, cid, None, toks, Tracked(rel));
     }
@@ -4804,7 +4885,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                     tracker.metrics.scheduler_throttle_nanos =
                         sched_details.flow_control_nanos.saturating_add(sched_details.quota_limit_delay_nanos);
                 });
-                cb.execute_recorded(pr, Ghost(rep)); // [port, SR] `execute`: the result is what the recorded reply says
+                cb.execute_recorded_c(pr, Ghost(rep)); // [port, SR] `execute`: the result is what the recorded reply says
             }
         } else {
             assert_cb_taken_early(pipelined, async_apply_prewrite); // [port, PL-7, T9-call] upstream's `assert!`
@@ -4923,7 +5004,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     /// The concurrent scheduler over the store's token map: the concurrent parts verified (`cnew_parts`: the fine
     /// invariant holds of the initial value), the rest the shims' values.
     pub(crate) fn cnew_for_port(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(st0): Ghost<StoreSt>, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>)
-        -> (r: (Self, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<Seq<crate::ports::tikv::surface::store::Reply>>>))
+        -> (r: (Self, Tracked<GhostVar<StoreSt>>, Tracked<GhostVar<Seq<Option<crate::ports::tikv::surface::store::Reply>>>>))
         requires latch_size > 0, all@.dom() == ISet::<u64>::full(), st_run_ok(st0), st0.toks_id == all.id(),
         ensures
             r.0.wf(), r.0.k().tok_id == all.id(),
@@ -5041,7 +5122,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         proof { lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) }); }
         handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
         if let Some(cb) = cb {
-            cb.execute_recorded(ProcessResult::Failed {   // [port, SR] `execute`: an error, no reply recorded
+            cb.execute_recorded_c(ProcessResult::Failed {   // [port, SR] `execute`: an error, no reply recorded
                 err: StorageError::from(StorageErrorInner::DeadlineExceeded), // [port, T2-3b, T3] `.into()` as `from`
             }, Ghost(None))
         }
@@ -5365,7 +5446,7 @@ verus! {
 pub struct ECell<E: Engine> {
     pub e: E,
     pub st_half: Tracked<GhostVar<StoreSt>>,
-    pub out_half: Tracked<GhostVar<Seq<crate::ports::tikv::surface::store::Reply>>>, // [CS-3] the replies sent
+    pub out_half: Tracked<GhostVar<Seq<Option<crate::ports::tikv::surface::store::Reply>>>>, // [CS-3] the replies sent
 }
 
 /// The cell's predicate: the halves are the invariant's, the store's half reads the engine.
@@ -5934,7 +6015,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let proposed = match response_policy { ResponsePolicy::OnProposed => pipelined && proposed_first, _ => false };
                 if proposed {
                     let cb = self.sched.take_task_cb(cid, Tracked(&mut tok));
-                    TxnScheduler::<E, L>::early_response(cid, cb.unwrap(), final_pr.take().unwrap(), tag, CommandStageKind::pipelined_write, Ghost(rep_g));
+                    TxnScheduler::<E, L>::early_response_c(cid, cb.unwrap(), final_pr.take().unwrap(), tag, CommandStageKind::pipelined_write, Ghost(rep_g)); // [TIO-1] until TIO-4
                 }
                 let details = SchedulerDetails::new(tracker);
                 self.sched.on_write_finished(cid, final_pr, result, lock_guards, pipelined, false, new_acquired_locks, known_txn_status,

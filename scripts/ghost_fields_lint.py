@@ -65,7 +65,7 @@ TABLE = {
         ('AUX', "each read context's key: the code instant its read was queued at"),
     # TiKV: the store's history, view and run are the `Engine` trait's spec accessors (surface/store.rs), not fields
     ('tikv', 'storage/txn/scheduler.rs', 'ECell.st_half'): ('H', "the store's state, its history included (a GhostVar half)"),
-    ('tikv', 'storage/txn/scheduler.rs', 'Host.outs'): ('IO', 'the replies sent that the spec observes (CS-3)'),
+    ('tikv', 'storage/txn/scheduler.rs', 'Host.outs'): ('IO', 'every reply handed to a client, with its reading (CS-3; IoRec since TIO-1)'),
     ('tikv', 'storage/txn/scheduler.rs', 'Host.glog'): ('H', "the store's history behind the library's log handle (TG-1)"),
     ('tikv', 'storage/txn/scheduler.rs', 'ECell.out_half'): ('IO', 'the replies sent (CS-3; a GhostVar half)'),
     ('tikv', 'storage/txn/scheduler.rs', 'InFlight.v'):
