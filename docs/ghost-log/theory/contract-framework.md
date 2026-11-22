@@ -1165,8 +1165,9 @@ format, by changing the definitions themselves (no wrapper). OpenRaft is in it (
 field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
 (`raftrs/coupling.md` §1.2), quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
 section), libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below), Qdrant
-(`qdrant/host.md` §9: every field of its views is code, so it has no tie), and delta-rs (`delta-rs/coupling.md` §6:
-the opposite, every field is the replay's and every tie `true`). This section is the format.
+(`qdrant/host.md` §9: every field of its views is code, so it has no tie), delta-rs (`delta-rs/coupling.md` §6:
+the opposite, every field is the replay's and every tie `true`), and Timely (`timely/roadmap.md` §12: no tie, as
+Qdrant; its equation's condition reads premise flags). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)

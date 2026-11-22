@@ -65,6 +65,14 @@ CASES = {
         replay=r'r\.{f}',
         forbid=r'\bhk\b|\bsv\.|\bwl\.',          # not the learned bytes, the store's view or the log handle
     ),
+    # Timely: the worker's view is computed from its buffers and tracker; no ties (`replay_fields_inv` is `true`)
+    'timely': dict(
+        spec=('src/protocol/Timely/worker.rs', 'LView'),
+        view=('src/ports/timely/progress/subgraph.rs', 'lview'),
+        ties='src/ports/timely/progress/subgraph.rs',
+        replay=r'(?!)',
+        forbid=r'log_of\(|\breplay\(|\.exact@|\.tables_ok@',   # not the log, nor the premise flags
+    ),
     # Qdrant: three rows; every field is read off storage, so there are no ties (`replay_fields_inv` is `true`)
     'qdrant': dict(
         spec=('src/protocol/Qdrant/types.rs', 'CState'),

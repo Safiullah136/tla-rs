@@ -513,15 +513,26 @@ where
         let tr = self.pointstamp_tracker;
         let shape = tr.shape();
         LView {
-            temp: batch_msg(shape, self.local_pointstamp@),
+            temp: batch_msg(shape, self.local_pointstamp@),   // [code]
             // [D7] the post-exchange buffer's inner part: its entries at child 0's ports are reported
             // to the parent when drained, never applied
-            prop: cm_all(dataflow_of(tr), pconfig_of(tr), pending_view(tr).add(inner_part(ext_of::<TInner>(shape), batch_msg(shape, self.final_pointstamp@)))),
+            prop: cm_all(dataflow_of(tr), pconfig_of(tr), pending_view(tr).add(inner_part(ext_of::<TInner>(shape), batch_msg(shape, self.final_pointstamp@)))),   // [code]
         }
     }
 
+    /// [StateMatch] The ties of the replay's fields to the code (theory/contract-framework.md §8.4; timely
+    /// roadmap.md §12): none. when: -; relation: true. reason: both fields of the view (`lview`) are computed from the
+    /// code's buffers and tracker, so the equation alone ties the replay to the code.
+    pub open spec fn replay_fields_inv(&self, s: LView<TInner>) -> bool {
+        true
+    }
+
     /// [D3] The refinement of the Combined model's worker: the views run along the log (for a
-    /// lawful type, inside the gate, while exact) and end at the current view.
+    /// lawful type, inside the gate, while exact) and end at the current view. [StateMatch] `logs_core` holds
+    /// StateMatch (`replay == lview`, with `replay_fields_inv`) beside LogRefines and IOMatch; `outputs_ok` binds
+    /// what the log says each child was told to the view's frontiers (the output to the children, IOMatch's kind);
+    /// `scope_out_ok` is the code's own invariant (`code_inv` in the format): the scope's output capabilities are
+    /// the image of the tracker's output view.
     pub open spec fn logs(&self) -> bool {
         &&& self.logs_core()
         &&& self.outputs_ok()
@@ -678,6 +689,7 @@ where
         &&& laws_hold::<TInner>() && self.gate() && self.view_exact() ==> {
             &&& gl::log_inv(self.consts(), self.init_lview(), self.log_of())
             &&& gl::replay(self.init_lview(), self.log_of()) == self.lview()
+            &&& self.replay_fields_inv(gl::replay(self.init_lview(), self.log_of())) // [StateMatch] the ties (none)
             // [R8] the output binding: what the transport was handed is what the log's `Send` records say
             &&& self.spec_sent() == gl::sends_of(self.log_of())
             // [IOMatch-in] the input binding: what the transport delivered is what the log's `RecvUpd` segments consumed
