@@ -776,6 +776,36 @@ index, the gate.
   (an empty list would record nothing); they are now fixed by the command's kind (every rank for a vote request,
   one for a reply, none for a Pre-Vote request).
 
+**Phase 2 (2026-11-22, with the user): what the two ends record must agree.** Found while adding a receive
+record. The run model's network premise (`net_ok`) asks that every component a node is handed was handed out by
+its sender. With the sends read off the records, four kinds of component a receiver records are in no send
+record: (1) a Pre-Vote reply, read as the responder's commit share at 0/0 (`prevote_resp_view`), while
+`handle_pre_vote_req` stated `sent_same`; (2) the commit share a follower learns from an AppendEntries request
+(`learn_recv`), while a stream's record holds the entry components only (`stream_wires`); (3) the read probe a
+follower echoes (`echo_msg`, the request's read context `x`, K row 36), while the records carry `read_ctx: 0`; (4)
+the read acknowledgement the leader reads (`ack_recv`), while the follower's reply record carries `read_ctx: 0`.
+Nothing proved is false, but `theorem_exec_openraft_rec` and `_crash_rec` assume a network that real runs with
+Pre-Vote, a commit learned from a request, or a linearizable read do not meet; the negative controls could not see
+it (they check that a wrapper records what it says, not that it says all its receiver reads). Three steps:
+
+1. *Send menus.* Each send wrapper records every component the physical message stands for at its sender: a
+   stream's request, `stream_wires` + the commit shares up to its `leader_commit` + the read probes of the pending
+   reads (the leader's eager sends, `sends.rs`); a heartbeat, `hb_wires` + the probes; the AppendEntries reply,
+   its view + the echo's acknowledgement with the request's context (the carrier, after `ghost_ae_echo`); the
+   Pre-Vote reply, its share.
+2. *The receive record.* `EngineOutput::grecvd`; every entry that is handed a message records the precise
+   readings of what it was handed (not the wider set a contract allows: a vote response is read one way, not
+   both), and states `recvd_gains` and `recv_step` (every receipt it wrote is one of them). The run theorems take
+   each call's `ins` from the record; the checker is strict both ways.
+3. *Agreement.* Physical records `(peer, PMsg)` beside the component ones; a wrapper crosses both, the component
+   record being the physical message's menu by construction. For the readings the payload determines (votes,
+   Pre-Vote, the entry components, the reply's view, a higher vote) the two ends use one function, so the
+   receiver's reading is the sender's by construction. The readings that depend on a node's own state (the term
+   of a learned commit share, a read's context at either end) are an annotation of the physical message whose
+   cover is a named row. Theorem: if every physical message handed in was handed out to it earlier with the same
+   payload and a covering annotation (`pnet_ok`), then `net_ok` holds.
+
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
