@@ -56,6 +56,15 @@ CASES = {
         # an exception the format records (coupling.md §20.3, G1): `queries` reaches it through the pool, not by name
         forbid=r'\bgtab\b|\bgnow\b|\bglearned\b',
     ),
+    # delta-rs: the writer keeps none of its node's state; every field is the replay's, every tie `true`
+    # (coupling.md §6; IOMatch ties the node to what crossed, `wl_io`)
+    'delta-rs': dict(
+        spec=('src/protocol/Delta/dist.rs', 'DNode'),
+        view=('src/ports/deltars/coupling/writer.rs', 'wview'),
+        ties='src/ports/deltars/coupling/writer.rs',
+        replay=r'r\.{f}',
+        forbid=r'\bhk\b|\bsv\.|\bwl\.',          # not the learned bytes, the store's view or the log handle
+    ),
     # Qdrant: three rows; every field is read off storage, so there are no ties (`replay_fields_inv` is `true`)
     'qdrant': dict(
         spec=('src/protocol/Qdrant/types.rs', 'CState'),
