@@ -742,3 +742,81 @@ Not bound, and why:
 The kad modules verify with both (276 verified, 0 errors at the default rlimit; no auto-chosen triggers), and the
 audit index is regenerated: bindings 212 to 293 lines (`inputs.rs`, `app.rs`; `audit_surface.py` gains the two
 modules and `app.rs` as roots).
+
+## 20. StateMatch in the one format: inventory and plan (phase 0, 2026-11-22)
+
+The format is `theory/contract-framework.md` §8.4; OpenRaft, raft-rs, smoltcp and quinn are in it. kad is closer than
+the others were. Its StateMatch is already one equation, `gl::replay(gid, glog) == node_view()` in `inv_body`
+(`surface/couple.rs`). The view is generated (`views_gen.py` from `surface/view_schema.json`), and six fields read the
+replay through accessors (`gnext_seq`, ..., `behaviour.rs`, H of 2026-10-15). What is missing is the marks, the ties
+and one field read from AUX state. Measured at `main` `139a00f6`.
+
+### 20.1 What stands between kad and the format
+
+1. *No marks, no ties.* The schema's third column names a code site, not a source. The clauses that tie replay fields
+   to the code sit among the other clauses of `inv_body` (`table_inv`, `query_inv`, `live_ok`, `puts_ok`, `waits_ok`).
+2. *`table` reads AUX state.* `table: table_of(self.gtouched(), self.gtab@)`. `gtab` is the routing table as the log
+   has reached it (AUX in §8.3's census: the live table `kbuckets` runs ahead until `catch_up` logs the maintenance,
+   `live_ok`). Rule 2 allows no AUX in the view.
+3. *One mirror in the pool.* `ClosestDisjointPeersIter::glearned` (`query/peers/closest/disjoint.rs`, MIRROR in the
+   census, KAD-10) is the peers learned from recorded replies. A disjoint lookup's union view `ucands` takes its
+   domain from it, and `query_view` reads a lookup's `cands` from the pool, so `queries` reads a mirror. It lives in
+   a code object that does not see the log: 29 uses, all in `disjoint.rs`; `ucands` has 45 uses in `disjoint.rs` and
+   `query.rs`.
+
+Rule 5 is met already. The coupling predicates take the spec maps as arguments (`query_inv(pool, meta, c)`,
+`waits_ok(pool, pending)`, `puts_ok(pool, pending, issued)`, `table_inv(kb, touched, id, c)`), and the lemmas apply
+them to states the node does not hold (`waits_ok(p1, pend1)`, ...).
+
+### 20.2 The fields
+
+| Field | Today | Target source | Tie (existing clauses, moved unchanged) | Relation |
+|---|---|---|---|---|
+| `id` | `self.gid()` | code | — | — |
+| `store` | `record_view(st[k], grec_of()[k])` | mixed: the record from the code's store; `origin`, `hops` from the replay | none: `true`, reason: the code's `Record` has no provenance | — |
+| `providers`, `provided` | the store's provider records | code | — | — |
+| `next_seq` | `gnext_seq()` | replay | none: `true`, reason: the code numbers no requests | — |
+| `pending` | `gpending()` | replay | `waits_ok(self.queries, s.pending)`; `puts_ok` names it (under `issued`) | subset (a waited-for candidate has a pending request) |
+| `issued` | `gissued()` | replay | `puts_ok(self.queries, s.pending, s.issued)` | subset (a publication's PUTs go to targets the pool emitted), distinct (one per target) |
+| `next_query` | `queries.spec_next_id()` | code | — | — |
+| `queries` | `queries_view(pool, gqueries_of())` | mixed: a pool query's candidates, paths, owner, acknowledgements from the pool; the rest from the replay | `query_inv(self.queries, s.queries, cfg)` | eq (`pq_ok`) per pool query; bound (ids below `next_id`) |
+| `outputs` | `goutputs()` | replay | none: `true`, reason: outputs are handed out; IOMatch binds them (`queue_ok_seq`, `event_ok`) | — |
+| `table` | `table_of(gtouched(), gtab@)` | replay (way T1 below) | `table_of(table.dom(), gtab) == table`, `table_inv(gtab, table.dom(), ..)`, `live_ok(gtab, kbuckets)` | eq through the logged table; the live table ahead of it by maintenance |
+| `manual` | `gmanual()` | replay | none: `true`, reason: the code keeps no record of the peers added by hand | — |
+
+Out of the ties:
+- *Code alone* (to a `code_inv`): `wf`, the table's local key and its hash, the store's owner, `own_ok`, `jobs_ok`,
+  `boot_ok`, `announce_ok`, the clock's granularity (a K constant against the code's unit).
+- *LogRefines*: `glog_bound`, `log_inv`, `fully_closed`.
+- *IOMatch*: `queue_ok_seq`, `recv_ok`.
+
+`query_inv` and `puts_ok` hold some code-only clauses too (`pool.wf()`, acknowledgements among the emitted targets).
+They are opaque, and splitting them would change every proof that reveals them. Rule 4's "cannot be split" applies:
+each goes whole under its main field.
+
+### 20.3 Decisions
+
+- *T1, the table (recommended; the format requires it).* The view reads `table` from the replay (an accessor
+  `gtable()`). The equation the view gave, `replay.table == table_of(replay.table.dom(), gtab)`, moves into
+  `tie_table` beside `table_inv` and `live_ok`. Same strength. `gtab` stays as AUX, named only in the tie. Proofs
+  that read the table through `node_view()` read it through the tie instead (30 uses of `table_of` in
+  `behaviour.rs`).
+- *The mirror `glearned`.*
+  - (G1) Keep it, as a recorded exception: a MIRROR inside a code object the log does not reach. The lint allows it
+    by name. About a day and a half for the whole of kad.
+  - (G2) Remove it. `ucands` takes the learned set as an argument, and `query_view` passes the replay's query's
+    domain, which makes a disjoint lookup's `cands` mixed by domain. The iterator's lemmas restate `ucands` with the
+    argument (`disjoint.rs`, `query.rs`), and the log's reply steps prove what `glearned`'s own updates proved. About
+    three more days, and the only part of this plan with real proof risk.
+
+### 20.4 Plan
+
+1. *Marks.* The schema gets a source per field (`views_gen.py` writes it as the comment, as for raft-rs). `table`
+   reads `gtable()` (T1).
+2. *The ties.* In `surface/couple.rs`: `tie_<field>(&self, s: snode::Node)` per replay or mixed field, each with
+   `when:` / `relation:` (or `true` and a reason); `replay_fields_inv(&self, s)`; `code_inv(&self)`. `inv_body` becomes
+   LogRefines, `replay == node_view`, `replay_fields_inv(replay)`, `code_inv`, IOMatch. All open, so the proofs see
+   the same conjuncts.
+3. (G2 only) *The mirror goes.*
+4. *Checks.* A kad row in `scripts/statematch_lint.py` (the accessors checked against their bodies, as raft-rs), the
+   field table into §2, at least three negative controls, the gate. Top theorems unchanged.
