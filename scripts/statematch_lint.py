@@ -56,6 +56,30 @@ CASES = {
         # an exception the format records (coupling.md §20.3, G1): `queries` reaches it through the pool, not by name
         forbid=r'\bgtab\b|\bgnow\b|\bglearned\b',
     ),
+    # Qdrant: three rows; every field is read off storage, so there are no ties (`replay_fields_inv` is `true`)
+    'qdrant': dict(
+        spec=('src/protocol/Qdrant/types.rs', 'CState'),
+        view=('src/ports/qdrant/couple.rs', 'view'),
+        ties='src/ports/qdrant/couple.rs',
+        replay=r'(?!)',                     # no field reads the replay
+        forbid=r'\bevents\b|\bresponses\b|\brecvd\b|\bhistory\(',   # nor the node's log or records
+        records=(),
+    ),
+    'qdrant-coll': dict(
+        spec=('src/protocol/Qdrant/types.rs', 'Coll'),
+        view=('src/ports/qdrant/couple.rs', 'coll_view'),
+        record_tie=None,                    # all code: no record tie
+        replay=r'(?!)',
+        forbid=r'\bevents\b|\bresponses\b|\brecvd\b|\bhistory\(',
+    ),
+    'qdrant-host': dict(
+        tuple=('model', 'aliases', 'addresses', 'metadata'),   # `HView`, a tuple: its parts in order
+        tuple_name='HView',
+        view=('src/ports/qdrant/couple.rs', 'hview'),
+        record_tie=None,
+        replay=r'(?!)',
+        forbid=r'\bevents\b|\bresponses\b|\brecvd\b|\bhistory\(',
+    ),
     # quinn: three rows, the endpoint and its two kinds of stream part (nested records)
     'quinn': dict(
         spec=('src/protocol/Quic/endpoint.rs', 'Endpoint'),
@@ -124,6 +148,27 @@ def view_fields(path, fn, struct, arm=None):
     return out
 
 
+def tuple_fields(path, fn, names):
+    """{part: (expression, mark)} of the tuple the view function returns, one part per line, in `names`' order."""
+    text = open(os.path.join(ROOT, path)).read()
+    i, j = block(text, text.index('fn ' + fn + '('))
+    body = text[i + 1:j]
+    k = body.index('(')
+    d = 0
+    for e in range(k, len(body)):
+        d += {'(': 1, ')': -1}.get(body[e], 0)
+        if d == 0:
+            break
+    parts = []
+    for line in body[k + 1:e].split('\n'):
+        code, com = strip_comment(line)
+        if not code.strip():
+            continue
+        mark = re.search(r'\[(code|replay|mixed[^\]]*)\]', com)
+        parts.append((code.strip().rstrip(','), mark.group(1) if mark else None))
+    return dict(zip(names, parts)) if len(parts) == len(names) else {}
+
+
 def strip_all(t):
     return '\n'.join(strip_comment(l)[0] for l in t.split('\n'))
 
@@ -141,6 +186,8 @@ def ties(path):
     if m:
         i, j = block(text, m.end())
         conj = [c.strip() for c in strip_all(text[i + 1:j]).split('&&&') if c.strip()]
+        if conj == ['true']:   # no field from the replay: no ties
+            conj = []
     return out, conj, bool(m)
 
 
@@ -161,14 +208,21 @@ def record_items(path, name):
 
 def check_record(case, cfg):
     errs = []
-    fields = spec_fields(*cfg['spec'])
-    view = view_fields(*cfg['view'][:2], cfg['spec'][1], *cfg['view'][2:])
-    items = record_items(*cfg['record_tie'])
-    tn = cfg['record_tie'][1]
+    if 'tuple' in cfg:
+        fields = list(cfg['tuple'])
+        view = tuple_fields(*cfg['view'][:2], fields)
+    else:
+        fields = spec_fields(*cfg['spec'])
+        view = view_fields(*cfg['view'][:2], cfg['spec'][1], *cfg['view'][2:])
     rows = []
-    if items is None:
-        errs.append(f'no `{tn}`')
-        items = []
+    if cfg['record_tie'] is None:   # a record whose fields are all code has no tie
+        items, tn = [], '(no tie)'
+    else:
+        items = record_items(*cfg['record_tie'])
+        tn = cfg['record_tie'][1]
+        if items is None:
+            errs.append(f'no `{tn}`')
+            items = []
     for f in fields:
         if f not in view:
             errs.append(f'{f}: not in the view')
@@ -199,7 +253,7 @@ def check_record(case, cfg):
 
 
 def check(case, cfg):
-    if 'record_tie' in cfg:
+    if 'record_tie' in cfg or 'tuple' in cfg:
         return check_record(case, cfg)
     errs = []
     fields = spec_fields(*cfg['spec'])
@@ -254,12 +308,15 @@ def cell(t):
 
 
 def table(case, rows):
-    print(f'| `{CASES[case]["spec"][1]}` field | Source | View reads | Tie | Clauses, when, relation |')
+    if 'tuple' in CASES[case]:
+        print(f'| `{CASES[case]["tuple_name"]}` part | Source | View reads | Tie | Clauses, when, relation |')
+    else:
+        print(f'| `{CASES[case]["spec"][1]}` field | Source | View reads | Tie | Clauses, when, relation |')
     print('|---|---|---|---|---|')
     for f, mark, expr, t in rows:
         if t is None:
             print(f'| `{f}` | {cell(mark)} | `{cell(expr)}` | | |')
-        elif 'record_tie' in CASES[case]:
+        elif 'record_tie' in CASES[case] or 'tuple' in CASES[case]:
             print(f'| `{f}` | {cell(mark)} | `{cell(expr)}` | `{t[1]}` | {cell(t[0])} |')
         else:
             print(f'| `{f}` | {cell(mark)} | `{cell(expr)}` | `tie_{f}`: `{cell(t[1])}` | {cell(t[0])} |')
