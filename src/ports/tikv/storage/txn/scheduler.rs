@@ -2997,6 +2997,9 @@ pub struct Host<E: Engine, L: LockManager> {
     pub outs: Tracked<crate::protocol::ghost_log_io::IoRec<Option<crate::ports::tikv::surface::store::Reply>>>, // [CS-3] the replies sent
     /// [TG-1] the store's history behind the library's log handle: the host adds to it through `glog_record` alone
     pub glog: Tracked<crate::protocol::ghost_log_handle::GLog<crate::protocol::TiKV::ghost_log::TikvP>>,
+    /// [TIO-2, A24] The receive record: every request handed to the host, as it came in, crossed at the arrival
+    /// (`arrive`) only.
+    pub ins: Tracked<crate::protocol::ghost_log_io::IoRec<Command>>,
 }
 
 impl<E: Engine, L: LockManager> Host<E, L> {
@@ -3024,8 +3027,19 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         &&& keys_covered(cmd_keys(f.cmd), s.ctx_of(f.cid).lock.hashes())
         &&& forall|h: u64| s.ctx_of(f.cid).toks@@.dom().contains(h) ==> #[trigger] s.ctx_of(f.cid).toks@@[h] == slice_of(f.v@, h)
     }
-    /// The host's invariant.
+    /// [TIO-2] IOMatch's input half: every live command was handed in (it stands in the receive record).
+    pub(crate) open spec fn rx_ok(&self) -> bool {
+        forall|c: u64| (#[trigger] self.live(c)) is Some ==> self.ins@@.contains(self.live(c).unwrap())
+    }
+
+    /// The host's invariant. [TIO-2] The facts on the scheduler, the store and the replies (`host_inv_core`), and that
+    /// every live command was handed in (`rx_ok`).
     pub(crate) open spec fn host_inv(&self) -> bool {
+        self.host_inv_core() && self.rx_ok()
+    }
+
+    /// [TIO-2] The host's invariant but the receive record's clause (until TIO-2, `host_inv` itself).
+    pub(crate) open spec fn host_inv_core(&self) -> bool {
         let s = self.sched.inner;
         &&& run_ok(&self.e)
         &&& crate::ports::tikv::surface::onepc::onepc_prims_ok(self.e.cfg(), replay(self.e.log())) // [1PC-4c]
@@ -3048,6 +3062,33 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         &&& super::sched_store::glog_is(self.glog@, super::sched_store::st_of(&self.e))
     }
 
+    /// [TIO-2] A request crossed the receive record at its arrival: the invariant holds of the host with the record grown.
+    proof fn lemma_ins_cross(hb: Self, h1: Self, cid: u64, x: Command)
+        requires
+            hb.host_inv_core(),
+            h1.e == hb.e, h1.sched == hb.sched, h1.inflight == hb.inflight, h1.snaps == hb.snaps, h1.outs == hb.outs, h1.glog == hb.glog,
+            h1.ins@@ == hb.ins@@.push(x), hb.live(cid) == Some(x),
+            forall|c2: u64| c2 != cid && (#[trigger] hb.live(c2)) is Some ==> hb.ins@@.contains(hb.live(c2).unwrap()),
+        ensures h1.host_inv(),
+    {
+        // the record is outside the core invariant: every definition it reads is the same of both
+        assert forall|c: u64| #[trigger] h1.live(c) == hb.live(c) by {
+            assert(h1.executing(c) == hb.executing(c));
+            if h1.executing(c) { assert(h1.inflight_idx(c) == hb.inflight_idx(c)); }
+        }
+        assert forall|i: int| #[trigger] h1.inflight_ok(i) == hb.inflight_ok(i) by {}
+        assert(h1.host_inv_core());
+        assert forall|c: u64| (#[trigger] h1.live(c)) is Some implies h1.ins@@.contains(h1.live(c).unwrap()) by {
+            assert(h1.live(c) == hb.live(c));
+            if c == cid {
+                assert(h1.ins@@[hb.ins@@.len() as int] == x);
+            } else {
+                let k = choose|k: int| 0 <= k < hb.ins@@.len() && hb.ins@@[k] == hb.live(c).unwrap();
+                assert(h1.ins@@[k] == hb.ins@@[k]);
+            }
+        }
+    }
+
     /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
     pub(crate) fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Host<E, L>)
         requires run_ok(&e), latch_size > 0,
@@ -3059,7 +3100,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let latches = Latches::new(latch_size, toks);
         let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
         let tracked glog = super::sched_store::glog_start(super::sched_store::st_of(&e1)); // [TG-1]
-        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_io::IoRec::new()), glog: Tracked(glog) }; // [TIO-1] a fresh record
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_io::IoRec::new()), glog: Tracked(glog), ins: Tracked(crate::protocol::ghost_log_io::IoRec::new()) }; // [TIO-1], [TIO-2] fresh records
         proof {
             h.sched.lemma_new_inv();
             assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
@@ -3082,6 +3123,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> txns_disjoint(c, old(self).live(c2).unwrap()),
             old(self).sched.inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
         ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
+            crate::protocol::ghost_log_io::recvd_gains(old(self).ins@@, self.ins@@, seq![c]), // [TIO-2] the request crossed
+            crate::protocol::ghost_log_io::sent_same(old(self).outs@@, self.outs@@), // [TIO-2] no reply
     {
         let ghost h0 = *self;
         let ghost s0 = self.sched.inner;
@@ -3148,6 +3191,16 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 if s2.pooled(f.cid) { assert(s2.cmd_of(f.cid) is Some); assert(s1.cmd_of(f.cid) is Some); }
             }
         }
+        proof { // [TIO-2] the request crosses the receive record: the live commands were handed in, `cid`'s just now
+            let hb = *self;
+            assert(hb.host_inv_core());
+            assert forall|c2: u64| c2 != cid && (#[trigger] hb.live(c2)) is Some implies hb.ins@@.contains(hb.live(c2).unwrap()) by {
+                assert(hb.live(c2) == h0.live(c2));
+            }
+            self.ins.borrow_mut().cross(seq![cg]);
+            crate::protocol::ghost_log_io::lemma_crossed_one(hb.ins@@, self.ins@@, cg);
+            Self::lemma_ins_cross(hb, *self, cid, cg);
+        }
     }
 
     /// The host runs the next ready task: the deadline check, the snapshot, the ownership of the context; the
@@ -3161,7 +3214,10 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             old(self).sched.inner.sched_worker_pool.ready@.len() > 0 ==>
                 cmd_view_ok(old(self).sched.inner.sched_worker_pool.ready@[0].spec_cmd(), old(self).e.view()),
         ensures self.host_inv(), self.e == old(self).e,
+            // [TIO-3] IOMatch at the step: a deadline error at most (and the woken commands'), no request taken
+            crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
     {
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]
         let ghost h0 = *self;
         let ghost s0 = self.sched.inner;
         proof { lemma_slots_num(); }
@@ -3327,7 +3383,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// the executing contexts kept, the engine untouched: the invariant holds again.
     proof fn lemma_gone_live(h0: Self, h1: Self, cid: u64)
         requires
-            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps, h1.glog == h0.glog, // [TG-1]
+            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps, h1.glog == h0.glog, h1.ins == h0.ins, // [TG-1], [TIO-2]
             crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, None), // [TIO-1] the finish handed out errors only
             h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
             h1.sched.inner.id_alloc == h0.sched.inner.id_alloc,
@@ -3366,7 +3422,12 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             self.host_inv(),
             self.e.cfg() == old(self).e.cfg(), self.e.env() == old(self).e.env(), extends(old(self).e.log(), self.e.log()),
             self.e.toks_id() == old(self).e.toks_id(),
+            // [TIO-3] IOMatch at the step: the command's reply (its status, when the spec observes it) or its error, then
+            // the woken commands' errors; no request taken
+            exists|rep: Option<crate::ports::tikv::surface::store::Reply>| #[trigger] crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, rep),
+            crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
     {
+        proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]
         let ghost h0 = *self;
         let ghost s0 = self.sched.inner;
         proof { lemma_slots_num(); }
@@ -3503,6 +3564,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         requires
             h0.host_inv(), 0 <= idx < h0.inflight.entries@.len(), h0.inflight.entries@[idx].cid == cid,
             h1.inflight.entries@ == h0.inflight.entries@.remove(idx), h1.snaps@ == h0.snaps@.remove(idx),
+            h1.ins == h0.ins, // [TIO-2]
             h1.e.cfg() == h0.e.cfg(), h1.e.env() == h0.e.env(), h1.e.toks_id() == h0.e.toks_id(), run_ok(&h1.e),
             crate::ports::tikv::surface::onepc::onepc_prims_ok(h1.e.cfg(), replay(h1.e.log())), // [1PC-4c]
             h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
@@ -3574,6 +3636,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             assert(c1 != cid && c2 != cid);
             assert(h1.live(c1) == h0.live(c1) && h1.live(c2) == h0.live(c2));
         }
+        // [TIO-2] the live commands were handed in: the others as before, `cid`'s gone
+        assert forall|c: u64| (#[trigger] h1.live(c)) is Some implies h1.ins@@.contains(h1.live(c).unwrap()) by {
+            assert(c != cid);
+            assert(h1.live(c) == h0.live(c));
+        }
         assert(crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@@)); // [CS-3]
     }
 
@@ -3581,6 +3648,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     pub(crate) fn deadline(&mut self, cid: u64)
         requires old(self).host_inv(),
         ensures self.host_inv(), self.e == old(self).e,
+            // [TIO-3] IOMatch at the step: the deadline error, if the event owned the context; no request taken
+            crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
     {
         let ghost h0 = *self;
         let ghost s0 = self.sched.inner;

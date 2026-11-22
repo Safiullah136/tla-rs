@@ -1618,3 +1618,18 @@ into main until the user asks.
 - Lint: `io_boundary_lint.py` lists TiKV (wrapper `execute_recorded`, constructor `new`, field `Host.outs`).
 - No executable line changed: the extra arguments are tracked (ghost). Verified: `scheduler`, `sched_ghost`,
   `surface::store`, 159 / 0.
+
+**TIO-2 and TIO-3 as built: the sequential host's receive record; every step states both directions.**
+- `Host::ins` is an `IoRec<Command>`, made empty in `Host::new` and crossed in `arrive` only, with the command
+  handed in: `arrive` ensures `recvd_gains(old.ins, ins, [c])` (and `sent_same` of the replies). The crossing is
+  the last thing `arrive` does; `lemma_ins_cross` carries the invariant to the host with the grown record.
+- IOMatch's input half, `Host::rx_ok`: every live command (queued, parked, pooled or in flight) stands in the
+  receive record. `host_inv` is now `host_inv_core && rx_ok` (`host_inv_core` is the invariant as it was);
+  `lemma_gone_live` and `lemma_effect_done` take the record as it was and show `rx_ok` from the kept live
+  commands. The evidence a request carries (`cmd_ready`, `cmd_ticketed`) is still the arrival's premise: the run
+  model is what would derive it (TIO-5).
+- The steps, strict (`step_contracts.py`, row `tikv`): `arrive` takes (`recvd_gains`, `sent_same`); `run_next` and
+  `deadline` hand out errors at most (`replied(.., None)`) and take nothing (`recvd_same`); `effect` hands out its
+  reply and the woken commands' errors (`exists rep. replied(.., rep)`) and takes nothing. The receive gaps
+  accepted until now as "the host contract on arrival" are gone from `KNOWN_GAPS`.
+- No executable line changed. Verified: `scheduler`, 119 / 0, no trigger note.
