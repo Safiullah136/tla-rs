@@ -159,12 +159,12 @@ pub open spec fn keys_view(km: Map<ShardKey, std::collections::HashSet<ShardId>>
 
 pub open spec fn coll_view(st: State) -> m::Coll {
     m::Coll {
-        shards: shards_view(st.shards@),
-        transfers: transfers_view(st.transfers@),
-        keys: keys_view(st.shards_key_mapping.shard_key_to_shard_ids@),
-        resharding: opt_reshard_view(st.resharding),
-        auto: auto(st),
-        moves: moves_view(st.transfers@),
+        shards: shards_view(st.shards@),   // [code]
+        transfers: transfers_view(st.transfers@),   // [code]
+        keys: keys_view(st.shards_key_mapping.shard_key_to_shard_ids@),   // [code]
+        resharding: opt_reshard_view(st.resharding),   // [code]
+        auto: auto(st),   // [code]
+        moves: moves_view(st.transfers@),   // [code]
     }
 }
 
@@ -173,8 +173,20 @@ pub open spec fn collections_view(c: Map<String, State>) -> Map<m::CId, m::Coll>
     Map::new(c.dom().map(|s: String| s@), |k: Seq<char>| coll_view(c[str_key(k)]))
 }
 
+/// [StateMatch] The model's view of a cluster state (theory/contract-framework.md §8.4; qdrant/host.md §9): every field
+/// is read off storage, each collection through `coll_view`.
 pub open spec fn view(s: ClusterState) -> m::CState {
-    m::CState { collections: collections_view(s.collections@), peers: s.peer_address_by_id@.dom() }
+    m::CState {
+        collections: collections_view(s.collections@),   // [code]
+        peers: s.peer_address_by_id@.dom(),   // [code]
+    }
+}
+
+/// [StateMatch] The ties of the replay's fields to the code: none. when: -; relation: true. reason: every field of the
+/// views (`view`, `coll_view`, and `hview`'s other three parts) is read off storage, so the equation alone ties the
+/// replay to the code; the model and the host keep no state the code does not.
+pub open spec fn replay_fields_inv(s: ClusterState, r: m::CState) -> bool {
+    true
 }
 
 /// A storage action as the model's (`None`: outside the first slice). Actions that touch nothing the view keeps
@@ -1582,7 +1594,12 @@ pub proof fn lemma_list_short(st: State, shard: ShardId, peer: PeerId, keys: Seq
 pub type HView = (m::CState, Map<String, CollectionId>, Map<PeerId, Uri>, Map<PeerId, PeerMetadata>);
 
 pub open spec fn hview(s: ClusterState) -> HView {
-    (view(s), s.aliases.0@, s.peer_address_by_id@, s.peer_metadata_by_id@)
+    (
+        view(s),   // [code] the model's view (`view`)
+        s.aliases.0@,   // [code]
+        s.peer_address_by_id@,   // [code]
+        s.peer_metadata_by_id@,   // [code]
+    )
 }
 
 /// One action on the aliases: only `UpdateAliases` changes them.

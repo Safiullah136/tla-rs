@@ -558,3 +558,26 @@ node's log and the receive record).
 **Gates.** QD14-1 (`da69a7b3`): green, 10,418/0, 0 notes. After main (`269e33b6`, raft-rs's StateMatch format) was
 merged in, the merged tree (`60b3ce8b`): green, 10,423/0, 0 notes, about 29 minutes; logs
 `~/gate-logs/merge-qdrant-io-60b3ce8b`.
+
+## 9. StateMatch in the one format (2026-11-22)
+
+The format is `theory/contract-framework.md` §8.4. Qdrant was already in its shape, except for the marks. Both of
+its StateMatch equations compare a view of storage with a replay, and every field of both views is read off
+storage:
+- `node_inv` (QD11, the model level): `known(history) ==> host_inv && view(storage) == run(view0, history)`. `view`
+  gives `CState`'s two fields; each collection reads through `coll_view` (six fields).
+- `events_inv` (QD5d, the node's event log): `ev_ok(ev) ==> host_inv && hview(storage) == ereplay(h0, ev) && ..`.
+  `hview` is a tuple: the model's view, the aliases, the peers' addresses, the peers' metadata.
+
+So there is no tie: the model and the host keep no state the code does not. What changed (form only):
+- *Marks.* `view`, `coll_view` and `hview` give one field or part per line, each `// [code]`.
+- *`replay_fields_inv(s, r)`* (`couple.rs`, beside `view`) is `true`, with the reason in its doc comment, and both
+  invariants state it after their equation (rule 6: the node invariant reaches the ties only through it).
+- *`host_inv` is the code's own invariant* (`code_inv` in the other cases): the first slice's gate on storage, and
+  the cache coupled with storage. Its name is kept: the host's theorems name it.
+- *The condition.* Both equations hold under a condition (`known(history)`, `ev_ok(ev)`): while every segment has a
+  reading. This is quinn's extension (§8.4, "a condition on the equation").
+- *The lint* (`scripts/statematch_lint.py`) has three rows: `qdrant` (`CState`), `qdrant-coll` (`Coll`, a nested
+  record with no tie) and `qdrant-host` (`HView`, a tuple: the lint reads its parts in order, by the names the row
+  gives). It rejects the four mutants tried on it: a mark removed (`hview`'s metadata, `coll_view`'s `auto`), a
+  clause added to `replay_fields_inv`, a field reading the node's event log.
