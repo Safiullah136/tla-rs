@@ -1350,7 +1350,7 @@ pub(crate) proof fn lemma_pnet_one(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Eng
         lemma_ttx_closed(u, cfg0, j, sts[j], sws[j], ts[j], te[j], c2);
         assert(crate::ports::openraft::coupling::wire::pread(u, j, tx[k1].2, wt.1));
         assert(tx.contains((tx[k1].0, wt.1, tx[k1].2)));
-        let k2 = choose|k2: int| 0 <= k2 < tx.len() && tx[k2] == (i, wt.1, wt.2);
+        let k2 = choose|k2: int| #![trigger tx[k2]] 0 <= k2 < tx.len() && tx[k2] == (i, wt.1, wt.2);
         (c2, k2)
     };
     // its place in the run model's record of node j

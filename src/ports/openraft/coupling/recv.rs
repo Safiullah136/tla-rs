@@ -439,7 +439,7 @@ pub proof fn lemma_ae_receipts(l0: Seq<Entry>, l1: Seq<Entry>, u: Set<u64>, v: V
             let base = Set::<int>::range(0, seg.entries.len() as int).map(|t: int| (src, ent_comp(u, v, seg, t)));
             if w != (src, first_comp(u, v, seg)) && w != (src, empty_comp(u, v, seg)) {
                 assert(base.contains(w));
-                let t = choose|t: int| Set::<int>::range(0, seg.entries.len() as int).contains(t) && (src, ent_comp(u, v, seg, t)) == w;
+                let t = choose|t: int| #![trigger ent_comp(u, v, seg, t)] Set::<int>::range(0, seg.entries.len() as int).contains(t) && (src, ent_comp(u, v, seg, t)) == w;
             }
         }
         assert(rx[j] == (l1[q]->Recv_0, l1[q]->Recv_1));

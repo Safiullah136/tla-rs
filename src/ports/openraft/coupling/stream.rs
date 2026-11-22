@@ -301,7 +301,7 @@ pub(crate) proof fn lemma_stream_menu_closed(e: Engine, v: VoteOf, target: u64, 
     }
     assert forall|k: int, r: LRaftMessage| #![trigger ws[k], crate::ports::openraft::coupling::wire::pread(u, me, stream_pmsg(v, seg), r)] 0 <= k < ws.len() && crate::ports::openraft::coupling::wire::pread(u, me, stream_pmsg(v, seg), r) implies ws.contains((ws[k].0, r)) by {
         assert(cs.contains(r));
-        let j = choose|j: int| 0 <= j < cs.len() && cs[j] == r;
+        let j = choose|j: int| #![trigger cs[j]] 0 <= j < cs.len() && cs[j] == r;
         assert(ws[j] == sw[j]);
         assert(ws[k].0 == f);
     }
