@@ -51,6 +51,8 @@ pub ghost struct SchedK {
     pub arr_id: Loc,
     /// [TIO-4] the replies recorded in the history and not yet handed out (their tickets)
     pub pend_id: Loc,
+    /// [TIO-6] the tickets of the requests an executing command was handed (for the history updates after its effect)
+    pub srv_id: Loc,
 }
 
 /// The authorities: the invariant's content — and the deposited tokens of the parked commands (nobody acts on a
@@ -86,6 +88,11 @@ pub tracked struct SchedGhost {
     /// [TIO-6] The run so far: the lengths of the history and of the two records after every atomic step that grew one
     /// of them (the arrival, a history update, the hand-over), from the host's making.
     pub ghost hist: Seq<super::sched_store::Bound>,
+    /// [TIO-6] The requests a thread took a ticket for while its command was live (`ghost_store_served`): the index in the
+    /// receive record and the command there. A history update after the command's effect (the commit's status segment)
+    /// names the request it serves by the ticket.
+    pub srv: GhostIMapAuth<nat, (nat, Command)>,
+    pub ghost srv_next: nat,
 }
 
 impl SchedGhost {
@@ -107,7 +114,9 @@ impl SchedGhost {
         &&& self.pend.id() == k.pend_id && pend_ok(self.store@.log, self.pend@) // [TIO-4]
         &&& forall|a: nat| #[trigger] self.pend@.dom().contains(a) ==> a < self.pend_next
         &&& glog_is(self.glog, self.store@) // [TG-1]
-        &&& super::sched_store::run_inv(self.store@.log, self.ins@, self.outs@, self.hist) // [TIO-6]
+        &&& super::sched_store::run_inv(self.store@.cfg, self.store@.log, self.ins@, self.outs@, self.hist) // [TIO-6]
+        &&& self.srv.id() == k.srv_id && srv_ok(self.ins@, self.srv@) // [TIO-6]
+        &&& forall|a: nat| #[trigger] self.srv@.dom().contains(a) ==> a < self.srv_next
     }
 
     /// [T2-4c] The store's side of the invariant's value.
@@ -125,6 +134,11 @@ impl SchedGhost {
             cmd: self.cmd@,
         }
     }
+}
+
+/// [TIO-6] Every ticket names a request of the receive record.
+pub open spec fn srv_ok(ins: Seq<Command>, srv: IMap<nat, (nat, Command)>) -> bool {
+    forall|a: nat| #[trigger] srv.dom().contains(a) ==> srv[a].0 < ins.len() && ins[srv[a].0 as int] == srv[a].1
 }
 
 /// The invariant's predicate: the authorities are the constant's and their value satisfies the fine invariant.
@@ -1291,6 +1305,9 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         old(tok).value()->Taken_0.has_cmd(),
         log_frame(replay(old(st_half)@.log), replay(st1.log), old(tok).value()->Taken_0.spec_cmd()),
         crate::ports::tikv::surface::segments::extends(old(st_half)@.log, st1.log), // [CS-3] the history only grows
+        // [TIO-6] the receive half: a first-slice effect's segments claim only the facts its command carries
+        crate::ports::tikv::surface::run_model::slice_eff(old(st_half)@.env, old(tok).value()->Taken_0.spec_cmd()) ==>
+            crate::ports::tikv::surface::run_model::segs_claim(old(st_half)@.cfg, old(st_half)@.log, st1.log, old(tok).value()->Taken_0.spec_cmd()),
     ensures
         old(slot_half)@.contains_key(cid),
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.insert(cid, c1),
@@ -1322,13 +1339,19 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
         tok.update(&mut g.cmd, CmdState::Done(t, false));
         let ghost log0 = g.store@.log;
+        // [TIO-6] the command is live: it was handed in (`store_ok`), at some index of the receive record
+        assert(live_cmd(v0, cid) == Some(t.spec_cmd()));
+        assert(sv0.ins.contains(t.spec_cmd()));
+        let ghost u = choose|u: int| 0 <= u < g.ins@.len() && g.ins@[u] == t.spec_cmd();
+        let ghost sl = crate::ports::tikv::surface::run_model::slice_eff(g.store@.env, t.spec_cmd());
         glog_record(&mut g.glog, g.store@, st1); // [TG-1] the command's segments, recorded through the handle
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3] the replies keep their records
         lemma_pend_extends(log0, st1.log, g.pend@); // [TIO-4]
         assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
-        super::sched_store::lemma_run_push(log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@); // [TIO-6] the update's boundary
-        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
+        assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
+        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, Some(u as nat), sl); // [TIO-6] the update's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: Some(u as nat), sl });
         assert(g.view(k).slots =~= v1.slots);
         assert(g.view(k).cmd =~= v1.cmd);
         assert(g.view(k) == v1);
@@ -1429,8 +1452,14 @@ pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostV
         crate::protocol::ghost_log_io::lemma_crossed_one(ins0, g.ins@, cmd);
         assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
         crate::ports::tikv::surface::segments::lemma_extends_refl(g.store@.log);
-        super::sched_store::lemma_run_push(g.store@.log, ins0, g.outs@, g.hist, g.store@.log, g.ins@, g.outs@); // [TIO-6] the arrival's boundary
-        g.hist = g.hist.push(super::sched_store::Bound { log: g.store@.log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
+        assert(g.ins@.take(ins0.len() as int) =~= ins0);
+        super::sched_store::lemma_run_push(g.store@.cfg, g.store@.log, ins0, g.outs@, g.hist, g.store@.log, g.ins@, g.outs@, None, false); // [TIO-6] the arrival's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: g.store@.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });
+        assert(srv_ok(g.ins@, g.srv@)) by { // the tickets' requests stay where they are
+            assert forall|a2: nat| #[trigger] g.srv@.dom().contains(a2) implies g.srv@[a2].0 < g.ins@.len() && g.ins@[g.srv@[a2].0 as int] == g.srv@[a2].1 by {
+                assert(g.ins@.take(ins0.len() as int)[g.srv@[a2].0 as int] == ins0[g.srv@[a2].0 as int]);
+            }
+        }
         assert(g.sview() == (StoreView { arr: sv0.arr.insert(a, cmd), ins: sv0.ins.push(cmd), st: sv0.st }));
         lemma_store_ok_arrive(k.tok_id, v, sv0, g.sview(), a, cmd);
         assert(g.wf(k));
@@ -1512,8 +1541,9 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3]
         lemma_pend_extends(log0, st1.log, g.pend@); // [TIO-4]
         assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
-        super::sched_store::lemma_run_push(log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@); // [TIO-6] the update's boundary
-        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
+        assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
+        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, None, false); // [TIO-6] the update's boundary (it names no request)
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
         lemma_store_ok_decide(k.tok_id, v, sv0, g.sview());
         assert(g.wf(k));
@@ -1595,9 +1625,87 @@ pub proof fn ghost_store_hand_over(tracked inv: &SchedInv, x: crate::ports::tikv
         crate::ports::tikv::surface::store::lemma_io_out_cross(log, outs0, x);
         assert(g.outs@.take(outs0.len() as int) =~= outs0);
         crate::ports::tikv::surface::segments::lemma_extends_refl(log);
-        super::sched_store::lemma_run_push(log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@); // [TIO-6] the hand-over's boundary
-        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len() });
+        assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
+        super::sched_store::lemma_run_push(g.store@.cfg, log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@, None, false); // [TIO-6] the hand-over's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });
         assert(g.sview() == g.sview());
+        assert(g.wf(k));
+    });
+}
+
+/// [TIO-6] The ticket of the request an executing command was handed: its command is live (its token is `Taken`), so
+/// it stands in the receive record (`store_ok`); the ticket names its index there. Taken before the effect, for the
+/// history updates that follow it (after the effect the command is no longer live).
+pub proof fn ghost_store_served(tracked inv: &SchedInv, tracked tok: &CmdTok, tracked cred: OpenInvariantCredit)
+    -> (tracked t: GhostIPointsTo<nat, (nat, Command)>)
+    requires
+        tok.id() == inv.constant().cmd_id,
+        tok.value() is Taken, tok.value()->Taken_0.has_cmd(),
+    ensures t.id() == inv.constant().srv_id, t.value().1 == tok.value()->Taken_0.spec_cmd(),
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let tracked mut out: Map<nat, GhostIPointsTo<nat, (nat, Command)>> = Map::tracked_empty();
+    let ghost mut a: nat = 0;
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v = g.view(k);
+        tok.agree(&g.cmd);
+        let ghost cid = tok.key();
+        let ghost cmd = tok.value()->Taken_0.spec_cmd();
+        assert(v.cmd.dom().contains(cid) && v.cmd[cid] == tok.value());
+        assert(live_cmd(v, cid) == Some(cmd));
+        assert(g.sview().ins.contains(cmd));
+        let ghost u = choose|u: int| 0 <= u < g.ins@.len() && g.ins@[u] == cmd;
+        a = g.srv_next;
+        assert(!g.srv@.dom().contains(a));
+        let tracked t = g.srv.insert(a, (u as nat, cmd));
+        g.srv_next = a + 1;
+        assert(g.sview() == g.sview());
+        assert(g.wf(k));
+        out.tracked_insert(a, t);
+    });
+    out.tracked_remove(a)
+}
+
+/// [TIO-6] `ghost_store_decide` for an update that serves a request (the commit's status segment, recorded after the
+/// command's effect): the ticket names the request; a first-slice effect's new segments claim only the facts it carries.
+pub proof fn ghost_store_decide_for(tracked inv: &SchedInv, tracked st_half: &mut GhostVar<StoreSt>, st1: StoreSt,
+    tracked srv: &GhostIPointsTo<nat, (nat, Command)>, tracked cred: OpenInvariantCredit)
+    requires
+        old(st_half).id() == inv.constant().st_id,
+        crate::ports::tikv::surface::segments::extends(old(st_half)@.log, st1.log),
+        super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
+        st1.others == old(st_half)@.others, st1.id == old(st_half)@.id,
+        replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
+        forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(old(st_half)@.log, t, c) ==> crate::ports::tikv::surface::compose_bridge::authorized(st1.log, t, c),
+        forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),
+        replay(st1.log).fence == replay(old(st_half)@.log).fence, replay(st1.log).mins == replay(old(st_half)@.log).mins, replay(st1.log).locks == replay(old(st_half)@.log).locks,
+        srv.id() == inv.constant().srv_id,
+        crate::ports::tikv::surface::run_model::slice_eff(old(st_half)@.env, srv.value().1) ==>
+            crate::ports::tikv::surface::run_model::segs_claim(old(st_half)@.cfg, old(st_half)@.log, st1.log, srv.value().1),
+    ensures st_half.id() == old(st_half).id(), st_half@ == st1,
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v = g.view(k);
+        let ghost sv0 = g.sview();
+        g.store.agree(st_half);
+        srv.agree(&g.srv);
+        let ghost u = srv.value().0;
+        let ghost sl = crate::ports::tikv::surface::run_model::slice_eff(g.store@.env, srv.value().1);
+        assert(g.srv@.dom().contains(srv.key()));
+        let ghost log0 = g.store@.log;
+        glog_record(&mut g.glog, g.store@, st1);
+        g.store.update(st_half, st1);
+        lemma_io_out_extends(log0, st1.log, g.outs@);
+        lemma_pend_extends(log0, st1.log, g.pend@);
+        assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
+        assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
+        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, Some(u), sl);
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: Some(u), sl });
+        assert(g.sview() == (StoreView { st: st1, ..sv0 }));
+        lemma_store_ok_decide(k.tok_id, v, sv0, g.sview());
         assert(g.wf(k));
     });
 }

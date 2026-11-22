@@ -70,7 +70,7 @@ use vstd::iset::ISet;
 use super::clatch::CLatches;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp; // [T2-4c (3)] the worker's write context
 use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, env_grows};
-use super::sched_ghost::{ghost_store_arrive, ghost_store_env, ghost_store_decide, ghost_store_other, ghost_store_reply}; // [CS-3] ghost_store_reply
+use super::sched_ghost::{ghost_store_arrive, ghost_store_env, ghost_store_decide, ghost_store_decide_for, ghost_store_served, ghost_store_other, ghost_store_reply}; // [CS-3] ghost_store_reply
 use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label, lemma_decide_composed, decide_label, decide_fresh, decide_segs};
 use crate::protocol::TiKV::ghost_log::action_seg;
 use crate::ports::tikv::surface::effects::{run_effect, run_effect_exec, lemma_effect_certify, cmd_gate, lemma_cmd_gate, effect_ok, effect_cert, keys_carried};
@@ -3957,10 +3957,11 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let tracked (st_auth, st_var) = GhostVarAuth::<StoreSt>::new(st0);
     let tracked (arr, _as) = GhostIMapAuth::<nat, Command>::new(IMap::empty());
     let tracked (pend, _ps) = GhostIMapAuth::<nat, crate::ports::tikv::surface::store::Reply>::new(IMap::empty()); // [TIO-4] the pending replies
+    let tracked (srv, _ss) = GhostIMapAuth::<nat, (nat, Command)>::new(IMap::empty()); // [TIO-6] the served requests' tickets
     let ghost k = SchedK {
         size: latches.size, tok_id: latches.tok_id@, lat_ids: latches.var_ids@, slot_ids,
         alloc_id, pool_id, cmd_id: cmd.id(),
-        st_id: st_var.id(), arr_id: arr.id(), pend_id: pend.id(),
+        st_id: st_var.id(), arr_id: arr.id(), pend_id: pend.id(), srv_id: srv.id(),
     };
     let ghost ppred = PoolPred { pool_id, cmd_id: k.cmd_id };
     let pool = SchedPool::new_for_port();
@@ -3977,10 +3978,10 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
     // [TG-1] the store's history so far, taken behind the library's handle (it is a legal closed log: `st_run_ok`)
     let tracked glog = super::sched_store::glog_start(st0);
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0 }] }; // [TIO-4] fresh records; [TIO-6] the run starts
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0, served: None, sl: false }], srv, srv_next: 0nat }; // [TIO-4] fresh records; [TIO-6] the run starts
     proof {
         lemma_slots_num();
-        super::sched_store::lemma_run_start(st0.log); // [TIO-6]
+        super::sched_store::lemma_run_start(st0.cfg, st0.log); // [TIO-6]
         assert(g.wf(k));
         let v = g.view(k);
         assert(v.lat =~= lat_v);
@@ -5395,6 +5396,9 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             store_composed(old(e).cfg(), old(e).id(), log1, old(e).env(), old(e).others(), sch1),
             log_frame(replay(old(e).log()), replay(log1), old(tok).value()->Taken_0.spec_cmd()),
             crate::ports::tikv::surface::onepc::onepc_prims_ok(old(e).cfg(), replay(log1)), // [1PC-4c]
+            // [TIO-6] the receive half: a first-slice effect's segments claim only the facts its command carries
+            crate::ports::tikv::surface::run_model::slice_eff(old(e).env(), old(tok).value()->Taken_0.spec_cmd()) ==>
+                crate::ports::tikv::surface::run_model::segs_claim(old(e).cfg(), old(e).log(), log1, old(tok).value()->Taken_0.spec_cmd()),
         ensures
             e.log() == log1, e.view() == view_after(old(e).view(), batch.modifies@),
             e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.others() == old(e).others(), e.sched() == sch1, e.toks_id() == old(e).toks_id(),
@@ -5455,6 +5459,9 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             store_composed(old(e).cfg(), old(e).id(), log1, old(e).env(), old(e).others(), sch1),
             log_frame(replay(old(e).log()), replay(log1), old(tok).value()->Taken_0.spec_cmd()),
             crate::ports::tikv::surface::onepc::onepc_prims_ok(old(e).cfg(), replay(log1)), // [1PC-4c]
+            // [TIO-6] the receive half: a first-slice effect's segments claim only the facts its command carries
+            crate::ports::tikv::surface::run_model::slice_eff(old(e).env(), old(tok).value()->Taken_0.spec_cmd()) ==>
+                crate::ports::tikv::surface::run_model::segs_claim(old(e).cfg(), old(e).log(), log1, old(tok).value()->Taken_0.spec_cmd()),
         ensures
             r ==> e.log() == log1 && e.view() == view_after(old(e).view(), batch.modifies@)
                 && e.cfg() == old(e).cfg() && e.id() == old(e).id() && e.env() == old(e).env() && e.others() == old(e).others() && e.sched() == sch1 && e.toks_id() == old(e).toks_id()
@@ -5536,6 +5543,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             assert forall|t: int| !(#[trigger] crate::ports::tikv::surface::ready::cmd_has_txn(tok.value()->Taken_0.spec_cmd(), t))
                 implies crate::ports::tikv::surface::ready::txn_kept(s0, s0, t) by {}
             assert(log_frame(s0, s0, tok.value()->Taken_0.spec_cmd()));
+            crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(st0.cfg, st0.log, tok.value()->Taken_0.spec_cmd()); // [TIO-6] no segment
             ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, h0[cid], st0, cred);
             assert(half@ =~= h0);
             lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
@@ -6116,6 +6124,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, response_policy, .. } = wr;
                 // [PL-8] upstream's `handle_non_persistent_write_result`: an acquire's locks go into the peer's in-memory
                 // table when it takes them (`try_write_in_memory_pessimistic_locks`), with no proposal; otherwise Raft
+                // [TIO-6] the ticket of the request this command was handed, taken while the command is live (for the status
+                // segment's update, after the effect)
+                let Tracked(cred_s) = create_open_invariant_credit();
+                let tracked srv_t;
+                proof { srv_t = ghost_store_served(self.sched.inv.borrow(), &tok, cred_s); }
                 let in_mem = self.sched.in_memory_for(tag)
                     && self.sched.effect_mem_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), &batch, Ghost(log1), Ghost(sch1));
                 // [PL-7] the proposal may be refused (upstream's `async_write` finishing with an error): nothing written
@@ -6146,7 +6159,12 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         if crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == si {
                             crate::ports::tikv::surface::replies::lemma_commit_reply(cfg, si, h, vn, env0, oth, sch0, toks_dom, cg, v0, wrg, log1, sch1);
                             crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
-                            ghost_store_decide(self.sched.inv.borrow(), &mut st_half, st_of(&e), cred_o);
+                            // [TIO-6] the status segment claims the transaction begun, a fact the commit carries
+                            assert(t == cg.lock_ts.0 as int && cmdg == Command::Commit(cg));
+                            crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(cfg, log1, cmdg);
+                            crate::ports::tikv::surface::run_model::lemma_observe_label_of_cmd(cfg, cg);
+                            crate::ports::tikv::surface::run_model::lemma_segs_claim_push(cfg, log1, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
+                            ghost_store_decide_for(self.sched.inv.borrow(), &mut st_half, st_of(&e), &srv_t, cred_o);
                             let r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: e.log().len() as int };
                             let tracked t = ghost_store_reply(self.sched.inv.borrow(), &st_half, r, cred_r);
                             tk = Some(t); // [TIO-4] the reply's ticket, for the hand-over

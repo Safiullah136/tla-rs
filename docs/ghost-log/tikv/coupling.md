@@ -1941,3 +1941,20 @@ the code: `st1.log == old.log`), and `CHost::new` starts the records empty (`lem
 yet: the receive half is TIO-6.1b. Verified at the default rlimit: `sched_store` + `sched_ghost` 52, `scheduler`
 133, 0 errors, no trigger notes; the opaque clause cost no other opening of the invariant anything.
 
+
+**TIO-6.1b as built: the receive half.** `Bound` gained `served` (the index in the receive record of the request a
+history update served) and `sl` (whether that request was a first-slice effect at the environment of the step);
+`run_inv` gained `recv_ok` at every step: the served request had been handed in before the step, and, a first-slice
+effect, the step's new segments claim only the facts it carries (`segs_claim` over the prefixes).
+- `ghost_ctx_effect` names the request itself: the command is live (`Taken`), so it is in the receive record
+  (`store_ok`). It now requires `slice_eff ==> segs_claim` of its caller; `effect_c` and `effect_mem_c` pass it up to
+  `CHost::effect`, where `effect_ok` gives it (TIO-5c-1); a refused proposal adds no segment.
+- The commit's status segment is recorded in a later atomic step, when the command is no longer live (`Done`). A
+  difference from the design: the thread takes a *ticket* while the command is live (`ghost_store_served`, a new
+  authority `srv` in the invariant, `srv_ok`: every ticket names a request of the receive record) and shows it at the
+  status update (`ghost_store_decide_for`).
+- Updates that name no request (`ghost_store_decide`: a read's segment, an async decision) have `served: None`.
+- The scope premise for the run theorem will read on the ghost run: every update serves a first-slice request
+  (no reads, no async decisions); the environment changes during a concurrent run, so it cannot be stated on the
+  receive record against one environment as `slice_reqs` is for `Host`.
+Verified at the default rlimit: `sched_store` + `sched_ghost` 54, `scheduler` 133, 0 errors, no trigger notes.
