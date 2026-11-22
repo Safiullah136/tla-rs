@@ -168,18 +168,62 @@ pub open spec fn io_ok(wl: WLog, sv: StoreView) -> bool {
     &&& forall|j: int| #![trigger sv.puts@@[j]] 0 <= j < sv.puts@@.len() ==> sent_rec(wl.log@@)[j] == put_msg(widx(wl), sv.puts@@[j])
 }
 
-/// THE COUPLING between the writer's log and the loop's view of the store: the log is the writer's, it has told
-/// nothing, its view is the history it last learned (a prefix of the one the loop knows), and its requests are the
-/// loop's puts.
-pub open spec fn wl_coupled(wl: WLog, K: TxnIn, sv: StoreView) -> bool {
+// ---------------------------------------------------------------
+// [StateMatch] The one format (theory/contract-framework.md §8.4; coupling.md §6): the writer keeps none of its
+// node's state. What it learned, what it sent and what it told all crossed its I/O, so every field of the view is
+// the replay's, every tie is `true`, and the clauses that tie the node to the loop are IOMatch's (`wl_io`).
+// ---------------------------------------------------------------
+
+/// The writer's node as the code holds it: nothing of it; every field is the replay's.
+pub open spec fn wview(r: DNode) -> DNode {
+    DNode {
+        hist: r.hist,   // [replay]
+        puts: r.puts,   // [replay]
+        told: r.told,   // [replay]
+    }
+}
+
+/// when: -; relation: true. reason: the code keeps no history of its own; the history the writer learned is tied to
+/// the store's answers and to the bytes it learned by IOMatch (`wl_io`, `io_ok`). The loop's `read_snapshot` is a
+/// prefix of the store's versions but can be older than what the writer learned, so it is not this field.
+pub open spec fn tie_hist(s: DNode) -> bool { true }
+
+/// when: -; relation: true. reason: the code keeps no list of its requests; they are tied to the put record by
+/// IOMatch (`wl_io`, `io_ok`).
+pub open spec fn tie_puts(s: DNode) -> bool { true }
+
+/// when: -; relation: true. reason: what the writer told is its return value, tied by IOMatch (`wl_io` while the loop
+/// runs: nothing told; `wl_finish` at the return).
+pub open spec fn tie_told(s: DNode) -> bool { true }
+
+/// The ties, together: none connects the node to executable state.
+pub open spec fn replay_fields_inv(s: DNode) -> bool {
+    &&& tie_hist(s)
+    &&& tie_puts(s)
+    &&& tie_told(s)
+}
+
+/// IOMATCH for the node's fields, while the loop runs: the writer has told nothing; its history is the bytes it last
+/// learned, a prefix of the store's versions as the loop knows them; its requests are the put record's.
+pub open spec fn wl_io(wl: WLog, sv: StoreView) -> bool {
     let n = wnode(wl.log@);
-    &&& wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K))
     &&& n.told is None
     &&& n.hist == dh(wl.hk@)
     &&& wl.hk@.len() <= sv.h@@.len()
     &&& forall|j: int| 0 <= j < wl.hk@.len() ==> #[trigger] sv.h@@[j] == wl.hk@[j]
     &&& n.puts.len() == sv.puts@@.len()
     &&& forall|j: int| #![trigger sv.puts@@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@@[j].0)
+}
+
+/// THE COUPLING between the writer's log and the loop's view of the store: the log is the writer's (LogRefines);
+/// StateMatch, in the one format, empty (the view is the replay, no tie); IOMatch for the node's fields (`wl_io`)
+/// and for the records (`io_ok`); the handle's guarantee.
+pub open spec fn wl_coupled(wl: WLog, K: TxnIn, sv: StoreView) -> bool {
+    let n = wnode(wl.log@);
+    &&& wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K))
+    &&& wview(n) == n
+    &&& replay_fields_inv(n)
+    &&& wl_io(wl, sv)
     &&& io_ok(wl, sv)
     &&& wcert(wl)
 }

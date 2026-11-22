@@ -1195,3 +1195,41 @@ flush accounting of `Counter::push` relies on its contract. The index now resolv
 declarations to `TimelyP`'s implementations (`action_holds`, `cfg_ok` with `no_zero_cycle`, ...: instance 108
 → 219 lines, spec +56); the own figure stays 804.
 
+## 12. StateMatch in the one format (2026-11-22)
+
+The format is `theory/contract-framework.md` §8.4. Timely was in its shape except for the marks. StateMatch is one
+equation in `Subgraph::logs_core` (`progress/subgraph.rs`), `replay(init_lview, log) == lview()`, and the worker's
+view `LView` has two fields, both computed from the code: `temp` from the pre-exchange buffer, `prop` from the
+tracker with every pointstamp change it has received applied at once. So there is no tie. What changed (form only):
+- *Marks.* `lview`'s two fields carry `// [code]`.
+- *`replay_fields_inv(&self, s)`* beside `lview`, `true` with its reason; `logs_core` states it after the equation.
+- *What the rest of `logs` is.* `outputs_ok` binds what the log says each child was told (`told_at`) to the view's
+  frontiers: the output to the children, IOMatch's kind. `scope_out_ok` is the code's own invariant (`code_inv` in
+  the format): the scope's output capabilities are the image of the tracker's output view. Their names are kept;
+  `logs`' doc comment says which is which. The sends and receipts (`spec_sent`, `spec_received`) are IOMatch.
+- *The condition.* The equation holds under `laws_hold && gate && view_exact`. Unlike quinn's and Qdrant's
+  conditions, it reads premise flags (PREMISE in §8.3's census: `exact`, the tracker's exactness): the view is the
+  model's only while every accumulation has been exact. The view itself reads none of them (the lint forbids it).
+- *The lint* has a `timely` row. *The audit surface:* `replay_fields_inv` is classed as coupling
+  (`audit_surface.py`), and the index is regenerated (coupling +1).
+
+The field table, generated (`python3 scripts/statematch_lint.py timely --table`):
+
+| `LView` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `temp` | code | `batch_msg(shape, self.local_pointstamp@)` | | |
+| `prop` | code | `cm_all(dataflow_of(tr), pconfig_of(tr), pending_view(tr).add(inner_part(ext_of::<TInner>(shape), batch_msg(shape, self.final_pointstamp@))))` | | |
+
+Verified: the Timely modules, 1,144 verified, 0 errors, as at `main`. No proof changed.
+
+Negative controls (each mutant of `progress/subgraph.rs`, all Timely modules verified):
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| `lview`'s `temp` read as the empty multiset | 3 errors | `activate_child`, `send_progress`, `step` |
+| `lview`'s `prop` without the post-exchange buffer | 4 errors | `accept_frontier`, `propagate_pointstamps`, `lemma_inject_initial_end`, `step` |
+| `scope_out_ok`'s first clause replaced by `true` | 2 errors | `lemma_out_propagate`, `lemma_scope_output` |
+
+**Gate (2026-11-22).** On `2eb67966`, clean and pushed (`main` `d025b77f` is in it): format, lint, test, rolling,
+mako, drift all pass; rolling 10,489 verified, 0 errors (as on `main`); 0 trigger notes; the audit surface matches
+every index. Logs in `~/gate-logs/timely-statematch-2eb67966`. Not merged into `main`.
