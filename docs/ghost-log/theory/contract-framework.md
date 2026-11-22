@@ -1164,8 +1164,9 @@ The ten cases write StateMatch in ten ways, so a reviewer cannot read them the s
 format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
 field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
 (`raftrs/coupling.md` §1.2), quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
-section), libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below), and Qdrant
-(`qdrant/host.md` §9: every field of its views is code, so it has no tie). This section is the format.
+section), libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below), Qdrant
+(`qdrant/host.md` §9: every field of its views is code, so it has no tie), and delta-rs (`delta-rs/coupling.md` §6:
+the opposite, every field is the replay's and every tie `true`). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
@@ -1236,6 +1237,11 @@ query into the iterator's spec functions (45 uses of `ucands`); the user chose t
 §20.3, G1). The lint names it in kad's forbidden pattern, so the view cannot read it directly. kad also moved one
 field off AUX state: `table` read the logged table `gtab`; it now reads the replay, and the equation moved into
 `tie_table` (rule 2).
+
+**delta-rs, the degenerate instance (2026-11-22).** A writer keeps none of its node's state: what it learned, what it
+sent and what it told all crossed its I/O. So its view is the replay (every field `[replay]`), its three ties are
+`true`, and the clauses that tie the node to the loop are IOMatch's (`wl_io`, `delta-rs/coupling.md` §6). Its
+StateMatch is empty, and says so in the format's terms. Qdrant is the other end: every field code, no tie.
 
 ### 8.5 The I/O boundary across the cases (2026-11-21)
 

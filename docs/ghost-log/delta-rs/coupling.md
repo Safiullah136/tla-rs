@@ -303,3 +303,37 @@ the replay to ghost I/O state, which is IOMatch's matter. delta-rs's StateMatch 
   `wl_coupled` stays as it is, and §8.4 records why delta-rs's StateMatch is empty. A few hours.
 - (3) *Tie `hist` to the snapshot.* Not form only: it changes what the coupling says (the snapshot can lag `hk`).
   Not recommended.
+
+### 6.1 As built (2026-11-22, way (1), the user's choice)
+
+In `coupling/writer.rs`:
+- `wview(r)`: the node as the code holds it, every field `[replay]`. `tie_hist`, `tie_puts`, `tie_told`: each `true`,
+  with its reason. `replay_fields_inv(s)` is the three.
+- `wl_io(wl, sv)`: the six clauses `wl_coupled` held about the node's fields, unchanged and in their order, named for
+  what they are: IOMatch for the node (nothing told while the loop runs; the history is the bytes last learned, a
+  prefix of the store's versions; the requests are the put record's).
+- `wl_coupled` = LogRefines (`wlog_ok`), StateMatch (`wview(n) == n`, `replay_fields_inv(n)`: both hold of every
+  node), IOMatch (`wl_io`, `io_ok`), the handle's guarantee (`wcert`).
+- The lint has a `delta-rs` row; its forbidden pattern keeps the view off `hk`, the store's view and the log handle.
+
+The field table, generated (`python3 scripts/statematch_lint.py delta-rs --table`):
+
+| `DNode` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `hist` | replay | `r.hist` | `tie_hist`: `true` | when: -; relation: true. reason: the code keeps no history of its own; the history the writer learned is tied to the store's answers and to the bytes it learned by IOMatch (`wl_io`, `io_ok`). The loop's `read_snapshot` is a prefix of the store's versions but can be older than what the writer learned, so it is not this field. |
+| `puts` | replay | `r.puts` | `tie_puts`: `true` | when: -; relation: true. reason: the code keeps no list of its requests; they are tied to the put record by IOMatch (`wl_io`, `io_ok`). |
+| `told` | replay | `r.told` | `tie_told`: `true` | when: -; relation: true. reason: what the writer told is its return value, tied by IOMatch (`wl_io` while the loop runs: nothing told; `wl_finish` at the return). |
+
+Verified: the delta-rs modules, 261 verified, 0 errors, as at `main` (6 min 57 s against 6 min 53 s). No proof
+changed.
+
+Negative controls (each mutant of `coupling/writer.rs`, all delta-rs modules verified):
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| A field of the view read wrong: `hist: Seq::empty()` | 1 error | `lemma_wl_push` (`wview(n) == n` after a step) |
+| `wl_io`'s `hist == dh(hk)` dropped | 2 errors | `wl_put`, `wl_finish` |
+| `wl_io`'s "nothing told" dropped | 2 errors | `wl_put`, `wl_finish` |
+
+The first shows that the equation is checked although it holds of every node by construction: a view that differs
+from the replay fails where the log grows. The other two show that the IOMatch part carries the load.
