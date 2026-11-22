@@ -56,6 +56,30 @@ enum Entry {
 
 ## 2. State view: how a `Behaviour` reads as a `Node`
 
+**In the one format (2026-11-22, §20).** StateMatch is `inv_body`'s `gl::replay(gid, glog) == node_view()`, with
+`replay_fields_inv(replay)` (the ties) and `code_inv()` beside it (`surface/couple.rs`). The view is generated from
+`surface/view_schema.json`, whose fifth column is the source. The table below is generated
+(`python3 scripts/statematch_lint.py kad --table`; the lint checks the marks, that each `[replay]` accessor's body is
+the replay's field, the ties and their order). The table that follows it is the design table of 2026-10, kept for
+the code sites it names.
+
+| `Node` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `id` | code | `id` | | |
+| `store` | mixed: the record from the code's store; `origin`, `hops` from the replay | `Map::new(st.dom(), \|k: spec::Key\| record_view(st[k], self.grec_of()[k]))` | `tie_store`: `true` | when: -; relation: true. reason: the code's `Record` keeps no provenance (`origin`, `hops`); the view takes it from the replay, and no clause compares it with the code. |
+| `providers` | code | `Map::new(pv.dom(), \|kp: (spec::Key, spec::PeerId)\| provider_view(pv[kp]))` | | |
+| `provided` | code | `Map::new(pv.dom().filter(\|kp: (spec::Key, spec::PeerId)\| kp.1 == id).map(\|kp: (spec::Key, spec::PeerId)\| kp.0), \|k: spec::Key\| provider_view(pv[(k, id)]).addrs)` | | |
+| `next_seq` | replay | `self.gnext_seq()` | `tie_next_seq`: `true` | when: -; relation: true. reason: the code numbers no requests; the spec's sequence numbers name requests only in the replay (`pending`, `issued`). |
+| `pending` | replay | `self.gpending()` | `tie_pending`: `waits_ok(self.queries, s.pending)` | A lookup in the pool that has not finished waits for a candidate only with a lookup request to it pending (`waits_ok`, K3-4b). when: always; relation: subset (a waited-for candidate has a pending request). `tie_issued`'s `puts_ok` reads `pending` as well. |
+| `issued` | replay | `self.gissued()` | `tie_issued`: `puts_ok(self.queries, s.pending, s.issued)` | A publication's second phase puts to each target once: its PUTs went to targets the pool emitted, distinct ones, and a pending one goes to a target that has not acknowledged (`puts_ok`, K3-5). when: always; relation: subset, distinct. It reads `pending` too, and holds one clause of the pool alone (acknowledgements among the emitted targets); opaque, it is not split (rule 4). |
+| `next_query` | code | `self.queries.spec_next_id()` | | |
+| `queries` | mixed: a pool query's candidates, paths, owner and acknowledgements from the pool; the rest from the replay | `queries_view(self.queries, self.gqueries_of())` | `tie_queries`: `query_inv(self.queries, s.queries, self.gcfg@)` | Every query of the pool has a record it agrees with (`pq_ok`: its kind, step, quorum and activity, the target of a lookup), and every record's id is below the pool's next one (`query_inv`, K3-6). when: always; relation: eq per pool query (`pq_ok`), bound (ids). It holds the pool's own well-formedness too; opaque, it is not split (rule 4). |
+| `outputs` | replay | `self.goutputs()` | `tie_outputs`: `true` | when: -; relation: true. reason: outputs are handed to the application, not kept; IOMatch binds the queue to them (`queue_ok_seq` below, `event_ok`). |
+| `table` | replay | `self.gtable()` | `tie_table`: `&&& s.table == table_of(s.table.dom(), self.gtab@) &&& table_inv(self.gtab@, s.table.dom(), self.gid(), self.gcfg@) &&& live_ok(self.gtab@, self.kbuckets)` | The spec's table is the touched buckets of the logged routing table `gtab` (AUX: the table as far as the log has reached), which is well formed, the node's and of the model's capacity, its untouched buckets empty (`table_inv`); the live table is it with each bucket maintained at most once (`live_ok`: the maintenance the application's walks did, which the next entry point logs, `catch_up`). when: always; relation: eq (through `gtab`), bound (the live table ahead by maintenance). |
+| `manual` | replay | `self.gmanual()` | `tie_manual`: `true` | when: -; relation: true. reason: the code keeps no record of the peers the application added by hand. |
+
+The design table (2026-10):
+
 | `Node` field | Code | View |
 |---|---|---|
 | `id` | `local_peer_id` | `peer_rank(id)`: an injective uninterpreted map from `PeerId` to the spec's ranks (KG1) |
@@ -820,3 +844,35 @@ each goes whole under its main field.
 3. (G2 only) *The mirror goes.*
 4. *Checks.* A kad row in `scripts/statematch_lint.py` (the accessors checked against their bodies, as raft-rs), the
    field table into §2, at least three negative controls, the gate. Top theorems unchanged.
+
+### 20.5 Record (2026-11-22)
+
+The user chose T1 and G1. Done as planned, in one step (the view and the ties go together: once `table` reads the
+replay, the equation it carried must already be in `tie_table`).
+- *Marks.* `view_schema.json` gives every field a source; `provided` is one line now, so that its mark sits on its
+  line. `table` reads `gtable()`, an accessor of the replay like the other six.
+- *The ties.* Eight, in `surface/couple.rs` (§2's table): four are `true` with a reason (`store`, `next_seq`,
+  `outputs`, `manual`), four wrap the existing predicates unchanged (`waits_ok`, `puts_ok`, `query_inv`, and for
+  `table` the old view equation with `table_inv` and `live_ok`). `code_inv` holds nine clauses of the code alone.
+  `inv_body` is LogRefines, `replay == node_view`, `replay_fields_inv(replay)`, `code_inv`, IOMatch.
+- *What the proofs needed.*
+  - The four `log_*` helpers spell `inv`'s clauses out as preconditions; with the table off the view they need
+    `tie_table`'s equation as one more (`v.table == table_of(v.table.dom(), t0)`). `with_config` asserts it for the
+    empty table.
+  - `lemma_fresh_paths` and its one caller failed with the same query as before (the AIR of the lemma is
+    identical): Z3 answers `unknown` (incomplete quantifiers) once the module's context changes. The lemma now
+    asserts its conjuncts, and the caller calls it right after `continue_iter_closest`, which ensures them, instead
+    of further down. Inlining the ties (`#[verifier::inline]`) did not help and was taken out.
+- *Result.* kad and Kademlia modules: 802 verified, 0 errors, as before, in the same time (7 min 14 s both).
+- *Audit surface.* The index is regenerated: coupling +11 (the eight ties, `replay_fields_inv`, `code_inv`,
+  `gtable`), -1 (`gtouched`: the table reads the replay directly now).
+
+Negative controls (each mutant, all kad and Kademlia modules verified):
+
+| Mutant | Result | Where it fails |
+|---|---|---|
+| A `[code]` field of the view reads the wrong value: `next_query: spec_next_id() + 1` (`views_gen.rs`) | 13 errors | `bootstrap`, `get_providers`, `put_record`, `log_continue`, ... |
+| A tie replaced by `true`: `tie_pending` | 30 errors | `add_address`, `connection_updated`, `query_finished`, `lemma_response`, ... |
+| A clause of a tie replaced by `true`: `tie_table`'s equation | 20 errors | `get_record`, `remove_peer`, `remove_address`, `add_address`, ... |
+
+Unlike quinn's, they fail downstream: kad's proofs read the ties themselves.
