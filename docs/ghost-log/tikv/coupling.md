@@ -1700,3 +1700,7 @@ the user.
 **Gate (2026-11-22, after TIO-4c):** green on `463a2c16`, the six jobs: 10,443 verified, 0 errors (one fewer than at
 `2b3bbd6a`: `lemma_io_out_push` is gone), no trigger note; step contracts no new gap; the harness identical (671
 lines). Logs `~/gate-logs/tikv-io-463a2c16`. Not merged into main.
+
+**Merged into main on 2026-11-22 (the user asked):** origin/main (`139a00f6`, quinn's StateMatch format) merged in
+without conflict (`c3c58d6c`); the gate on the merged tree green: 10,446 verified, 0 errors, no trigger note, step
+contracts no new gap, the harness identical (logs `~/gate-logs/merge-tikv-io-c3c58d6c`).
