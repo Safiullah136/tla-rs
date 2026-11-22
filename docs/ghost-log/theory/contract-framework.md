@@ -1163,8 +1163,9 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
 The ten cases write StateMatch in ten ways, so a reviewer cannot read them the same way. They are moving to one
 format, by changing the definitions themselves (no wrapper). OpenRaft is in it (`openraft/coupling.md` §2: the
 field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp/coupling.md` §2). So is raft-rs
-(`raftrs/coupling.md` §1.2), and quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
-section). This section is the format.
+(`raftrs/coupling.md` §1.2), quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
+section), and libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below). This section is the
+format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
@@ -1227,6 +1228,14 @@ open, and it was a relation, not an equation. Four extensions; the other cases n
 - *The working relation kept.* The proofs still use quinn's relation `rel`. A lemma (`lemma_rel_format`) proves it
   equal to `ep_view == g && replay_fields_inv && code_inv`, and the definition of the coupling states the latter.
   `code_inv` holds the clauses of the code alone, as in smoltcp (rule 4 on the code's side).
+
+**kad's exception (2026-11-22).** One MIRROR stays: `ClosestDisjointPeersIter::glearned`, the peers a disjoint lookup
+learned from recorded replies. It lives in a code object of the query pool, which does not see the log, and `queries`
+reaches it through the pool's reading of a lookup (`ucands`), not by name. Removing it means passing the replay's
+query into the iterator's spec functions (45 uses of `ucands`); the user chose to keep it for now (`libp2p/coupling.md`
+§20.3, G1). The lint names it in kad's forbidden pattern, so the view cannot read it directly. kad also moved one
+field off AUX state: `table` read the logged table `gtab`; it now reads the replay, and the equation moved into
+`tie_table` (rule 2).
 
 ### 8.5 The I/O boundary across the cases (2026-11-21)
 

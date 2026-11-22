@@ -10,21 +10,20 @@ How the behaviour reads as the spec's node (`coupling.md` §2). The request coun
 
 With `id` = `self.gid()`, `st` = `self.store.records_view()`, `pv` = `self.store.providers_view()`.
 
-| spec field | reads as | behaviour field | notes |
-|---|---|---|---|
-| `id` | `id` | `local_peer_id` | the node's rank (`peer_rank`, KG1) |
-| `store` | `Map::new(st.dom(), \|k: spec::Key\| record_view(st[k], self.grec_of()[k]))` | `store` (records) | each record with its provenance, read from the replay (`grec_of`) |
-| `providers` | `Map::new(pv.dom(), \|kp: (spec::Key, spec::PeerId)\| provider_view(pv[kp]))` | `store` (provider records) | by key and provider |
-| `provided` | `Map::new(pv.dom().filter(\|kp: (spec::Key, spec::PeerId)\| kp.1 == id).map(\|kp: (spec::Key, spec::PeerId)\| kp.0),
-                \|k: spec::Key\| provider_view(pv[(k, id)]).addrs)` | `store` (own provider records) | the keys this node provides, with its addresses |
-| `next_seq` | `self.gnext_seq()` | replay | the request counter |
-| `pending` | `self.gpending()` | replay | the requests awaiting a reply |
-| `issued` | `self.gissued()` | replay | the requests issued |
-| `next_query` | `self.queries.spec_next_id()` | `queries` | the pool's next identifier |
-| `queries` | `queries_view(self.queries, self.gqueries_of())` | `queries` + `gqueries` | the pool's queries as the spec's, and the ghost record of those the pool removed (`surface/couple.rs`) |
-| `outputs` | `self.goutputs()` | replay | the outputs handed to the application |
-| `table` | `table_of(self.gtouched(), self.gtab@)` | `gtab` (the logged table) + replay | the spec's table from the touched buckets of the logged routing table (`surface/couple.rs`) |
-| `manual` | `self.gmanual()` | replay | the peers the application added by hand |
+| spec field | reads as | behaviour field | notes | source |
+|---|---|---|---|---|
+| `id` | `id` | `local_peer_id` | the node's rank (`peer_rank`, KG1) | code |
+| `store` | `Map::new(st.dom(), \|k: spec::Key\| record_view(st[k], self.grec_of()[k]))` | `store` (records) | each record with its provenance, read from the replay (`grec_of`) | mixed: the record from the code's store; `origin`, `hops` from the replay |
+| `providers` | `Map::new(pv.dom(), \|kp: (spec::Key, spec::PeerId)\| provider_view(pv[kp]))` | `store` (provider records) | by key and provider | code |
+| `provided` | `Map::new(pv.dom().filter(\|kp: (spec::Key, spec::PeerId)\| kp.1 == id).map(\|kp: (spec::Key, spec::PeerId)\| kp.0), \|k: spec::Key\| provider_view(pv[(k, id)]).addrs)` | `store` (own provider records) | the keys this node provides, with its addresses | code |
+| `next_seq` | `self.gnext_seq()` | replay | the request counter | replay |
+| `pending` | `self.gpending()` | replay | the requests awaiting a reply | replay |
+| `issued` | `self.gissued()` | replay | the requests issued | replay |
+| `next_query` | `self.queries.spec_next_id()` | `queries` | the pool's next identifier | code |
+| `queries` | `queries_view(self.queries, self.gqueries_of())` | `queries` + `gqueries` | the pool's queries as the spec's, and the ghost record of those the pool removed (`surface/couple.rs`) | mixed: a pool query's candidates, paths, owner and acknowledgements from the pool; the rest from the replay |
+| `outputs` | `self.goutputs()` | replay | the outputs handed to the application | replay |
+| `table` | `self.gtable()` | replay; `kbuckets` through the logged table `gtab` (`tie_table`) | the spec's table: the replay's; `tie_table` has it equal to the touched buckets of the logged routing table, ahead of which the live one runs (`surface/couple.rs`) | replay |
+| `manual` | `self.gmanual()` | replay | the peers the application added by hand | replay |
 
 ## 3. Counts
 
