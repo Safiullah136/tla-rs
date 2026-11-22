@@ -6627,6 +6627,59 @@ pub(crate) open spec fn store_run_ok<E: Engine, L: LockManager>(cfg: TCfg, i: in
     &&& ts.len() + 1 == hs.len() && te.len() == ts.len() && gx::timing_ok(host_trun(hs, ts, te))
 }
 
+/// [TIO-5c] One store's host run, as `theorem_exec_tikv` reads it: the three requirements (`theorem_host_run`) and its
+/// certificate (the host invariant at the run's end: `log_refines` is `node_cert_from`).
+pub(crate) proof fn lemma_store_run<E: Engine, L: LockManager>(cfg: TCfg, i: int, hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>)
+    requires store_run_ok(cfg, i, hs, ts, te),
+    ensures
+        rm::run_shape(host_trun(hs, ts, te)),
+        rm::rx_seg(cfg, host_trun(hs, ts, te)),
+        rm::tx_ok(cfg, i, host_trun(hs, ts, te)),
+        gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), gx::final_log(host_trun(hs, ts, te)), (cfg, i)),
+{
+    theorem_host_run(hs, ts, te);
+    lemma_host_mono(hs, 0, hs.len() - 1);
+    assert(run_ok(&hs[hs.len() - 1].e));
+    assert(crate::ports::tikv::surface::store::log_refines(cfg, i, hs[hs.len() - 1].e.log()));
+}
+
+/// [TIO-5c] The stores' host runs and the environment's, as `theorem_exec_tikv` reads them: every run's shape, the
+/// stores' records, every certificate.
+pub(crate) proof fn lemma_hosts_runs<E: Engine, L: LockManager>(cfg: TCfg, hss: Seq<Seq<Host<E, L>>>, tss: Seq<Seq<int>>,
+    tes: Seq<Seq<int>>, env: rm::TRun)
+    requires
+        tgl::tcfg_ok(cfg),
+        hss.len() == cfg.n, tss.len() == cfg.n, tes.len() == cfg.n,
+        forall|i: int| 0 <= i < cfg.n ==> #[trigger] store_run_ok(cfg, i, hss[i], tss[i], tes[i]),
+        rm::run_shape(env),
+        gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), gx::final_log(env), (cfg, cfg.n)),
+    ensures
+        host_runs(cfg, hss, tss, tes, env).len() == cfg.n + 1,
+        forall|i: int| 0 <= i < cfg.n + 1 ==> rm::run_shape(#[trigger] host_runs(cfg, hss, tss, tes, env)[i]),
+        forall|i: int| 0 <= i < cfg.n ==> rm::rx_seg(cfg, #[trigger] host_runs(cfg, hss, tss, tes, env)[i]),
+        forall|i: int| 0 <= i < cfg.n ==> rm::tx_ok(cfg, i, #[trigger] host_runs(cfg, hss, tss, tes, env)[i]),
+        gcmp::certs_ok::<tgl::TikvP>(cfg, gx::finals(host_runs(cfg, hss, tss, tes, env))),
+{
+    let runs = host_runs(cfg, hss, tss, tes, env);
+    let logs = gx::finals(runs);
+    assert forall|i: int| 0 <= i < cfg.n + 1 implies
+        rm::run_shape(#[trigger] runs[i]) && (i < cfg.n ==> rm::rx_seg(cfg, runs[i]) && rm::tx_ok(cfg, i, runs[i]))
+        && gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), gx::final_log(runs[i]), (cfg, i)) by {
+        if i < cfg.n {
+            assert(store_run_ok(cfg, i, hss[i], tss[i], tes[i]));
+            assert(runs[i] == host_trun(hss[i], tss[i], tes[i]));
+            lemma_store_run(cfg, i, hss[i], tss[i], tes[i]);
+        } else {
+            assert(runs[i] == env);
+        }
+    }
+    assert forall|i: int| 0 <= i < cfg.n + 1 implies
+        gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), #[trigger] logs[i], (cfg, i)) by {
+        assert(logs[i] == gx::final_log(runs[i]));
+        assert(rm::run_shape(runs[i]));
+    }
+}
+
 /// [TIO-5c] THE RUN THEOREM FOR THE SEQUENTIAL HOSTS (first slice): `n` stores each running the host's steps from a
 /// fresh store (`store_run_ok`), and the environment's run (its certificate and shape, the environment contract);
 /// requests carrying only facts that existed before they arrived (`req_ok`, the client and the network); every segment
@@ -6652,37 +6705,8 @@ pub(crate) proof fn theorem_hosts_tikv<E: Engine, L: LockManager>(cfg: TCfg, hss
         forall|i: int| 0 <= i < cfg.n + 1 ==> #[trigger] gcmp::count(sched, i, sched.len() as int)
             == gcmp::nsegs::<tgl::TikvP>(gx::finals(host_runs(cfg, hss, tss, tes, env))[i]),
 {
-    let runs = host_runs(cfg, hss, tss, tes, env);
-    let logs = gx::finals(runs);
-    assert forall|i: int| 0 <= i < cfg.n implies
-        rm::run_shape(#[trigger] runs[i]) && rm::rx_seg(cfg, runs[i]) && rm::tx_ok(cfg, i, runs[i])
-        && gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), gx::final_log(runs[i]), (cfg, i)) by {
-        assert(store_run_ok(cfg, i, hss[i], tss[i], tes[i]));
-        assert(runs[i] == host_trun(hss[i], tss[i], tes[i]));
-        theorem_host_run(hss[i], tss[i], tes[i]);
-        // the certificate: the store's invariant at the run's end (`log_refines` is `node_cert_from`)
-        let hs = hss[i];
-        lemma_host_mono(hs, 0, hs.len() - 1);
-        assert(run_ok(&hs[hs.len() - 1].e));
-        assert(crate::ports::tikv::surface::store::log_refines(cfg, i, hs[hs.len() - 1].e.log()));
-    }
-    assert forall|i: int| 0 <= i < runs.len() implies rm::run_shape(#[trigger] runs[i]) by {
-        if i < cfg.n { assert(rm::run_shape(runs[i])); } else { assert(runs[i] == env); }
-    }
-    assert forall|i: int| 0 <= i < cfg.n implies rm::rx_seg(cfg, #[trigger] runs[i]) by {
-        assert(rm::run_shape(runs[i]));
-    }
-    assert forall|i: int| 0 <= i < cfg.n implies rm::tx_ok(cfg, i, #[trigger] runs[i]) by {
-        assert(rm::run_shape(runs[i]));
-    }
-    assert(gcmp::certs_ok::<tgl::TikvP>(cfg, logs)) by {
-        assert forall|i: int| 0 <= i < cfg.n + 1 implies
-            gcmp::node_cert_from::<tgl::TikvP>(tgl::proj_init(), #[trigger] logs[i], (cfg, i)) by {
-            assert(logs[i] == gx::final_log(runs[i]));
-            if i < cfg.n { assert(rm::run_shape(runs[i])); } else { assert(runs[i] == env); }
-        }
-    }
-    rm::theorem_exec_tikv(cfg, runs)
+    lemma_hosts_runs(cfg, hss, tss, tes, env);
+    rm::theorem_exec_tikv(cfg, host_runs(cfg, hss, tss, tes, env))
 }
 
 } // verus!

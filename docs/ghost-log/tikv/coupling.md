@@ -1817,8 +1817,10 @@ call that handed the reply out (`lemma_status_made`). `theorem_exec_tikv` chains
   `env_admitted`), and the first slice (`slice_run`, `slice_reqs`).
 - *Where.* The run lemmas sit in `scheduler.rs`, not a module of their own: a function naming `Host` outside its file
   panics Verus (`vir/context.rs:233`, as for `TaskContext`, 2026-10-22).
-- *Verified* at the default rlimit: `run_model` 19, the `scheduler` module 130 and `theorem_hosts_tikv` 1, 0 errors,
-  no trigger notes.
+- *Verified* at the default rlimit: `run_model` 19, the `scheduler` module 133, 0 errors, no trigger notes. The first
+  gate (on `cfd8ce0b`) ran `theorem_hosts_tikv` out of rlimit in the full crate, though it passed alone; it is now split
+  (`lemma_store_run` per store, `lemma_hosts_runs` collecting them), and these, `theorem_hosts_tikv` and
+  `lemma_seg_served` each pass at half the rlimit (5).
 - *Controls* (`scripts/tikv/negative_controls.py`, `tio5-*`), each rejected: a commit request without its ticket
   (`tio5-ticket`); a run from a store already handed requests (`tio5-fresh`); a call serving a request it was never
   handed (`tio5-handed`); any store recording a transaction's status (`tio5-home`); overlapping calls (`tio5-p1`); a
