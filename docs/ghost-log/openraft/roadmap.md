@@ -904,7 +904,7 @@ it (they check that a wrapper records what it says, not that it says all its rec
   changed. Controls 16 (restated), 20 to 23 in `scripts/openraft_io_negative_controls.sh`.
   *Gate* on `7187e6af`: all six jobs pass, 10,594 verified, 0 errors, 0 trigger notes. *Controls* on the same
   commit: 23 of 23 rejected (three of them, 2, 8 and 10, by the function running out of its resource limit, not by
-  a named clause). Logs in `~/gate-logs/iomatch-step-7187e6af`. Not merged into `main`.
+  a named clause). Logs in `~/gate-logs/iomatch-step-7187e6af`.
 
 ## 0. Claims and the structure of the artifacts
 

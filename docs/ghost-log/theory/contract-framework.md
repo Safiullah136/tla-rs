@@ -1619,8 +1619,7 @@ recorded by an earlier step than the one that hands it out. Do not weaken what a
 library's form says less than the case's predicate, keep the rest of the predicate beside it (OpenRaft keeps
 `closed` and `read_ok`).
 
-*Starting point.* Branch `iomatch-step` (the library forms, the check, OpenRaft); branch from `origin/main` once
-it is merged there, from `origin/iomatch-step` before. Read: this section; `src/protocol/ghost_log_io.rs` (the
+*Starting point.* `origin/main` (the library forms, the check and OpenRaft are on it since 2026-11-23). Read: this section; `src/protocol/ghost_log_io.rs` (the
 last block); OpenRaft's `sent_step` (`src/ports/openraft/coupling/view.rs`) and `recv_step`
 (`coupling/recv.rs`) with their `_parts` lemmas, as the worked example.
 
