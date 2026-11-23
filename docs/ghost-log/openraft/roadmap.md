@@ -902,6 +902,9 @@ it (they check that a wrapper records what it says, not that it says all its rec
   (`lemma_ae_recv_step`, `lemma_hb_sent_step`; a heartbeat's batch holds no read reply, `lemma_hb_wires_kind`).
   With that, the contract of every listed step gives the run model's `or_rec_call` as written. No executable line
   changed. Controls 16 (restated), 20 to 23 in `scripts/openraft_io_negative_controls.sh`.
+  *Gate* on `7187e6af`: all six jobs pass, 10,594 verified, 0 errors, 0 trigger notes. *Controls* on the same
+  commit: 23 of 23 rejected (three of them, 2, 8 and 10, by the function running out of its resource limit, not by
+  a named clause). Logs in `~/gate-logs/iomatch-step-7187e6af`. Not merged into `main`.
 
 ## 0. Claims and the structure of the artifacts
 
