@@ -663,3 +663,6 @@ gained equal to the whole agreement log (`qd8-order`), `recvd_among` from the st
 
 No executable line changed. Verified at the default rlimit: `host`, `host::agreement`, `host::entry` 90, 0 errors,
 no trigger notes.
+
+**Gate.** Green on `7fd39d30` (from `origin/iomatch-step` `84ca86d4`), six jobs: 10,600 verified, 0 errors, 0 trigger
+notes; step contracts no new gap. Logs: `~/gate-logs/qdrant-iostep-7fd39d30`.
