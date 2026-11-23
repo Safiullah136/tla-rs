@@ -1608,8 +1608,50 @@ in its contract: `handle_vote_req` (the reply: `sent_from`), `append_entries` (t
 `broadcast_heartbeat` (`wires_sent`). They now state `sent_step` / `recv_step`, which is also what the run model
 asks of a call (`or_rec_call`), so every listed step's contract gives the run model's premise as written.
 
-**Order for the rest.** smoltcp, quinn (restate in the library's form); Qdrant (receive), TiKV (send); raft-rs,
-Kademlia (derive the per-step *among* from the invariant); Timely, delta-rs (the halves at the top-level function).
+**Plan for the other cases (2026-11-23; one session per case, in parallel).**
+
+*Goal, the same for every case.* Every top-level function that does I/O in a direction states, in its own
+`ensures` (not through its invariant): half 1, the record's change, in the library's words; and half 2, one of
+`sent_equal` / `sent_among` (send) and `recvd_equal` / `recvd_among` (receive), directly or as the body of a
+predicate the function names. Then the case is marked `log_io=True` in `scripts/locality/step_contracts.py` and
+the check passes with no `missing-log` cell. Prefer *equal* where the case has it; state *among* where a send is
+recorded by an earlier step than the one that hands it out. Do not weaken what a step states today: if the
+library's form says less than the case's predicate, keep the rest of the predicate beside it (OpenRaft keeps
+`closed` and `read_ok`).
+
+*Starting point.* Branch `iomatch-step` (the library forms, the check, OpenRaft); branch from `origin/main` once
+it is merged there, from `origin/iomatch-step` before. Read: this section; `src/protocol/ghost_log_io.rs` (the
+last block); OpenRaft's `sent_step` (`src/ports/openraft/coupling/view.rs`) and `recv_step`
+(`coupling/recv.rs`) with their `_parts` lemmas, as the worked example.
+
+*Method that kept OpenRaft cheap.* Redefine the case's step predicate as the library form; keep the old body as
+a second predicate (`*_parts`) with a lemma that the two are the same; in every lemma that opened the old
+definition, call that lemma. The steps' proofs then stay as they are. If a function runs out of its resource
+limit with the new definition open, `hide` the predicate in that function before raising a limit. Run the step
+check early (`scripts/locality/audit_surface_check.sh <verus> <dir>` dumps the VIR and runs it): in OpenRaft it
+found three steps that stated the gain and not the log.
+
+*Per case.*
+
+| Case | Where | Today | To do | Expect |
+|---|---|---|---|---|
+| smoltcp | `src/ports/smoltcp/socket/tcp.rs`: `emitted`, `process_io`, `io_step` | half 2 at the step, in its own words; send equal (`io.seg` is the call's new `Send`) | restate the send half as `sent_equal`. The receive half is not an order-preserving equation (one segment is consumed by up to five records): try `recvd_among`; if the case also needs "every segment handed in was consumed" at the step, say so here before adding a third form to the library | half a day; the first user of `sent_equal`, so report whatever is awkward in its shape |
+| quinn | `src/ports/quinn/connection/streams/state.rs`: `logged_emits_io`, `logged_recv`; `couple.rs` `io_rec` | half 2 at the step: `rec_sends(rs) == wframes(ws)` with `sent_gains(.., wframes(ws))`; one reception step consuming `f` | restate as `sent_equal` / `recvd_equal` (the gain read by the identity or `wframes`) | half a day |
+| Qdrant | `src/ports/qdrant/host/entry.rs` (`apply_entries`, `apply_normal_entry`), `host/agreement.rs` `rx_inv` | send: `sent_gains(.., answers_since(h0, h1))`, an equation already. Receive: `recvd_gains` with the record's own suffix, the tie to the agreement log only in `rx_inv` | send: `sent_equal`. Receive: state at the step what `rx_inv` gives over the step (the readings gained are the agreement log's new entries): `recvd_equal` if it holds per step, else `recvd_among` | half a day to a day; both steps are guarded by `no_conf_changes` (R1), keep the guard |
+| TiKV | `src/ports/tikv/storage/txn/scheduler.rs` (`run_next`, `effect`, `deadline`, `arrive`), `surface/store.rs` `replied`, `io_out`; `host_call` | receive: `host_call` (the new segments claim only what a request handed in carries). Send: `replied` says which replies; that each observed reply is in the history is in `io_out` (invariant) | send: `sent_among` at the three reply steps with the reading "a reply the spec observes is matched in the history" (`reply_matched`; replies the spec does not observe are vacuous). Receive: restate `host_call`'s clause as `recvd_among` if its shape fits (it is over `ins`, the whole record, not the gain: say so if it does not) | a day; the sequential `Host` only (the concurrent `CHost`'s steps are critical sections, outside the step table) |
+| raft-rs | `src/ports/raftrs/raw_node.rs` (`ready`, `advance*`, `step`, `step_checked`), `surface/bindings.rs` `sent_ok`, `recvd_ok`, `surface/step.rs` (`step_contract!`) | half 1 with the real messages; half 2 only in `wf` (lifetime `sent_ok`, `recvd_ok`) | send: `sent_among` at the four emitting steps, reading "every component of the message is recorded" (`comps_recorded_in`, for a modeled type). Receive: `recvd_among` at `step` / `step_checked` with `recv_reads` from this call's log length. Both follow from `wf` after the step plus half 1; put the derivation in one lemma each | a day; 27 methods carry the macro, only six do I/O. `wf` is large: prove the lemmas outside the step bodies |
+| Kademlia | `src/ports/kad/behaviour.rs` (`poll_k3`, `on_connection_handler_event_k3`), `surface/io.rs` `tx_ok`, `sent_some`, `surface/inputs.rs` `recv_ok` | half 1: `sent_some` (some gain), `recvd_gains`; half 2 only in `inv` (`tx_ok`, `recv_ok`) | send: `sent_among` with the reading `send_rec(id, log, o.0, o.1, o.2)`, which with `tx_ok` after the step holds of every gained entry; it can replace `sent_some` at the two emitting steps. Receive: `recvd_among` at the entry (a consumed packet reads the event handed in: the five consuming helpers already require `handed(tok)`) | a day; `behaviour` takes about 7 minutes to verify, `poll_k3` is at a raised limit. The two open points of `libp2p/coupling.md` §21 stay as they are |
+| Timely | `src/ports/timely/progress/subgraph.rs` (`Subgraph::step`, `outputs_ok`, `logs`), `progress/broadcast.rs` (`Progcaster::send` / `recv`) | half 1 at the caster's two methods only; `step` states `wf`, `logs`, growth; not on the strict check | first the strict check (half 1 at `step`: what the caster's two records gained), then half 2: the batch sent is the log's `SendUpd` (the lifetime equation is inside `logs`, guarded), the batches received are its `RecvUpd`s | 1 to 2 days; `timely/roadmap.md` §13 lists strict steps and the run model on the records as left |
+| delta-rs | `src/ports/deltars/kernel/transaction/mod.rs` (`into_future_entry`), `shims/object_store.rs`, `coupling/writer.rs` `io_ok` | half 1 at the store shims; the entry states the run's result (`writer_ok`, `wl_done`); not in the step table | add the case to the step table with the entry as its one step; state there what the two records gained over the commit and `io_ok`'s two halves as `sent_equal` (the log's sends are the puts, in order) and `recvd_among` | 1 to 2 days; the entry is `async` (ghost arguments are plain `Ghost` values there) |
+
+*Rules for every session.* A fresh worktree and branch per case; never the main checkout; never `origin/raft-rs`.
+No executable line changes (a rewrite Verus forces goes into the case's port-audit ledger). At most three Verus
+runs at once on the machine; stop only your own processes, by PID. Explicit triggers on every new quantifier
+(the gate allows no trigger note). Controls: at least the definition without half 2 and one step without the
+statement (the step check must report it). Record what was built in the case's own doc and one "as built"
+paragraph here. Gate on a clean pushed tree (`scripts/ci_local.sh --report format test lint rolling drift mako`,
+`VERUS_ROLLING` set), logs copied to `~/gate-logs/`. No merge into `main` until the user asks. Report anything
+the library's forms cannot say instead of bending the case to fit.
 
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
