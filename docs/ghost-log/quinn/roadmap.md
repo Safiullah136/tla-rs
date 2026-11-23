@@ -381,6 +381,10 @@ What changed (no executable line):
   holds `sent_equal` with the frames the new records send; the reading is the identity (`as_is`). `glog_rec` ensures
   the receive half, so no handler changed; the two writers call `lemma_sent_equal_as_is` after `lemma_io_grows`.
   The step check marks the eight I/O steps `=log` (`log_io`). No executable line changed.
+  *Gate* on `05cf4d47`: all six jobs pass, 10,598 verified, 0 errors, 0 trigger notes; controls 8 of 8 rejected
+  (`scripts/quinn_io_negative_controls.sh`). Merged with `origin/main` `b38a22c0` (smoltcp's and Qdrant's steps)
+  at `dbc6fbe7`: all green, 10,606 verified, 0 errors, 0 trigger notes. Logs in
+  `~/gate-logs/quinn-iomatch-step-05cf4d47` and `-dbc6fbe7`.
 
 What it settles from §8.5: the equation now reaches the public steps (it stopped at `io_rec`); the INTERNAL_ERROR
 branch of `received` states the frame handed in (its `logged_recv` carries it); the receive record has one writer.
