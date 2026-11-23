@@ -1667,6 +1667,9 @@ case's equation beside it (the readings gained are the log's new entries, in ord
 record entry may have no reading, and the form's reading is total; a form with a partial reading would say the
 equation in the library. Broadcast derivations did not fire at every exit of the large functions; explicit calls do.
 
+**Merge gate (smoltcp and Qdrant).** Green on `61979016` (origin/main `5218a4f6` with both case branches merged), six
+jobs: 10,602 verified, 0 errors, 0 trigger notes; step contracts no new gap. Logs: `~/gate-logs/iostep-merge-61979016`.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
