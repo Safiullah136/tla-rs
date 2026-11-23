@@ -1653,6 +1653,13 @@ paragraph here. Gate on a clean pushed tree (`scripts/ci_local.sh --report forma
 `VERUS_ROLLING` set), logs copied to `~/gate-logs/`. No merge into `main` until the user asks. Report anything
 the library's forms cannot say instead of bending the case to fit.
 
+**Qdrant as built (2026-11-23, branch `qdrant-iostep`; qdrant/host.md §10).** Send: both steps state `sent_equal`
+with the identity reading against `answers_since` of the two histories (at `apply_normal_entry` unconditionally; at
+`apply_entries` under R1's guard). Receive: `rx_step` is `recvd_among` against the agreement log's entries, with the
+case's equation beside it (the readings gained are the log's new entries, in order). `recvd_equal` does not fit: a
+record entry may have no reading, and the form's reading is total; a form with a partial reading would say the
+equation in the library. Broadcast derivations did not fire at every exit of the large functions; explicit calls do.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.

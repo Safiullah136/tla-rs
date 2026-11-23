@@ -335,6 +335,47 @@ pub open spec fn answers_since(h0: Seq<Seg>, h1: Seq<Seg>) -> Seq<(ConsensusOper
     resps(h1.skip(h0.len() as int))
 }
 
+/// [§8.6] How an answer of the send record is read against the history: as itself (the operation and its result).
+pub open spec fn resp_id() -> spec_fn((ConsensusOperations, StorageResult<bool>)) -> (ConsensusOperations, StorageResult<bool>) {
+    |x: (ConsensusOperations, StorageResult<bool>)| x
+}
+
+/// [§8.6] A send record that gained `out` gained it as read: the library's `sent_equal`.
+pub proof fn lemma_sent_equal_gains(s0: Seq<(ConsensusOperations, StorageResult<bool>)>, s1: Seq<(ConsensusOperations, StorageResult<bool>)>,
+    out: Seq<(ConsensusOperations, StorageResult<bool>)>)
+    requires crate::protocol::ghost_log_io::sent_gains(s0, s1, out),
+    ensures crate::protocol::ghost_log_io::sent_equal(s0, s1, resp_id(), out),
+{
+    crate::protocol::ghost_log_io::lemma_gain_of(s0, s1, out);
+    assert(crate::protocol::ghost_log_io::gain(s0, s1).map_values(resp_id()) =~= out);
+}
+
+/// [§8.6] An application that answered nothing and recorded nothing (an entry with no operation, a peer change): the
+/// send half against the history holds, both gains empty.
+pub proof fn lemma_quiet_answer<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>)
+    requires m1.responses@@ == m0.responses@@, m1.history() == m0.history(),
+    ensures crate::protocol::ghost_log_io::sent_equal(m0.responses@@, m1.responses@@, resp_id(), answers_since(m0.history(), m1.history())),
+{
+    let (h0, h1) = (m0.history(), m1.history());
+    assert(h1.skip(h0.len() as int) =~= Seq::<Seg>::empty());
+    assert(answers_since(h0, h1) =~= Seq::empty());
+    assert(m1.responses@@ =~= m0.responses@@ + Seq::empty());
+    lemma_sent_equal_gains(m0.responses@@, m1.responses@@, Seq::empty());
+}
+
+/// [§8.6] One application's send half against the history: the answer handed to the notifier is the answer of the
+/// segment the history gained.
+pub proof fn lemma_one_answer<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, s: Seg)
+    requires m1.responses@@ == m0.responses@@.push((s.op, s.r)), m1.history() == m0.history().push(s),
+    ensures crate::protocol::ghost_log_io::sent_equal(m0.responses@@, m1.responses@@, resp_id(), answers_since(m0.history(), m1.history())),
+{
+    let (h0, h1) = (m0.history(), m1.history());
+    assert(h1.skip(h0.len() as int) =~= seq![s]);
+    assert(answers_since(h0, h1) =~= seq![(s.op, s.r)]);
+    assert(m1.responses@@ =~= m0.responses@@ + seq![(s.op, s.r)]);
+    lemma_sent_equal_gains(m0.responses@@, m1.responses@@, seq![(s.op, s.r)]);
+}
+
 /// [QD14] One more application's answer.
 pub proof fn lemma_answers_push(h0: Seq<Seg>, h: Seq<Seg>, s: Seg)
     requires h0.is_prefix_of(h),

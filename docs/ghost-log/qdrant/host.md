@@ -621,3 +621,45 @@ the three views read wrong, and the code's own invariant weakened:
 **Gate (2026-11-22).** On `7a6bc4e7`, clean and pushed (`main` `c9981aab` is in it): format, lint, test, rolling,
 mako, drift all pass; rolling 10,446 verified, 0 errors (as on `main`); 0 trigger notes. Logs in
 `~/gate-logs/qdrant-statematch-7a6bc4e7`. Not merged into `main`.
+
+## 10. IOMatch at the step, against the log, in the library's words (§8.6 of the contract framework, 2026-11-23)
+
+The two steps (`apply_entries`, `apply_normal_entry`) stated half 1 (what each record gained) since QD14. Half 2 was
+an equation for the send record at `apply_entries` only (`sent_gains(.., answers_since(h0, h1))`); for the receive
+record it was in `rx_inv`, the lifetime form. Both steps now state half 2 in the library's forms.
+
+**As built.**
+- *Send, equal.* `resp_id()`: an answer of the send record is read against the history as itself. Both steps state
+  `sent_equal(responses0, responses1, resp_id(), answers_since(history0, history1))`: the record's gain is the
+  history's new answers, in order. At `apply_entries` under `no_conf_changes` (R1), as the gain itself is; at
+  `apply_normal_entry` unconditionally (an entry with no operation and a peer change answer nothing and record
+  nothing: `lemma_quiet_answer`; any other operation's answer is its segment's: `lemma_one_answer`).
+- *Receive, among, and the case's equation beside it.* `rx_reads()`: an entry of the agreement log reads a record
+  entry whose reading it is. `rx_step(r0, r1, me, ops0, ops1)` is `recvd_among(r0, r1, |ops0|, op_entries(me, ops1),
+  rx_reads())` (every entry the agreement log gained reads an entry the record gained) and the case's own
+  `rx_msgs(gain(r0, r1)) == op_entries(me, ops1).skip(|ops0|)` (the readings gained are exactly those entries, in
+  order). Both steps state it under `rx_inv` before the step (and R1 at `apply_entries`); `lemma_rx_step` derives it
+  from `rx_inv` before and after and the record's gain.
+- *Where the proofs sit.* `apply_entries` has one exit: a proof block before it. `apply_normal_entry` has three: one
+  lemma call for each half at each. `apply_entries_impl` (private) states nothing new.
+- *The check.* `scripts/locality/step_contracts.py`: Qdrant is `log_io`; both steps read `=log` (send) and `in log`
+  (receive).
+
+**What the library's forms say and do not say here.**
+- `recvd_equal` does not fit: its reading is one value per record entry (`map_values`), and an entry of Qdrant's
+  receive record may have no reading (`QIo.msg` is `None` for an entry with no operation, a peer change, or a
+  reading that is not alive). The equation that holds is over the readings with the `None`s dropped (`rx_msgs`).
+  So the receive half is stated as `recvd_among`, which is weaker, with the equation kept beside it in the case's
+  words. An "equal" form whose reading is partial (`spec_fn(M) -> Option<W>`, the gain's `Some`s in order) would
+  say it in the library; raft-rs's or Kademlia's readings may want the same.
+- `sent_equal` fits. As at smoltcp, its `new` is named by the case (`answers_since` of the two histories).
+- A first try with the derivations as broadcast lemmas (triggered on the step's own `sent_gains` / `recvd_gains`
+  terms) did not fire at every exit of the two large functions and ran `apply_normal_entry` out of its limit;
+  explicit calls at the exits verify at the default limit.
+
+**Controls** (`scripts/qdrant/negative_controls_step.py`, each rejected): `rx_step` without `recvd_among` (`qd8-def`:
+the step check reports both steps), `apply_normal_entry` without its send statement (`qd8-step`), the readings
+gained equal to the whole agreement log (`qd8-order`), `recvd_among` from the start of the log (`qd8-range`).
+
+No executable line changed. Verified at the default rlimit: `host`, `host::agreement`, `host::entry` 90, 0 errors,
+no trigger notes.
