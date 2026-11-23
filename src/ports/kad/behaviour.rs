@@ -7260,6 +7260,8 @@ where
             // [A24, KIO] the requests of the queries that ran are handed out (queued, or parked for a dial), each
             // with its packet; nothing is handed in
             crate::ports::kad::surface::io::sent_some(old(self).sent_of(), self.sent_of()),
+            // [contract-framework 8.6] against the log: every message handed out here is a `Send` the log holds
+            crate::ports::kad::surface::io::sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()),
             crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [outputs] what the swarm sends from the result, the log records (coupling.md §3.1's emission rule)
             r matches Poll::Ready(ToSwarm::NotifyHandler { peer_id, event, .. })
@@ -7267,6 +7269,7 @@ where
             // [outputs, K3-10] what the swarm hands the application from the result, the log records as an output
             r matches Poll::Ready(ToSwarm::GenerateEvent(e)) ==> crate::ports::kad::surface::outputs::event_ok(e, self.log_of()),
     {
+        broadcast use crate::ports::kad::surface::io::lemma_sent_step; // [8.6] the step's send half, from `inv`'s `tx_ok`
         let now = Instant::now();
         self.gnow = Ghost(crate::ports::kad::surface::views::time_of(now)); // [port, K3, I] the poll's reading
 
@@ -7291,6 +7294,7 @@ where
             let ghost qb = self.queued_events@; // [outputs]
             if let Some(event) = self.queued_events.pop_front() {
                 proof { lemma_queue_pop(qb, self.queued_events@, self.gid(), self.glog@@); } // [outputs] the head was recorded
+                proof { self.lemma_exec_io(); crate::ports::kad::surface::io::lemma_sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()); } // [8.6]
                 return Poll::Ready(event);
             }
 
@@ -7304,6 +7308,7 @@ where
                     b1.lemma_walked_inv(&Behaviour { queued_events: b1.queued_events, ..*self });
                     lemma_queue_extend(b1.queued_events@, self.queued_events@, self.gid(), self.glog@@, self.glog@@); // [outputs]
                 }
+                proof { self.lemma_exec_io(); crate::ports::kad::surface::io::lemma_sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()); } // [8.6]
                 return r;
             }
 
@@ -7320,12 +7325,14 @@ where
                     QueryPoolState::Finished(q) => {
                         self.log_removed(Ghost(b0), Ghost(q)); // [port, K3, I]
                         if let Some(event) = self.query_finished(q) {
+                            proof { self.lemma_exec_io(); crate::ports::kad::surface::io::lemma_sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()); } // [8.6]
                             return Poll::Ready(ToSwarm::GenerateEvent(event));
                         }
                     }
                     QueryPoolState::Timeout(q) => {
                         self.log_removed(Ghost(b0), Ghost(q)); // [port, K3, I]
                         if let Some(event) = self.query_timeout(q) {
+                            proof { self.lemma_exec_io(); crate::ports::kad::surface::io::lemma_sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()); } // [8.6]
                             return Poll::Ready(ToSwarm::GenerateEvent(event));
                         }
                     }
@@ -7459,6 +7466,7 @@ where
                 // [port, K3, T9-call] `cx.waker().clone()` -> the forward `waker_k3`
                 self.no_events_waker = Some(crate::ports::kad::shims::std_specs::waker_k3(cx));
 
+                proof { self.lemma_exec_io(); crate::ports::kad::surface::io::lemma_sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()); } // [8.6]
                 return Poll::Pending;
             }
         }
@@ -8750,7 +8758,10 @@ where
             // reply is handed out
             crate::protocol::ghost_log_io::recvd_gains(old(self).recvd_of(), self.recvd_of(), seq![(source, event)]),
             crate::ports::kad::surface::io::sent_some(old(self).sent_of(), self.sent_of()),
+            // [contract-framework 8.6] against the log: the reply handed out, if any, is a `Send` the log holds
+            crate::ports::kad::surface::io::sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()),
     {
+        broadcast use crate::ports::kad::surface::io::lemma_sent_step; // [8.6] the step's send half, from `inv`'s `tx_ok`
         let ghost ev0 = event; // [A17b] the event as the host handed it: its premise is stated of this one
         // [A24, KIO] The receive wrapper: the event crosses, with its source, before anything else. `tok` names the
         // record's entry for the arms that have the log consume a packet the event reads as.

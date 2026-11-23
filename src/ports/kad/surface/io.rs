@@ -64,6 +64,35 @@ pub open spec fn sent_some(s0: Seq<Out>, s1: Seq<Out>) -> bool {
     exists|out: Seq<Out>| #[trigger] crate::protocol::ghost_log_io::sent_gains(s0, s1, out)
 }
 
+/// How a handed-out message stands to the log: the packet it carries is a `Send` of the log that says it.
+pub open spec fn rec_in(id: spec::PeerId, log: Seq<gl::Entry>) -> spec_fn(Out) -> bool {
+    |o: Out| send_rec(id, log, o.0, o.1, o.2)
+}
+
+/// [IOMatch at a step, send half, against the log; theory/contract-framework.md §8.6] The library's *among*: the
+/// send record only grew, and every message it gained in this call is a `Send` of the log after the call, with the
+/// packet the record holds. (Among, not equal: a request is recorded by the step that builds it and may be handed
+/// out by this one or parked; and what the log sends beyond the handler messages is not in this record.)
+#[verifier::opaque]
+pub open spec fn sent_step(id: spec::PeerId, s0: Seq<Out>, s1: Seq<Out>, log: Seq<gl::Entry>) -> bool {
+    crate::protocol::ghost_log_io::sent_among(s0, s1, rec_in(id, log))
+}
+
+/// The step's statement from the invariant's: a record every entry of which is recorded, and that only grew.
+pub broadcast proof fn lemma_sent_step(id: spec::PeerId, s0: Seq<Out>, s1: Seq<Out>, log: Seq<gl::Entry>)
+    requires tx_ok(id, s1, log), sent_some(s0, s1),
+    ensures #[trigger] sent_step(id, s0, s1, log),
+{
+    reveal(sent_step);
+    reveal(tx_ok);
+    let out = choose|out: Seq<Out>| #[trigger] crate::protocol::ghost_log_io::sent_gains(s0, s1, out);
+    crate::protocol::ghost_log_io::lemma_gain_of(s0, s1, out);
+    let g = crate::protocol::ghost_log_io::gain(s0, s1);
+    assert forall|k: int| 0 <= k < g.len() implies rec_in(id, log)(#[trigger] g[k]) by {
+        assert(g[k] == s1[s0.len() + k]);
+    }
+}
+
 /// Nothing handed out is some messages handed out (none).
 pub proof fn lemma_sent_some_same(s: Seq<Out>)
     ensures sent_some(s, s),
