@@ -1276,3 +1276,6 @@ call (contract-framework §8.5).
    (`sent_upds`, `recvd_from`), and its network premise (`net_fifo`) is over those. Stating it over the records
    (the channel delivers, in order, what the pushers were handed) needs the records at each call boundary in the
    run and a bridge from the bindings to the log's events.
+
+**Gate.** Green on `f09b37bc` (origin/main `f9d87fe9`), six jobs: 10,567 verified, 0 errors, 0 trigger notes; the
+audit surface matches the regenerated index; step contracts no new gap. Logs: `~/gate-logs/timely-io-f09b37bc`.
