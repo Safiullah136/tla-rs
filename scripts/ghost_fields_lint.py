@@ -118,6 +118,8 @@ TABLE = {
     ('kad', 'record/store/memory.rs', 'MemoryStore.gpv'): ('LOCAL', "the store's providers by class (wf_parts)"),
     # Timely
     ('timely', 'progress/subgraph.rs', 'Subgraph.log'): ('H', "the worker's log"),
+    ('timely', 'progress/broadcast.rs', 'Progcaster.gsent'): ('IO', 'the batches handed to the transport (A24)'),
+    ('timely', 'progress/broadcast.rs', 'Progcaster.grecvd'): ('IO', 'the messages the transport delivered (A24)'),
     ('timely', 'progress/subgraph.rs', 'Subgraph.records'): ('K', 'the initial records: where the replay starts (G15)'),
     ('timely', 'shims.rs', 'ExactFlag.flag'): ('PREMISE', "ChangeBatch: every accumulation within i64 so far (D2-1)"),
     ('timely', 'progress/reachability.rs', 'Tracker.exact'): ('PREMISE', 'every accumulation and batch exact so far'),

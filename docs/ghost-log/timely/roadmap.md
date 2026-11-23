@@ -1233,3 +1233,46 @@ Negative controls (each mutant of `progress/subgraph.rs`, all Timely modules ver
 **Gate (2026-11-22).** On `2eb67966`, clean and pushed (`main` `d025b77f` is in it): format, lint, test, rolling,
 mako, drift all pass; rolling 10,489 verified, 0 errors (as on `main`); 0 trigger notes; the audit surface matches
 every index. Logs in `~/gate-logs/timely-statematch-2eb67966`. Not merged into `main`.
+
+## 13. The I/O records on the library's `IoRec` (A24, 2026-11-23)
+
+Until now the two records of the progress channel were uninterpreted functions of the trusted channel
+(`ProgressChannel::sent()`, `received()`), and the trusted `push` / `pull` stated the equations on them. So "the
+record gains exactly what crossed" was an assumption about the transport, in the transport's own words; the other
+cases state it on the library's record (`protocol/ghost_log_io.rs`), in verified code around a trusted forwarding
+call (contract-framework §8.5).
+
+**As built.**
+- `Progcaster` holds the records: `gsent: Tracked<IoRec<ZMset<(int, T)>>>` and `grecvd: Tracked<IoRec<(int, int,
+  ZMset<(int, T)>)>>` (ghost fields, erased; ledger: a T13-style addition to the struct, no executable change).
+  `Progcaster::sent()` / `received()` read them; their types and every contract above them
+  (`Subgraph::spec_sent`, `spec_received`, the bindings in `logs_core`) are as they were.
+- `Progcaster::send` crosses the batch it is about to hand over (`batch_msg(shape, the compacted buffer)`), then
+  calls the pusher: record before hand-out. `Progcaster::recv` crosses each delivered message (sender, sequence
+  number, the batch's reading) as it is taken from the puller.
+- The trusted `push` and `pull` state nothing about a record any more: they are forwarding calls. `push` keeps its
+  premise (SB-3: the batch handed over reads as the message the log records) and `pull` its contract on what the
+  transport delivers (well-formed, of this dataflow, exact: G2). The two uninterpreted functions are gone from the
+  trusted manifest (128 items in 95 lines).
+- The constructor (`Progcaster::new`, plain Rust) makes the records with `Tracked::assume_new()`; nothing is known
+  of their content at the start, as nothing was known of the channel's.
+- Lint (`scripts/io_boundary_lint.py`): the case is listed (wrappers `send`, `recv`; fields `Progcaster.gsent`,
+  `grecvd`), and the transport's two calls are raw hand-overs allowed only inside them (`.channel.push(` in `send`,
+  `.channel.pull(` in `recv`). `ghost_fields_lint.py`: both fields of kind `IO`.
+- Controls (`scripts/timely/negative_controls.py`), each rejected: a hand-over with no crossing (`tmio-send`), a
+  crossing of another batch (`tmio-content`), a delivery with no crossing (`tmio-recv`), a delivery recorded under
+  another sender (`tmio-recv-content`); the record extended outside the wrappers (`tmio-lint-cross`), the pusher
+  called outside `send` (`tmio-lint-raw`).
+- Verified at the default rlimit: `progress::broadcast` 3, `progress::subgraph` 64, 0 errors, no trigger notes.
+
+**Scope, stated.** Data messages between operators have no record: they are outside the progress protocol's spec
+(the spec's messages are the progress updates), as before.
+
+**Not done here** (the two further levels the other cases have, to decide):
+1. *The equation at the step.* The subgraph's steps state the lifetime bindings (`logs_core`: the record equals the
+   log's sends / receipts, under the gate), not `sent_gains` / `recvd_gains` per step; the step-contract checker's
+   row for Timely is not strict.
+2. *The run model on the records.* `protocol/Timely/exec.rs` reads what was sent and received off the log
+   (`sent_upds`, `recvd_from`), and its network premise (`net_fifo`) is over those. Stating it over the records
+   (the channel delivers, in order, what the pushers were handed) needs the records at each call boundary in the
+   run and a bridge from the bindings to the log's events.

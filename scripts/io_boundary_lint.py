@@ -98,6 +98,13 @@ CASES = {
         'src/ports/qdrant/host/entry.rs': dict(wrappers=['apply_normal_entry']),
         'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses', 'ConsensusManager.recvd']),
     },
+    # [A24, TMIO] Timely (timely/roadmap.md): the progress channel. `Progcaster::send` hands a batch to the trusted
+    # pusher, `Progcaster::recv` takes the delivered messages from the trusted puller; the caster holds both records.
+    # (Data messages between operators are outside the progress protocol's spec: no record.)
+    'timely': {
+        'src/ports/timely/progress/broadcast.rs': dict(
+            wrappers=['send', 'recv'], fields=['Progcaster.gsent', 'Progcaster.grecvd']),
+    },
     # [A24] openraft (openraft/roadmap.md 0.10; the receive record since phase 2). The Engine
     # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them
     # (`handle_vote_req`'s reply); the carrier's `broadcast_heartbeat` hands the heartbeat events to the workers;
@@ -123,6 +130,8 @@ CASES = {
 # listed wrapper (anywhere in `src`), so the record is extended where the messages leave.
 RAW = {
     'openraft': [(r'\.heartbeat_handle\.broadcast\(', 'hand_heartbeats')],
+    # [A24, TMIO] the trusted transport's two calls, each inside the caster's wrapper only
+    'timely': [(r'\.channel\.push\(', 'send'), (r'\.channel\.pull\(', 'recv')],
 }
 
 # [A24, phase 2, step 3] OpenRaft's readings that depend on the receiver's state, and their rows: file -> function ->
@@ -136,7 +145,7 @@ ANN = {
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['kad', 'timely']
+PENDING = ['kad']
 
 
 def enclosing_fn(lines, i):
