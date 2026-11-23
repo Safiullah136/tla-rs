@@ -40,7 +40,7 @@ use crate::protocol::Tcp::ghost_log::{grows_by, rec_sends, sent_seq, no_recv, co
 use crate::ports::smoltcp::socket::{WireSeg, wire_of, TcpIo}; // [N10-3], [A24]
 use crate::protocol::Tcp::ghost_log::consumed_at; // [A24]
 use crate::protocol::ghost_log_core::sends_between; // [A24]
-use crate::protocol::ghost_log_io::{IoRec, sent_gains, sent_same, recvd_gains, recvd_same}; // [A24] the I/O records and their step predicates
+use crate::protocol::ghost_log_io::{IoRec, sent_gains, sent_same, recvd_gains, recvd_same, sent_equal, recvd_among, gain, lemma_gain_of}; // [A24] the I/O records and their step predicates
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
 use crate::protocol::Tcp::compose::{streams_ok, count, nsegs, sched_ok, causal, certs_ok, ds_at, lemma_ds_props, lemma_seg_pre_end,
@@ -1567,9 +1567,86 @@ impl<'a> Socket<'a> {
     /// [A24] IOMatch at `dispatch`, on the send record (it was `wire_ok`, on `Context::wire`): the record gained
     /// what `emit` took (`s1` after `s0`: nothing, or one packet), and the packet, read as this socket reads it, is
     /// exactly what the call's records add as `Send`s (`sends`).
+    /// [§8.6] The two halves: the record's change (nothing, or one packet, read as this socket reads it:
+    /// `emitted_gain`), and, against the log, the library's `sent_equal`: the record's gain, each packet read as its
+    /// segment (`io_seg`), is the call's new `Send`s, in order.
     pub open spec fn emitted(&self, s0: Seq<TcpIo>, s1: Seq<TcpIo>, sends: Seq<Segment>) -> bool {
+        &&& self.emitted_gain(s0, s1)
+        &&& sent_equal(s0, s1, io_seg(), sends)
+    }
+
+    /// [§8.6] Half 1 at `dispatch`: the send record is as it was, or gained one packet, which reads as this socket
+    /// reads its wire record.
+    pub open spec fn emitted_gain(&self, s0: Seq<TcpIo>, s1: Seq<TcpIo>) -> bool {
+        ||| sent_same(s0, s1)
+        ||| exists|io: TcpIo| #[trigger] sent_gains(s0, s1, seq![io]) && io.seg == self.out_seg_w(io.wire)
+    }
+
+    /// [§8.6] `emitted` as it was written until the library's form (what the proofs work with).
+    pub open spec fn emitted_parts(&self, s0: Seq<TcpIo>, s1: Seq<TcpIo>, sends: Seq<Segment>) -> bool {
         ||| sent_same(s0, s1) && sends == Seq::<Segment>::empty()
         ||| exists|io: TcpIo| #[trigger] sent_gains(s0, s1, seq![io]) && sends == seq![io.seg] && io.seg == self.out_seg_w(io.wire)
+    }
+
+    /// [§8.6] The two are the same.
+    pub broadcast proof fn lemma_emitted_parts(&self, s0: Seq<TcpIo>, s1: Seq<TcpIo>, sends: Seq<Segment>)
+        ensures #[trigger] self.emitted(s0, s1, sends) <==> self.emitted_parts(s0, s1, sends),
+    {
+        if self.emitted_parts(s0, s1, sends) {
+            if sent_same(s0, s1) {
+                assert(s0 =~= s1.subrange(0, s0.len() as int));
+                assert(gain(s0, s1).map_values(io_seg()) =~= sends);
+            } else {
+                let io = choose|io: TcpIo| #[trigger] sent_gains(s0, s1, seq![io]) && sends == seq![io.seg] && io.seg == self.out_seg_w(io.wire);
+                lemma_gain_of(s0, s1, seq![io]);
+                assert(gain(s0, s1).map_values(io_seg()) =~= sends);
+            }
+        }
+        if self.emitted(s0, s1, sends) {
+            if sent_same(s0, s1) {
+                assert(gain(s0, s1) =~= Seq::<TcpIo>::empty());
+                assert(sends =~= Seq::<Segment>::empty());
+            } else {
+                let io = choose|io: TcpIo| #[trigger] sent_gains(s0, s1, seq![io]) && io.seg == self.out_seg_w(io.wire);
+                lemma_gain_of(s0, s1, seq![io]);
+                assert(sends =~= seq![io.seg]);
+            }
+        }
+    }
+
+    /// [§8.6] IOMatch at `process` against the log, from what each return establishes: the send record's gain, each
+    /// packet read as its segment, is the call's new `Send`s (`sent_equal`: the reply); and every receipt the log
+    /// gained reads the segment handed in (`recvd_among`). That the segment handed in was consumed (by at least one
+    /// record) stays in `consumes_seg`, beside it.
+    proof fn lemma_process_log(o: Socket<'a>, b: Socket<'a>, ip_repr: IpRepr, repr: TcpRepr, r: Option<(IpRepr, TcpRepr)>)
+        requires
+            exists|rs: Seq<Rec>| #[trigger] grows_by(o.ghost_log(), b.ghost_log(), rs)
+                && consumes_seg(rs, o.in_seg(repr)) && rec_sends(rs) == b.reply_sends(r),
+            b.process_io(o, ip_repr, repr, r),
+        ensures
+            exists|rs: Seq<Rec>| #[trigger] grows_by(o.ghost_log(), b.ghost_log(), rs)
+                && consumes_seg(rs, o.in_seg(repr)) && rec_sends(rs) == b.reply_sends(r)
+                && sent_equal(o.sent_io(), b.sent_io(), io_seg(), rec_sends(rs)),
+            recvd_among(o.recvd_io(), b.recvd_io(), o.ghost_log().len() as int, b.ghost_log(), rx_reads()),
+    {
+        let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(o.ghost_log(), b.ghost_log(), rs)
+            && consumes_seg(rs, o.in_seg(repr)) && rec_sends(rs) == b.reply_sends(r);
+        let l0 = o.ghost_log();
+        let l1 = b.ghost_log();
+        lemma_gain_of(o.sent_io(), b.sent_io(), b.reply_io(r));
+        assert(gain(o.sent_io(), b.sent_io()).map_values(io_seg()) =~= b.reply_sends(r));
+        let x = TcpIo { wire: wire_of(ip_repr, repr), seg: o.in_seg(repr) };
+        lemma_gain_of(o.recvd_io(), b.recvd_io(), o.seg_io(ip_repr, repr));
+        let g = gain(o.recvd_io(), b.recvd_io());
+        assert(g[0] == x);
+        crate::protocol::Tcp::ghost_log::lemma_consumed_entries(l0, rs);
+        assert forall|q: int| l0.len() as int <= q < l1.len() && rx_reads()(#[trigger] l1[q], None) implies
+            exists|t: int| 0 <= t < g.len() && rx_reads()(l1[q], Some(#[trigger] g[t])) by {
+            assert(consumed_at(l1, q) is Some);
+            let i = choose|i: int| 0 <= i < rs.len() && #[trigger] rs[i].recv == consumed_at(l0 + entries_of(rs), q);
+            assert(rs[i].recv == Some(x.seg));
+            assert(rx_reads()(l1[q], Some(g[0])));
+        }
     }
 
     /// [A24] What a reply `process` returns adds to the send record: the packet, read as this socket reads it
@@ -3244,6 +3321,20 @@ pub open spec fn io_segs(ios: Seq<TcpIo>) -> Seq<Segment> {
     Seq::new(ios.len(), |k: int| ios[k].seg)
 }
 
+/// [§8.6] How a packet of an I/O record is read against the log: as its segment.
+pub open spec fn io_seg() -> spec_fn(TcpIo) -> Segment {
+    |io: TcpIo| io.seg
+}
+
+/// [§8.6] The log's receipts and what they read: a `Close` whose label consumed a segment is a receipt
+/// (`rx_reads(e, None)`), and it reads a packet handed in whose segment that is.
+pub open spec fn rx_reads() -> spec_fn(Entry, Option<TcpIo>) -> bool {
+    |e: Entry, m: Option<TcpIo>| match e {
+        crate::protocol::ghost_log_core::Entry::Close(lab) => lab.recv is Some && (m is Some ==> lab.recv == Some(m->Some_0.seg)),
+        _ => false,
+    }
+}
+
 /// [A24] The send record against the log: its segments are the log's `Send`s, in order. Every packet handed out was
 /// recorded first, and every recorded send was handed out.
 pub open spec fn sent_logged(sent: Seq<TcpIo>, l: Seq<Entry>) -> bool {
@@ -3364,6 +3455,7 @@ impl<'a> Socket<'a> {
         requires a.io_inv(), Socket::io_step(a, b),
         ensures b.io_inv(),
     {
+        broadcast use Socket::lemma_emitted_parts; // [§8.6] `emitted` in the form the proof works with
         let (la, lb) = (a.gh.log@@, b.gh.log@@);
         let (sa, sb, ra, rb) = (a.gh.sent@@, b.gh.sent@@, a.gh.recvd@@, b.gh.recvd@@);
         if app_recs(la, lb) && sent_same(sa, sb) && recvd_same(ra, rb) {
@@ -3435,6 +3527,7 @@ impl<'a> Socket<'a> {
             a.sent_io().len() <= b.sent_io().len() && b.sent_io().take(a.sent_io().len() as int) == a.sent_io(),
             a.recvd_io().len() <= b.recvd_io().len() && b.recvd_io().take(a.recvd_io().len() as int) == a.recvd_io(),
     {
+        broadcast use Socket::lemma_emitted_parts; // [§8.6] `emitted` in the form the proof works with
         let (sa, sb, ra, rb) = (a.sent_io(), b.sent_io(), a.recvd_io(), b.recvd_io());
         if app_recs(a.ghost_log(), b.ghost_log()) && sent_same(sa, sb) && recvd_same(ra, rb) {
         } else if exists|rs: Seq<Rec>| #[trigger] grows_by(a.ghost_log(), b.ghost_log(), rs) && no_recv(rs)
@@ -5159,8 +5252,12 @@ impl<'a> Socket<'a> {
             // [N10-3] IOMatch: the log grows by this call's records; those that consume a segment consume the
             // one received (and one does); the reply returned for the interface to send is exactly what they
             // add as a `Send`
+            // [§8.6] and, against the log in the library's words: the send record's gain, read as segments, is those
+            // `Send`s (`sent_equal`); every receipt the log gained reads the segment handed in (`recvd_among`)
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), rs)
-                && consumes_seg(rs, old(self).in_seg(*repr)) && rec_sends(rs) == self.reply_sends(r),
+                && consumes_seg(rs, old(self).in_seg(*repr)) && rec_sends(rs) == self.reply_sends(r)
+                && sent_equal(old(self).sent_io(), self.sent_io(), io_seg(), rec_sends(rs)),
+            recvd_among(old(self).recvd_io(), self.recvd_io(), old(self).ghost_log().len() as int, self.ghost_log(), rx_reads()),
             // [A24] IOMatch at the step: the send record gains the reply returned, the receive record the segment
             // handed in, each as it crossed (`sent_gains`, `recvd_gains`)
             self.process_io(*old(self), *ip_repr, *repr, r),
@@ -5186,7 +5283,7 @@ impl<'a> Socket<'a> {
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
-                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
+                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); Self::lemma_process_log(s0, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
                 return reply;
             },
         };
@@ -5201,7 +5298,7 @@ impl<'a> Socket<'a> {
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
-                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
+                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); Self::lemma_process_log(s0, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
                 return reply;
             },
         };
@@ -5218,7 +5315,7 @@ impl<'a> Socket<'a> {
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
-                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
+                proof { let s_x = *self; let out = self.reply_io(reply); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, reply); Self::lemma_process_log(s0, *self, *ip_repr, *repr, reply); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
                 return reply;
             },
         };
@@ -5236,7 +5333,7 @@ impl<'a> Socket<'a> {
                 && rec_sends(rs) == self.reply_sends(r);
             assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
         }
-        proof { let s_x = *self; let out = self.reply_io(r); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, r); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
+        proof { let s_x = *self; let out = self.reply_io(r); let inp = s0.seg_io(*ip_repr, *repr); self.gh.sent.borrow_mut().cross(out); self.gh.recvd.borrow_mut().cross(inp); Self::lemma_process_cross(s0, s_x, *self, *ip_repr, *repr, r); Self::lemma_process_log(s0, *self, *ip_repr, *repr, r); } // [A24] the two wrappers: the reply crosses as it is handed to the interface, and the segment the call was handed
         r
     }
 
@@ -6389,6 +6486,7 @@ impl<'a> Socket<'a> {
                 && final(self).emitted(old(self).sent_io(), final(self).sent_io(), rec_sends(rs)),
             recvd_same(old(self).recvd_io(), final(self).recvd_io()), // [A24] nothing handed in
     {
+        broadcast use Socket::lemma_emitted_parts; // [§8.6] `emitted` in the form the proof works with
         let ghost l0 = self.gh.log@@; // [N10-3]
         let ghost w0 = self.sent_io(); // [N10-3, A24]
         let tuple = match self.dispatch_decide(cx) { // [port, NT7]
@@ -6617,6 +6715,7 @@ impl<'a> Socket<'a> {
         hide(Socket::node_inv); // [N3] the coupling goes through the lemmas
         hide(wrap32); // [N3]
         hide(Socket::rwin_ok); // [fix TCP-05] the window relation goes through `lemma_rwin_frame` and `lemma_rwin_sent`
+        broadcast use Socket::lemma_emitted_parts; // [§8.6] `emitted` in the form the proof works with
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_grows_nil(l0); }
         let ghost s0 = *self; // [N3]

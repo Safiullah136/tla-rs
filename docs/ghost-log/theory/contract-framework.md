@@ -1653,6 +1653,15 @@ paragraph here. Gate on a clean pushed tree (`scripts/ci_local.sh --report forma
 `VERUS_ROLLING` set), logs copied to `~/gate-logs/`. No merge into `main` until the user asks. Report anything
 the library's forms cannot say instead of bending the case to fit.
 
+**smoltcp as built (2026-11-23, branch `smoltcp-iostep`; smoltcp/coupling.md §14).** `emitted` (at `dispatch`) is
+`emitted_gain` (half 1) and `sent_equal` with the reading `io_seg` (a packet as its segment) against the call's new
+`Send`s; the old body is `emitted_parts` with a broadcast equivalence, so no proof changed. `process` states
+`sent_equal` (the reply) and `recvd_among` with `rx_reads` (a `Close` that consumed a segment reads the packet
+handed in), from one lemma called at its four returns. First user of `sent_equal`: it fits; its `new` is named
+through the case's records (`rec_sends(rs)` under `grows_by`), not through the two logs. The receive half's
+converse (the segment handed in was consumed) stays in `consumes_seg`, beside the library's form: no third form
+needed for this case.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.

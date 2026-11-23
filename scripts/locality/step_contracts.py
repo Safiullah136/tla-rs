@@ -93,6 +93,7 @@ STEPS = {
                     inv=r'tcp::impl&%\d+::node_inv$', growth=['app_recs', 'grows_by'],
                     send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
                     send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                    log_io=True,   # [§8.6] send: `sent_equal` (`emitted` at `dispatch`, the reply at `process`); receive: `recvd_among` at `process`
                     emit=['process', 'dispatch'], take=['process'],
                     io_sig=dict(emit=r'\bTcpRepr\b', take=r'\bTcpRepr\b')),
     # `inv_owed`: the append path ends owing its commit step (O10-13), settled by a later call
