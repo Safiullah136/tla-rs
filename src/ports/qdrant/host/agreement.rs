@@ -60,6 +60,79 @@ pub open spec fn op_entries(me: int, ops: Seq<ConsensusOperations>) -> Seq<AMsg<
     Seq::new(ops.len(), |j: int| AMsg::Entry { to: me, idx: j, o: ops[j] })
 }
 
+/// [§8.6] How the agreement log's entries read the receive record: every entry of the apply layer is a receipt, and it
+/// reads a record entry whose reading it is.
+pub open spec fn rx_reads() -> spec_fn(AMsg<QM>, Option<QIo>) -> bool {
+    |e: AMsg<QM>, m: Option<QIo>| m is Some ==> m->Some_0.msg == Some(e)
+}
+
+/// [§8.6] crate::protocol::ghost_log_io::Match at a step, the receive half against the agreement log: every entry the log gained reads an entry the
+/// record gained (the library's `recvd_among`); and, more, the readings gained are exactly those entries, in order.
+pub open spec fn rx_step(r0: Seq<QIo>, r1: Seq<QIo>, me: int, o0: Seq<ConsensusOperations>, o1: Seq<ConsensusOperations>) -> bool {
+    &&& crate::protocol::ghost_log_io::recvd_among(r0, r1, o0.len() as int, op_entries(me, o1), rx_reads())
+    &&& rx_msgs(crate::protocol::ghost_log_io::gain(r0, r1)) == op_entries(me, o1).skip(o0.len() as int)
+}
+
+/// [§8.6] The readings of two runs of record entries.
+pub proof fn lemma_rx_msgs_concat(a: Seq<QIo>, b: Seq<QIo>)
+    ensures rx_msgs(a + b) == rx_msgs(a) + rx_msgs(b),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+        assert(rx_msgs(a) + rx_msgs(b) =~= rx_msgs(a));
+    } else {
+        lemma_rx_msgs_concat(a, b.drop_last());
+        assert((a + b).drop_last() =~= a + b.drop_last());
+        assert((a + b).last() == b.last());
+        let t = match b.last().msg { Some(w) => seq![w], None => Seq::<AMsg<QM>>::empty() };
+        assert((rx_msgs(a) + rx_msgs(b.drop_last())) + t =~= rx_msgs(a) + (rx_msgs(b.drop_last()) + t));
+    }
+}
+
+/// [§8.6] Every reading comes from a record entry.
+pub proof fn lemma_rx_msgs_from(g: Seq<QIo>, j: int)
+    requires 0 <= j < rx_msgs(g).len(),
+    ensures exists|t: int| 0 <= t < g.len() && (#[trigger] g[t]).msg == Some(rx_msgs(g)[j]),
+    decreases g.len(),
+{
+    let d = g.drop_last();
+    if j < rx_msgs(d).len() {
+        lemma_rx_msgs_from(d, j);
+        let t = choose|t: int| 0 <= t < d.len() && (#[trigger] d[t]).msg == Some(rx_msgs(d)[j]);
+        assert(g[t] == d[t]);
+    } else {
+        assert(g[g.len() - 1].msg == Some(rx_msgs(g)[j]));
+    }
+}
+
+/// [§8.6] The receive half at a step, from the lifetime form before and after it (`rx_inv`) and the record's gain.
+pub proof fn lemma_rx_step(r0: Seq<QIo>, r1: Seq<QIo>, ms: Seq<QIo>, me: int, o0: Seq<ConsensusOperations>, o1: Seq<ConsensusOperations>)
+    requires
+        crate::protocol::ghost_log_io::recvd_gains(r0, r1, ms),
+        rx_msgs(r0) == op_entries(me, o0), rx_msgs(r1) == op_entries(me, o1),
+    ensures rx_step(r0, r1, me, o0, o1),
+{
+    crate::protocol::ghost_log_io::lemma_gain_of(r0, r1, ms);
+    let g = crate::protocol::ghost_log_io::gain(r0, r1);
+    lemma_rx_msgs_concat(r0, g);
+    let e1 = op_entries(me, o1);
+    assert(rx_msgs(g) =~= e1.skip(o0.len() as int)) by {
+        assert(rx_msgs(r0).len() == o0.len());
+        assert forall|j: int| 0 <= j < rx_msgs(g).len() implies rx_msgs(g)[j] == e1[o0.len() + j] by {
+            assert((rx_msgs(r0) + rx_msgs(g))[o0.len() + j] == rx_msgs(g)[j]);
+        }
+    }
+    assert forall|q: int| o0.len() as int <= q < e1.len() && rx_reads()(#[trigger] e1[q], None) implies
+        exists|t: int| 0 <= t < g.len() && rx_reads()(e1[q], Some(#[trigger] g[t])) by {
+        let j = q - o0.len();
+        assert(rx_msgs(g)[j] == e1.skip(o0.len() as int)[j]);
+        lemma_rx_msgs_from(g, j);
+        let t = choose|t: int| 0 <= t < g.len() && (#[trigger] g[t]).msg == Some(rx_msgs(g)[j]);
+        assert(rx_reads()(e1[q], Some(g[t])));
+    }
+}
+
 /// [QD14] A crossing whose reading is the agreement log's new operation (or none, when it took none) keeps `rx_inv`.
 pub proof fn lemma_rx_push(r0: Seq<QIo>, x: QIo, me: int, o0: Seq<ConsensusOperations>, o1: Seq<ConsensusOperations>)
     requires rx_msgs(r0) == op_entries(me, o0),

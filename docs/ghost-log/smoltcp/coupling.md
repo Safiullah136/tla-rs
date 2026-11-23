@@ -1275,3 +1275,45 @@ items). Exec: one port-scaffolding change (`emit_recorded`'s receiver, `port-aud
 - The window while `emit` runs (the packet may be on the wire, not yet in `sent`) is outside the runs P2 admits; the
   log holds its `Send` throughout (A18-2b).
 - The closure forms `send` and `recv` are outside the certificate, as before: they keep no `node_inv`.
+
+## 14. IOMatch at the step, against the log, in the library's words (§8.6 of the contract framework, 2026-11-23)
+
+Until now the two steps that do I/O stated half 2 (the record's gain against what the call wrote into the log) in
+the case's own words: `emitted` at `dispatch`, `process_io` with `consumes_seg` and `rec_sends(rs) ==
+reply_sends(r)` at `process`. They now state the library's forms (`protocol/ghost_log_io.rs`).
+
+**As built.**
+- *Readings.* `io_seg()`: a packet of an I/O record is read against the log as its segment. `rx_reads()`: a `Close`
+  whose label consumed a segment is a receipt, and it reads a packet handed in whose segment that is.
+- *`dispatch`, send.* `emitted(s0, s1, sends)` is `emitted_gain(s0, s1)` (half 1: the record is as it was, or gained
+  one packet, read as this socket reads its wire record) and `sent_equal(s0, s1, io_seg(), sends)` (half 2: the
+  gain, read as segments, is the call's new `Send`s, in order). The old body is `emitted_parts`;
+  `lemma_emitted_parts` (broadcast) proves the two the same, and the four functions that opened the old definition
+  (`dispatch`, `dispatch_send`, `lemma_io_inv_step`, `lemma_io_step_grows`) use it. Their proofs are unchanged.
+- *`process`, send and receive.* The postcondition gained `sent_equal(.., io_seg(), rec_sends(rs))` beside
+  `rec_sends(rs) == reply_sends(r)` (the reply is the call's one new `Send`, or there is none) and
+  `recvd_among(.., old log's length, the log, rx_reads())`: every receipt the log gained reads the segment handed
+  in. One lemma (`lemma_process_log`) derives both from what each return already establishes; it is called at the
+  four returns, after the crossing.
+- *The check.* `scripts/locality/step_contracts.py`: smoltcp is `log_io`; `dispatch` reads `=log`, `process` `=log`
+  (send) and `in log` (receive).
+
+**What the library's forms say and do not say here** (the report §8.6 asks for).
+- `sent_equal` fits as it is. Its `new` is the case's `rec_sends(rs)` under `grows_by(l0, l1, rs)`: the form takes
+  the new sends as a sequence, so the case names them through its records, not through the two logs. A reader has
+  to see `grows_by` next to it; nothing awkward beyond that.
+- The receive half is not an equation in order (one segment is consumed by up to five records), so it is
+  `recvd_among`. The converse, *the segment handed in was consumed by at least one record*, is not in `recvd_among`
+  and is kept in the case's own words beside it (`consumes_seg`'s second clause, in the same postcondition). No
+  third form was needed in the library for this case; if another case wants the converse at the step, that is the
+  place for one.
+
+**Controls** (`scripts/smoltcp/negative_controls.py`, each rejected): the definition without half 2 (`sm8-def`: the
+step check reports `dispatch`), one step without the statement (`sm8-step`: it reports `process`), the gain counted
+twice against the new sends (`sm8-sends`), the receive half from the start of the log instead of this call
+(`sm8-recv`).
+
+No executable line changed.
+
+**Gate.** Green on `55e30e01` (from `origin/iomatch-step` `84ca86d4`), six jobs: 10,596 verified, 0 errors, 0 trigger
+notes; step contracts no new gap. Logs: `~/gate-logs/smoltcp-iostep-55e30e01`.
