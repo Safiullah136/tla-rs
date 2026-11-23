@@ -2063,6 +2063,10 @@ way (a) predicts: the view's `locks` read whole from the replay (`view-locks`); 
 grows from 35 items in 251 lines to 70 in 323: the format spells out what the Couple held in one conjunction, and 16
 of the ties are `true` with their reason.
 
+**Gate.** Green on `b158f937` (origin/main `30643201` merged in), six jobs: 10,567 verified, 0 errors, 0 trigger
+notes; the audit surfaces match their indexes (TiKV 1,000 items, 17 roots); step contracts no new gap; harness 671
+lines identical; tests 2,733/0; Mako 413/0; drift clean. Logs: `~/gate-logs/tikv-statematch-b158f937`.
+
 **The field table** (generated: `python3 scripts/statematch_lint.py tikv --table`):
 
 | `Proj` field | Source | View reads | Tie | Clauses, when, relation |
