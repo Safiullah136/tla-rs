@@ -1464,6 +1464,41 @@ things the case met:
   segments inside the commit loop. The wrappers state the gains; a row needs a notion of step the checker does not
   have yet (step 4).
 
+**Step 3, OpenRaft (2026-11-22, `openraft/roadmap.md` §0.10).** The send direction only. OpenRaft has
+raft-rs's shape (verified code builds a message and hands it to a network module that is not verified), with two
+verified objects handing messages over: the Engine (its command queue, a returned reply, the heartbeat events) and
+a replication stream. Each has an `IoRec`; four functions extend one. What the format met here that the earlier
+cases did not: steps that cannot say statically whether they send (the tick, `startup`: an election may start), so
+14 of the 28 steps state `sent_step`, "the record gained some messages and the log holds each", and the run
+theorems read a call's sends as the record's gain between its two boundaries (`theorem_exec_openraft_rec`, with
+restarts `_crash_rec`). Left as premises: the streams' requests are counted with a call that has recorded them (K
+row 57), the host's draining of the queue, snapshots (host code), and the receive direction, which is read off the
+log (a receive record would be the log's receipts again).
+
+**OpenRaft phase 2 (2026-11-22, `openraft/roadmap.md` §0.10).** The last point was wrong, and the reason is worth
+keeping. Read off the log, a receipt is whatever the receiver's contract allows (an upper bound), and the run
+model's network premise asks that every receipt be in its sender's record; four kinds of reading were in none (a
+Pre-Vote reply's share, a commit share learned from a request, a read probe, a read acknowledgement), so the
+premise was one real runs do not meet, and no control could see it (a control checks that a wrapper records what
+it says, not that the sender says all its receiver reads). Now the send records hold each message's full menu,
+an `EngineOutput::grecvd` record holds the precise reading of what each entry was handed (one reading, not the
+set a contract allows), every step states `recvd_gains` with `recv_step` or `recvd_same` (strict), and the run
+theorems read `ins` off the record. What the library lacked here: a "the record gained some messages, and the log's
+receipts are among them" form (`recv_step`), the receive twin of `sent_step`; and the lesson that a send record
+and a receive record are only useful together when the two ends read a message with one function, which is the
+next step (agreement of the readings).
+
+**OpenRaft phase 2, step 3 (2026-11-22): the network premise on physical messages.** Each record entry is tagged
+with the physical message it belongs to, and one function gives a physical message's payload readings, at both ends
+(`coupling/wire.rs`). A sender's gain holds every payload reading of each message it hands out (`closed`, in
+`sent_step`); a receiver's reading of a message is one of its payload readings (`read_ok`, in `recv_step`). Then the
+run model's premise on components is a theorem from one on physical messages (authenticated, unchanged delivery)
+plus named rows for the readings that depend on the receiver's state (`theorem_exec_openraft_pnet`). For the
+library: a tag rides the frames a case already has, where a second, physical record would have needed a frame at
+every step; and the rows are a list a lint can keep, so the line between "proved by construction" and "a host's
+row" is visible in the code. The theorem with restarts keeps its premise on components (its clause that a
+component left before a crash is about the component's ticket).
+
 **TiKV as built (A24 step 3, TIO-1..4, 2026-11-22; `tikv/coupling.md` §4.42).** Both hosts, both directions, on
 `IoRec`.
 - *The sequential host.* `Host::outs` holds every reply handed to a client with its reading (`Some(r)` for a reply

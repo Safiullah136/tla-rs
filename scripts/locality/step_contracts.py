@@ -90,7 +90,18 @@ STEPS = {
                               ('lib::ports::openraft::core::protocol', 'src/ports/openraft/core/protocol.rs',
                                ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
                                 'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
-                     crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'], send=['recorded'], recv=['recvs_of', 'recvs_in']),
+                     crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'],
+                     # [A24] both directions on the library's records (`EngineOutput::gsent`, `grecvd`), strict: every
+                     # step states `sent_gains`, `sent_same`, or `sent_step` (a gain whose messages the log holds), and
+                     # `recvd_gains` (with `recv_step`, every receipt one of the gain) or `recvd_same` (roadmap.md 0.10)
+                     send=['sent_gains', 'sent_same', 'sent_step'], send_io=['sent_gains', 'sent_step'], strict_io=True,
+                     emit=['elect', 'elect_by_leadership_transfer', 'handle_vote_req', 'handle_append_entries',
+                           'handle_install_full_snapshot', 'broadcast_heartbeat'],
+                     recv=['recvd_gains', 'recvd_same'], recv_io=['recvd_gains'],
+                     # handed a message: the Engine's handlers and the carrier's notification entry (a Pre-Vote request
+                     # stands for no message of the specification: `handle_pre_vote_req` states `recvd_same`)
+                     take=['handle_vote_req', 'handle_vote_resp', 'handle_pre_vote_resp', 'handle_install_full_snapshot',
+                           'append_entries', 'handle_append_entries', 'handle_notification']),
     # quinn: the core's steps (`StreamsState`, crate-visible) and the application handles (`streams/mod.rs`); the
     # coupling is stated as `coupled_live ==> coupled_live && logged_*` (it starts at `set_params`), so a step is a
     # method requiring the structural invariant (`wf`, `writing_ok`, a handle's `ok`), quinn/coupling.md §4
@@ -149,8 +160,6 @@ for n in ['arrive', 'run_next', 'deadline']:
 # [TIO-3] the receive half is stated at every step (`recvd_gains` at the arrival, `recvd_same` elsewhere): the gaps
 # accepted until 2026-11-22 as "the host contract on arrival" are no longer listed. The evidence a request carries
 # (`cmd_ready`) stays the arrival's premise until the run model (tikv/coupling.md §4.42, TIO-5).
-KNOWN_GAPS[('openraft', 'broadcast_heartbeat', 'send')] = ('accepted', 'the Engine is unchanged (`self.engine == old(self).engine`); '
-                                                          'the heartbeats leave through the workers, whose requests are recorded (O10-15)')
 # [A20-7] openraft's receive half is stated at every step: the growth says which receipts the view gained
 # (`recvs_in`: none in `log_grows`, the readings of the step's parameters in `log_grows_in`).
 
@@ -361,7 +370,8 @@ def io_status(name, r, col):
     the invariant only), 'unlisted' (the signature says the step does I/O, the lists do not), 'missing'."""
     step, c = STEPS[name], r['cols'][col]
     lst = 'emit' if col == 'send' else 'take'
-    if step.get('strict_io'):
+    strict = step.get('strict_io')
+    if strict is True or (strict and col in strict):
         # every step states the direction; a step that does I/O states the gain, not only "as it was"
         if c['sig_io'] and not c['does_io']:
             return 'unlisted'

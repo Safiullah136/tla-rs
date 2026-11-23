@@ -42,3 +42,5 @@ pub mod keep; // [O12-3] what a restart may keep: the tickets that claim no dura
 pub mod kept; // [O13-2] what a restart keeps, by position: the out positions are among the kept ones
 pub mod cover; // [O12-2] coverage: a vote refusal's ticket is always one that may be marked early
 pub mod grows; // [O11] the step contract's growth, chained
+pub mod recv; // [A24, phase 2] the receive record's readings and IOMatch's receive half (`recv_step`)
+pub mod wire; // [A24, phase 2, step 3] the physical message each record entry belongs to; one reading function for both ends

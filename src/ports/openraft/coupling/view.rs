@@ -702,6 +702,18 @@ pub open spec fn net_cmd(c: Command) -> bool {
     c is SendVote || c is SendPreVote || c is Respond
 }
 
+/// [A24] The message `m` to each of the destinations `ds`: what one command hands the runtime, as the run model's
+/// components.
+pub open spec fn to_each(ds: Seq<int>, m: LRaftMessage) -> Seq<(int, LRaftMessage)> {
+    Seq::new(ds.len(), |k: int| (ds[k], m))
+}
+
+/// [A24] Every rank of the universe: where the runtime sends a broadcast (a vote request goes to every other member;
+/// a rank that is not one, this node's among them, is handed nothing it could read, and the record says no less).
+pub open spec fn all_ranks(u: Set<u64>) -> Seq<int> {
+    Seq::new(u.len(), |k: int| k)
+}
+
 /// [O14] The send rule: the command's message `m` is certified. It stands in the view, where every record belongs to
 /// a certified group (a ticket is its action from its place when it is opened, `tl_group_open`), and it is the
 /// command's reading. A snapshot reply's reading is not defined by the port: `m` is then the message its step
@@ -731,10 +743,18 @@ pub open spec fn cmd_ok(u: Set<u64>, log: Seq<Entry>, c: Command) -> bool {
 /// A function that outputs no message and no reply: every message command and every `Respond` in the queue was
 /// there before, and the pending replies are as they were ([O10-13]: the replies' bindings are an invariant, so a
 /// step may add a reply only through `out_frame_but_last`).
-pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
+/// The frame of a step that queued no message: the commands. ([A24] `out_frame` adds that nothing was handed out;
+/// the invariant's lemmas need this part only, so they also serve a step that changed the send record alone.)
+pub open spec fn out_frame0(pre: EngineOutput, post: EngineOutput) -> bool {
     &&& forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() && (is_msg_cmd(post.commands@[i]) || post.commands@[i] is Respond) ==>
         exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
     &&& post.pending_responds == pre.pending_responds
+}
+
+pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
+    &&& out_frame0(pre, post)
+    &&& post.gsent == pre.gsent && crate::protocol::ghost_log_io::sent_same(pre.gsent@@, post.gsent@@)   // [A24] nothing handed out
+    &&& post.grecvd == pre.grecvd && crate::protocol::ghost_log_io::recvd_same(pre.grecvd@@, post.grecvd@@)   // [A24] nothing handed in
 }
 
 /// [O10-13] A step that queued one reply, last: everything else as `out_frame`.
@@ -1330,7 +1350,7 @@ impl Engine {
             post.state.universe() == pre.state.universe(), post.state.gc() == pre.state.gc(),
             RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
             pre.state.glog().is_prefix_of(post.state.glog()),
-            out_frame(pre.output, post.output),
+            out_frame0(pre.output, post.output),
         ensures post.resp_ok(),
     {
         reveal(Engine::resp_ok_at);
@@ -1756,7 +1776,7 @@ impl Engine {
 
     /// [O10-13] `out_frame` then one queued reply.
     pub(crate) proof fn lemma_out_frame_but_last_trans(a: EngineOutput, b: EngineOutput, c: EngineOutput)
-        requires out_frame(a, b), out_frame_but_last(b, c),
+        requires out_frame0(a, b), out_frame_but_last(b, c),
         ensures out_frame_but_last(a, c),
     {
         assert forall|i: int| #![trigger c.commands@[i]] 0 <= i < c.commands@.len() - 1 && (is_msg_cmd(c.commands@[i]) || c.commands@[i] is Respond) implies
@@ -1777,7 +1797,7 @@ impl Engine {
     pub(crate) proof fn lemma_wire_ok_frame(pre: Engine, post: Engine)
         requires
             pre.wire_ok(),
-            out_frame(pre.output, post.output),
+            out_frame0(pre.output, post.output),
             pre.state.glog().is_prefix_of(post.state.glog()),
             post.state.universe() == pre.state.universe(),
         ensures
@@ -1790,7 +1810,7 @@ impl Engine {
     pub(crate) proof fn lemma_wire_ok_out(pre: Engine, post: Engine)
         requires
             pre.wire_ok(),
-            out_frame(pre.output, post.output) || out_frame_but_last(pre.output, post.output),
+            out_frame0(pre.output, post.output) || out_frame_but_last(pre.output, post.output),
             pre.state.glog().is_prefix_of(post.state.glog()),
             post.state.universe() == pre.state.universe(),
         ensures
@@ -1808,13 +1828,128 @@ impl Engine {
         }
     }
 
+    // ---- [A24] IOMatch's send half at a step (roadmap.md 0.10): what the Engine handed out during the step is what its
+    // send record gained, and every component of it is recorded in the log, to its destination
+
+    /// The step handed out some components `ws` (none: the record is as it was), each recorded in the view after it.
+    /// The wrappers say which (`EngineOutput::hand_out`, a returned reply, the heartbeats); this is what every step
+    /// states and what the run model reads. [A24, phase 2, step 3] Each is tagged with its physical message, and the
+    /// gain holds every payload reading of each message it hands out (`wire::closed`).
+    pub(crate) open spec fn sent_step(pre: Engine, post: Engine) -> bool {
+        exists|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws)]
+            crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(post.state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
+            && crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, ws)
+    }
+
+    /// A step that handed nothing out.
+    pub(crate) broadcast proof fn lemma_sent_step_same(pre: Engine, post: Engine)
+        requires post.output.gsent@@ == pre.output.gsent@@,
+        ensures #[trigger] Engine::sent_step(pre, post),
+    {
+        let ws = Seq::<crate::ports::openraft::coupling::wire::TIo>::empty();
+        crate::protocol::ghost_log_io::lemma_crossed_none(pre.output.gsent@@, post.output.gsent@@);
+        assert(crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws));
+        assert(crate::ports::openraft::coupling::wire::proj(ws) =~= Seq::<(int, LRaftMessage)>::empty());
+        crate::ports::openraft::coupling::wire::lemma_closed_empty(pre.state.universe(), pre.state.gc().my_id);
+    }
+
+    /// A step that handed out `ws`.
+    pub(crate) proof fn lemma_sent_step_of(pre: Engine, post: Engine, ws: Seq<crate::ports::openraft::coupling::wire::TIo>)
+        requires crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws), crate::ports::openraft_exec_bridge::outs_recorded(post.state.glog(), crate::ports::openraft::coupling::wire::proj(ws)),
+            crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, ws),
+        ensures Engine::sent_step(pre, post),
+    {
+    }
+
+    /// A step that handed out one message `m`, to `d`, tagged with `pm`.
+    pub(crate) proof fn lemma_sent_step_one(pre: Engine, post: Engine, d: int, m: LRaftMessage, pm: crate::ports::openraft::coupling::wire::PMsg)
+        requires crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, crate::ports::openraft::coupling::wire::tg(seq![(d, m)], pm)),
+            crate::ports::openraft_exec_bridge::recorded_to(post.state.glog(), d, m),
+            crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, crate::ports::openraft::coupling::wire::tg(seq![(d, m)], pm)),
+        ensures Engine::sent_step(pre, post),
+    {
+        crate::ports::openraft::coupling::wire::lemma_proj_tg(seq![(d, m)], pm);
+        assert(seq![(d, m)][0] == (d, m));
+        Engine::lemma_sent_step_of(pre, post, crate::ports::openraft::coupling::wire::tg(seq![(d, m)], pm));
+    }
+
+    /// Two steps in a row.
+    pub(crate) proof fn lemma_sent_step_trans(a: Engine, b: Engine, c: Engine)
+        requires Engine::sent_step(a, b), Engine::sent_step(b, c), b.state.glog().is_prefix_of(c.state.glog()),
+            b.state.universe() == a.state.universe(), b.state.gc() == a.state.gc(),
+        ensures Engine::sent_step(a, c),
+    {
+        let w1 = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws)]
+            crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(b.state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
+            && crate::ports::openraft::coupling::wire::closed(a.state.universe(), a.state.gc().my_id, ws);
+        let w2 = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(b.output.gsent@@, c.output.gsent@@, ws)]
+            crate::protocol::ghost_log_io::sent_gains(b.output.gsent@@, c.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(c.state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
+            && crate::ports::openraft::coupling::wire::closed(b.state.universe(), b.state.gc().my_id, ws);
+        crate::protocol::ghost_log_io::lemma_crossed_then(a.output.gsent@@, b.output.gsent@@, c.output.gsent@@, w1, w2);
+        crate::ports::openraft::coupling::wire::lemma_closed_add(a.state.universe(), a.state.gc().my_id, w1, w2);
+        crate::ports::openraft::coupling::wire::lemma_proj_add(w1, w2);
+        let p1 = crate::ports::openraft::coupling::wire::proj(w1);
+        let p2 = crate::ports::openraft::coupling::wire::proj(w2);
+        let l = c.state.glog();
+        assert forall|x: int| 0 <= x < (p1 + p2).len() implies crate::ports::openraft_exec_bridge::recorded_to(l, (#[trigger] (p1 + p2)[x]).0, (p1 + p2)[x].1) by {
+            if x < p1.len() {
+                assert((p1 + p2)[x] == p1[x]);
+                crate::ports::openraft_exec_bridge::lemma_recorded_to_grows(b.state.glog(), l, p1[x].0, p1[x].1);
+            } else {
+                assert((p1 + p2)[x] == p2[x - p1.len()]);
+            }
+        }
+        assert(crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, c.output.gsent@@, w1 + w2));
+    }
+
+    /// A broadcast component handed to every node is recorded to each.
+    pub(crate) proof fn lemma_bcast_wires(l: Seq<Entry>, u: Set<u64>, m: LRaftMessage)
+        requires recorded(l, m), crate::ports::openraft_exec_bridge::bcast_kind(m),
+        ensures crate::ports::openraft_exec_bridge::outs_recorded(l, to_each(all_ranks(u), m)),
+    {
+        let ws = to_each(all_ranks(u), m);
+        assert forall|x: int| 0 <= x < ws.len() implies crate::ports::openraft_exec_bridge::recorded_to(l, (#[trigger] ws[x]).0, ws[x].1) by {
+            crate::ports::openraft_exec_bridge::lemma_recorded_bcast(l, m, ws[x].0);
+        }
+    }
+
+    /// [A24] The send record alone changed (a message handed out through a wrapper): the invariant does not read it.
+    pub(crate) proof fn lemma_inv_gsent(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: EngineOutput { gsent: post.output.gsent, ..pre.output }, ..pre }),
+        ensures
+            post.inv(),
+    {
+        assert(out_frame0(pre.output, post.output)) by {
+            assert forall|i: int| #![trigger post.output.commands@[i]] 0 <= i < post.output.commands@.len() implies
+                0 <= i < pre.output.commands@.len() && pre.output.commands@[i] == post.output.commands@[i] by {}
+        }
+        Engine::lemma_inv_out(pre, post);
+    }
+
+    /// [A24] A change of the receive record alone keeps the invariant.
+    pub(crate) proof fn lemma_inv_grecvd(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: EngineOutput { grecvd: post.output.grecvd, ..pre.output }, ..pre }),
+        ensures
+            post.inv(),
+    {
+        assert(out_frame0(pre.output, post.output)) by {
+            assert forall|i: int| #![trigger post.output.commands@[i]] 0 <= i < post.output.commands@.len() implies
+                0 <= i < pre.output.commands@.len() && pre.output.commands@[i] == post.output.commands@[i] by {}
+        }
+        Engine::lemma_inv_out(pre, post);
+    }
+
     /// A change of the ghost state alone keeps the code's invariant.
     /// [O4-7] A step that outputs no message command and changes nothing else keeps the invariant.
     pub(crate) proof fn lemma_inv_out(pre: Engine, post: Engine)
         requires
             pre.inv(),
             post == (Engine { output: post.output, ..pre }),
-            out_frame(pre.output, post.output),
+            out_frame0(pre.output, post.output),
         ensures
             post.inv(),
     {

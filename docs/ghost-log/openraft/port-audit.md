@@ -1056,3 +1056,43 @@ A message is handed to the queue only after its step's segment is certified and 
 | `engine/engine_impl.rs` | `do_elect`, `pre_elect`, `handle_append_entries`, `handle_install_full_snapshot`: `self.output.push_command(c)` is `self.output.hand_out(&self.state, c, Ghost(m))`. In `do_elect` and `handle_install_full_snapshot` the ghost recordings (`ghost_flush_all` + `ghost_campaign`; `ghost_snap_install`; `ghost_snap_stale`) are moved before the hand-out. No executable statement is reordered | call renamed, ghost argument; ghost code moved |
 | `engine/handler/vote_handler/mod.rs` | `accept_vote` takes `Ghost(rm)`, the refusal's message, and requires it certified when the vote is refused; its `output.push_command` is `output.hand_out(state, ..)` | ghost parameter; call renamed |
 | `engine/handler/vote_handler/accept_vote_test.rs` | the two calls pass `vstd::prelude::Ghost::assume_new()` | test call sites |
+
+## 20. A24 (2026-11-21): the send records
+
+The Engine and a replication stream each keep a record of what they handed out (`roadmap.md` §0.10). No executable
+statement changed but the one rewrite in the first row. The edits to ported files:
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_impl.rs` | `handle_vote_req`: the four `return VoteResponse::new(..)` / tail expressions are `let vr = VoteResponse::new(..); <ghost record>; return vr` (the reply is named so that the record can state it) | **T3**, same value returned, same order of evaluation |
+| `engine/engine_output.rs` | field `gsent: Tracked<IoRec<..>>` (erased), initialised in `default` and `new`; `hand_out` takes a second ghost argument, the destinations, and extends the record in a `proof` block; the queue's other methods state the record unchanged | ghost field, ghost parameter, spec |
+| `engine/engine_impl.rs` | the five `hand_out` calls pass the destinations (`let ghost ds = ..`); every step states `sent_step`, `sent_gains` or `sent_same`; `establish_leader` states the record unchanged; `handle_install_full_snapshot`'s clause `out_frame_but_last(..)`, which sat behind a `//` on the line before it, is on its own line | ghost, spec |
+| `engine/handler/vote_handler/mod.rs`, its test | `accept_vote` takes `Ghost(rd)`, the refusal's destination; the test's two calls pass one more `Ghost::assume_new()` | ghost parameter; test call sites |
+| `engine/handler/replication_handler/mod.rs` | `update_matching`, `try_commit_quorum_accepted`, `update_progress`, `update_local_progress` state the record unchanged | spec |
+| `core/protocol.rs` | `self.heartbeat_handle.broadcast(events, Ghost(e))` at the end of `broadcast_heartbeat` is `self.hand_heartbeats(events, Ghost(e))`, a new function whose body is that call after a `proof` block that extends the record; the carrier's steps state the send direction | **T3** (a call moved into a one-call function); ghost, spec |
+| `replication/stream_protocol.rs` | field `gsent` (erased); `next_request` extends it in a `proof` block; the host functions and `update_sent` state it unchanged | ghost field, spec |
+
+**Phase 2 (2026-11-22): send menus and the receive record.** The send records hold every component a receiver
+reads, and a receive record, `EngineOutput::grecvd`, holds what each entry was handed (`roadmap.md` §0.10, phase 2).
+No executable statement changed but the rewrite in the first row.
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_impl.rs` | `handle_pre_vote_req`: the three `return VoteResponse::new(..)` and the tail expression are `let vr = VoteResponse::new(..); <ghost record>; return vr`, as `handle_vote_req`'s in phase 1 | **T3**, same value returned, same order of evaluation |
+| `engine/engine_output.rs` | field `grecvd: Tracked<IoRec<..>>` (erased), initialised in `default` and `new`; the queue's methods state it unchanged | ghost field, spec |
+| `engine/engine_impl.rs` | the handlers that are handed a message (`handle_vote_req`, `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`, `append_entries`) extend `grecvd` in a `proof` block and state `recvd_gains` and `recv_step`; the other steps `recvd_same` | ghost, spec |
+| `engine/handler/vote_handler/mod.rs`, `replication_handler/mod.rs` | the helpers state `grecvd` unchanged | spec |
+| `core/protocol.rs` | `handle_notification`: in the vote and Pre-Vote response arms, the four `if`s (two nested in each) that had no `else` gain an `else` whose body is a `proof` block (the response the Engine is not handed is recorded there); the other arms extend the record in `proof` blocks; `handle_append_entries_request` states the receive half | ghost (an `else` with only a `proof` block is erased), spec |
+| `coupling/fcommit.rs`, `coupling/read.rs` (port-own) | `ghost_learn_commit` and `ghost_ae_echo` extend `grecvd` with the commit share and the read probe they record | ghost |
+| `replication/stream_protocol.rs` | `next_request` records `stream_menu` (the entry components, the commit shares, the read probes) | ghost |
+
+**Phase 2, step 3 (2026-11-22): each record entry tagged with its physical message.** No executable statement
+changed.
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_output.rs`, `replication/stream_protocol.rs` | the records' element type is `(int, LRaftMessage, PMsg)` (`coupling/wire.rs`, port-own); `hand_out` and `next_request` cross the tagged menu and state its closure | ghost field type, spec |
+| `engine/engine_impl.rs` | the crossings and the step statements are tagged; `handle_install_full_snapshot` gives `sent_step` on both paths (`lemma_sent_step_one`) and its rlimit is 60 | ghost, spec, verifier attribute |
+| `engine/handler/vote_handler/mod.rs` | `accept_vote`'s refusal gain is tagged with the reply's command and states its closure | spec |
+| `core/protocol.rs` | the heartbeats are tagged per event (`hb_twires`); the notifications' readings are tagged (a payload reading, or a row's) | ghost, spec |
+| `exec_bridge.rs` (port-own) | the streams' sends are tagged; `theorem_exec_openraft_pnet`; `lemma_orc_kept` hides `Engine::coupled` | proof |

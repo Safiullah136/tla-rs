@@ -354,8 +354,12 @@ impl Engine {
         requires Engine::learn_req(pre, *old(self), v, c),
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![learn_recv(pre, *old(self))]), // [O11] the log only grows; [A20-7] its receipt reads the message
+            !(old(self).state.commit_view() > pre.state.commit_view()) ==> crate::ports::openraft::coupling::segment::recvs_in(self.state.glog(), old(self).state.glog().len() as int, Set::empty()),   // [A24, phase 2] no receipt when the commit did not move
             self.inv(),
-            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            // [A24, phase 2] the receive wrapper: the share joins the receive record when the commit moved
+            crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::learn_trx(pre, *old(self))),
+            Engine::recv_step(*old(self), *self),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, output: crate::ports::openraft::engine::EngineOutput { grecvd: self.output.grecvd, ..old(self).output }, ..*old(self) }),
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         hide(crate::protocol::ghost_log_core::replay);   // [StateMatch 1b] the step lemmas carry what the body needs of it
@@ -429,6 +433,16 @@ impl Engine {
             Engine::lemma_wire_ok_frame(e2, *self);
             if self.leader is None { RaftState::lemma_moved_same(e2.state, self.state); }   // [O10-13] else `ghost_send_all` moved the history
             Engine::lemma_resp_ok_kept(e2, *self);
+        }
+        proof { if !moved { assert(e2.state.glog() == e1.state.glog()); } }   // [A24, phase 2]
+        let ghost e_r = *self;
+        proof {   // [port, A24, phase 2] the receive wrapper for the commit share the request taught: it joins the receive record when the commit moved
+            self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::learn_trx(pre, e1));
+            Engine::lemma_inv_grecvd(e_r, *self);
+            let lr = learn_recv(pre, e1);
+            assert(crate::ports::openraft::coupling::recv::learn_trx(pre, e1) =~= (if moved { seq![(lr.0, lr.1, crate::ports::openraft::coupling::wire::PMsg::Ann(39))] } else { Seq::empty() }));
+            assert(set![(lr.0, lr.1)] =~= set![lr]);
+            crate::ports::openraft::coupling::recv::lemma_recv_step_if(e1, *self, moved, (lr.0, lr.1, crate::ports::openraft::coupling::wire::PMsg::Ann(39)));
         }
     }
 }

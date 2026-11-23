@@ -430,6 +430,7 @@ impl Assembler {
         }
     }
 
+    #[verifier::rlimit(30)] // at the default limit it passes or fails with the rest of the crate (it failed alone on main 4a6f53fe and in the whole crate on 2026-11-21); the proof is unchanged
     proof fn lemma_merge_2_3(o: Assembler, n: Assembler, off: int, sz: int)
         requires Self::merge_pre(o, n, 2, 3, off, sz),
         ensures Self::merge_post(o, n, 2, off, sz),

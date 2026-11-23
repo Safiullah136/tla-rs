@@ -67,7 +67,7 @@ fn test_accept_vote_reject_smaller_vote() -> anyhow::Result<()> {
     eng.output.take_commands();
 
     let (tx, _rx) = C::oneshot();
-    let resp = VoteHandler::accept_vote(&mut eng.config, &mut eng.state, &mut eng.output, &mut eng.leader, &mut eng.candidate, &mut eng.pre_candidate, &Vote::new(1, 2), tx, |_state, _err| mk_res(false), vstd::prelude::Ghost::assume_new());   // [port, O14] the refusal's message (ghost)
+    let resp = VoteHandler::accept_vote(&mut eng.config, &mut eng.state, &mut eng.output, &mut eng.leader, &mut eng.candidate, &mut eng.pre_candidate, &Vote::new(1, 2), tx, |_state, _err| mk_res(false), vstd::prelude::Ghost::assume_new(), vstd::prelude::Ghost::assume_new());   // [port, O14] the refusal's message (ghost)
 
     assert!(resp.is_none());
 
@@ -95,7 +95,7 @@ fn test_accept_vote_granted_greater_vote() -> anyhow::Result<()> {
     eng.output.take_commands();
 
     let (tx, _rx) = C::oneshot();
-    let resp = VoteHandler::accept_vote(&mut eng.config, &mut eng.state, &mut eng.output, &mut eng.leader, &mut eng.candidate, &mut eng.pre_candidate, &Vote::new(3, 3), tx, |_state, _err| mk_res(true), vstd::prelude::Ghost::assume_new());   // [port, O14]
+    let resp = VoteHandler::accept_vote(&mut eng.config, &mut eng.state, &mut eng.output, &mut eng.leader, &mut eng.candidate, &mut eng.pre_candidate, &Vote::new(3, 3), tx, |_state, _err| mk_res(true), vstd::prelude::Ghost::assume_new(), vstd::prelude::Ghost::assume_new());   // [port, O14]
 
     assert!(resp.is_some());
 

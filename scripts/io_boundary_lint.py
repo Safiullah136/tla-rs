@@ -8,6 +8,11 @@ where the messages cross and nowhere else. This lint keeps it:
   - `IoRec::new(` (a fresh record) is called only inside the constructors a case lists: a record replaced by a
     fresh one would forget what crossed;
   - a field of type `IoRec` is declared only in the structures a case lists;
+  - a call that hands messages to unverified code without a record of its own (`RAW`) is made only inside its
+    wrapper;
+  - (OpenRaft, A24 phase 2 step 3) a receipt tagged as a row's reading (`PMsg::Ann(row)`, which the agreement
+    theorem takes from the named rows instead of proving it from the sender's record) is tagged so only in the
+    functions listed in `ANN`, with the rows listed there: a payload reading cannot be moved to the rows unseen.
   - a crossing that is a proof function (`callers`) is called only from the functions listed for it: the place where
     the message really crosses (TiKV's concurrent host, whose records are in an atomic invariant).
 
@@ -93,16 +98,51 @@ CASES = {
         'src/ports/qdrant/host/entry.rs': dict(wrappers=['apply_normal_entry']),
         'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses', 'ConsensusManager.recvd']),
     },
+    # [A24] openraft (openraft/roadmap.md 0.10; the receive record since phase 2). The Engine
+    # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them
+    # (`handle_vote_req`'s reply); the carrier's `broadcast_heartbeat` hands the heartbeat events to the workers;
+    # a replication stream builds its request in `next_request`, on its own record.
+    'openraft': {
+        'src/ports/openraft/engine/engine_output.rs': dict(
+            wrappers=['hand_out'], fresh=['default', 'new'], fields=['EngineOutput.gsent', 'EngineOutput.grecvd']),
+        # send: the two returned replies; receive (phase 2): the handlers that are handed a message
+        'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req', 'handle_pre_vote_req', 'handle_vote_resp',
+                                                                   'handle_pre_vote_resp', 'handle_install_full_snapshot', 'append_entries']),
+        # send: the heartbeats; receive: what the carrier reads of a notification
+        'src/ports/openraft/core/protocol.rs': dict(wrappers=['hand_heartbeats', 'handle_notification']),
+        # what the carrier reads of an AppendEntries request past the Engine's step: the commit share it learned
+        # (receive), the read probe it echoed (receive) and the acknowledgement that rides the append reply (send)
+        'src/ports/openraft/coupling/fcommit.rs': dict(wrappers=['ghost_learn_commit']),
+        'src/ports/openraft/coupling/read.rs': dict(wrappers=['ghost_ae_echo']),
+        'src/ports/openraft/replication/stream_protocol.rs': dict(
+            wrappers=['next_request'], fields=['StreamProtocol.gsent']),
+    },
+}
+
+# Calls that hand messages to code outside the proof without touching a record: each may appear only inside the
+# listed wrapper (anywhere in `src`), so the record is extended where the messages leave.
+RAW = {
+    'openraft': [(r'\.heartbeat_handle\.broadcast\(', 'hand_heartbeats')],
+}
+
+# [A24, phase 2, step 3] OpenRaft's readings that depend on the receiver's state, and their rows: file -> function ->
+# rows (roadmap.md §0.10, exec_bridge.rs `ann_ok`). Every other tagged receipt is a payload reading, proved.
+ANN = {
+    'src/ports/openraft/coupling/recv.rs': {'snap_trx': [47], 'learn_trx': [39], 'echo_trx': [36]},
+    'src/ports/openraft/coupling/fcommit.rs': {'ghost_learn_commit': [39]},
+    'src/ports/openraft/coupling/read.rs': {'ghost_ae_echo': [36]},
+    'src/ports/openraft/engine/engine_impl.rs': {'handle_install_full_snapshot': [47]},
+    'src/ports/openraft/core/protocol.rs': {'notify_rx': [34, 44, 49], 'handle_notification': [34, 44, 49]},
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['openraft', 'kad', 'timely']
+PENDING = ['kad', 'timely']
 
 
 def enclosing_fn(lines, i):
     for k in range(i, -1, -1):
         # [DL8] `async fn` too (delta-rs's store shims are async)
-        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:async\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
+        m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?(?:open\s+|closed\s+)?(?:broadcast\s+)?(?:async\s+)?(?:proof\s+|exec\s+|spec\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)', lines[k])
         if m:
             return m.group(1)
     return None
@@ -121,7 +161,7 @@ def main():
     callers = {}
     for spec in allowed.values():
         callers.update(spec.get('callers', {}))
-    bad, seen = [], dict(cross=0, fresh=0, fields=0, calls=0)
+    bad, seen = [], dict(cross=0, fresh=0, fields=0, calls=0, raw=0, ann=0)
     for root, _, names in os.walk('src'):
         for n in names:
             if not n.endswith('.rs'):
@@ -145,13 +185,25 @@ def main():
                     fn = enclosing_fn(lines, i)
                     if fn not in spec.get('fresh', []):
                         bad.append(f'{path}:{i + 1}: a fresh I/O record is made in `{fn}`, which is not a listed constructor')
-                # a `Tracked<..IoRec<..>>` field, or (a tracked struct's, [TIO-4]) a plain `IoRec<..>` one
+                for case, pats in RAW.items():
+                    for pat, wrapper in pats:
+                        if re.search(pat, line):
+                            seen['raw'] += 1
+                            fn = enclosing_fn(lines, i)
+                            if fn != wrapper:
+                                bad.append(f'{path}:{i + 1}: messages handed out in `{fn}` past the wrapper `{wrapper}` ({case})')
+                for m in re.finditer(r'PMsg::Ann\((\d+)\)', line):
+                    seen['ann'] += 1
+                    fn = enclosing_fn(lines, i)
+                    if int(m.group(1)) not in ANN.get(path, {}).get(fn, []):
+                        bad.append(f'{path}:{i + 1}: a receipt tagged as row {m.group(1)}\'s reading in `{fn}`, which `ANN` does not list with it')
                 for callee, ok in callers.items():
                     if re.search(r'\b' + callee + r'\s*\(', line) and not re.search(r'\bfn\s+' + callee + r'\b', line):
                         seen['calls'] += 1
                         fn = enclosing_fn(lines, i)
                         if fn not in ok:
                             bad.append(f'{path}:{i + 1}: the crossing `{callee}` is called in `{fn}`, which may not call it')
+                # a `Tracked<..IoRec<..>>` field, or (a tracked struct's, [TIO-4]) a plain `IoRec<..>` one
                 m = re.match(r'^\s*(?:pub(?:\([a-z:\s]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(?:Tracked<[^>]*\b|(?:[A-Za-z_][A-Za-z0-9_]*::)*)IoRec<', line)
                 if m:
                     seen['fields'] += 1
@@ -165,7 +217,7 @@ def main():
     for b in bad:
         print(b)
     print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records, "
-          f"{seen['calls']} calls of listed crossings over "
+          f"{seen['calls']} calls of listed crossings, {seen['raw']} raw hand-overs, {seen['ann']} row-tagged readings over "
           f"{len(CASES)} case(s) ({', '.join(CASES)}); not yet on IoRec: {', '.join(PENDING)}; "
           f"{'no violation' if not bad else str(len(bad)) + ' VIOLATION(S)'}")
     sys.exit(1 if bad else 0)

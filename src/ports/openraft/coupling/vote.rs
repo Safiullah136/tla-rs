@@ -330,6 +330,7 @@ impl Engine {
             crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), req.vote.leader_id.node_id), vote_resp_view(self.state.universe(), VoteResponse { vote: self.state.vote.data, vote_granted: granted, last_log_id: arbitrary() }, self.state.gc().my_id)),   // [A20-7] ... to the candidate
             self.state.reply_bound(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data)), vote_resp_view(self.state.universe(), VoteResponse { vote: self.state.vote.data, vote_granted: granted, last_log_id: arbitrary() }, self.state.gc().my_id)),   // [O10-13]
     {
+        hide(crate::protocol::ghost_log_tickets_bridge::canonical);   // [A24, phase 2, step 3] its two-trigger quantifier was instantiated 2.4M times here once the records' entries grew; the step lemmas carry what the body needs of it
         let ghost u = pre.state.universe();
         let ghost c = pre.state.gc();
         let ghost s = replay(pre.state.glog());
@@ -1019,8 +1020,7 @@ impl Engine {
 /// [A20-7] What a vote response from `target` is read as: its view, which for a grant of this candidacy is the
 /// granted response at the vote's term.
 pub open spec fn vote_resp_reads(u: Set<u64>, target: u64, resp: VoteResponse) -> Set<(int, LRaftMessage)> {
-    set![(rank(u, target), vote_resp_view(u, resp, rank(u, target))),
-         (rank(u, target), LRaftMessage::VoteResponse { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: true, voter: rank(u, target) })]
+    set![(rank(u, target), vote_resp_view(u, resp, rank(u, target)))]   // [A24, phase 2] one reading: a grant is read as the response's view (it says granted)
 }
 
 pub open spec fn higher_msg(u: Set<u64>, target: u64, higher: crate::ports::openraft::type_config::alias::VoteOf) -> LRaftMessage {

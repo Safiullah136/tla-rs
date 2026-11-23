@@ -691,6 +691,208 @@ per predicate of the paper.
 - **Controls.** `scripts/ticket_predicates_negative_controls.sh`: LogLegal without `action_holds` fails at
   `lemma_path_ok_split`; GroupValid without `accounted` fails at `lemma_complete_accounting` and four other places.
 
+### 0.10 A24: the I/O records (2026-11-21, branch `openraft-io`; phase 0, the design)
+
+Why: `theory/contract-framework.md` §8.5. OpenRaft has no I/O record. The run theorems (`theorem_exec_openraft`,
+`theorem_exec_openraft_crash`, `exec_bridge.rs`) take what each call was handed and handed out as free parameters
+`ins` / `outs`, constrained per call by `or_call`: every `Recv` the call recorded reads one of `ins`, every one of
+`outs` is recorded in the log. That is sound for the theorem: a run whose `outs` hold a recorded message that never
+left only makes the network premise easier to meet, and the receiver reads a certified send either way. What it
+leaves outside the proof is the instance: that a real run's `outs` are what the code handed out and its `ins` what
+it was handed. That argument is in the step contracts (`recorded`, `sent_from`, `log_grows_in`), read by hand; the
+records make it a statement.
+
+**Where messages cross the verified code.** OpenRaft's Engine performs no I/O; it hands commands and return values
+to a runtime that is not ported, and two kinds of task (replication streams, heartbeat workers) build and send
+messages from the Engine's state.
+
+| Route | Built by | Handed out through | Recorded in the log before? |
+|---|---|---|---|
+| vote request, Pre-Vote request, replies (`SendVote`, `SendPreVote`, `Respond`) | the Engine | the command queue, `EngineOutput::hand_out` (`msg_cert`) | yes (O14); a Pre-Vote request is not a spec message |
+| replies as return values (`handle_vote_req`, `handle_pre_vote_req`, `append_entries`) | the Engine | the return value | yes (`recorded`, `sent_from`) |
+| AppendEntries requests | a stream task, `StreamProtocol::next_request` (verified) | the stream's return value, after the Engine queued `Replicate` | yes, at some Engine state (`stream_sent`, trusted row 57) |
+| snapshots | host code not in the port | after the Engine queued `ReplicateSnapshot` (`push_command`, not `hand_out`) | the spec's `LSendSnapshot`; to check |
+| heartbeats | the carrier, `CoreProtocol::broadcast_heartbeat` | `HeartbeatWorkersHandle::broadcast` (trusted, a premise only) | yes (`hb_sent`, rows 59) |
+
+Receive: the arguments of the Engine's handlers and of the carrier's `handle_notification` /
+`handle_append_entries_request`. Each states `log_grows_in(.., allowed)`: the receipts it recorded are among the
+readings of what it was handed (an upper bound); the append path states an equation on the log's receipts.
+
+**Decisions (2026-11-21, with the user).** The shape is raft-rs's: verified code builds a message and hands it to
+a network module that is not verified (the runtime, its stream and heartbeat tasks); the wrapper is where it is
+handed over. What differs is that two verified objects hand messages over, the Engine and a replication stream.
+
+1. *The send records are real hand-overs.* `EngineOutput::gsent` (`IoRec<Io>`, `Io = (destination, LRaftMessage)`,
+   a component as the run model reads it) gains a command's message in `hand_out`, a returned reply where the
+   handler returns it, a heartbeat where the carrier passes it to the workers. `StreamProtocol` has a record of its
+   own, which gains a request's components where `next_request` returns it.
+2. *A stream's hand-over is not a call of the Engine.* The run model needs no change for it: a component a stream
+   hands out at time `t` was recorded by the Engine at some boundary reached before `t` (the stream reads the store,
+   which holds what earlier calls appended: K row 57), so it can be counted with the call that ended at that
+   boundary; that call ended before `t`, hence before any receipt of it. The run theorem over the records states
+   this premise for the streams and instantiates the theorem that is there (whose `ins` / `outs` stay free).
+3. *Snapshots* are built by host code: the port has only the Engine's command `ReplicateSnapshot`. No wrapper is
+   possible in the port; it stays a host contract, stated as such.
+4. *Receipts are read off the log.* A receive record in `GhostState` would break the thirty-odd frames that say
+   "only the ticket history changed", and its content would be the log's receipts in any case (as quinn's). The
+   run model's `ins` become the receipts a call recorded; `log_grows_in(.., allowed)`, which every step that is
+   handed a message states, says they are readings of what it was handed.
+5. *Fixed on the way*: the commented-out clause of `handle_install_full_snapshot`.
+
+**Order.** (a) the Engine's record and the queue; (b) returned replies and heartbeats; (c) every step states the
+send direction (`sent_gains` / `sent_same`); (d) the stream's record; (e) the run theorem over the records, with
+and without restarts; (f) the checker (strict for the send direction), the lint, negative controls, the audit
+index, the gate.
+
+**As built (2026-11-22).**
+
+- *Records.* `EngineOutput::gsent` and `StreamProtocol::gsent`, both `IoRec<(int, LRaftMessage)>`. Four functions
+  extend one (`scripts/io_boundary_lint.py`): `EngineOutput::hand_out` (a queued command's message, to each of its
+  destinations: a vote request to every rank, a reply to its asker, a Pre-Vote request to none, it is not a spec
+  message), `Engine::handle_vote_req` (the reply it returns), `CoreProtocol::hand_heartbeats` (`hb_wires`, what
+  the heartbeat events stand for), `StreamProtocol::next_request` (`stream_wires`, the components the follower may
+  read the request as).
+- *The steps.* All 28 state the send direction, checked strictly (`step_contracts.py`, `strict_io=['send']`): 12
+  state `sent_same`; `handle_vote_req` and `broadcast_heartbeat` state the gain itself; 14 state
+  `Engine::sent_step(pre, post)`: the record gained some `ws` and the log holds every one of `ws` to its destination
+  (`outs_recorded`). `sent_step` is what a step that may or may not start an election can state (`startup`, the
+  tick, a Pre-Vote quorum), and it is exactly what the run theorem reads.
+- *The run theorems.* `theorem_exec_openraft_rec` and `theorem_exec_openraft_crash_rec` (`exec_bridge.rs`): a call
+  is `or_rec_call`, which has no `outs`; what it handed out is `rec_out(a, b)`, the gain of the Engine's record
+  between the two boundaries, followed by `sw`, what the node's streams sent during the call. `lemma_rec_call` turns
+  `sent_step` into the old call's `outs_recorded`, and the theorems are the old ones at that `outs`. A restart
+  hands nothing out and its Engine's record starts anew.
+- *What stays a premise.* (i) `sw`: that a stream's requests are recorded in the node's view by the end of the
+  call they are counted with (K row 57; `next_request` proves the gain and that they are recorded at the Engine
+  state it read). (ii) The host drains the queue and sends what the commands say, nothing else. (iii) Snapshots:
+  built and sent by host code. (iv) Receipts: `ins` is still a parameter of the run, bounded per call by
+  `recvs_seq`; there is no receive record (decision 4).
+- *Negative controls.* `scripts/openraft_io_negative_controls.sh`, nine (see its header). The first run found one
+  statement too weak: the heartbeats' record was extended inside `broadcast_heartbeat`, whose contract said "the
+  record gained the wires of *some* batch, each recorded in the log"; the empty batch meets that, so a record left
+  unchanged verified while heartbeats went out. Fixed by a wrapper, `CoreProtocol::hand_heartbeats(events, e)`,
+  whose equation names the batch it hands to the workers, and by the lint's `RAW` check: the workers' `broadcast`
+  is called only there. The same kind of gap was closed in `hand_out`: its destinations were a free ghost argument
+  (an empty list would record nothing); they are now fixed by the command's kind (every rank for a vote request,
+  one for a reply, none for a Pre-Vote request).
+
+**Phase 2 (2026-11-22, with the user): what the two ends record must agree.** Found while adding a receive
+record. The run model's network premise (`net_ok`) asks that every component a node is handed was handed out by
+its sender. With the sends read off the records, four kinds of component a receiver records are in no send
+record: (1) a Pre-Vote reply, read as the responder's commit share at 0/0 (`prevote_resp_view`), while
+`handle_pre_vote_req` stated `sent_same`; (2) the commit share a follower learns from an AppendEntries request
+(`learn_recv`), while a stream's record holds the entry components only (`stream_wires`); (3) the read probe a
+follower echoes (`echo_msg`, the request's read context `x`, K row 36), while the records carry `read_ctx: 0`; (4)
+the read acknowledgement the leader reads (`ack_recv`), while the follower's reply record carries `read_ctx: 0`.
+Nothing proved is false, but `theorem_exec_openraft_rec` and `_crash_rec` assume a network that real runs with
+Pre-Vote, a commit learned from a request, or a linearizable read do not meet; the negative controls could not see
+it (they check that a wrapper records what it says, not that it says all its receiver reads). Three steps:
+
+1. *Send menus.* Each send wrapper records every component the physical message stands for at its sender: a
+   stream's request, `stream_wires` + the commit shares up to its `leader_commit` + the read probes of the pending
+   reads (the leader's eager sends, `sends.rs`); a heartbeat, `hb_wires` + the probes; the AppendEntries reply,
+   its view + the echo's acknowledgement with the request's context (the carrier, after `ghost_ae_echo`); the
+   Pre-Vote reply, its share.
+2. *The receive record.* `EngineOutput::grecvd`; every entry that is handed a message records the precise
+   readings of what it was handed (not the wider set a contract allows: a vote response is read one way, not
+   both), and states `recvd_gains` and `recv_step` (every receipt it wrote is one of them). The run theorems take
+   each call's `ins` from the record; the checker is strict both ways.
+3. *Agreement.* Physical records `(peer, PMsg)` beside the component ones; a wrapper crosses both, the component
+   record being the physical message's menu by construction. For the readings the payload determines (votes,
+   Pre-Vote, the entry components, the reply's view, a higher vote) the two ends use one function, so the
+   receiver's reading is the sender's by construction. The readings that depend on a node's own state (the term
+   of a learned commit share, a read's context at either end) are an annotation of the physical message whose
+   cover is a named row. Theorem: if every physical message handed in was handed out to it earlier with the same
+   payload and a covering annotation (`pnet_ok`), then `net_ok` holds.
+
+**Phase 2, steps 1 and 2 as built (2026-11-22).**
+
+- *Send menus (step 1).* `handle_pre_vote_req` records its reply's share (it stated `sent_same`); `ghost_ae_echo`
+  is a send wrapper for the read acknowledgement that rides the append reply (`echo_out`); a stream's request
+  records `stream_menu` = `stream_wires` + the commit shares at its `leader_commit` (`share_wires`) + the probes of
+  the pending reads (`probe_wires`), and K row 57 gains the clause that its `leader_commit` is the view's
+  (`stream_commit_in`); a heartbeat records its probes too (`hb_wires_one`). Each is the leader's eager-send
+  menu of `sends_ok`, so what the follower may read is in its sender's record.
+- *The receive record (step 2).* `EngineOutput::grecvd`, `IoRec<(sender, LRaftMessage)>`. Eight functions extend
+  it (`io_boundary_lint.py`): the Engine's five handlers that are handed a message (`handle_vote_req`,
+  `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`, `append_entries`), the carrier's
+  `handle_notification` (a response the Engine is not handed, a stream's refusal, a progress or heartbeat
+  acknowledgement), and the two helpers of the carrier's AppendEntries entry that write a receipt:
+  `ghost_learn_commit` (the commit share, when the commit moved) and `ghost_ae_echo` (the read probe, when it
+  echoes). The readings are in `coupling/recv.rs`; those the payload fixes use the sender's functions (`ae_comps`
+  for both ends of an AppendEntries request). A vote response is read one way (`vote_resp_rx`), not the two a
+  contract allows.
+- *The steps.* Each states `recvd_gains` with `Engine::recv_step(pre, post)` (opaque: the record only grows and
+  every receipt the step wrote is one of its gain) or `recvd_same`; the checker is strict both ways (28 steps;
+  `take` lists the Engine's six entries that are handed a message and the carrier's `handle_notification`; the
+  carrier's AppendEntries entry is `pub(super)`, called from its dispatcher, and states `recvd_gains` and
+  `recv_step` all the same).
+- *The run theorems.* `or_rec_call(a, b, sw)` requires `recv_step` as well, and `theorem_exec_openraft_rec` and
+  `_crash_rec` read each call's `ins` off the record (`rec_ins`, `rec_cins`: the gain between its boundaries; a
+  restart is handed nothing). `ins` is no longer a parameter of a run.
+- *Readings that depend on state* (each is the receiver's reading under the condition its step records it under;
+  step 3 names the rows that tie it to the sender's): the term of a learned commit share (B row 39), the read
+  context `x` of an echo (K rows 36, 49), a stream's progress (K row 34) and a heartbeat's acknowledgement, which
+  host code produces.
+- *What it cost.* The carrier's AppendEntries entry went over its limit (the ticket library's `canonical` was
+  instantiated 1.7M times in its context) while it crossed the record itself; the crossings moved into the two
+  helpers that write the receipts, and the entry only chains their statements (`lemma_ae_request_recv`).
+- *Controls* (`scripts/openraft_io_negative_controls.sh`, fourteen; the receive ones): a vote request unrecorded,
+  a vote response recorded narrower than it is read, an AppendEntries request unrecorded, the commit share
+  unrecorded, a run's call without `recv_step`.
+
+
+**Phase 2, step 3 as built (2026-11-22): agreement.**
+
+- *Tags, not a second record.* Each entry of the three records is `(peer, component, PMsg)`
+  (`coupling/wire.rs`): the component with the physical message it belongs to. A physical record beside the
+  component one would have needed a frame at every step and helper that keeps the records; a tag rides the frames
+  that are there. The run model still reads the components (`proj`).
+- *One reading function for both ends.* `pread(u, src, pm, r)`: a vote request is read as `vote_req_view`, a vote
+  response with its voter's rank, a Pre-Vote reply as the share at 0/0, an AppendEntries request (a stream's, or a
+  heartbeat's: no entries, at the event's matching, K row 58) as its components (`seg_comps`; the follower's
+  `ae_comps` is the same function, `lemma_ae_comps_seg`). Anything else (an AppendEntries reply, a snapshot reply, a
+  Pre-Vote request) has no payload reading (`PMsg::Other`).
+- *The sender's half.* `sent_step` now also states that the gain is `closed`: for each message handed out, every
+  payload reading of it is in the gain, to the same destination. The wrappers prove it: `lemma_cmd_closed` (the
+  queue: a command's message is its one reading), `lemma_closed_one` (the returned vote and Pre-Vote replies),
+  `lemma_stream_menu_closed` (a stream's request: its menu begins with the entry components), `lemma_hb_twires`
+  (each heartbeat event: its entry-less component). The streams' premise in `or_rec_call` states the same of `sw`.
+- *The receiver's half.* `recv_step` now also states `read_ok`: each reading of a physical message is one of its
+  payload readings (`lemma_ae_trx_ok`, `lemma_recv_step_tg1`).
+- *The rows.* A reading that depends on the receiver's own state is tagged with the row that ties it to its sender
+  (`PMsg::Ann(row)`): the learned commit share (B row 39), the echoed read probe (K row 36), a stream's progress and
+  a heartbeat's acknowledgement, which host code turns into notifications (K rows 34, 49), a refusal's higher vote
+  (K row 44), a snapshot, built and sent by host code (K row 47). `scripts/io_boundary_lint.py` keeps the list
+  (`ANN`: file, function, rows), so a payload reading cannot be moved to the rows unseen.
+- *The theorem.* `theorem_exec_openraft_pnet` (`exec_bridge.rs`) is `theorem_exec_openraft_rec` with the premise on
+  components (`net_ok`) replaced by `pnet_ok`: a physical message a call of node `i` was handed from `src` was
+  handed out to `i`, the same message, by a call of `src` that returned before; and `ann_ok`: a row's reading is a
+  component its sender handed out to it before. `lemma_pnet_one` proves `net_ok` from them: the receiver's reading
+  is a payload reading of the message (`read_ok`), the sender's gain holds every payload reading of it (`closed`), so
+  the same component was handed out, by the same call.
+- *What `pnet_ok` asks of the host and the network*: authenticated delivery of the values unchanged (a
+  `VoteRequest`, a `VoteResponse` with the responder the host names, an AppendEntries request's vote, previous id
+  and entries), and the heartbeat worker's request built from its event (K row 58).
+- *Not done*: the theorem with restarts (`theorem_exec_openraft_crash_rec`) keeps its premise on components. Its
+  network clause also asks that the component left before a crash (`or_left`, about that component's ticket), which
+  a premise on physical messages does not name.
+- *What it cost.* `handle_install_full_snapshot` 40 to 60, with `lemma_sent_step_one` on both of its paths;
+  `lemma_orc_kept` (the crash bridge) hides `Engine::coupled`, as `lemma_or_kept` does (the records' entry type grew
+  its context). The first gate run failed on one function this step did not touch, `ghost_vote_req` (rlimit 200,
+  not met at 800 either): the ticket library's `canonical`, a quantifier with two triggers over the log's entries,
+  was instantiated 2.4M times there, as in the carrier's AppendEntries entry in step 2. The function hides
+  `canonical` and verifies at 200 again. `canonical` is open in the library and can do this to any step that
+  records several segments; making it opaque there is the durable fix (not done: it is shared by every case).
+- *Controls* (`scripts/openraft_io_negative_controls.sh`, 16 verified and 3 lint): a stream's request with no
+  entry components, a heartbeat with no entry-less component, a run's streams without closure, `recv_step` without
+  `read_ok`, and the lint: an AppendEntries request's components tagged as a row's. Found on the way: two receive
+  controls (8, 10) ended their replacement with a line comment that cut off the rest of the line; the syntax error
+  was reported as ACCEPTED. They use a block comment now.
+- *Gate.* `1cc021e4`: all green, 10,491 verified, 0 errors, 0 trigger notes; the 19 controls all rejected. Merged
+  with `origin/main` (TiKV's records, the StateMatch formats) at `577d5a6b`: all green, 10,560 verified, 0 errors,
+  0 trigger notes (`io_boundary_lint` keeps TiKV's listed crossings beside OpenRaft's raw hand-overs and row tags).
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
