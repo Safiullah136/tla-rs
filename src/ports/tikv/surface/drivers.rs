@@ -85,7 +85,7 @@ use crate::ports::tikv::surface::effects::{prewrite_1pc_fallback_wrote, lemma_1p
 
 verus! {
 
-broadcast use axiom_kid, axiom_kof;
+broadcast use axiom_kid, axiom_kof, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 // ---------------------------------------------------------------------------------------------------
 // What a request needs of the store it runs on

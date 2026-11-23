@@ -28,7 +28,7 @@ use crate::ports::tikv::surface::segments::{extends, lemma_extends_refl};
 
 verus! {
 
-broadcast use axiom_kid, axiom_kof, axiom_with_ts;
+broadcast use axiom_kid, axiom_kof, axiom_with_ts, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 /// [HB-3] The rewritten record keeps the lock's marks: its flag, minimum and lists are the lock's, the key's records the
 /// same.

@@ -191,7 +191,7 @@ impl Drop for CmdTimer {
 }
 verus! { // [port, T2-3b] the scheduler's synchronous parts, in the verifier's view
 
-broadcast use vstd::std_specs::hash::group_hash_axioms;
+broadcast use vstd::std_specs::hash::group_hash_axioms, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 /// [port, T2-3b, T9-call] a `panic!`: a write command without a lock (unreachable: a write request carries keys, `gen_lock`'s contract)
 #[verifier::external_body]
@@ -2981,6 +2981,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
 // not this driver's).
 
 verus! {
+
 
 /// A command the host took out of the pool and snapshotted: executing until its effect. Its snapshot is held beside
 /// it in `Host::snaps` (the same index): a `Vec` of a generic struct inside `Host` makes Verus panic

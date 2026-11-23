@@ -3,6 +3,7 @@
 //! (the local guards of `AbortPrimary` / `ResolveAbort` / `Collapse` from the facts the actions read, the Couple
 //! carried to the actions' effects, `coupling.md` §1.3, §2).
 
+use crate::ports::tikv::surface::state_match::coupled;
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, enc_key, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
 use crate::ports::tikv::surface::views::{key_same};
@@ -35,7 +36,7 @@ use crate::ports::tikv::surface::codec::key_hash; // [T2-3d]
 use vstd::iset::ISet; // [T2-3d]
 verus! {
 
-broadcast use axiom_kid, axiom_kof, axiom_with_ts;
+broadcast use axiom_kid, axiom_kof, axiom_with_ts, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 // ---------------------------------------------------------------------------------------------------
 // The facts a rollback relies on (through the Couple: the composition's `fresh_start` and `store_facts`)
@@ -605,7 +606,7 @@ pub open spec fn collapse_label(k: int, c: int) -> TLabel {
 pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: int, ev: Ev, b: Seq<u8>,
     record: bool, unlock: bool, del_val: bool, mark: Option<Seq<u8>>)
     requires
-        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        coupled(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, t), cfg.c[t].keys.contains(kid(kb)),
         0 < t <= u64::MAX,
         unlock == (lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t),
@@ -634,9 +635,8 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         kid(kb) == cfg.c[t].primary && unlock && record ==> !(write_of(b).unwrap().write_type == WriteType::Rollback && !protected_write(write_of(b).unwrap())),
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)), abort_label(cfg, kid(kb), t, ev)),
-        couple(cfg, i, abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev))),
+        coupled(cfg, i, abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev))),
         store_facts(cfg, i, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev))),
-        view_ok(abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val)),
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).rollback == s.rollback.insert((t, kid(kb))),
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).installed == s.installed,
         local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).commits == s.commits,
@@ -2194,16 +2194,15 @@ pub proof fn lemma_csl_chain_stable_same(v: MvccView, v2: MvccView, keys: Seq<Ke
 /// `Collapse{c, k}`'s guard is the record itself (its transaction known: the store's facts).
 pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, c: int, above: int)
     requires
-        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        coupled(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)),
         rolls_back(v, kb, c),
         plain_rollback(v, kb, c), // [T3b-3] an unprotected record (`collapse_prev_rollback` removes no other): not a fence
         has_version(v, kb, above), above > c,
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, no_ev(), Action::Collapse { txn: c, key: kid(kb) }), collapse_label(kid(kb), c)),
-        couple(cfg, i, collapse_view(v, kb, c), local_apply(cfg, s, no_ev(), Action::Collapse { txn: c, key: kid(kb) })),
+        coupled(cfg, i, collapse_view(v, kb, c), local_apply(cfg, s, no_ev(), Action::Collapse { txn: c, key: kid(kb) })),
         store_facts(cfg, i, local_apply(cfg, s, no_ev(), Action::Collapse { txn: c, key: kid(kb) })),
-        view_ok(collapse_view(v, kb, c)),
         local_apply(cfg, s, no_ev(), Action::Collapse { txn: c, key: kid(kb) }) == (Proj { rollback: s.rollback.remove((c, kid(kb))), ..s }),
 {
     let k = kid(kb);

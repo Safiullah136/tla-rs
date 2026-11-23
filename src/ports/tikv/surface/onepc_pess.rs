@@ -465,6 +465,7 @@ pub proof fn lemma_onepc_p_cstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
         onepc_cinv(cfg, i, log, x, pend, recs, start_ts.0 as int, c, n),
     ensures onepc_cinv(cfg, i, log, x, pend, recs, start_ts.0 as int, c, n + 1),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     let l = onepc_clog(cfg, log, pend, t, c, n);
     let sd = replay(log);
@@ -652,6 +653,7 @@ pub proof fn lemma_onepc_p_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Se
         &&& onepc_end_frame(cfg, replay(log), replay(l2), t, c)
     }),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     let len = pend.len() as int;
     let s0 = replay(log);
@@ -1380,6 +1382,7 @@ pub proof fn lemma_onepc_p_write(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<E
         &&& extends(log, l2)
     }),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     let pend = pends.last();
     let len = pend.len() as int;

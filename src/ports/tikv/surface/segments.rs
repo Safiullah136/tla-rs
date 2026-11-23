@@ -8,6 +8,7 @@
 //! certificates need (`store_facts`, the freshness of the timestamps) are carried through. This is what the
 //! store's effect event (roadmap §3.3) appends to `H`.
 
+use crate::ports::tikv::surface::state_match::coupled;
 use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Entry, local_guard, local_apply, local_cert, replay, log_inv, fully_closed,
@@ -298,7 +299,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
     states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int)
     requires
         log_inv(cfg, i, log), fully_closed(log),
-        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        coupled(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         commit_chain(v, keys, start_ts, cts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
         // [T2-4e] the keys the chain commits are fresh for the commit timestamp (a key already committed — the
@@ -313,8 +314,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).gave_up == replay(log).gave_up, // [PL-2]
         log_inv(cfg, i, commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)),
         fully_closed(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)),
-        couple(cfg, i, view_after(v, states[j].modifies@), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
-        view_ok(view_after(v, states[j].modifies@)),
+        coupled(cfg, i, view_after(v, states[j].modifies@), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
         store_facts(cfg, i, replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
         forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some ==>
             fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), kid(#[trigger] keys[j2].0@), cts.0 as int),
@@ -349,6 +349,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         !(exists|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
             replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits == replay(log).commits,
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     // [PL-9] the classic freshness gives what the general fold needs (`lemma_marked_of_fresh`), and the fold keeps the
     // rollbacks and the fences, so the freshness of the keys still ahead
     let c = cts.0 as int;
@@ -430,6 +431,7 @@ pub proof fn lemma_commit_segments_m(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits == replay(log).commits,
     decreases j,
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     let c = cts.0 as int;
     if j == 0 {
@@ -1335,7 +1337,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
     requires
         log_inv(cfg, i, log), fully_closed(log),
-        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        coupled(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         prewrite_chain(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states, outs),
         muts_hosted(cfg, i, ms, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
@@ -1345,8 +1347,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
     ensures
         log_inv(cfg, i, prewrite_log(cfg, log, v, ms, start_ts, outs, j)),
         fully_closed(prewrite_log(cfg, log, v, ms, start_ts, outs, j)),
-        couple(cfg, i, view_after(v, states[j]), replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j))),
-        view_ok(view_after(v, states[j])),
+        coupled(cfg, i, view_after(v, states[j]), replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j))),
         store_facts(cfg, i, replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j))),
         forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@),
         // a prewrite installs and rolls back nothing: every freshness fact survives
@@ -1369,6 +1370,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
             && replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).locks[kid(ms[j2].spec_key().0@)] == start_ts.0 as int,
     decreases j,
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     if j == 0 {
         assert(states[0].len() == 0);
@@ -2640,6 +2642,7 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
     ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     let s0 = replay(log);
     let fbe = fb_entries(ms, fb, states);
@@ -2760,6 +2763,7 @@ proof fn lemma_async_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
     ensures async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     let s0 = replay(log);
     let fbe = fb_entries(ms, fb, states);
@@ -2887,6 +2891,7 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
         &&& fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t)
     }),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let t = start_ts.0 as int;
     let s = replay(log);
     assert(states[0].len() == 0);

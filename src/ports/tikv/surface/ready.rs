@@ -7,6 +7,7 @@
 //! injective and never a begun transaction's timestamp) keeps the two apart when the commands act for distinct
 //! transactions (`txns_disjoint`). Prewrites are not admitted yet (their readiness is the transaction's status).
 
+use crate::ports::tikv::surface::state_match::coupled;
 use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::{TCfg, Entry, Proj, replay};
 use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, axiom_kid, lock_of};
@@ -42,6 +43,8 @@ use crate::ports::tikv::surface::onepc::{onepc_req_cover, onepc_muts_ok, onepc_p
 use crate::ports::tikv::storage::txn::commands::prewrite::prewrite_keys_cost_1pc; // [1PC-4c]
 
 verus! {
+
+broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM] `coupled` is `view_ok` and the Couple
 
 // ---------------------------------------------------------------------------------------------------
 // [T2-3d] Readiness of a gated command of any kind, and what one command's effect leaves of another's
@@ -220,7 +223,7 @@ pub open spec fn commit_overlap_ok(v: MvccView, kb: Seq<u8>, t: int, cts: int) -
 pub proof fn lemma_commit_marked_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>,
     keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
     requires
-        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(cfg, i, log, env, others),
+        coupled(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(cfg, i, log, env, others),
         start_ts.0 < cts.0,
         commit_chain(v, keys, start_ts, cts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int),

@@ -35,7 +35,7 @@ use crate::ports::tikv::surface::ready::cmd_ready;
 
 verus! {
 
-broadcast use axiom_kid, axiom_kof;
+broadcast use axiom_kid, axiom_kof, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 /// [CS-3] A commit's success at its transaction's primary's store: after the effect the transaction is committed there at
 /// the request's commit timestamp. Either the request's evidence already authorized the commit (a secondary of the

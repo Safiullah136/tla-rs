@@ -1166,8 +1166,9 @@ field table, generated; §2.15: how it was reached), and so is smoltcp (`smoltcp
 (`raftrs/coupling.md` §1.2), quinn (`quinn/coupling.md` §2.0, §9; it needed the extensions at the end of this
 section), libp2p-kad (`libp2p/coupling.md` §2, §20; with one recorded exception, below), Qdrant
 (`qdrant/host.md` §9: every field of its views is code, so it has no tie), delta-rs (`delta-rs/coupling.md` §6:
-the opposite, every field is the replay's and every tie `true`), and Timely (`timely/roadmap.md` §12: no tie, as
-Qdrant; its equation's condition reads premise flags). This section is the format.
+the opposite, every field is the replay's and every tie `true`), Timely (`timely/roadmap.md` §12: no tie, as
+Qdrant; its equation's condition reads premise flags), and TiKV (`tikv/coupling.md` §4.45: maps mixed by key, the
+working relation kept as quinn's, below). This section is the format.
 
 ```text
 StateMatch(c, H)        :=  view(c) == replay(H)
@@ -1243,6 +1244,16 @@ field off AUX state: `table` read the logged table `gtab`; it now reads the repl
 sent and what it told all crossed its I/O. So its view is the replay (every field `[replay]`), its three ties are
 `true`, and the clauses that tie the node to the loop are IOMatch's (`wl_io`, `delta-rs/coupling.md` §6). Its
 StateMatch is empty, and says so in the format's terms. Qdrant is the other end: every field code, no tie.
+
+**TiKV (2026-11-22).** A store's projection keeps per-key maps (`locks`, `installed`, `mins`, `pess`) of which the
+store's MVCC state determines only the keys it hosts. They are `[mixed]` by key: the code's on the hosted keys, the
+replay's on the others (the analogue of a sequence's ranges), with a `true` tie for the other keys. A plain `[code]`
+map would need the replay to hold no other store's key, a fact about the history the old relation did not state. As in
+quinn the proofs keep the relation (the Couple), and `lemma_couple_format` proves it equal to the format (`coupled`).
+One more step was needed: TiKV's audit index has eight certificate lemmas among its roots, and their statements named
+the Couple, so it would have stayed on the surface beside the format. Their statements now take and give `coupled`
+(bodies unchanged); the Couple and the equality lemma are internal. Clauses on a hosted key read the code-sourced
+fields from the code, so each clause is placed by what it then mentions (rule 4).
 
 ### 8.5 The I/O boundary across the cases (2026-11-21)
 

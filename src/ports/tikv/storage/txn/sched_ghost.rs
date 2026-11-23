@@ -31,8 +31,9 @@ use super::task::Task;
 
 verus! {
 
+
 // the infinite-set and infinite-map lemmas are not in the verifier's default group (as `latch.rs`)
-broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas, vstd::imap_lib::group_imap_union, vstd::imap_lib::group_imap_properties;
+broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas, vstd::imap_lib::group_imap_union, vstd::imap_lib::group_imap_properties, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 /// A command's token: its cid and its state.
 pub type CmdTok = GhostIPointsTo<u64, CmdState>;

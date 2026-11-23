@@ -15,6 +15,9 @@ pub mod host_types;
 /// [T-slice] the Couple: the view as the node projection; the write buffer as a change of the view; the commit
 /// certificate
 pub mod couple;
+/// [SM] StateMatch in the one format: the view, the ties, the code's and the replay's own clauses (`coupled`), and
+/// their equality with the Couple
+pub mod state_match;
 /// [T-slice] a command's chain as the node log's segments (the candidate change Δ of roadmap §3.2)
 pub mod segments;
 /// [T-slice] the store contract: the `Engine` host trait (history + view; snapshot, effect, completion, receipt)

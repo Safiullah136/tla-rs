@@ -18,6 +18,7 @@ use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok, is_newest_d
 use crate::ports::tikv::storage::txn::Toks;
 use vstd::resource::Loc;
 use vstd::iset::ISet;
+use crate::ports::tikv::surface::state_match::coupled;
 use crate::ports::tikv::surface::couple::{mine, couple, store_facts, view_after, read_ev, read_of, read_label, lemma_read_cert, batch_held};
 use crate::ports::tikv::surface::segments::extends;
 use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, begin_label, snapshot_label, issue_label, observe_label, decide_label, decide_fresh, decide_segs, decide_sched, read_sched};
@@ -30,6 +31,8 @@ use crate::protocol::TiKV::model::Read; // [T3b-6]
 
 verus! {
 
+broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM] `coupled` is `view_ok` and the Couple
+
 /// [CS-1] The paper's `LogRefines` (§4.2, "log legality") for a store: every segment of its history is closed and
 /// certified, so the history replays as a legal sequence of the node's spec actions. TiKV's histories are always fully
 /// closed (segments are appended at the effect, closed), so a code step and a closing proof coincide here.
@@ -37,18 +40,13 @@ pub open spec fn log_refines(cfg: TCfg, i: int, log: Seq<Entry>) -> bool {
     log_inv(cfg, i, log) && fully_closed(log)
 }
 
-/// [CS-1] The paper's `StateMatch` (§4.2, "state correspondence") for a store: the applied MVCC view is well formed and
-/// represents the replay of the history (the Couple, `couple.rs`, a relation clause by clause: a lock record for each
-/// locked key, an installed record for each installed one, a rollback record for each rollback or fence).
-pub open spec fn state_match(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> bool {
-    view_ok(v) && couple(cfg, i, v, replay(log))
-}
-
-/// The store's invariant: [CS-1] `LogRefines` and `StateMatch`, with the facts the certificates read of the replayed
-/// state (`store_facts`: the paper's auxiliary invariants). The paper's `IOMatch` is `io_in` / `io_out` (`ready.rs`).
+/// The store's invariant: [CS-1] `LogRefines`, and the view coupled to the replay of the history (`coupled`: the paper's
+/// `StateMatch` in the one format, `state_match.rs`, with its ties and the code's and the replay's own clauses), with the
+/// facts the certificates read of the replayed state (`store_facts`: the paper's auxiliary invariants). The paper's
+/// `IOMatch` is `io_in` / `io_out` (`ready.rs`).
 pub open spec fn store_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> bool {
     &&& log_refines(cfg, i, log)
-    &&& state_match(cfg, i, log, v)
+    &&& coupled(cfg, i, v, replay(log))
     &&& store_facts(cfg, i, replay(log))
 }
 
