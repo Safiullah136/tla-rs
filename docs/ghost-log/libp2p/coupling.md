@@ -958,3 +958,7 @@ that says it handed nothing out; `inv` without `tx_ok`; a run's call without `se
 its event, and saying nothing was handed in; and the lint: a record extended in `poll_k3`, a request parked
 outside `poll_k3`, a handler given an event outside `preload_new_handler`.
 
+**Gate (2026-11-23).** On `4766537c`, clean and pushed: format, test, lint, rolling, drift, mako all pass; rolling
+10,575 verified, 0 errors; 0 trigger notes; the audit surface matches every index. (The first run, on `9c083ca2`,
+failed in lint alone: the two record fields were not in the ghost-field census.) Logs in
+`~/gate-logs/kad-io-4766537c`. Not merged into `main`.
