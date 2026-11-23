@@ -379,6 +379,8 @@ impl StreamsState {
         &&& self.glog@@ == o.glog@@ + ql::rec_entries(couple::recv_rec(f, self.g()))
         &&& crate::protocol::ghost_log_io::sent_same(o.gsent@@, self.gsent@@) // [A24] IOMatch at the step: nothing written,
         &&& crate::protocol::ghost_log_io::recvd_gains(o.grecvd@@, self.grecvd@@, seq![f]) // the frame handed in
+        // [contract-framework 8.6] against the log, equal: the receive record's gain is what the logged segment consumes
+        &&& crate::protocol::ghost_log_io::recvd_equal(o.grecvd@@, self.grecvd@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), couple::recv_seq(couple::recv_rec(f, self.g())))
     }
 
     /// [port, Q3] Premise D10 (coupling.md §6): a peer stream a frame names lies below the MAX_STREAMS we advertised
@@ -420,6 +422,8 @@ impl StreamsState {
             + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.g()))
         &&& crate::protocol::ghost_log_io::sent_same(o.gsent@@, self.gsent@@) // [A24] IOMatch at the step: nothing written,
         &&& crate::protocol::ghost_log_io::recvd_gains(o.grecvd@@, self.grecvd@@, seq![f]) // the frame handed in
+        // [contract-framework 8.6] against the log, equal: the gain is what the reception segment consumes (`Free` consumes none)
+        &&& crate::protocol::ghost_log_io::recvd_equal(o.grecvd@@, self.grecvd@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), couple::recv_seq(couple::recv_rec(f, g1)))
     }
 
     /// [port, Q3] The log is a run of spec steps that ends with the connection open, so the spec's `Close` (the
@@ -470,6 +474,8 @@ impl StreamsState {
             && (b0 + couple::wcat(ws)).is_prefix_of(b1)
             // [A24] IOMatch at the step: the send record gained the frames written, the receive record nothing
             && crate::protocol::ghost_log_io::sent_gains(o.gsent@@, self.gsent@@, couple::wframes(ws)) && crate::protocol::ghost_log_io::recvd_same(o.grecvd@@, self.grecvd@@)
+            // [contract-framework 8.6] against the log, equal: the send record's gain is the frames the new records send
+            && crate::protocol::ghost_log_io::sent_equal(o.gsent@@, self.gsent@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), ql::rec_sends(rs))
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
@@ -2355,6 +2361,7 @@ impl StreamsState {
                 // [A24] the records: the frames written, nothing received
                 Self::lemma_coupled_parts(*old(self)); Self::lemma_coupled_parts(*self);
                 couple::lemma_io_grows(old(self).glog@@, erecs);
+                crate::protocol::ghost_log_io::lemma_sent_equal_as_is(old(self).gsent@@, self.gsent@@, ql::rec_sends(erecs));   // [8.6]
             }
         }
     }
@@ -2555,6 +2562,7 @@ impl StreamsState {
                 // [A24] the records: the frames written, nothing received
                 Self::lemma_coupled_parts(*old(self)); Self::lemma_coupled_parts(*self);
                 couple::lemma_io_grows(old(self).glog@@, erecs);
+                crate::protocol::ghost_log_io::lemma_sent_equal_as_is(old(self).gsent@@, self.gsent@@, ql::rec_sends(erecs));   // [8.6]
                 assert((old(buf)@ + couple::wcat(ws)).is_prefix_of(buf@)) by {
                     assert(buf@.subrange(0, buf@.len() as int) =~= buf@);
                 }

@@ -1608,6 +1608,17 @@ in its contract: `handle_vote_req` (the reply: `sent_from`), `append_entries` (t
 `broadcast_heartbeat` (`wires_sent`). They now state `sent_step` / `recv_step`, which is also what the run model
 asks of a call (`or_rec_call`), so every listed step's contract gives the run model's premise as written.
 
+**quinn as built (2026-11-23, branch `quinn-iomatch-step`).** The first user of the *equal* forms. quinn's records
+hold the log's frames themselves, so the reading is the identity (`as_is`, added to the library with
+`lemma_sent_equal_as_is` / `lemma_recvd_equal_as_is`). `logged_recv` and `logged_recv_free` state
+`recvd_equal(.., as_is(), recv_seq(r))` for the reception segment `r` the same predicate says the log gained;
+`logged_emits_io` states `sent_equal(.., as_is(), rec_sends(rs))` for the records `rs` the log grew by. The
+receive half costs no step a line: the one receive wrapper (`couple::glog_rec`) ensures it in the predicate's
+words, so the eight handlers' exits prove it as they stand. The two writers call one lemma at their end. What the
+shape asked for: `new` is named by the case (here the frames of the records the step's own predicate says the log
+gained), not computed by the library from the two logs; a case whose step predicate does not name the log's gain
+has to say it first. Controls 3 (restated), 6 to 8 in `scripts/quinn_io_negative_controls.sh`.
+
 **Plan for the other cases (2026-11-23; one session per case, in parallel).**
 
 *Goal, the same for every case.* Every top-level function that does I/O in a direction states, in its own
@@ -1635,7 +1646,7 @@ found three steps that stated the gain and not the log.
 | Case | Where | Today | To do | Expect |
 |---|---|---|---|---|
 | smoltcp | `src/ports/smoltcp/socket/tcp.rs`: `emitted`, `process_io`, `io_step` | half 2 at the step, in its own words; send equal (`io.seg` is the call's new `Send`) | restate the send half as `sent_equal`. The receive half is not an order-preserving equation (one segment is consumed by up to five records): try `recvd_among`; if the case also needs "every segment handed in was consumed" at the step, say so here before adding a third form to the library | half a day; the first user of `sent_equal`, so report whatever is awkward in its shape |
-| quinn | `src/ports/quinn/connection/streams/state.rs`: `logged_emits_io`, `logged_recv`; `couple.rs` `io_rec` | half 2 at the step: `rec_sends(rs) == wframes(ws)` with `sent_gains(.., wframes(ws))`; one reception step consuming `f` | restate as `sent_equal` / `recvd_equal` (the gain read by the identity or `wframes`) | half a day |
+| quinn | done (above) | | | |
 | Qdrant | `src/ports/qdrant/host/entry.rs` (`apply_entries`, `apply_normal_entry`), `host/agreement.rs` `rx_inv` | send: `sent_gains(.., answers_since(h0, h1))`, an equation already. Receive: `recvd_gains` with the record's own suffix, the tie to the agreement log only in `rx_inv` | send: `sent_equal`. Receive: state at the step what `rx_inv` gives over the step (the readings gained are the agreement log's new entries): `recvd_equal` if it holds per step, else `recvd_among` | half a day to a day; both steps are guarded by `no_conf_changes` (R1), keep the guard |
 | TiKV | `src/ports/tikv/storage/txn/scheduler.rs` (`run_next`, `effect`, `deadline`, `arrive`), `surface/store.rs` `replied`, `io_out`; `host_call` | receive: `host_call` (the new segments claim only what a request handed in carries). Send: `replied` says which replies; that each observed reply is in the history is in `io_out` (invariant) | send: `sent_among` at the three reply steps with the reading "a reply the spec observes is matched in the history" (`reply_matched`; replies the spec does not observe are vacuous). Receive: restate `host_call`'s clause as `recvd_among` if its shape fits (it is over `ins`, the whole record, not the gain: say so if it does not) | a day; the sequential `Host` only (the concurrent `CHost`'s steps are critical sections, outside the step table) |
 | raft-rs | `src/ports/raftrs/raw_node.rs` (`ready`, `advance*`, `step`, `step_checked`), `surface/bindings.rs` `sent_ok`, `recvd_ok`, `surface/step.rs` (`step_contract!`) | half 1 with the real messages; half 2 only in `wf` (lifetime `sent_ok`, `recvd_ok`) | send: `sent_among` at the four emitting steps, reading "every component of the message is recorded" (`comps_recorded_in`, for a modeled type). Receive: `recvd_among` at `step` / `step_checked` with `recv_reads` from this call's log length. Both follow from `wf` after the step plus half 1; put the derivation in one lemma each | a day; 27 methods carry the macro, only six do I/O. `wf` is large: prove the lemmas outside the step bodies |

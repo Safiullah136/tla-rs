@@ -128,6 +128,7 @@ STEPS = {
                   # each direction (`sent_gains` / `sent_same`, `recvd_gains` / `recvd_same`)
                   send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
                   send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                  log_io=True,   # [§8.6] `logged_emits_io` holds `sent_equal`, `logged_recv` / `logged_recv_free` hold `recvd_equal`
                   emit=['write_control_frames', 'write_stream_frames'],
                   take=['received', 'received_max_data', 'received_max_stream_data', 'received_max_streams', 'received_stop_sending'],
                   take_re=[r'streams::state::impl&%\d+::received_reset$'],   # not the handle's reset query (`RecvStream`)

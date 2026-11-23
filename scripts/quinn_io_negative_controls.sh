@@ -10,6 +10,13 @@
 # 4. A frame writer says nothing was written: `logged_emits_io` states `sent_same` for `sent_gains`;
 #    `write_control_frames` must fail.
 # 5. A record extended outside the wrappers (in `reset_acked`): `scripts/io_boundary_lint.py` must report it.
+# Against the log (theory/contract-framework.md §8.6):
+# 6. A receive handler states its record's gain against the wrong part of the log (`recvd_equal` with no frame
+#    consumed): the handler for MAX_DATA must fail.
+# 7. A frame writer states its record's gain against the wrong part of the log (`sent_equal` with no frame sent):
+#    `write_control_frames` must fail.
+# 8. A receive handler states the gain and not how it stands to the log (`logged_recv` without `recvd_equal`):
+#    `scripts/locality/step_contracts.py --check` must report the handlers (`missing-log`).
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -60,6 +67,8 @@ control "a consumed frame is not recorded" $C \
     "glog_rec" ports::quinn::connection::streams::couple
 control "a receive handler says nothing was handed in" $S \
     "        &&& crate::protocol::ghost_log_io::recvd_gains(o.grecvd@@, self.grecvd@@, seq![f]) // the frame handed in
+        // [contract-framework 8.6] against the log, equal: the receive record's gain is what the logged segment consumes
+        &&& crate::protocol::ghost_log_io::recvd_equal(o.grecvd@@, self.grecvd@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), couple::recv_seq(couple::recv_rec(f, self.g())))
     }
 
     /// [port, Q3] Premise D10" \
@@ -71,6 +80,15 @@ control "a receive handler says nothing was handed in" $S \
 control "a frame writer says nothing was written" $S \
     "            && crate::protocol::ghost_log_io::sent_gains(o.gsent@@, self.gsent@@, couple::wframes(ws)) && crate::protocol::ghost_log_io::recvd_same(o.grecvd@@, self.grecvd@@)" \
     "            && crate::protocol::ghost_log_io::sent_same(o.gsent@@, self.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.grecvd@@, self.grecvd@@) /* NEGATIVE CONTROL */" \
+    "write_control_frames" ports::quinn::connection::streams::state
+# against the log (contract-framework 8.6)
+control "a receive handler's gain is not what the log consumed" $S \
+    "        &&& crate::protocol::ghost_log_io::recvd_equal(o.grecvd@@, self.grecvd@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), couple::recv_seq(couple::recv_rec(f, self.g())))" \
+    "        &&& crate::protocol::ghost_log_io::recvd_equal(o.grecvd@@, self.grecvd@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), Seq::<qt::Frame>::empty()) /* NEGATIVE CONTROL */" \
+    "received_max_data" ports::quinn::connection::streams::state
+control "a frame writer's gain is not what the log sent" $S \
+    "            && crate::protocol::ghost_log_io::sent_equal(o.gsent@@, self.gsent@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), ql::rec_sends(rs))" \
+    "            && crate::protocol::ghost_log_io::sent_equal(o.gsent@@, self.gsent@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), Seq::<qt::Frame>::empty()) /* NEGATIVE CONTROL */" \
     "write_control_frames" ports::quinn::connection::streams::state
 # 5: the lint
 [ -z "$(git status --porcelain $S)" ] || { echo "$S has changes: commit them first" >&2; exit 2; }
@@ -88,5 +106,23 @@ mutate $S "    pub(crate) fn reset_acked(&mut self, id: StreamId)
         proof { self.gsent.borrow_mut().cross(Seq::empty()); } // NEGATIVE CONTROL" || { echo "NOT APPLIED: lint"; rc=1; }
 if python3 scripts/io_boundary_lint.py >/dev/null; then echo "ACCEPTED: a record extended outside the wrappers"; rc=1
 else echo "rejected: a record extended outside the wrappers (io_boundary_lint.py reports reset_acked)"; fi
+git checkout -q $S
+# 8: the step check
+[ -z "$(git status --porcelain $S)" ] || { echo "$S has changes: commit them first" >&2; exit 2; }
+mutate $S "        &&& crate::protocol::ghost_log_io::recvd_equal(o.grecvd@@, self.grecvd@@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), couple::recv_seq(couple::recv_rec(f, self.g())))" \
+    "        /* NEGATIVE CONTROL: no statement against the log */" 2>/dev/null
+if [ -z "$(git status --porcelain $S)" ]; then
+    echo "NOT APPLIED: step check"; rc=1
+else
+    d=$(mktemp -d "${TMPDIR:-/tmp}/quinn-vir.XXXXXX")
+    "$verus" --crate-type=dylib src/lib.rs --no-verify --log vir --log vir-option=no_type --log-dir "$d/vir" --triggers-mode silent >/dev/null 2>&1
+    python3 scripts/locality/parse_vir.py "$d/vir/crate.vir" "$d/funcs.json" >/dev/null
+    if python3 scripts/locality/step_contracts.py "$d/funcs.json" quinn --check > "$d/steps.md"; then
+        echo "ACCEPTED: a handler with no statement against the log"; rc=1
+    elif grep -q "quinn recv .*received_max_data" "$d/steps.md"; then
+        echo "rejected: a handler with no statement against the log (step_contracts.py reports the handlers)"
+    else echo "NO VERDICT: step check"; rc=1; fi
+    rm -rf "$d"
+fi
 git checkout -q $S
 exit $rc

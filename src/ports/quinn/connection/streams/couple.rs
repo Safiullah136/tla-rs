@@ -177,6 +177,7 @@ pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog
     ensures
         *glog == crate::protocol::ghost_log_handle::GLog::<crate::protocol::Quic::ghost_log::QuicP>::spec_of_from(old(glog).start(), old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), old(glog).consts()),
         recvd@ == old(recvd)@ + recv_seq(r),
+        crate::protocol::ghost_log_io::recvd_equal(old(recvd)@, recvd@, crate::protocol::ghost_log_io::as_is::<qt::Frame>(), recv_seq(r)), // [contract-framework 8.6] against the log: the record's gain is the frame the logged segment consumes
         r.recv is None ==> recvd@ == old(recvd)@, // [A24] a segment that consumes nothing leaves the record
         r.recv matches Some(f) ==> recvd@ == old(recvd)@.push(f),
         crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), sent_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r),
@@ -189,6 +190,7 @@ pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog
     else { assert(crate::protocol::ghost_log_exec::picks(glog@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r) =~= crate::protocol::ghost_log_exec::picks(glog@, sent_of()).push(r.sent->Some_0)); }
     glog.extend_closed(crate::protocol::Quic::ghost_log::rec_entries(r));
     recvd.cross(recv_seq(r)); // [A24] the frame the segment consumes, if any, crosses into the receive record
+    crate::protocol::ghost_log_io::lemma_recvd_equal_as_is(old(recvd)@, recvd@, recv_seq(r));
     if r.recv is Some { assert(old(recvd)@ + recv_seq(r) =~= old(recvd)@.push(r.recv->Some_0)); }
     else { assert(old(recvd)@ + recv_seq(r) =~= old(recvd)@); }
 }

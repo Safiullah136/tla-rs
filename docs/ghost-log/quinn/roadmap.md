@@ -374,6 +374,14 @@ What changed (no executable line):
 - `scripts/locality/step_contracts.py`: quinn is strict (`strict_io`): 29 steps, every one stating each direction,
   the gain at the two writers and the six handlers. Its accepted send and receive gaps are gone.
 
+- *Against the log, in the library's form (2026-11-23, branch `quinn-iomatch-step`; theory/contract-framework.md
+  §8.6).* The steps already tied the records' gain to the log in their own words (`rec_sends(rs) == wframes(ws)`,
+  the reception segment of `f`). They now state it as the library's equal forms: `logged_recv` and
+  `logged_recv_free` hold `recvd_equal` with the frame the logged reception segment consumes, `logged_emits_io`
+  holds `sent_equal` with the frames the new records send; the reading is the identity (`as_is`). `glog_rec` ensures
+  the receive half, so no handler changed; the two writers call `lemma_sent_equal_as_is` after `lemma_io_grows`.
+  The step check marks the eight I/O steps `=log` (`log_io`). No executable line changed.
+
 What it settles from §8.5: the equation now reaches the public steps (it stopped at `io_rec`); the INTERNAL_ERROR
 branch of `received` states the frame handed in (its `logged_recv` carries it); the receive record has one writer.
 

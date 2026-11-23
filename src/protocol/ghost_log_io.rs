@@ -222,4 +222,42 @@ pub proof fn lemma_sent_among_then<M>(s0: Seq<M>, s1: Seq<M>, s2: Seq<M>, rec0: 
     }
 }
 
+/// The reading of a record whose entries are the log's messages themselves.
+pub open spec fn as_is<M>() -> spec_fn(M) -> M {
+    |m: M| m
+}
+
+/// A step that handed out `out`, read by `view` as `new`.
+pub proof fn lemma_sent_equal_of<M, W>(sent0: Seq<M>, sent1: Seq<M>, out: Seq<M>, view: spec_fn(M) -> W, new: Seq<W>)
+    requires sent_gains(sent0, sent1, out), out.map_values(view) == new,
+    ensures sent_equal(sent0, sent1, view, new),
+{
+    lemma_gain_of(sent0, sent1, out);
+}
+
+/// A step that was handed `inp`, read by `view` as `new`.
+pub proof fn lemma_recvd_equal_of<M, W>(recvd0: Seq<M>, recvd1: Seq<M>, inp: Seq<M>, view: spec_fn(M) -> W, new: Seq<W>)
+    requires recvd_gains(recvd0, recvd1, inp), inp.map_values(view) == new,
+    ensures recvd_equal(recvd0, recvd1, view, new),
+{
+    lemma_gain_of(recvd0, recvd1, inp);
+}
+
+/// The same when the record holds the log's messages: the gain is what the log gained.
+pub proof fn lemma_sent_equal_as_is<M>(sent0: Seq<M>, sent1: Seq<M>, out: Seq<M>)
+    requires sent_gains(sent0, sent1, out),
+    ensures sent_equal(sent0, sent1, as_is::<M>(), out),
+{
+    assert(out.map_values(as_is::<M>()) =~= out);
+    lemma_sent_equal_of(sent0, sent1, out, as_is::<M>(), out);
+}
+
+pub proof fn lemma_recvd_equal_as_is<M>(recvd0: Seq<M>, recvd1: Seq<M>, inp: Seq<M>)
+    requires recvd_gains(recvd0, recvd1, inp),
+    ensures recvd_equal(recvd0, recvd1, as_is::<M>(), inp),
+{
+    assert(inp.map_values(as_is::<M>()) =~= inp);
+    lemma_recvd_equal_of(recvd0, recvd1, inp, as_is::<M>(), inp);
+}
+
 } // verus!
