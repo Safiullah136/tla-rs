@@ -1044,7 +1044,8 @@ pub(crate) proof fn lemma_rec_call(a: Engine, b: Engine, sw: Seq<crate::ports::o
     requires or_rec_call(a, b, sw),
     ensures or_call(a, b, crate::ports::openraft::coupling::wire::proj(Engine::rx_of(a, b)), rec_out(a, b) + crate::ports::openraft::coupling::wire::proj(sw)),
 {
-    reveal(Engine::recv_step);
+    crate::ports::openraft::coupling::recv::lemma_recv_step_all();
+    Engine::lemma_sent_step_parts(a, b);
     let tws = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws)]
         crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws) && outs_recorded(b.state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
         && crate::ports::openraft::coupling::wire::closed(a.state.universe(), a.state.gc().my_id, ws);
@@ -1281,6 +1282,7 @@ pub(crate) proof fn lemma_ttx_closed(u: Set<u64>, cfg0: Set<int>, j: int, st: Se
     ensures crate::ports::openraft::coupling::wire::closed(u, j, ttx(st, sw, c)),
 {
     assert(or_rec_call(st[c], st[c + 1], sw[c]));
+    Engine::lemma_sent_step_parts(st[c], st[c + 1]);
     let tws = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(st[c].output.gsent@@, st[c + 1].output.gsent@@, ws)]
         crate::protocol::ghost_log_io::sent_gains(st[c].output.gsent@@, st[c + 1].output.gsent@@, ws) && outs_recorded(st[c + 1].state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
         && crate::ports::openraft::coupling::wire::closed(st[c].state.universe(), st[c].state.gc().my_id, ws);
@@ -1295,7 +1297,7 @@ pub(crate) proof fn lemma_trx_read(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<
     ensures crate::ports::openraft::coupling::wire::read_ok(u, trx(st, c)),
 {
     assert(or_rec_call(st[c], st[c + 1], sw[c]));
-    reveal(Engine::recv_step);
+    crate::ports::openraft::coupling::recv::lemma_recv_step_all();
     lemma_rec_consts(u, cfg0, i, st, sw, ts, te, c);
 }
 

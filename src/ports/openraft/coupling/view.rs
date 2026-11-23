@@ -1836,9 +1836,46 @@ impl Engine {
     /// states and what the run model reads. [A24, phase 2, step 3] Each is tagged with its physical message, and the
     /// gain holds every payload reading of each message it hands out (`wire::closed`).
     pub(crate) open spec fn sent_step(pre: Engine, post: Engine) -> bool {
+        // [IOMatch at a step, the library's send half, among] the record only grew and every component it gained is
+        // recorded in the log after the step, to its destination
+        &&& crate::protocol::ghost_log_io::sent_among(pre.output.gsent@@, post.output.gsent@@,
+                |w: crate::ports::openraft::coupling::wire::TIo| crate::ports::openraft_exec_bridge::recorded_to(post.state.glog(), w.0, w.1))
+        // every payload reading of each message handed out is in the gain
+        &&& crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, crate::protocol::ghost_log_io::gain(pre.output.gsent@@, post.output.gsent@@))
+    }
+
+    /// `sent_step` as the proofs use it: some gain `ws`, recorded and closed.
+    pub(crate) open spec fn sent_parts(pre: Engine, post: Engine) -> bool {
         exists|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws)]
             crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(post.state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
             && crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, ws)
+    }
+
+    /// The two say the same.
+    pub(crate) proof fn lemma_sent_step_parts(pre: Engine, post: Engine)
+        ensures Engine::sent_step(pre, post) <==> Engine::sent_parts(pre, post),
+    {
+        let s0 = pre.output.gsent@@;
+        let s1 = post.output.gsent@@;
+        let l = post.state.glog();
+        if Engine::sent_step(pre, post) {
+            let ws = crate::protocol::ghost_log_io::gain(s0, s1);
+            crate::protocol::ghost_log_io::lemma_gain_crossed(s0, s1);
+            let ps = crate::ports::openraft::coupling::wire::proj(ws);
+            assert forall|x: int| 0 <= x < ps.len() implies crate::ports::openraft_exec_bridge::recorded_to(l, (#[trigger] ps[x]).0, ps[x].1) by {
+                assert(ps[x] == (ws[x].0, ws[x].1));
+            }
+            assert(crate::protocol::ghost_log_io::sent_gains(s0, s1, ws));
+        }
+        if Engine::sent_parts(pre, post) {
+            let ws = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(s0, s1, ws)]
+                crate::protocol::ghost_log_io::sent_gains(s0, s1, ws) && crate::ports::openraft_exec_bridge::outs_recorded(l, crate::ports::openraft::coupling::wire::proj(ws)) && crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, ws);
+            crate::protocol::ghost_log_io::lemma_gain_of(s0, s1, ws);
+            let ps = crate::ports::openraft::coupling::wire::proj(ws);
+            assert forall|k: int| 0 <= k < ws.len() implies crate::ports::openraft_exec_bridge::recorded_to(l, (#[trigger] ws[k]).0, ws[k].1) by {
+                assert(ps[k] == (ws[k].0, ws[k].1));
+            }
+        }
     }
 
     /// A step that handed nothing out.
@@ -1846,6 +1883,7 @@ impl Engine {
         requires post.output.gsent@@ == pre.output.gsent@@,
         ensures #[trigger] Engine::sent_step(pre, post),
     {
+        Engine::lemma_sent_step_parts(pre, post);
         let ws = Seq::<crate::ports::openraft::coupling::wire::TIo>::empty();
         crate::protocol::ghost_log_io::lemma_crossed_none(pre.output.gsent@@, post.output.gsent@@);
         assert(crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, ws));
@@ -1859,6 +1897,7 @@ impl Engine {
             crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, ws),
         ensures Engine::sent_step(pre, post),
     {
+        Engine::lemma_sent_step_parts(pre, post);
     }
 
     /// A step that handed out one message `m`, to `d`, tagged with `pm`.
@@ -1879,6 +1918,7 @@ impl Engine {
             b.state.universe() == a.state.universe(), b.state.gc() == a.state.gc(),
         ensures Engine::sent_step(a, c),
     {
+        Engine::lemma_sent_step_parts(a, b); Engine::lemma_sent_step_parts(b, c); Engine::lemma_sent_step_parts(a, c);
         let w1 = choose|ws: Seq<crate::ports::openraft::coupling::wire::TIo>| #![trigger crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws)]
             crate::protocol::ghost_log_io::sent_gains(a.output.gsent@@, b.output.gsent@@, ws) && crate::ports::openraft_exec_bridge::outs_recorded(b.state.glog(), crate::ports::openraft::coupling::wire::proj(ws))
             && crate::ports::openraft::coupling::wire::closed(a.state.universe(), a.state.gc().my_id, ws);

@@ -1554,6 +1554,63 @@ Mako is left as it is (out of the main set). Order: step 0 first, alone; then st
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
 (OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).
 
+### 8.6 IOMatch at a step, against the log (2026-11-23)
+
+What a developer reads is the contract of a top-level function. For IOMatch that contract has two halves in each
+direction:
+
+1. *The record's change*: what the send (receive) record gained in this call, in the library's words (`sent_gains`
+   / `sent_same`, `recvd_gains` / `recvd_same`, §8.5).
+2. *Against the log*: how that gain stands to what the call wrote into the log.
+
+After A24 every case but Timely and delta-rs states half 1 at its steps. Half 2 was stated in each case's own
+words, or left to the invariant in its lifetime form (from which it follows, but the reader has to put it together).
+Read from the code of `9061c3ea`:
+
+| Case | Half 1 at the step | Half 2 at the step | Strength of half 2 |
+|---|---|---|---|
+| smoltcp | yes, the packet | yes: `emitted`, `process_io` (the packet is the log's new `Send`; the segment handed in is the one consumed) | equal |
+| quinn | yes, the frames | yes: `logged_emits_io`, `logged_recv` | equal |
+| Qdrant | yes | send: yes (`answers_since` of the two histories). Receive: no, the readings are tied in `rx_inv` | send equal |
+| OpenRaft | yes ("some gain") | yes: `sent_step`, `recv_step`; three steps stated the gain without it (below) | among |
+| TiKV | yes (`replied`, `recvd_gains`) | receive: `host_call` (the new segments claim only what a request handed in carries). Send: no, in `io_out` | receive among |
+| raft-rs | yes, the real messages | no: `sent_ok`, `recvd_ok` in `wf` | — |
+| Kademlia | receive yes; send "some gain" (`sent_some`) | no: `tx_ok`, `recv_ok` in `inv` | — |
+| delta-rs | at the shims only | the entry states the run's result (`writer_ok`, `wl_done`), not a step | — |
+| Timely | at `Progcaster::send` / `recv` only | `Subgraph::step` states `wf`, `logs`, growth | — |
+
+**The library's form** (`protocol/ghost_log_io.rs`). `gain(r0, r1)` is what a record gained. Two strengths, each
+with the case's own reading as a parameter:
+
+- *Equal.* `sent_equal(s0, s1, view, new)`, `recvd_equal(r0, r1, view, new)`: the record only grew and its gain,
+  read by `view`, is `new`, the messages the log gained in that direction, in order.
+- *Among.* `sent_among(s0, s1, rec)`: the record only grew and every message it gained is recorded in the log
+  after the step. `recvd_among(r0, r1, lo, l1, reads)`: the record only grew and every receipt the log gained from
+  `lo` on reads a message the record gained.
+
+*Among* is what a case can state when a send is recorded by an earlier step than the one that hands it out (a
+queue the host drains: raft-rs's `Ready`, Kademlia's poll, OpenRaft's commands), so the step's gain is not the
+step's new `Send`s. It does not say every recorded send is handed out.
+
+**The check.** `scripts/locality/step_contracts.py`: a case marked `log_io` must have every step that does I/O in a
+direction reach one of the four names from its own postconditions (not through the invariant). The table marks the
+strength (`=log`, `in log`); a step without it is a `missing-log` gap, which stops the gate.
+
+**OpenRaft as built (2026-11-23, branch `iomatch-step`).** `Engine::sent_step` is `sent_among` with the reading
+"recorded in the log to its destination" (`recorded_to`), and the closure of the gain under payload readings;
+`Engine::recv_step` is `recvd_among` with `rx_reads` (a `Recv` names the component's sender and the component), and
+`read_ok` of the gain. The form the proofs work with (`sent_parts`, `recv_parts`: a named gain, `outs_recorded`,
+`recvs_seq`) is proved the same (`lemma_sent_step_parts`, `lemma_recv_step_parts`), and the lemmas that opened the
+old definitions call these, so the steps' proofs are as they were, but for one: `handle_install_full_snapshot` hides
+`sent_step` (the new definition open in its context ran it out of its resource limit; it needs only the step
+lemmas). Making `sent_step` opaque everywhere was tried and dropped: four steps prove it by unfolding a callee's. The check found three steps that stated the gain without half 2, each with the facts for it already
+in its contract: `handle_vote_req` (the reply: `sent_from`), `append_entries` (the batch message map), and
+`broadcast_heartbeat` (`wires_sent`). They now state `sent_step` / `recv_step`, which is also what the run model
+asks of a call (`or_rec_call`), so every listed step's contract gives the run model's premise as written.
+
+**Order for the rest.** smoltcp, quinn (restate in the library's form); Qdrant (receive), TiKV (send); raft-rs,
+Kademlia (derive the per-step *among* from the invariant); Timely, delta-rs (the halves at the top-level function).
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.

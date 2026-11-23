@@ -892,6 +892,16 @@ it (they check that a wrapper records what it says, not that it says all its rec
 - *Gate.* `1cc021e4`: all green, 10,491 verified, 0 errors, 0 trigger notes; the 19 controls all rejected. Merged
   with `origin/main` (TiKV's records, the StateMatch formats) at `577d5a6b`: all green, 10,560 verified, 0 errors,
   0 trigger notes (`io_boundary_lint` keeps TiKV's listed crossings beside OpenRaft's raw hand-overs and row tags).
+- *Against the log, in the library's form (2026-11-23, branch `iomatch-step`; theory/contract-framework.md §8.6).*
+  `sent_step` is the library's `sent_among` (every component the send record gained is recorded in the log, to its
+  destination) with the gain's closure; `recv_step` is the library's `recvd_among` (every receipt the step wrote
+  reads a component the receive record gained, `rx_reads`) with `read_ok`. The old bodies stay as `sent_parts` /
+  `recv_parts`, proved the same, and the proofs go through them. The step check (`log_io`) then found three steps
+  that stated the gain without the log: `handle_vote_req`, `append_entries`, `broadcast_heartbeat`. Each had the
+  facts in its contract (`sent_from`, the batch message map, `wires_sent`) and now states the predicate
+  (`lemma_ae_recv_step`, `lemma_hb_sent_step`; a heartbeat's batch holds no read reply, `lemma_hb_wires_kind`).
+  With that, the contract of every listed step gives the run model's `or_rec_call` as written. No executable line
+  changed. Controls 16 (restated), 20 to 23 in `scripts/openraft_io_negative_controls.sh`.
 
 ## 0. Claims and the structure of the artifacts
 

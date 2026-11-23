@@ -24,6 +24,10 @@ I/O in that direction:
 A case whose records are the library's (`strict_io`, raft-rs since A24) goes further: every step states each
 direction, the gain (`sent_gains`, `recvd_gains`) where it does I/O and "as it was" (`sent_same`, `recvd_same`)
 where it does not, so `no-io` by silence is no longer accepted there.
+A case on the library's step-against-the-log forms (`log_io`, OpenRaft first; theory/contract-framework.md §8.6) goes
+one further: a step that does I/O in a direction also states how its record's gain stands to what it wrote into the
+log, in the library's words: equal (`sent_equal`, `recvd_equal`) or among (`sent_among`, `recvd_among`). The table
+marks it after the cell (`=log` or `in log`); a step that does I/O without it is `missing-log`.
 `emit` / `take` are listed per case. `io_sig` guards the lists: a step whose return type (parameters) matches it and
 is not in `emit` (`take`) is a new gap. A case with no `emit` / `take` yet is unclassified: its `(inv)` cells are
 listed as open gaps (`unclassified`), so the gate shows them without stopping on them.
@@ -102,6 +106,7 @@ STEPS = {
                      # step states `sent_gains`, `sent_same`, or `sent_step` (a gain whose messages the log holds), and
                      # `recvd_gains` (with `recv_step`, every receipt one of the gain) or `recvd_same` (roadmap.md 0.10)
                      send=['sent_gains', 'sent_same', 'sent_step'], send_io=['sent_gains', 'sent_step'], strict_io=True,
+                     log_io=True,   # [§8.6] `sent_step` is the library's `sent_among`, `recv_step` its `recvd_among`
                      emit=['elect', 'elect_by_leadership_transfer', 'handle_vote_req', 'handle_append_entries',
                            'handle_install_full_snapshot', 'broadcast_heartbeat'],
                      recv=['recvd_gains', 'recvd_same'], recv_io=['recvd_gains'],
@@ -188,6 +193,11 @@ KNOWN_GAPS[('quinn', 'read', 'inv')] = ('accepted', 'the handle lends itself to 
                                         '(`recv::impl::inv`) the postcondition states; `Chunks::next` restates it')
 
 IO_HINT = re.compile(r'sent|send|recv|receiv|reply|recorded|output|outs_|wire|inbound|delivers|told|pushed|io_|iomatch', re.I)
+# [§8.6] IOMatch at a step against the log, in the library's words (`protocol/ghost_log_io.rs`): the strength a step
+# states of each direction it does I/O in
+LOG_IO = {'send': ['sent_equal', 'sent_among'], 'recv': ['recvd_equal', 'recvd_among']}
+LOG_MARK = {'sent_equal': '=log', 'recvd_equal': '=log', 'sent_among': 'in log', 'recvd_among': 'in log'}
+
 LIB_PREFIXES = ('core::', 'alloc::', 'std::', 'builtin::')
 
 
@@ -362,7 +372,8 @@ def audit(name, by):
             does_io = last(p) in step.get(lst, []) or any(re.search(rx, p) for rx in step.get(lst + '_re', []))
             on = step.get('io_sig_on', {}).get(lst, 'ret' if lst == 'emit' else 'params')
             sig_io = bool(step.get('io_sig')) and bool(re.search(step['io_sig'][lst], ret if on == 'ret' else params))
-            cols[col] = dict(stated=stated, via=via, does_io=does_io, sig_io=sig_io)
+            logged = sorted(set(LOG_IO[col]) & own)
+            cols[col] = dict(stated=stated, via=via, does_io=does_io, sig_io=sig_io, logged=logged)
         io = sorted(n for n in reach if IO_HINT.search(n))
         rows.append(dict(name=last(p), path=p, file=rel(f['file']), line=f.get('line_lo'), inv=inv, growth=growth,
                          send=cols['send']['stated'], recv=cols['recv']['stated'], cols=cols, io=io))
@@ -382,7 +393,11 @@ def io_status(name, r, col):
             return 'unlisted'
         if c['does_io'] and not (set(step[col + '_io']) & set(c['stated'])):
             return 'missing'
-        return 'ok' if c['stated'] else 'missing'
+        if not c['stated']:
+            return 'missing'
+        if step.get('log_io') and c['does_io'] and not c['logged']:
+            return 'missing-log'
+        return 'ok'
     if c['stated']:
         return 'ok'
     if lst not in step:
@@ -439,6 +454,8 @@ def main():
             def io(col):
                 d, st = r['cols'][col], io_status(name, r, col)
                 cell = ', '.join([f'`{x}`' for x in d['stated']] + [f'(inv) `{x}`' for x in d['via']]) or '-'
+                if STEPS[name].get('log_io') and d['does_io'] and d['logged']:
+                    cell += ' (' + ', '.join(LOG_MARK[x] for x in d['logged']) + ')'
                 return cell if st == 'ok' else f'{cell} [{st}]'
             print(f"| `{r['name']}` | {c(r['inv'])} | {c(r['growth'])} | {io('send')} | {io('recv')} | `{r['file']}:{r['line']}` |")
         ios = sorted({n for r in rows for n in r['io']})

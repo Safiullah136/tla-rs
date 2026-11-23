@@ -236,4 +236,43 @@ pub(crate) proof fn lemma_hb_wires_sent(e: Engine, evs: Seq<(u64, HeartbeatEvent
     }
 }
 
+/// [contract-framework §8.6] The heartbeat step in the library's form: what the send record gained (the batch's
+/// components) is recorded in the log, each to its destination or as a broadcast.
+pub(crate) proof fn lemma_hb_sent_step(pre: Engine, post: Engine, evs: Seq<(u64, HeartbeatEvent)>)
+    requires
+        crate::protocol::ghost_log_io::sent_gains(pre.output.gsent@@, post.output.gsent@@, hb_twires(pre, evs)),
+        wires_sent(post.state.glog(), hb_wires(pre, evs)),
+        crate::ports::openraft::coupling::wire::closed(pre.state.universe(), pre.state.gc().my_id, hb_twires(pre, evs)),
+    ensures Engine::sent_step(pre, post),
+{
+    lemma_hb_twires(pre, evs);
+    let ws = hb_twires(pre, evs);
+    let ps = crate::ports::openraft::coupling::wire::proj(ws);
+    let l = post.state.glog();
+    assert forall|x: int| 0 <= x < ps.len() implies crate::ports::openraft_exec_bridge::recorded_to(l, (#[trigger] ps[x]).0, ps[x].1) by {
+        let w = ps[x];
+        lemma_hb_wires_kind(pre, evs, x);
+        assert(wire_sent(l, hb_wires(pre, evs)[x]));
+        if sent_to(l, w.0, w.1) { crate::ports::openraft_exec_bridge::lemma_sent_to_recorded(l, w.0, w.1); } else { crate::ports::openraft_exec_bridge::lemma_sent_to_recorded(l, 0, w.1); }
+    }
+    Engine::lemma_sent_step_of(pre, post, ws);
+}
+
+/// No component of a heartbeat batch is a read reply (the one kind whose destination is not its send's).
+pub(crate) proof fn lemma_hb_wires_kind(e: Engine, evs: Seq<(u64, HeartbeatEvent)>, x: int)
+    requires 0 <= x < hb_wires(e, evs).len(),
+    ensures !(hb_wires(e, evs)[x].1 is ReadIndexResp),
+    decreases evs.len(),
+{
+    if evs.len() > 0 {
+        let a = hb_wires(e, evs.drop_last());
+        if x < a.len() {
+            lemma_hb_wires_kind(e, evs.drop_last(), x);
+            assert(hb_wires(e, evs)[x] == a[x]);
+        } else {
+            assert(hb_wires(e, evs)[x] == hb_wires_one(e, evs.last().0, evs.last().1)[x - a.len()]);
+        }
+    }
+}
+
 } // verus!

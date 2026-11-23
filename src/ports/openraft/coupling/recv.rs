@@ -157,17 +157,65 @@ pub proof fn lemma_prevote_resp_trx_ok(u: Set<u64>, target: u64, resp: VoteRespo
 impl Engine {
     /// What the receive record gained from `pre` to `post`.
     pub open spec fn rx_of(pre: Engine, post: Engine) -> Seq<TIo> {
-        post.output.grecvd@@.skip(pre.output.grecvd@@.len() as int)
+        crate::protocol::ghost_log_io::gain(pre.output.grecvd@@, post.output.grecvd@@)
     }
 
     /// [A24] IOMatch's receive half at a step: the record only grows, and every receipt the step wrote into the
-    /// log is one of the messages the record gained. [step 3] Each reading of a physical message is one of its
-    /// payload readings (`wire::read_ok`).
-    #[verifier::opaque]   // revealed only in the lemmas below and in the run bridge: it keeps the steps' contexts small
+    /// log is one of the messages the record gained (the library's `recvd_among`, with `rx_reads`). [step 3] Each
+    /// reading of a physical message is one of its payload readings (`wire::read_ok`).
+    #[verifier::opaque]   // revealed only in `lemma_recv_step_parts`: it keeps the steps' contexts small
     pub open spec fn recv_step(pre: Engine, post: Engine) -> bool {
+        &&& crate::protocol::ghost_log_io::recvd_among(pre.output.grecvd@@, post.output.grecvd@@, pre.state.glog().len() as int, post.state.glog(), rx_reads())
+        &&& read_ok(pre.state.universe(), Engine::rx_of(pre, post))
+    }
+
+    /// `recv_step` as the proofs use it.
+    pub open spec fn recv_parts(pre: Engine, post: Engine) -> bool {
         &&& pre.output.grecvd@@.is_prefix_of(post.output.grecvd@@)
         &&& recvs_seq(post.state.glog(), pre.state.glog().len() as int, proj(Engine::rx_of(pre, post)))
         &&& read_ok(pre.state.universe(), Engine::rx_of(pre, post))
+    }
+}
+
+/// How the log reads a handed-in component: an entry is a receipt (`None`), and a receipt reads `w` when it names
+/// `w`'s sender and component.
+pub open spec fn rx_reads() -> spec_fn(Entry, Option<TIo>) -> bool {
+    |e: Entry, m: Option<TIo>| e is Recv && (m matches Some(w) ==> (w.0, w.1) == (e->Recv_0, e->Recv_1))
+}
+
+/// The two say the same.
+pub proof fn lemma_recv_step_parts(pre: Engine, post: Engine)
+    ensures Engine::recv_step(pre, post) <==> Engine::recv_parts(pre, post),
+{
+    reveal(Engine::recv_step);
+    let rx = Engine::rx_of(pre, post);
+    let ps = proj(rx);
+    let l = post.state.glog();
+    let lo = pre.state.glog().len() as int;
+    if Engine::recv_step(pre, post) {
+        assert forall|q: int| lo <= q < l.len() && (#[trigger] l[q]) is Recv implies
+            exists|t: int| 0 <= t < ps.len() && #[trigger] ps[t] == (l[q]->Recv_0, l[q]->Recv_1) by {
+            assert(rx_reads()(l[q], None));
+            let t = choose|t: int| 0 <= t < rx.len() && rx_reads()(l[q], Some(#[trigger] rx[t]));
+            assert(ps[t] == (rx[t].0, rx[t].1));
+        }
+    }
+    if Engine::recv_parts(pre, post) {
+        assert forall|q: int| lo <= q < l.len() && rx_reads()(#[trigger] l[q], None) implies
+            exists|t: int| 0 <= t < rx.len() && rx_reads()(l[q], Some(#[trigger] rx[t])) by {
+            let t = choose|t: int| 0 <= t < ps.len() && #[trigger] ps[t] == (l[q]->Recv_0, l[q]->Recv_1);
+            assert(ps[t] == (rx[t].0, rx[t].1));
+            assert(rx_reads()(l[q], Some(rx[t])));
+        }
+    }
+}
+
+/// Every pair of states at once (for the proofs that read several steps).
+pub proof fn lemma_recv_step_all()
+    ensures forall|pre: Engine, post: Engine| #[trigger] Engine::recv_step(pre, post) <==> Engine::recv_parts(pre, post),
+{
+    assert forall|pre: Engine, post: Engine| #[trigger] Engine::recv_step(pre, post) <==> Engine::recv_parts(pre, post) by {
+        lemma_recv_step_parts(pre, post);
     }
 }
 
@@ -183,7 +231,7 @@ pub broadcast proof fn lemma_recv_step_same(pre: Engine, post: Engine)
         crate::ports::openraft::coupling::segment::recvs_in(post.state.glog(), pre.state.glog().len() as int, Set::empty()),
     ensures #[trigger] Engine::recv_step(pre, post),
 {
-    reveal(Engine::recv_step);
+    lemma_recv_step_all();
     assert(pre.output.grecvd@@.is_prefix_of(post.output.grecvd@@)) by {
         assert(post.output.grecvd@@.subrange(0, pre.output.grecvd@@.len() as int) =~= pre.output.grecvd@@);
     }
@@ -207,7 +255,7 @@ pub proof fn lemma_recv_step_of(pre: Engine, post: Engine, rs: Seq<TIo>)
         read_ok(pre.state.universe(), rs),
     ensures Engine::recv_step(pre, post),
 {
-    reveal(Engine::recv_step);
+    lemma_recv_step_all();
     let r0 = pre.output.grecvd@@;
     let r1 = post.output.grecvd@@;
     crate::protocol::ghost_log_io::lemma_crossed_grows(r0, r1, rs);
@@ -304,7 +352,7 @@ pub proof fn lemma_recv_step_trans(a: Engine, b: Engine, c: Engine)
         a.state.glog().len() <= b.state.glog().len(), b.state.universe() == a.state.universe(),
     ensures Engine::recv_step(a, c),
 {
-    reveal(Engine::recv_step);
+    lemma_recv_step_all();
     let ra = a.output.grecvd@@;
     let rb = b.output.grecvd@@;
     let rc = c.output.grecvd@@;

@@ -568,6 +568,7 @@ impl CoreProtocol
         requires old(self).engine.inv(), old(self).id == old(self).engine.config.id,   // [O10-15] the core's id is its Engine's (the host builds them so)
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
+            Engine::sent_step(old(self).engine, self.engine),   // [§8.6] IOMatch at the step against the log, in the library's form
             // [A24] the Engine is as it was but for its send record, which gained the heartbeats handed to the workers:
             // the components the events stand for, each a send the log holds (IOMatch at the step)
             self.engine == (Engine { output: crate::ports::openraft::engine::EngineOutput { gsent: self.engine.output.gsent, ..old(self).engine.output }, ..old(self).engine }),
@@ -583,6 +584,7 @@ impl CoreProtocol
             assert(crate::ports::openraft::coupling::heartbeat::hb_twires(self.engine, none) =~= Seq::<crate::ports::openraft::coupling::wire::TIo>::empty());
             crate::ports::openraft::coupling::wire::lemma_closed_empty(self.engine.state.universe(), self.engine.state.gc().my_id);
             crate::protocol::ghost_log_io::lemma_crossed_none(self.engine.output.gsent@@, self.engine.output.gsent@@);
+            Engine::lemma_sent_step_same(self.engine, self.engine);   // [§8.6]
         }
         // Lazy get the progress data for heartbeat. If the leader changes or replication
         // config changes, no need to send heartbeat.
@@ -652,7 +654,7 @@ impl CoreProtocol
         proof { crate::ports::openraft::coupling::heartbeat::lemma_hb_wires_sent(e, events@); crate::ports::openraft::coupling::heartbeat::lemma_hb_twires(e, events@); }
         let ghost evs = events@;   // [A24] the batch handed to the workers: the witness of the step's statement
         self.hand_heartbeats(events, Ghost(e));
-        proof { Engine::lemma_inv_gsent(e, self.engine); }
+        proof { Engine::lemma_inv_gsent(e, self.engine); crate::ports::openraft::coupling::heartbeat::lemma_hb_sent_step(e, self.engine, evs); }   // [§8.6]
     }
 
     /// [A24] The send wrapper for the heartbeats: `events` go to the workers, and what they stand for joins the send
@@ -1096,7 +1098,7 @@ impl CoreProtocol
                         assert(Engine::rx_of(e0, self.engine) =~= crate::ports::openraft::coupling::wire::tg(crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int), crate::ports::openraft::coupling::wire::PMsg::Ann(34)));
                         crate::ports::openraft::coupling::wire::lemma_proj_tg(crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int), crate::ports::openraft::coupling::wire::PMsg::Ann(34));
                         crate::ports::openraft::coupling::wire::lemma_read_ok_ann(e0.state.universe(), crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int), 34);
-                        reveal(Engine::recv_step);
+                        crate::ports::openraft::coupling::recv::lemma_recv_step_all();
                     }
                 }
             }
@@ -1128,7 +1130,7 @@ impl CoreProtocol
                         assert(Engine::rx_of(e0, self.engine) =~= crate::ports::openraft::coupling::wire::tg(crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int), crate::ports::openraft::coupling::wire::PMsg::Ann(49)));
                         crate::ports::openraft::coupling::wire::lemma_proj_tg(crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int), crate::ports::openraft::coupling::wire::PMsg::Ann(49));
                         crate::ports::openraft::coupling::wire::lemma_read_ok_ann(e0.state.universe(), crate::ports::openraft_exec_bridge::new_recvs(self.engine.state.glog(), e0.state.glog().len() as int), 49);
-                        reveal(Engine::recv_step);
+                        crate::ports::openraft::coupling::recv::lemma_recv_step_all();
                     }
                 }
             }

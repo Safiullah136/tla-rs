@@ -35,6 +35,17 @@
 #     must fail.
 # 16. A receipt need not be a payload reading of its message (`recv_step` without `read_ok`): `lemma_trx_read` must
 #     fail.
+#     (Since the step predicates are the library's forms, contract-framework §8.6: the definition without `read_ok`
+#     no longer equals the form the proofs work with, and `lemma_recv_step_parts` fails first.)
+# Against the log (contract-framework §8.6):
+# 20. `sent_step` without the library's `sent_among` (the gain need not be recorded in the log):
+#     `lemma_sent_step_parts` must fail.
+# 21. `recv_step` without the library's `recvd_among` (a receipt need not read a message handed in):
+#     `lemma_recv_step_parts` must fail.
+# 22. The library's `sent_among` does not ask that the gained messages are recorded: `lemma_sent_step_parts` must
+#     fail (OpenRaft's step predicate would no longer give the form its run model reads).
+# 23. A step hands a reply out and states the gain, but not how it stands to the log (`handle_vote_req` without
+#     `sent_step`): `scripts/locality/step_contracts.py --check` must report it (`missing-log`).
 # Lint:
 # 17. A record extended outside the wrappers (in `postpone_command`): `scripts/io_boundary_lint.py` must report it.
 # 18. The heartbeats handed to the workers past the wrapper: the lint must report it (`RAW`).
@@ -78,9 +89,11 @@ control "the queue's wrapper records nothing" $O \
     "hand_out" ports::openraft::engine::engine_output
 control "a returned vote reply is not recorded" $E \
     "        let ghost e_io = *self; proof { crate::ports::openraft::coupling::wire::lemma_closed_one(self.state.universe(), self.state.gc().my_id, crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::wire::PMsg::VoteResp(vr), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id)); self.output.gsent.borrow_mut().cross(crate::ports::openraft::coupling::wire::tg(seq![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id))], crate::ports::openraft::coupling::wire::PMsg::VoteResp(vr))); Engine::lemma_inv_gsent(e_io, *self); crate::ports::openraft::coupling::recv::lemma_recv_step_tg1(e_rx, *self, (crate::ports::openraft::coupling::rank::rank(e_rx.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(e_rx.state.universe(), req)), crate::ports::openraft::coupling::wire::PMsg::VoteReq(req)); }   // [port, A24] the send wrapper for a returned reply: it joins the send record
+        proof { crate::ports::openraft_exec_bridge::lemma_sent_from_recorded(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id)); Engine::lemma_sent_step_one(*old(self), *self, crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id), crate::ports::openraft::coupling::wire::PMsg::VoteResp(vr)); }   // [§8.6] the reply handed out is recorded
         vr
     }" \
     "        let ghost e_io = *self; proof { crate::ports::openraft::coupling::wire::lemma_closed_one(self.state.universe(), self.state.gc().my_id, crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::wire::PMsg::VoteResp(vr), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id)); self.output.gsent.borrow_mut().cross(Seq::empty()); Engine::lemma_inv_gsent(e_io, *self); crate::ports::openraft::coupling::recv::lemma_recv_step_tg1(e_rx, *self, (crate::ports::openraft::coupling::rank::rank(e_rx.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(e_rx.state.universe(), req)), crate::ports::openraft::coupling::wire::PMsg::VoteReq(req)); }   // NEGATIVE CONTROL: the reply is not recorded
+        proof { crate::ports::openraft_exec_bridge::lemma_sent_from_recorded(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id)); Engine::lemma_sent_step_one(*old(self), *self, crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), vr, self.state.gc().my_id), crate::ports::openraft::coupling::wire::PMsg::VoteResp(vr)); }   // [§8.6] the reply handed out is recorded
         vr
     }" \
     "handle_vote_req" ports::openraft::engine::engine_impl
@@ -153,9 +166,29 @@ control "a run's streams need not hold their requests' readings" $B \
     "    // NEGATIVE CONTROL: no closure of the streams' requests" \
     "lemma_ttx_closed" ports::openraft_exec_bridge
 control "a receipt need not be a reading of its message" $V \
-    "        &&& read_ok(pre.state.universe(), Engine::rx_of(pre, post))" \
-    "        // NEGATIVE CONTROL: no read_ok" \
-    "lemma_trx_read" ports::openraft_exec_bridge
+    "        &&& crate::protocol::ghost_log_io::recvd_among(pre.output.grecvd@@, post.output.grecvd@@, pre.state.glog().len() as int, post.state.glog(), rx_reads())
+        &&& read_ok(pre.state.universe(), Engine::rx_of(pre, post))" \
+    "        &&& crate::protocol::ghost_log_io::recvd_among(pre.output.grecvd@@, post.output.grecvd@@, pre.state.glog().len() as int, post.state.glog(), rx_reads())
+        // NEGATIVE CONTROL: no read_ok" \
+    "lemma_recv_step_parts" ports::openraft::coupling::recv
+# against the log (contract-framework 8.6)
+W=src/ports/openraft/coupling/view.rs
+L=src/protocol/ghost_log_io.rs
+control "sent_step without the library's sent_among" $W \
+    "        &&& crate::protocol::ghost_log_io::sent_among(pre.output.gsent@@, post.output.gsent@@,
+                |w: crate::ports::openraft::coupling::wire::TIo| crate::ports::openraft_exec_bridge::recorded_to(post.state.glog(), w.0, w.1))" \
+    "        &&& pre.output.gsent@@.is_prefix_of(post.output.gsent@@)   // NEGATIVE CONTROL: the gain need not be recorded" \
+    "lemma_sent_step_parts" ports::openraft::coupling::view
+control "recv_step without the library's recvd_among" $V \
+    "        &&& crate::protocol::ghost_log_io::recvd_among(pre.output.grecvd@@, post.output.grecvd@@, pre.state.glog().len() as int, post.state.glog(), rx_reads())
+        &&& read_ok(pre.state.universe(), Engine::rx_of(pre, post))" \
+    "        &&& pre.output.grecvd@@.is_prefix_of(post.output.grecvd@@)   // NEGATIVE CONTROL: a receipt need not read a message handed in
+        &&& read_ok(pre.state.universe(), Engine::rx_of(pre, post))" \
+    "lemma_recv_step_parts" ports::openraft::coupling::recv
+control "the library's sent_among does not ask the gain to be recorded" $L \
+    "    &&& forall|k: int| 0 <= k < gain(sent0, sent1).len() ==> rec(#[trigger] gain(sent0, sent1)[k])" \
+    "    // NEGATIVE CONTROL: nothing of the gain" \
+    "lemma_sent_step_parts" ports::openraft::coupling::view
 # 17: the lint
 [ -z "$(git status --porcelain $O)" ] || { echo "$O has changes: commit them first" >&2; exit 2; }
 mutate $O "        crate::ports::openraft::shims::tracing::debug!(\"postpone command: {:?}\", cmd);" \
@@ -182,4 +215,24 @@ if [ -z "$(git status --porcelain $V)" ]; then
 elif python3 scripts/io_boundary_lint.py >/dev/null; then echo "ACCEPTED: a payload reading tagged as a row's"; rc=1
 else echo "rejected: a payload reading tagged as a row's (io_boundary_lint.py reports it)"; fi
 git checkout -q $V
+# 23: the step check, a step that hands a reply out without stating it against the log
+[ -z "$(git status --porcelain $E)" ] || { echo "$E has changes: commit them first" >&2; exit 2; }
+mutate $E "            Engine::sent_step(*old(self), *self),   // [§8.6] IOMatch at the step against the log, in the library's form
+            crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, crate::ports::openraft::coupling::wire::tg(seq![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id)" \
+    "            /* NEGATIVE CONTROL: no sent_step */
+            crate::protocol::ghost_log_io::sent_gains(old(self).output.gsent@@, self.output.gsent@@, crate::ports::openraft::coupling::wire::tg(seq![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id)" 2>/dev/null
+if [ -z "$(git status --porcelain $E)" ]; then
+    echo "NOT APPLIED: step check"; rc=1
+else
+    d=$(mktemp -d "${TMPDIR:-/tmp}/orio-vir.XXXXXX")
+    "$verus" --crate-type=dylib src/lib.rs --no-verify --log vir --log vir-option=no_type --log-dir "$d/vir" --triggers-mode silent >/dev/null 2>&1
+    python3 scripts/locality/parse_vir.py "$d/vir/crate.vir" "$d/funcs.json" >/dev/null
+    if python3 scripts/locality/step_contracts.py "$d/funcs.json" openraft --check > "$d/steps.md"; then
+        echo "ACCEPTED: a reply handed out with no statement against the log"; rc=1
+    elif grep -q "openraft send .*handle_vote_req" "$d/steps.md"; then
+        echo "rejected: a reply handed out with no statement against the log (step_contracts.py reports handle_vote_req)"
+    else echo "NO VERDICT: step check"; rc=1; fi
+    rm -rf "$d"
+fi
+git checkout -q $E
 exit $rc

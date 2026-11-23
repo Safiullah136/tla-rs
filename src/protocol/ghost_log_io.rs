@@ -123,4 +123,103 @@ pub proof fn lemma_crossed_then<M>(r0: Seq<M>, r1: Seq<M>, r2: Seq<M>, a: Seq<M>
     assert((r0 + a) + b =~= r0 + (a + b));
 }
 
+// ---------------------------------------------------------------
+// IOMatch at a step, against the log (theory/contract-framework.md §8.6). A step states two things of each
+// direction: what its record gained (`sent_gains` / `sent_same`, `recvd_gains` / `recvd_same` above), and how that
+// gain stands to what the step wrote into the log. The second has two strengths. *Equal*: the gain, read as the
+// log reads messages, is exactly what the log gained in that direction, in order. *Among*: every message handed
+// out is recorded in the log (a send may be recorded by an earlier step than the one that hands it out), and every
+// receipt the log gained reads a message handed in. A case states one of the two, naming its own reading.
+// ---------------------------------------------------------------
+
+/// What a record gained from `r0` to `r1`.
+pub open spec fn gain<M>(r0: Seq<M>, r1: Seq<M>) -> Seq<M> {
+    r1.skip(r0.len() as int)
+}
+
+/// [IOMatch at a step, send half, among] The send record only grew, and every message it gained is recorded in the
+/// log after the step (`rec`).
+pub open spec fn sent_among<M>(sent0: Seq<M>, sent1: Seq<M>, rec: spec_fn(M) -> bool) -> bool {
+    &&& sent0.is_prefix_of(sent1)
+    &&& forall|k: int| 0 <= k < gain(sent0, sent1).len() ==> rec(#[trigger] gain(sent0, sent1)[k])
+}
+
+/// [IOMatch at a step, receive half, among] The receive record only grew, and every receipt the log gained (the
+/// entries of `l1` from `lo` on that `reads` relates to some message) reads a message the record gained.
+/// `reads(e, None)`: `e` is a receipt; `reads(e, Some(m))`: `e` is a receipt that reads `m`.
+pub open spec fn recvd_among<M, E>(recvd0: Seq<M>, recvd1: Seq<M>, lo: int, l1: Seq<E>, reads: spec_fn(E, Option<M>) -> bool) -> bool {
+    &&& recvd0.is_prefix_of(recvd1)
+    &&& forall|q: int| lo <= q < l1.len() && reads(#[trigger] l1[q], None) ==>
+            exists|t: int| 0 <= t < gain(recvd0, recvd1).len() && reads(l1[q], Some(#[trigger] gain(recvd0, recvd1)[t]))
+}
+
+/// [IOMatch at a step, send half, equal] The send record only grew, and its gain, read by `view`, is `new`: the
+/// messages the log gained as sent, in order.
+pub open spec fn sent_equal<M, W>(sent0: Seq<M>, sent1: Seq<M>, view: spec_fn(M) -> W, new: Seq<W>) -> bool {
+    &&& sent0.is_prefix_of(sent1)
+    &&& gain(sent0, sent1).map_values(view) == new
+}
+
+/// [IOMatch at a step, receive half, equal] The receive record only grew, and its gain, read by `view`, is `new`:
+/// the messages the log gained as received, in order.
+pub open spec fn recvd_equal<M, W>(recvd0: Seq<M>, recvd1: Seq<M>, view: spec_fn(M) -> W, new: Seq<W>) -> bool {
+    &&& recvd0.is_prefix_of(recvd1)
+    &&& gain(recvd0, recvd1).map_values(view) == new
+}
+
+/// A record that gained `ms` gained them: `gain` is `ms`.
+pub proof fn lemma_gain_of<M>(r0: Seq<M>, r1: Seq<M>, ms: Seq<M>)
+    requires crossed(r0, r1, ms),
+    ensures gain(r0, r1) == ms, r0.is_prefix_of(r1),
+{
+    assert(gain(r0, r1) =~= ms);
+    assert(r0 =~= r1.subrange(0, r0.len() as int));
+}
+
+/// A record that only grew gained its `gain`.
+pub proof fn lemma_gain_crossed<M>(r0: Seq<M>, r1: Seq<M>)
+    requires r0.is_prefix_of(r1),
+    ensures crossed(r0, r1, gain(r0, r1)),
+{
+    assert(r1 =~= r0 + gain(r0, r1));
+}
+
+/// Gains in a row: the whole gain is the first, then the second.
+pub proof fn lemma_gain_then<M>(r0: Seq<M>, r1: Seq<M>, r2: Seq<M>)
+    requires r0.is_prefix_of(r1), r1.is_prefix_of(r2),
+    ensures r0.is_prefix_of(r2), gain(r0, r2) == gain(r0, r1) + gain(r1, r2),
+{
+    assert(r0 =~= r2.subrange(0, r0.len() as int));
+    assert(gain(r0, r2) =~= gain(r0, r1) + gain(r1, r2));
+}
+
+/// A step that handed nothing out: the send half holds, whatever the reading.
+pub proof fn lemma_sent_among_same<M>(sent0: Seq<M>, sent1: Seq<M>, rec: spec_fn(M) -> bool)
+    requires sent_same(sent0, sent1),
+    ensures sent_among(sent0, sent1, rec),
+{
+    assert(sent0 =~= sent1.subrange(0, sent0.len() as int));
+}
+
+/// A step that handed out `out`, each recorded.
+pub proof fn lemma_sent_among_of<M>(sent0: Seq<M>, sent1: Seq<M>, out: Seq<M>, rec: spec_fn(M) -> bool)
+    requires sent_gains(sent0, sent1, out), forall|k: int| 0 <= k < out.len() ==> rec(#[trigger] out[k]),
+    ensures sent_among(sent0, sent1, rec),
+{
+    lemma_gain_of(sent0, sent1, out);
+}
+
+/// Two steps in a row, when what the first recorded stays recorded (`rec0` at the first step's end, `rec1` at the
+/// second's).
+pub proof fn lemma_sent_among_then<M>(s0: Seq<M>, s1: Seq<M>, s2: Seq<M>, rec0: spec_fn(M) -> bool, rec1: spec_fn(M) -> bool)
+    requires sent_among(s0, s1, rec0), sent_among(s1, s2, rec1), forall|m: M| #[trigger] rec0(m) ==> rec1(m),
+    ensures sent_among(s0, s2, rec1),
+{
+    lemma_gain_then(s0, s1, s2);
+    let g = gain(s0, s2);
+    assert forall|k: int| 0 <= k < g.len() implies rec1(#[trigger] g[k]) by {
+        if k < gain(s0, s1).len() { assert(g[k] == gain(s0, s1)[k]); } else { assert(g[k] == gain(s1, s2)[k - gain(s0, s1).len()]); }
+    }
+}
+
 } // verus!
