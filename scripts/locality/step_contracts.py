@@ -145,6 +145,7 @@ STEPS = {
                    inv=r'host::impl&%\d+::(node_inv|events_inv)$', inv_form='implication', growth=['is_prefix_of'],
                    send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
                    send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                   log_io=True,   # [§8.6] send: `sent_equal` against the history's new answers; receive: `rx_step` (`recvd_among` against the agreement log)
                    emit=['apply_entries', 'apply_normal_entry'], take=['apply_entries', 'apply_normal_entry']),
 }
 

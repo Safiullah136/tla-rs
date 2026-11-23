@@ -117,6 +117,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // with no configuration change in range (R1: upstream's configuration change notifies its submitter itself)
             no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
                 crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, answers_since(old(self).history(), final(self).history())),
+            // [§8.6] half 2, the send record against the history, in the library's words: the gain is the history's new answers
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::sent_equal(old(self).responses@@, final(self).responses@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),
             // [QD14, A24] IOMatch at the step, the receive record: it gained the entries handed to the operation applier,
             // with their readings (`rx_inv` ties the readings to the agreement log); after a full pass, the queued range's
             // non-empty normal entries, in index order; with no configuration change in range (R1)
@@ -159,12 +162,17 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).agree_inv(),
             old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
+            // [§8.6] half 2, the receive record against the agreement log: every entry the log gained reads an entry the
+            // record gained (`recvd_among`), and the readings gained are those entries, in order (`rx_step`)
+            old(self).rx_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
+                super::agreement::rx_step(old(self).recvd@@, final(self).recvd@@, final(self).events@@.me, old(self).aread().node.ops, final(self).aread().node.ops),
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
                 final(self).aread().node.ops == old(self).aread().node.ops + entry_ops(old(self).wal, first as int, last + 1)
             },
     {
+        let ghost m0 = *self; // [§8.6]
         let result = self.apply_entries_impl(raw_node);
 
         // Consensus reapplies a failed entry after restart.
@@ -174,6 +182,15 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         // Reload the state those writes left behind before planning the retry.
         if result.is_err() {
             self.invalidate_state_machine();
+        }
+        proof { // [§8.6] half 2 from half 1 and the lifetime forms (`rx_inv` before and after)
+            if no_conf_changes(m0.wal, m0.persistent.apply_progress_queue) {
+                super::lemma_sent_equal_gains(m0.responses@@, self.responses@@, answers_since(m0.history(), self.history()));
+                if m0.rx_inv() {
+                    super::agreement::lemma_rx_step(m0.recvd@@, self.recvd@@, self.recvd@@.skip(m0.recvd@@.len() as int), self.events@@.me,
+                        m0.aread().node.ops, self.aread().node.ops);
+                }
+            }
         }
 
         result
@@ -560,6 +577,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // entry with none, or a peer change, leaves it)
             old(self).agree_inv() ==> final(self).agree_inv(),
             old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
+            // [§8.6] half 2 in the library's words. Send: the record's gain is the history's new answers (`sent_equal`).
+            // Receive: every entry the agreement log gained reads the entry handed in (`recvd_among`, in `rx_step`)
+            crate::protocol::ghost_log_io::sent_equal(old(self).responses@@, final(self).responses@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),
+            old(self).rx_inv() ==>
+                super::agreement::rx_step(old(self).recvd@@, final(self).recvd@@, final(self).events@@.me, old(self).aread().node.ops, final(self).aread().node.ops),
             final(self).aread().alive ==> final(self).aread().node.ops == old(self).aread().node.ops + (match spec_entry_op(entry.data@) {
                 Some(o) => if o is AddPeer || o is RemovePeer { Seq::<ConsensusOperations>::empty() } else { seq![o] },
                 None => Seq::<ConsensusOperations>::empty(),
@@ -581,6 +603,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     self.recvd.borrow_mut().cross(seq![x]);
                     crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
                     if m0.rx_inv() { lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); }
+                    if m0.rx_inv() { super::agreement::lemma_rx_step(r0, self.recvd@@, seq![x], m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); } // [§8.6]
+                    super::lemma_quiet_answer(m0, *self); // [§8.6]
                 }
                 return Err(e);
             },
@@ -597,6 +621,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 self.recvd.borrow_mut().cross(seq![x]);
                 crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.recvd@@, x);
                 if m0.rx_inv() { lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); }
+                if m0.rx_inv() { super::agreement::lemma_rx_step(r0, self.recvd@@, seq![x], m0.events@@.me, m0.aread().node.ops, m0.aread().node.ops); } // [§8.6]
+                super::lemma_quiet_answer(m0, *self); // [§8.6]
             }
             return Err(StorageError::service_error(
                 "Peer changes must be committed as configuration entries",
@@ -701,7 +727,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             if m0.rx_inv() {
                 // the agreement log took the operation, or took none (`lemma_aread_push`, above)
                 lemma_rx_push(r0, x, m0.events@@.me, m0.aread().node.ops, self.aread().node.ops);
+                super::agreement::lemma_rx_step(r0, self.recvd@@, seq![x], m0.events@@.me, m0.aread().node.ops, self.aread().node.ops); // [§8.6]
             }
+            super::lemma_one_answer(m0, *self, Seg { op: operation, label: reading(m0, operation, result), r: result }); // [§8.6]
         }
         result
     }

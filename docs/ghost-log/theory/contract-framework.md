@@ -1660,6 +1660,12 @@ handed in), from one lemma called at its four returns. First user of `sent_equal
 through the case's records (`rec_sends(rs)` under `grows_by`), not through the two logs. The receive half's
 converse (the segment handed in was consumed) stays in `consumes_seg`, beside the library's form: no third form
 needed for this case.
+**Qdrant as built (2026-11-23, branch `qdrant-iostep`; qdrant/host.md §10).** Send: both steps state `sent_equal`
+with the identity reading against `answers_since` of the two histories (at `apply_normal_entry` unconditionally; at
+`apply_entries` under R1's guard). Receive: `rx_step` is `recvd_among` against the agreement log's entries, with the
+case's equation beside it (the readings gained are the log's new entries, in order). `recvd_equal` does not fit: a
+record entry may have no reading, and the form's reading is total; a form with a partial reading would say the
+equation in the library. Broadcast derivations did not fire at every exit of the large functions; explicit calls do.
 
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
