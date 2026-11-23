@@ -1314,3 +1314,6 @@ twice against the new sends (`sm8-sends`), the receive half from the start of th
 (`sm8-recv`).
 
 No executable line changed.
+
+**Gate.** Green on `55e30e01` (from `origin/iomatch-step` `84ca86d4`), six jobs: 10,596 verified, 0 errors, 0 trigger
+notes; step contracts no new gap. Logs: `~/gate-logs/smoltcp-iostep-55e30e01`.
