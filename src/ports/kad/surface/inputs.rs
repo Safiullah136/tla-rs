@@ -3,13 +3,12 @@
 //! correspondence: "each `Recv` record in H must have a corresponding message in the input record"; here the
 //! consumed packet is in the segment's `Close` label).
 //!
-//! The record is `Behaviour::ginputs`. Only `InputLog::record` adds to it, and only with an `EventToken`, which
-//! verified code cannot make: its field is private and the one way to obtain one is `Tracked::assume_new()`,
-//! which Verus does not let verified code call. The trait shell (`NetworkBehaviour::on_connection_handler_event`,
-//! outside `verus!`) makes one per event and hands it to the dispatcher with the event; the dispatcher's
-//! `requires` says the token is that event's, which is the shell's promise (T13, as `inv` at the shell). So every
-//! entry of the record is an event the host handed in, and `recv_ok` in `inv` says every packet consumed in the
-//! log is one of them reads as (`reads`).
+//! [A24, KIO] The record is `Behaviour::grecvd`, the library's `IoRec` (`surface/io.rs`): the entry
+//! (`on_connection_handler_event_k3`) crosses the event it was handed, with its source, before anything else, and
+//! nothing else extends the record (`scripts/io_boundary_lint.py`). So every entry of the record is an event the
+//! host handed in, and `recv_ok` in `inv` says every packet consumed in the log is one of them reads as (`reads`).
+//! Until A24 the record was a structure of this file, extended with a token the trait shell made per event
+//! (`Tracked::assume_new()`), and only by the arms that consumed a packet.
 use vstd::prelude::*;
 use crate::protocol::Kademlia::types as spec;
 use crate::protocol::Kademlia::ghost_log as gl;
@@ -23,36 +22,6 @@ verus! {
 
 /// One event the host handed in, with the peer it came from.
 pub type Input = (PeerId, HandlerEvent);
-
-/// A token for one event the host hands in (see the module's comment: only the trait shell makes one).
-pub tracked struct EventToken {
-    ghost input: Input,
-}
-
-impl EventToken {
-    pub closed spec fn view(&self) -> Input { self.input }
-}
-
-/// The events handed in, in order. Only `record` adds to it, and only with a token.
-pub tracked struct InputLog {
-    ghost hist: Seq<Input>,
-}
-
-impl InputLog {
-    pub closed spec fn hist(&self) -> Seq<Input> { self.hist }
-
-    pub proof fn empty() -> (tracked r: InputLog)
-        ensures r.hist() == Seq::<Input>::empty(),
-    {
-        InputLog { hist: Seq::empty() }
-    }
-
-    pub proof fn record(tracked &mut self, tracked tok: EventToken)
-        ensures self.hist() == old(self).hist().push(tok.view()),
-    {
-        self.hist = self.hist.push(tok.input);
-    }
-}
 
 /// What a packet `p` consumed by node `id` must be for the event `inp` to be its delivery: an inbound request as
 /// KG2's contracts state it (`transport.rs`, `axiom_inbound_*`: the source, this node, the stream the request id

@@ -60,7 +60,14 @@ STEPS = {
                     send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
                     emit=['ready', 'advance', 'advance_append', 'advance_checked'], take=['step', 'step_checked'],
                     io_sig=dict(emit=r'\b(Ready|LightReady|Message)\b', take=r'\bMessage\b')),
-    'kad': dict(inv=r'behaviour::impl&%\d+::inv$', growth=['log_grows'], send=['sent_ok'], recv=['recv_ok']),
+    # [A24, KIO] strict (libp2p/coupling.md §21): the handler entry takes an event (`recvd_gains`) and may hand out a
+    # reply; a poll hands out the requests of the queries that ran (`sent_some`: how many is decided inside it); every
+    # other step states both records as they were. Until A24: `sent_ok` at `poll_k3` and `recv_ok` in `inv`, the
+    # API calls' send half accepted as "messages leave only through `poll_k3`"
+    'kad': dict(inv=r'behaviour::impl&%\d+::inv$', growth=['log_grows'],
+                send=['sent_same', 'sent_some'], recv=['recvd_same', 'recvd_gains'],
+                send_io=['sent_some'], recv_io=['recvd_gains'], strict_io=True,
+                emit=['poll_k3', 'on_connection_handler_event_k3'], take=['on_connection_handler_event_k3']),
     'timely': dict(inv=r'subgraph::impl&%\d+::wf$', growth=['is_prefix_of'], send=['outputs_ok'], recv=['received']),
     # the sequential host (the concurrent `CHost`'s steps are critical sections under its atomic invariant, not
     # function boundaries: outside this table)
@@ -151,10 +158,8 @@ OPENRAFT_CARRIER = ['append_membership', 'broadcast_heartbeat', 'fail_pending_re
                     'handle_state_machine_result', 'handle_tick', 'handle_tick_election', 'process_pending_reads',
                     'send_heartbeat', 'write_entries']
 KNOWN_GAPS = {}
-for n in KAD_API:
-    KNOWN_GAPS[('kad', n, 'send')] = ('accepted', 'messages leave only through `poll_k3` (libp2p hands `ToSwarm` events out '
-                                      'there; the API calls queue them): `poll_k3` states the send half for what it hands out, '
-                                      'and with the growth every step states the lifetime property follows')
+# [A24, KIO] kad's send half is stated at every step (`sent_same`, or `sent_some` at the poll and the handler entry): the
+# gaps accepted until 2026-11-23 as "messages leave only through `poll_k3`" are no longer listed.
 for n in ['arrive', 'run_next', 'deadline']:
     KNOWN_GAPS[('tikv', n, 'growth')] = ('accepted', 'the store is unchanged (`self.e == old(self).e`), so is its log')
 # [TIO-3] the receive half is stated at every step (`recvd_gains` at the arrival, `recvd_same` elsewhere): the gaps

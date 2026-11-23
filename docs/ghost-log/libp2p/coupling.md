@@ -881,3 +881,76 @@ Unlike quinn's, they fail downstream: kad's proofs read the ties themselves.
 lint, test, rolling, mako, drift all pass; rolling 10,446 verified, 0 errors (the same count as `main`'s last gate:
 kad's proofs are as many as before); 0 trigger notes; the audit surface matches every index. Logs in
 `~/gate-logs/kad-statematch-4b3b02a1`. Not merged into `main`.
+
+## 21. The I/O records on the library's `IoRec` (A24, KIO; 2026-11-23)
+
+Until here the behaviour had one record of its own for the events handed in (`ginputs`, §19) and none for the
+messages it hands out: the queue was certified against the log (`queue_ok_seq`), and the run model read both
+directions off the log. Now both directions are records of the library's kind (`protocol/ghost_log_io.rs`), extended
+only by the wrappers the lint lists (`scripts/io_boundary_lint.py`), and every step states each direction.
+
+**The send record**, `Behaviour::gsent: IoRec<Out>` (`surface/io.rs`). An entry is `(peer, event, packet)`: the
+message for a handler, the peer it is for, and the packet of the `Send` the log records for it. A message is on its
+way out by one of two ways, and each has one wrapper:
+
+| Way out | Wrapper | Its contract |
+|---|---|---|
+| the swarm queue (`queued_events`), which the swarm takes through `poll` | `hand_out` (the send interface since SR) | requires `send_rec(id, log, peer, event, p)`: the log records `p` as sent, from this node to the peer, with a body the event says, on the stream it names; ensures the queue gained the message and `sent_gains(.., [(peer, event, p)])` |
+| the list of requests parked for a dial (`Query::pending_rpcs`), which a new connection's handler is given | `park_recorded`, called where `poll_k3` parks the request, after the step is logged | the same premise; `sent_gains(.., [(peer, event, p)])` |
+
+The packet is the step's own. A reply's is named where the reply is built (`snode::reply(..)`). A request's comes
+from the step that logs it: `lemma_send_step` now states `sent_new` (the log gained, in this segment, a `Send` the
+request says), `log_sent` passes it on, and `poll_k3` takes that packet. This matters because a request does not
+determine its packet: two lookups for one key that contact one peer hand out equal events, and `sent_ok` ("some
+`Send` of the log says this event") is met by either packet. A record built from `sent_ok` could hold the first
+packet twice and the second never.
+
+`tx_ok(id, sent, log)` joins `inv`: every entry of the send record is a `Send` of the log that says it.
+
+**The receive record**, `Behaviour::grecvd: IoRec<Input>`. The entry `on_connection_handler_event_k3` crosses
+`(source, event)` from its own arguments before anything else, on every path (until now only the arms that had the
+log consume a packet recorded the event, with a token the trait shell made by `Tracked::assume_new()`). The token,
+`InputLog` and KG39 are gone: the shell forwards its arguments and nothing else. The five helpers that consume a
+packet take the entry's name and require it to be the record's last (`handed`). `recv_ok` in `inv` is as it was,
+over the new record.
+
+**The steps** (`step_contracts.py`, strict since this step; 17 steps):
+
+| Step | Send | Receive |
+|---|---|---|
+| `on_connection_handler_event_k3` | `sent_some`: a served request's reply, a stored record's echo, or nothing | `recvd_gains(.., [(source, event)])` |
+| `poll_k3` | `sent_some`: the requests of the queries that ran, queued or parked | `recvd_same` |
+| the 15 others (the application's calls, `on_swarm_event_k3`, `on_dial_failure`) | `sent_same` | `recvd_same` |
+
+`sent_some(s0, s1)` is "the record gained some messages, in order" (how many a poll hands out is decided inside
+it); with `tx_ok` each is a `Send` of the log. The helpers below the steps state the two records as they were, and
+the loops that change the behaviour carry it.
+
+**The run model** (`exec_bridge.rs`). A node's `sent` is the packets of its send record (`io::pkts`), no longer
+every `Send` of its log; `kad_call` has `sent_some`, and `lemma_exec_io` exports `tx_ok` from `inv`. So the network
+premise `net_ok` now asks that a consumed packet be one its sender put on a way out, not one its sender only
+logged. A node's `recvd` is still read off the log (the packets its segments consumed): the receive record holds
+events, the event a handler hands in is not the event the sender handed out (KG2, KG20), and which packet an event
+is read as is decided by the arm that consumes it. `recv_ok` ties the two (`lemma_exec_recv`).
+
+**What stays open.**
+- *The record is "put on a way out", not "left".* It is extended when the message enters the queue or the parked
+  list, as OpenRaft's is when a command enters its queue. A queued message leaves at a later `poll` (verified code:
+  the queue's only exit, and `poll_k3` still states `sent_ok` of what it returns); a parked request leaves when a
+  connection to its peer is made, or never (its query ends first). For the run theorem this is the safe side: its
+  premise is about packets that were consumed, and each of those was put on a way out.
+- *`preload_new_handler` is not verified* (KG20, as before): that it gives a handler only parked requests, each
+  once, is read from its seven lines. The lint keeps it the only caller of `on_behaviour_event`, and `poll_k3` the
+  only place a request is parked. Verifying it needs an invariant over every query's parked requests ("each is in
+  the send record"), kept by every function that touches the pool; not done.
+- *The parking site and its record are tied by reading, not by a statement.* Inside `poll_k3` the push to
+  `pending_rpcs` and the call of `park_recorded` are a few lines apart; dropping the call would still verify
+  (`sent_some` allows nothing gained). The same invariant would close it.
+- *Data that is not a message* (the application's events, `GenerateEvent`) stay bound by `event_ok` (§17), not in
+  the send record.
+
+**Changes to executable code**: none. `hand_out` gained two ghost parameters and the entry lost its token
+parameter (`port-audit.md` §4.5).
+
+**Controls** (`scripts/kad_io_negative_controls.sh`, 8 verified and 3 lint).
+

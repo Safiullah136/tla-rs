@@ -1519,6 +1519,26 @@ the concurrent host the library has no form yet:
 - *Tickets for a send whose record is made before the hand-over.* The pattern (record under the lock, hand over
   after it, the ticket in between) is OpenRaft's ticket reading in another form; a library version would serve both.
 
+**Kademlia as built (A24 step 2, KIO, 2026-11-23; `libp2p/coupling.md` §21).** Both records are `IoRec`s on the
+behaviour. The send record's entry is the message with the packet the log records for it, entered where the
+message is put on a way out: the swarm queue (`hand_out`) or the list of requests parked for a dial
+(`park_recorded`). The receive record's entry is the event the handler handed in, crossed by the one entry from its
+arguments (the shell's token is gone). All 17 steps are strict; the run model reads `sent` off the send record.
+What the case met:
+- *An event does not determine its packet.* Two requests that say the same to one peer are equal events with
+  different packets, so "some `Send` of the log says this event" cannot build the record: the step that logs the
+  `Send` hands its packet to the wrapper (`sent_new`). A case whose wire message is not the logged message should
+  expect to carry the logged one to the wrapper.
+- *"Some messages" again.* A poll hands out as many requests as queries ran: `sent_some`, OpenRaft's `sent_step`
+  without the log clause (the invariant has it, `tx_ok`). A library form would serve both.
+- *The receive record holds what was handed in, not what it was read as.* Which packet an event is read as is
+  decided inside the step, after the point where the event crosses, so the run model's `recvd` stays the log's
+  consumed packets, tied to the record by the invariant (`recv_ok`). TiKV's "record what crossed, check the
+  reading against it" in another form.
+- *Left as it was:* `preload_new_handler` (outside the verified region, KG20) gives a new handler the parked
+  requests; the lint keeps it the only such call. Closing it, and tying the parking site to its record by a
+  statement, needs one invariant over the pool's parked requests.
+
 Mako is left as it is (out of the main set). Order: step 0 first, alone; then steps 1 to 3 can run in parallel,
 case by case. The branches in flight touch the same files and go first or are merged in: `statematch-format`
 (OpenRaft, raft-rs), `smoltcp-statematch`, `compact-statematch` (raft-rs).

@@ -54,7 +54,7 @@ CASES = {
                       r'|^spec_|_of$|_at$|^at$|^it_|npaths|owner|path|^idx$|resp_cand|honest_key|asref_kb|dur_secs|looks_up|gnext_seq|own_snapshot|log2|dist_bit|dist_val|kb_dist|into_kb|into_key|from_spec|borrow_bytes|app_key_bytes|instant_|^own_key$'),
         ],
         modules={'view': 'views', 'views': 'views', 'views_gen': 'views-generated', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings', 'couple': 'coupling', 'scope': 'scope',
-                 'inputs': 'bindings', 'app': 'bindings'},  # [IOMatch-in], [IOMatch-app]
+                 'inputs': 'bindings', 'app': 'bindings', 'io': 'bindings'},  # [IOMatch-in], [IOMatch-app], [A24, KIO] the I/O records
         entries=[('lib::ports::kad::behaviour', 'src/ports/kad/behaviour.rs', ['on_connection_handler_event_k3', 'on_swarm_event_k3', 'poll_k3', 'on_dial_failure'])],
         host_traits=['lib::ports::kad::record::store::RecordStore'],
         instance_types=['protocol::Kademlia::ghost_log::KadNodeP'],

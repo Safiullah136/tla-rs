@@ -143,8 +143,11 @@ pub struct Behaviour<TStore> {
     pub(crate) gcfg: Ghost<spec::Config>,
     pub(crate) gnow: Ghost<nat>,
     pub(crate) gtab: Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>, // [port, K3, I] the table the log has reached
-    // [IOMatch-in] the events the host handed in, as far as the log consumed one (`surface/inputs.rs`)
-    pub(crate) ginputs: Tracked<crate::ports::kad::surface::inputs::InputLog>,
+    // [A24, KIO] the I/O records (`surface/io.rs`): every message put on a way out to a handler, with its packet
+    // (extended by `hand_out` and `park_recorded` only), and every event a handler handed in (extended by
+    // `on_connection_handler_event_k3` only)
+    pub(crate) gsent: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::kad::surface::io::Out>>,
+    pub(crate) grecvd: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::kad::surface::inputs::Input>>,
 }
 
 broadcast use { // [port, K3]
@@ -161,6 +164,7 @@ broadcast use { // [port, K3]
     crate::ports::kad::surface::inputs::lemma_local_seg_quiet, crate::ports::kad::surface::inputs::lemma_full_seg_quiet,
     crate::ports::kad::surface::inputs::lemma_full_seg_recv_ok, crate::ports::kad::surface::inputs::lemma_recv_ok_quiet,
     crate::ports::kad::surface::inputs::lemma_recv_ok_more,
+    crate::ports::kad::surface::io::lemma_tx_ok_grows, // [A24, KIO] the send record against the log, as the log grows
 };
 
 impl<TStore: RecordStore> Behaviour<TStore> {
@@ -193,6 +197,17 @@ impl<TStore: RecordStore> Behaviour<TStore> {
 
     /// [port, K4] The node's ghost log.
     pub closed spec fn log_of(&self) -> Seq<gl::Entry> { self.glog@@ }
+
+    /// [A24, KIO] The send record: every message put on a way out to a handler, with its packet (`surface/io.rs`).
+    pub closed spec fn sent_of(&self) -> Seq<crate::ports::kad::surface::io::Out> { self.gsent@@ }
+
+    /// [A24, KIO] The receive record: every event a handler handed in, with its source.
+    pub closed spec fn recvd_of(&self) -> Seq<crate::ports::kad::surface::inputs::Input> { self.grecvd@@ }
+
+    /// [A24, KIO] The event `tok` is the last one handed in (the entry crossed it).
+    pub(crate) open spec fn handed(&self, tok: crate::ports::kad::surface::inputs::Input) -> bool {
+        self.grecvd@@.len() > 0 && self.grecvd@@.last() == tok
+    }
 
     /// [port, K3] How the behaviour reads as the spec's node (coupling.md §2). [A16] The definition is
     /// generated from `surface/view_schema.json` (`surface/views_gen.rs`, `node_view_body`) and read as
@@ -294,6 +309,22 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     pub proof fn lemma_exec_cert(&self)
         requires self.inv(),
         ensures gl::log_inv(self.cfg_of(), self.gid(), self.log_of()), gl::fully_closed(self.log_of()),
+    {
+    }
+
+    /// [A24, KIO] What the invariant says of the send record, for the run model: every message put on a way out, with
+    /// its packet, is a `Send` of the log from this node.
+    pub proof fn lemma_exec_io(&self)
+        requires self.inv(),
+        ensures crate::ports::kad::surface::io::tx_ok(self.gid(), self.sent_of(), self.log_of()),
+    {
+    }
+
+    /// [A24, KIO] What the invariant says of the receive record: every packet the log has a segment consume, an event
+    /// handed in reads as.
+    pub proof fn lemma_exec_recv(&self)
+        requires self.inv(),
+        ensures crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.recvd_of(), self.log_of()),
     {
     }
 
@@ -1227,6 +1258,8 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
         &&& sent_one(s1.pending, s1.issued, s1.next_seq, r.1, r.2, peer_rank(peer), m, qv.looks_up())
         // [outputs] the request handed to the handler is the segment's `Send`
         &&& crate::ports::kad::surface::transport::sent_ok(id, r.0, peer, ev)
+        // [A24, KIO] and it is this step's own `Send`: the packet the send record takes
+        &&& crate::ports::kad::surface::io::sent_new(id, l1, r.0, peer, ev)
     }),
 {
     broadcast use crate::ports::kad::surface::inputs::group_quiet; // [IOMatch-in] what follows logs no packet consumed
@@ -1247,6 +1280,8 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
         gl::lemma_full_seg_recorded(l1, t, None, seq![gl::Field::NextSeq(s1.next_seq + 1)], seq![pkt], snode::Step::SendAddProvider { peer: rank, key: kv, addrs });
         assert(crate::ports::kad::surface::transport::request_body(ev, t_enc, None, 0) == Some(body));
         crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(id, crate::ports::kad::query_log::send_add_provider_log(id, l1, rank, kv, addrs, t), pkt, peer, ev);
+        crate::ports::kad::surface::io::lemma_full_seg_new_send(l1, t, None, seq![gl::Field::NextSeq(s1.next_seq + 1)], seq![pkt], snode::Step::SendAddProvider { peer: rank, key: kv, addrs }, 0);
+        crate::ports::kad::surface::io::lemma_sent_new_of(id, l1, crate::ports::kad::query_log::send_add_provider_log(id, l1, rank, kv, addrs, t), peer, ev, pkt); // [A24, KIO]
         (crate::ports::kad::query_log::send_add_provider_log(id, l1, rank, kv, addrs, t), s1.pending, s1.issued, s1.next_seq + 1)
     } else if qv.is_disjoint() {
         // [port, K7-2] a lookup with disjoint paths: path `k` contacts the peer (`SendPathRequest`); the request is a
@@ -1265,6 +1300,9 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
             gl::Field::NextSeq(s2.next_seq), gl::Field::Queries(s2.queries)], seq![pkt], snode::Step::SendPathRequest { query: m, path: k, peer: rank });
         assert(crate::ports::kad::surface::transport::request_body(ev, t_enc, origin, hops) == Some(body));
         crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(id, crate::ports::kad::query_log::send_path_request_log(c, id, l1, m, k, rank, t), pkt, peer, ev);
+        crate::ports::kad::surface::io::lemma_full_seg_new_send(l1, t, None, seq![gl::Field::Pending(s2.pending), gl::Field::Issued(s2.issued),
+            gl::Field::NextSeq(s2.next_seq), gl::Field::Queries(s2.queries)], seq![pkt], snode::Step::SendPathRequest { query: m, path: k, peer: rank }, 0);
+        crate::ports::kad::surface::io::lemma_sent_new_of(id, l1, crate::ports::kad::query_log::send_path_request_log(c, id, l1, m, k, rank, t), peer, ev, pkt); // [A24, KIO]
         (crate::ports::kad::query_log::send_path_request_log(c, id, l1, m, k, rank, t), s2.pending, s2.issued, s2.next_seq)
     } else {
         let ttl: Option<nat> = if qv.looks_up() { None } else {
@@ -1282,6 +1320,9 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
             gl::Field::NextSeq(s2.next_seq), gl::Field::Queries(s2.queries)], seq![pkt], snode::Step::SendRequest { query: m, peer: rank, ttl });
         assert(crate::ports::kad::surface::transport::request_body(ev, t_enc, origin, hops) == Some(body));
         crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(id, crate::ports::kad::query_log::send_request_log(c, id, l1, m, rank, ttl, t), pkt, peer, ev);
+        crate::ports::kad::surface::io::lemma_full_seg_new_send(l1, t, None, seq![gl::Field::Pending(s2.pending), gl::Field::Issued(s2.issued),
+            gl::Field::NextSeq(s2.next_seq), gl::Field::Queries(s2.queries)], seq![pkt], snode::Step::SendRequest { query: m, peer: rank, ttl }, 0);
+        crate::ports::kad::surface::io::lemma_sent_new_of(id, l1, crate::ports::kad::query_log::send_request_log(c, id, l1, m, rank, ttl, t), peer, ev, pkt); // [A24, KIO]
         (crate::ports::kad::query_log::send_request_log(c, id, l1, m, rank, ttl, t), s2.pending, s2.issued, s2.next_seq)
     }
 }
@@ -2088,14 +2129,49 @@ pub(crate) proof fn glog_to(tracked g: &mut crate::protocol::ghost_log_handle::G
 /// `Send` from this node to the peer whose body the message says. A segment is recorded whole and only as a step of
 /// the specification (`gl::lemma_full_seg`), so a recorded message is certified. A free function: it is also called
 /// while a query of the pool is borrowed.
-pub(crate) fn hand_out(q: &mut VecDeque<ToSwarm<Event, HandlerIn>>, glog: &Tracked<crate::protocol::ghost_log_handle::GLog<gl::KadNodeP>>, x: ToSwarm<Event, HandlerIn>,
-                       Ghost(id): Ghost<spec::PeerId>)
+/// [A24, KIO] The send wrapper: the message crosses to the send record here, with the packet `p` the log records for
+/// it (`send_rec`: the caller names the `Send`, so the record holds the step's own packet and not another that says
+/// the same).
+pub(crate) fn hand_out(q: &mut VecDeque<ToSwarm<Event, HandlerIn>>, glog: &Tracked<crate::protocol::ghost_log_handle::GLog<gl::KadNodeP>>,
+                       Tracked(gsent): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::kad::surface::io::Out>>,
+                       x: ToSwarm<Event, HandlerIn>, Ghost(id): Ghost<spec::PeerId>, Ghost(p): Ghost<spec::Packet>)
     requires
-        x matches ToSwarm::NotifyHandler { event, .. } && crate::ports::kad::surface::transport::is_message(event),
+        x matches ToSwarm::NotifyHandler { peer_id, event, .. } && crate::ports::kad::surface::transport::is_message(event)
+            && crate::ports::kad::surface::io::send_rec(id, glog@@, peer_id, event, p),
+        crate::ports::kad::surface::io::tx_ok(id, old(gsent)@, glog@@),
+    ensures
+        q@ == old(q)@.push(x),
         entry_ok(x, id, glog@@),
-    ensures q@ == old(q)@.push(x),
+        x matches ToSwarm::NotifyHandler { peer_id, event, .. }
+            && crate::protocol::ghost_log_io::sent_gains(old(gsent)@, gsent@, seq![(peer_id, event, p)]),
+        crate::ports::kad::surface::io::tx_ok(id, gsent@, glog@@),
 {
+    let ghost peer = x->NotifyHandler_peer_id;
+    let ghost ev = x->NotifyHandler_event;
+    proof {
+        crate::ports::kad::surface::io::lemma_send_rec_sent_ok(id, glog@@, peer, ev, p);
+        let s0 = gsent@;
+        gsent.cross(seq![(peer, ev, p)]);
+        crate::ports::kad::surface::io::lemma_tx_ok_push(id, s0, glog@@, (peer, ev, p));
+    }
     q.push_back(x)
+}
+
+/// [A24, KIO] The second way out: a request parked for a dial (`Query::pending_rpcs`), which a new connection's
+/// handler is given (`preload_new_handler`). It crosses to the send record when it is parked and its step logged,
+/// with the packet the log records for it.
+pub(crate) proof fn park_recorded(tracked gsent: &mut crate::protocol::ghost_log_io::IoRec<crate::ports::kad::surface::io::Out>,
+                                  id: spec::PeerId, log: Seq<gl::Entry>, peer: PeerId, ev: HandlerIn, p: spec::Packet)
+    requires
+        crate::ports::kad::surface::io::send_rec(id, log, peer, ev, p),
+        crate::ports::kad::surface::io::tx_ok(id, old(gsent)@, log),
+    ensures
+        crate::protocol::ghost_log_io::sent_gains(old(gsent)@, gsent@, seq![(peer, ev, p)]),
+        crate::ports::kad::surface::io::tx_ok(id, gsent@, log),
+{
+    let s0 = gsent@;
+    gsent.cross(seq![(peer, ev, p)]);
+    crate::ports::kad::surface::io::lemma_tx_ok_push(id, s0, log, (peer, ev, p));
 }
 
 pub(crate) proof fn lemma_queue_extend(q0: Seq<ToSwarm<Event, HandlerIn>>, q1: Seq<ToSwarm<Event, HandlerIn>>, id: spec::PeerId,
@@ -3139,6 +3215,8 @@ where
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
         ensures r.wf(), r.inv(),
             r.log_of() == Seq::<gl::Entry>::empty(), // [A20-8] a fresh node's log is empty (the run model's first boundary)
+            r.sent_of() == Seq::<crate::ports::kad::surface::io::Out>::empty(), // [A24, KIO] and so are its records
+            r.recvd_of() == Seq::<crate::ports::kad::surface::inputs::Input>::empty(),
     {
         proof { use_type_invariant(&config); } // [fix, KAD-11, KAD-12, KAD-13] `config.wf()`, the caller's obligation before
         let local_key = kbucket::Key::from(id);
@@ -3162,7 +3240,9 @@ where
             None => None,
         };
 
-        let tracked ginputs = crate::ports::kad::surface::inputs::InputLog::empty(); // [IOMatch-in] nothing handed in yet
+        // [A24, KIO] nothing handed out, nothing handed in yet
+        let tracked gsent = crate::protocol::ghost_log_io::IoRec::<crate::ports::kad::surface::io::Out>::new();
+        let tracked grecvd = crate::protocol::ghost_log_io::IoRec::<crate::ports::kad::surface::inputs::Input>::new();
         // [port, K3, I] the value is bound so that the proof below can follow it
         let mut r = Behaviour {
             store,
@@ -3194,13 +3274,15 @@ where
             gcfg: Ghost(model_config(config.query_config.replication_factor.get() as nat, config.kbucket_config.spec_bucket_size())),
             gnow: Ghost(0),
             gtab: Ghost(arbitrary()),
-            ginputs: Tracked(ginputs),
+            gsent: Tracked(gsent),
+            grecvd: Tracked(grecvd),
         };
         r.gtab = Ghost(r.kbuckets); // [port, K3, I] the log starts at the initial table
         proof {
             lemma_live_refl(r.kbuckets);
             gl::lemma_empty_log(r.gcfg@, r.gid());
-            crate::ports::kad::surface::inputs::lemma_recv_ok_empty(r.gid(), r.ginputs@.hist()); // [IOMatch-in]
+            crate::ports::kad::surface::inputs::lemma_recv_ok_empty(r.gid(), r.grecvd@@); // [IOMatch-in]
+            crate::ports::kad::surface::io::lemma_tx_ok_empty(r.gid(), r.glog@@); // [A24, KIO]
             assert(r.node_view().store =~= Map::empty());
             assert(r.node_view().providers =~= Map::empty());
             assert(r.node_view().provided =~= Map::empty());
@@ -3326,7 +3408,8 @@ where
             old(self).log_of() == log0, // [H] the log the segments extend is the one at entry
             old(self).glog_bound(), // [A21] the log's handle is this node's
             queue_ok_seq(old(self).queued_events@, old(self).gid(), log0), // [outputs] the queue, certified at entry
-            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).ginputs@.hist(), log0), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).grecvd@@, log0), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::io::tx_ok(old(self).gid(), old(self).gsent@@, log0), // [A24, KIO] the send record, at entry
             // the invariant when the lookup started, caught up
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
@@ -3387,6 +3470,7 @@ where
             assert(self.node_view() == (snode::Node { table: table_of(self.gtouched(), self.gtab@), manual: man, ..v0 }));
         }
         proof { crate::ports::kad::surface::transport::lemma_queue_ok_grows(old(self).queued_events@, old(self).gid(), log0, self.glog@@); } // [outputs]
+        proof { crate::ports::kad::surface::io::lemma_tx_ok_grows(old(self).gid(), old(self).gsent@@, log0, self.glog@@); } // [A24, KIO]
     }
 
     /// [port, K3, I] Logs what a walk over the buckets did since the log replayed to `v0` over the table `t0` (the live
@@ -3398,7 +3482,8 @@ where
             old(self).log_of() == log0, // [H] the log the segments extend is the one at entry
             old(self).glog_bound(), // [A21] the log's handle is this node's
             queue_ok_seq(old(self).queued_events@, old(self).gid(), log0), // [outputs] the queue, certified at entry
-            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).ginputs@.hist(), log0), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).grecvd@@, log0), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::io::tx_ok(old(self).gid(), old(self).gsent@@, log0), // [A24, KIO] the send record, at entry
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             v0.table == table_of(v0.table.dom(), t0), // [StateMatch] `tie_table`'s equation (the view reads the replay's table)
@@ -3441,6 +3526,7 @@ where
             assert(self.node_view() == (snode::Node { table: table_of(self.gtouched(), self.gtab@), ..v0 }));
         }
         proof { crate::ports::kad::surface::transport::lemma_queue_ok_grows(old(self).queued_events@, old(self).gid(), log0, self.glog@@); } // [outputs]
+        proof { crate::ports::kad::surface::io::lemma_tx_ok_grows(old(self).gid(), old(self).gsent@@, log0, self.glog@@); } // [A24, KIO]
     }
 
     /// [port, K3, I] Logs a query the behaviour has just started (`add_iter_closest`, `add_fixed`), since the log
@@ -3455,7 +3541,8 @@ where
             old(self).log_of() == log1, // [H] the log the segments extend is the one at entry
             old(self).glog_bound(), // [A21] the log's handle is this node's
             queue_ok_seq(old(self).queued_events@, old(self).gid(), log1), // [outputs] the queue, certified at entry
-            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).ginputs@.hist(), log1), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).grecvd@@, log1), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::io::tx_ok(old(self).gid(), old(self).gsent@@, log1), // [A24, KIO] the send record, at entry
             // the invariant when the query started (caught up)
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
@@ -3588,6 +3675,7 @@ where
             crate::ports::kad::query_log::lemma_seeded_all(f, seeds, 0);
         }
         proof { crate::ports::kad::surface::transport::lemma_queue_ok_grows(old(self).queued_events@, old(self).gid(), log1, self.glog@@); } // [outputs]
+        proof { crate::ports::kad::surface::io::lemma_tx_ok_grows(old(self).gid(), old(self).gsent@@, log1, self.glog@@); } // [A24, KIO]
     }
 
     /// [port, K7-1, I] Logs a bootstrap query filed again under its identifier for its next phase (`continue_iter_closest`),
@@ -3602,7 +3690,8 @@ where
             old(self).log_of() == log1, // [H] the log the segments extend is the one at entry
             old(self).glog_bound(), // [A21] the log's handle is this node's
             queue_ok_seq(old(self).queued_events@, old(self).gid(), log1), // [outputs] the queue, certified at entry
-            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).ginputs@.hist(), log1), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::inputs::recv_ok(old(self).gid(), old(self).grecvd@@, log1), // [IOMatch-in] the inputs, at entry
+            crate::ports::kad::surface::io::tx_ok(old(self).gid(), old(self).gsent@@, log1), // [A24, KIO] the send record, at entry
             // the invariant when the phase ended (caught up), the query out of the pool
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
@@ -3710,6 +3799,7 @@ where
             assert(self.node_view() == s4);
         }
         proof { crate::ports::kad::surface::transport::lemma_queue_ok_grows(old(self).queued_events@, old(self).gid(), log1, self.glog@@); } // [outputs]
+        proof { crate::ports::kad::surface::io::lemma_tx_ok_grows(old(self).gid(), old(self).gsent@@, log1, self.glog@@); } // [A24, KIO]
     }
 
     /// [port, K3, I] Logs what `QueryPool::poll` did when it reported nothing (`Waiting(None)`, `Idle`) since the state
@@ -3844,6 +3934,7 @@ where
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
             sends ==> crate::ports::kad::surface::transport::sent_ok(self.gid(), self.glog@@, peer, ev), // [outputs] the request is recorded
+            sends ==> crate::ports::kad::surface::io::sent_new(self.gid(), old(self).glog@@, self.glog@@, peer, ev), // [A24, KIO] by this step's own `Send`
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost r = Self::lemma_sent(b0, self.queries, qid, qv, peer, ev, now, sends);
@@ -3954,6 +4045,7 @@ where
             sent_one(b0.node_view().pending, b0.node_view().issued, b0.node_view().next_seq, r.1, r.2, peer_rank(peer),
                 qid.idx(), qv.looks_up()), // [port, K3-5]
             sends ==> crate::ports::kad::surface::transport::sent_ok(b0.gid(), r.0, peer, ev), // [outputs]
+            sends ==> crate::ports::kad::surface::io::sent_new(b0.gid(), b0.glog@@, r.0, peer, ev), // [A24, KIO] by this step's own `Send`
     {
         broadcast use crate::ports::kad::surface::inputs::group_quiet; // [IOMatch-in] what follows logs no packet consumed
         let id = b0.gid();
@@ -3963,8 +4055,10 @@ where
             if let QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } = qv.spec_info() {
                 b0.lemma_provides(crate::ports::kad::surface::views::key_view(key)); // [fix, KAD-15]
             }
-            lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries_of()[m], qid, ev, now, b0.queries.pool()[qid],
-                b0.local_peer_id, qv.owner()[peer_rank(peer)])
+            let r = lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries_of()[m], qid, ev, now, b0.queries.pool()[qid],
+                b0.local_peer_id, qv.owner()[peer_rank(peer)]);
+            crate::ports::kad::surface::io::lemma_sent_new_from(id, b0.glog@@, l1, r.0, peer, ev); // [A24, KIO]
+            r
         } else {
             // [fix, KAD-15] an announcement the node no longer backs is not sent: the timeouts only
             qv.lemma_cands_lookup();
@@ -4171,6 +4265,9 @@ where
     pub fn add_address(&mut self, peer: &PeerId, address: Multiaddr) -> (r: RoutingUpdate)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [IOMatch-app] a pending result: the peer is its bucket's candidate. (A success is not bound: the bucket lookup
             // that builds the event's range may apply a pending entry and evict the peer, as upstream does.)
             r is Pending ==> crate::ports::kad::surface::app::pending_in_table(old(self).gid(), self.log_of(), peer_rank(*peer)),
@@ -4335,6 +4432,9 @@ where
     ) -> (r: Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             r is Some ==> crate::ports::kad::surface::app::out_of_table(old(self).gid(), self.log_of(), peer_rank(*peer)), // [IOMatch-app] the peer's entry is gone
     {
         let address = &address.to_owned().with_p2p(*peer).ok()?;
@@ -4408,6 +4508,9 @@ where
     ) -> (r: Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             r is Some ==> crate::ports::kad::surface::app::out_of_table(old(self).gid(), self.log_of(), peer_rank(*peer)), // [IOMatch-app] the peer's entry is gone
     {
         let key = kbucket::Key::from(*peer);
@@ -4487,6 +4590,9 @@ where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::FindNode { key: crate::ports::kad::surface::app::target_key(key), count: 20 }), // [IOMatch-app]
     {
         // [port, K3, T9-call] `K_VALUE` -> the forward `k_value()` (the constant is outside `verus!`)
@@ -4504,6 +4610,9 @@ where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::FindNode { key: crate::ports::kad::surface::app::target_key(key), // [IOMatch-app]
                 count: if num_results.get() <= 20 { num_results.get() as nat } else { 20 } }),
     {
@@ -4522,6 +4631,7 @@ where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), num_results.get() <= 20, // [port, K3] contract: at most `K_VALUE` results (the callers cap)
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::FindNode { key: crate::ports::kad::surface::app::target_key(key), count: num_results.get() as nat }), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
@@ -4605,6 +4715,9 @@ where
     pub fn get_record(&mut self, key: record::Key) -> (r: QueryId)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::Get { key: crate::ports::kad::surface::views::key_view(key) }), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
@@ -4750,6 +4863,9 @@ where
     ) -> (r: Result<QueryId, store::Error>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [IOMatch-app] a publication of the record given, or none
             r matches Ok(q) ==> crate::ports::kad::surface::app::started_put(old(self).gid(), old(self).log_of(), self.log_of(), q, crate::ports::kad::surface::views::key_view(record.key), crate::ports::kad::surface::views::value_of(record.value@), false),
             r is Err ==> crate::ports::kad::surface::app::none_started(old(self).gid(), old(self).log_of(), self.log_of()),
@@ -4861,6 +4977,9 @@ where
         requires // [port, K3] contract
             old(self).inv(),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             crate::ports::kad::surface::app::started_put(old(self).gid(), old(self).log_of(), self.log_of(), r, crate::ports::kad::surface::views::key_view(record.key), crate::ports::kad::surface::views::value_of(record.value@), true), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
@@ -4964,6 +5083,9 @@ where
     pub fn remove_record(&mut self, key: &record::Key)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [IOMatch-app] the record under the key is removed, or nothing changes
             crate::ports::kad::surface::app::removed_or_kept(old(self).gid(), old(self).log_of(), self.log_of(), crate::ports::kad::surface::views::key_view(*key)),
     {
@@ -5036,6 +5158,9 @@ where
     pub fn bootstrap(&mut self) -> (r: Result<QueryId, NoKnownPeers>)
         requires old(self).inv(), // [port, K7-1] contract (coupling.md §15 B2)
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [IOMatch-app] a lookup of the node's own key, or no known peer and nothing started
             r matches Ok(q) ==> crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), q, spec::QueryKind::FindNode { key: old(self).own_key(), count: 20 }),
             r is Err ==> crate::ports::kad::surface::app::none_started(old(self).gid(), old(self).log_of(), self.log_of()),
@@ -5118,6 +5243,9 @@ where
     pub fn start_providing(&mut self, key: record::Key) -> (res: Result<QueryId, store::Error>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [IOMatch-app] the node provides the key and looks up its closest peers, or the store refused and nothing started
             res matches Ok(q) ==> crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), q, spec::QueryKind::FindNode { key: crate::ports::kad::surface::views::key_view(key), count: old(self).cfg_of().replication })
                 && gl::replay(old(self).gid(), self.log_of()).provided.contains_key(crate::ports::kad::surface::views::key_view(key)),
@@ -5238,6 +5366,9 @@ where
         requires // [port, K3] contract
             old(self).inv(),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             !gl::replay(old(self).gid(), self.log_of()).provided.contains_key(crate::ports::kad::surface::views::key_view(*key)), // [IOMatch-app] the node no longer provides the key
     {
         let ghost log0 = self.glog@@; // [port, K3, I]
@@ -5279,6 +5410,9 @@ where
     pub fn get_providers(&mut self, key: record::Key) -> (r: QueryId)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::GetProviders { key: crate::ports::kad::surface::views::key_view(key) }), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
@@ -5297,6 +5431,7 @@ where
         }
         while i < ps.len()
             invariant
+                self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                 self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= i <= ps.len(), kv == crate::ports::kad::surface::views::key_view(key),
                 self.queries == old(self).queries, self.local_peer_id == old(self).local_peer_id, // [IOMatch-app] the query the call starts is the next one at entry
                 vstd::std_specs::hash::obeys_key_model::<PeerId>(),
@@ -5718,6 +5853,7 @@ where
     fn provider_peers(&mut self, key: &record::Key, source: &PeerId) -> (r: Vec<KadPeer>)
         requires old(self).inv(), // [port, K3-5] contract
         ensures
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
             self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
             self.queued_events == old(self).queued_events, // [outputs] the queue is kept
@@ -5734,6 +5870,7 @@ where
         let mut i: usize = 0;
         while out.len() < n && i < ps.len()
             invariant
+                self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                 self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()), 0 <= i <= ps.len(), kv == crate::ports::kad::surface::views::key_view(*key),
                 self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
                 self.queued_events == old(self).queued_events, // [outputs]
@@ -5836,6 +5973,7 @@ where
     fn table_addrs_k3(&mut self, key: &kbucket::Key<PeerId>) -> (r: Option<Vec<Multiaddr>>)
         requires old(self).inv(), old(self).gtab@ == old(self).kbuckets,
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gtab@ == self.kbuckets, self.store == old(self).store, // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             self.node_view().providers == old(self).node_view().providers,
             self.queued_events == old(self).queued_events, // [outputs] the queue is kept
             self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
@@ -5879,6 +6017,7 @@ where
             // [K3-5] the peer's address is known only on a connection the node dialed (`ProtocolConfirmed`)
             new_status == NodeStatus::Connected && address is Some ==> old(self).gcfg@.servers.contains(peer_rank(peer)),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         let key = kbucket::Key::from(peer);
         self.catch_up(); // [port, K3, I]
@@ -6114,6 +6253,7 @@ where
             boot_room(old(self).queries, old(self).bootstrap_status),
             announced(qv.spec_info(), old(self).local_peer_id),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             r matches Some(e) ==> crate::ports::kad::surface::outputs::event_ok(e, self.log_of()), // [outputs, K3-10] (a bootstrap's: nothing to bind)
     {
         let mut step = step;
@@ -6206,6 +6346,7 @@ where
             kbucket::honest_key(target),
             info matches QueryInfo::Bootstrap { peer, remaining: Some(_), step } && peer == target.spec_preimage() && !step.last,
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         let ghost m = query_id.idx();
         let ghost outs0 = self.goutputs();
@@ -6298,6 +6439,7 @@ where
             q.spec_info() is Bootstrap ==> boot_room(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             announced(q.spec_info(), old(self).local_peer_id),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             r matches Some(e) ==> crate::ports::kad::surface::outputs::event_ok(e, self.log_of()), // [outputs, K3-10]
     {
         let query_id = q.id();
@@ -6593,6 +6735,7 @@ where
             !step.last,
             boot_room(old(self).queries, old(self).bootstrap_status),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             r matches Some(e) ==> crate::ports::kad::surface::outputs::event_ok(e, self.log_of()), // [outputs, K3-10] (a bootstrap's: nothing to bind)
     {
         let mut remaining = remaining;
@@ -6717,6 +6860,7 @@ where
             announced(query.spec_info(), old(self).local_peer_id),
             query.looks_up() && !(query.spec_info() is GetClosestPeers) ==> query.spec_num_results() == old(self).gcfg@.replication,
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             r matches Some(e) ==> crate::ports::kad::surface::outputs::event_ok(e, self.log_of()), // [outputs, K3-10]
     {
         let query_id = query.id();
@@ -6871,6 +7015,7 @@ where
         requires old(self).inv(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K3-7] contract
             old(self).gnow@ == crate::ports::kad::surface::views::time_of(now),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gnow == old(self).gnow, // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         // Calculate the available capacity for queries triggered by background jobs.
         let mut jobs_query_capacity = JOBS_MAX_QUERIES.saturating_sub(self.queries.size());
@@ -6881,6 +7026,7 @@ where
             for i in 0..num
                 invariant_except_break num <= jobs_query_capacity, // [port, K3-7]
                 invariant // [port, K3-7]
+                    self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                     self.inv(), self.add_provider_job is None, gl::log_grows(old(self).log_of(), self.log_of()), job.wf(), job.own_snapshot(self.store.owner_rank()),
                     crate::ports::kad::shims::web_time::clock_reading(now), self.gnow@ == crate::ports::kad::surface::views::time_of(now),
             {
@@ -6904,6 +7050,7 @@ where
             let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
             for _ in 0..num
                 invariant // [port, K3-7]
+                    self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                     self.inv(), self.put_record_job is None, gl::log_grows(old(self).log_of(), self.log_of()), job.wf(),
                     self.add_provider_job == old(self).add_provider_job || self.add_provider_job matches Some(_),
                     crate::ports::kad::shims::web_time::clock_reading(now), self.gnow@ == crate::ports::kad::surface::views::time_of(now),
@@ -6977,6 +7124,7 @@ where
             // [port, K3-7] the node provides the key (the job's call site: [fix, KAD-04] the job checks it; KG32 before)
             old(self).store.providers_view().contains_key((crate::ports::kad::surface::views::key_view(key), old(self).gid())),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job, // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             self.put_record_job == old(self).put_record_job,
             self.store.owner_rank() == old(self).store.owner_rank(), // [fix, KAD-04]
     {
@@ -7023,6 +7171,7 @@ where
             snode::query_record_source(old(self).node_view(),
                 crate::ports::kad::surface::views::record_view(record, old(self).grec_of()[crate::ports::kad::surface::views::key_view(record.key)])),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job, // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             self.put_record_job == old(self).put_record_job,
     {
         self.catch_up(); // [port, K3-7, I]
@@ -7108,6 +7257,10 @@ where
         requires old(self).inv(),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] the requests of the queries that ran are handed out (queued, or parked for a dial), each
+            // with its packet; nothing is handed in
+            crate::ports::kad::surface::io::sent_some(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [outputs] what the swarm sends from the result, the log records (coupling.md §3.1's emission rule)
             r matches Poll::Ready(ToSwarm::NotifyHandler { peer_id, event, .. })
                 ==> crate::ports::kad::surface::transport::sent_ok(self.gid(), self.log_of(), peer_id, event),
@@ -7130,8 +7283,9 @@ where
             }
         }
 
+        proof { crate::ports::kad::surface::io::lemma_sent_some_same(self.gsent@@); } // [A24, KIO] nothing handed out so far
         loop
-            invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), crate::ports::kad::shims::web_time::clock_reading(now),
+            invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), crate::ports::kad::shims::web_time::clock_reading(now), crate::ports::kad::surface::io::sent_some(old(self).gsent@@, self.gsent@@), self.grecvd@@ == old(self).grecvd@@, // [A24, KIO]
         {
             // Drain queued events first.
             let ghost qb = self.queued_events@; // [outputs]
@@ -7157,7 +7311,7 @@ where
 
             // Look for a finished query.
             loop
-                invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), crate::ports::kad::shims::web_time::clock_reading(now),
+                invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), crate::ports::kad::shims::web_time::clock_reading(now), crate::ports::kad::surface::io::sent_some(old(self).gsent@@, self.gsent@@), self.grecvd@@ == old(self).grecvd@@, // [A24, KIO]
             {
                 self.gnow = Ghost(crate::ports::kad::surface::views::time_of(now)); // [port, K3, I] the poll's reading
                 proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); self.queries.lemma_wf_ids(); }
@@ -7230,16 +7384,22 @@ where
                                 }
                                 self.queries.lemma_wf_of();
                             }
+                            let ghost lg0 = self.glog@@; // [A24, KIO] the log before the step's segment
                             self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
+                            // [A24, KIO] the packet of this step's own `Send`, which the send record takes with the request
+                            let ghost gp = choose|p: spec::Packet| #[trigger] crate::ports::kad::surface::io::send_rec(self.gid(), self.glog@@, pid, ev, p)
+                                && crate::ports::kad::surface::io::new_send(lg0, self.glog@@, p);
                             // [SR] the request is recorded (its step certified); now it is handed out
                             let ghost gid0 = self.gid();
                             let ghost qe0 = self.queued_events@;
-                            hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
+                            let ghost gs0 = self.gsent@@; // [A24, KIO]
+                            hand_out(&mut self.queued_events, &self.glog, Tracked(self.gsent.borrow_mut()), ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                                 peer_id,
                                 event,
                                 handler: NotifyHandler::Any,
-                            }, Ghost(gid0));
+                            }, Ghost(gid0), Ghost(gp));
                             proof { lemma_queue_extend(qe0, self.queued_events@, self.gid(), self.glog@@, self.glog@@); } // [outputs]
+                            proof { crate::ports::kad::surface::io::lemma_sent_some_more(old(self).gsent@@, gs0, self.gsent@@, (pid, ev, gp)); } // [A24, KIO]
                         } else if &peer_id != self.kbuckets.local_key().preimage() {
                             query.pending_rpcs.push((peer_id, event));
                             self.queued_events.push_back(ToSwarm::Dial {
@@ -7256,7 +7416,19 @@ where
                                 }
                                 self.queries.lemma_wf_of();
                             }
+                            let ghost lg0 = self.glog@@; // [A24, KIO] the log before the step's segment
                             self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
+                            // [A24, KIO] the parked request crosses to the send record, with the packet of this step's own `Send`: a new
+                            // connection's handler is given it (`preload_new_handler`)
+                            proof {
+                                let gp = choose|p: spec::Packet| #[trigger] crate::ports::kad::surface::io::send_rec(self.gid(), self.glog@@, pid, ev, p)
+                                    && crate::ports::kad::surface::io::new_send(lg0, self.glog@@, p);
+                                let gid0 = self.gid();
+                                let gs0 = self.gsent@@;
+                                let lg1 = self.glog@@;
+                                park_recorded(self.gsent.borrow_mut(), gid0, lg1, pid, ev, gp);
+                                crate::ports::kad::surface::io::lemma_sent_some_more(old(self).gsent@@, gs0, self.gsent@@, (pid, ev, gp));
+                            }
                         } else {
                             let ghost q2 = *query; // [port, K3, I]
                             proof {
@@ -7299,20 +7471,23 @@ where
         connection: ConnectionId,
         request_id: RequestId,
         mut record: Record,
-        Tracked(tok): Tracked<crate::ports::kad::surface::inputs::EventToken>,
+        Ghost(tok): Ghost<crate::ports::kad::surface::inputs::Input>,
     )
         requires old(self).inv(), // [port, K3] contract
-            tok.view() == (source, HandlerEvent::PutRecord { record, request_id }), // [IOMatch-in] the event
+            old(self).handed(tok), // [A24, KIO] the entry crossed the event: it is the receive record's last
+            tok == (source, HandlerEvent::PutRecord { record, request_id }), // [IOMatch-in] the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] the echo, if the record is taken, is handed out; nothing is handed in here
+            crate::ports::kad::surface::io::sent_some(old(self).gsent@@, self.gsent@@), self.grecvd == old(self).grecvd,
     {
+        proof { crate::ports::kad::surface::io::lemma_sent_some_same(self.gsent@@); } // [A24, KIO] nothing handed out so far
         // [port, K3, I] the PUT_VALUE packet the handler delivered (KG2), and the wire record it carries
         let ghost v0 = self.node_view();
         let ghost mut pkt: spec::Packet = arbitrary();
         proof { pkt = crate::ports::kad::surface::transport::axiom_inbound_put(source, self.gid(), record, request_id); }
         proof { // [IOMatch-in] the event enters the record; the packet it delivered is read in it
-            self.ginputs.borrow_mut().record(tok);
-            crate::ports::kad::surface::inputs::lemma_reads_last(self.gid(), self.ginputs@.hist(), pkt);
-            assert(crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.ginputs@.hist(), self.glog@@));
+            crate::ports::kad::surface::inputs::lemma_reads_last(self.gid(), self.grecvd@@, pkt);
+            assert(crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.grecvd@@, self.glog@@));
         }
         let ghost log0 = self.glog@@;
         let ghost w = match pkt.body { spec::Body::PutValue { record: w } => w, _ => arbitrary() };
@@ -7333,8 +7508,9 @@ where
             }
             proof { let gl_to = gl::full_seg(log0, self.gnow@, Some(pkt), Seq::empty(), ps, step); let gl_c = self.gcfg@; let gl_id = self.gid(); glog_to(self.glog.borrow_mut(), gl_c, gl_id, gl_to); } // [A21]
             proof { crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@, ps[0], source, ev); }
+            let ghost gp = ps[0]; // [A24, KIO] the echo's packet, for the send record
             let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
-            hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
+            hand_out(&mut self.queued_events, &self.glog, Tracked(self.gsent.borrow_mut()), ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                 peer_id: source,
                 handler: NotifyHandler::One(connection),
                 event: HandlerIn::PutRecordRes {
@@ -7342,7 +7518,7 @@ where
                     value: record.value,
                     request_id,
                 },
-            }, Ghost(gid0));
+            }, Ghost(gid0), Ghost(gp));
             proof { // [outputs] the echo queued is the segment's send
                 lemma_queue_extend(old(self).queued_events@, self.queued_events@, self.gid(), log0, self.glog@@);
             }
@@ -7498,8 +7674,9 @@ where
             gl::lemma_full_seg_recorded(log0, tnow, Some(pkt), fs, ps, step);
             crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@, ps[0], source, ev);
         }
+        let ghost gp = ps[0]; // [A24, KIO] the echo's packet, for the send record
         let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
-        hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
+        hand_out(&mut self.queued_events, &self.glog, Tracked(self.gsent.borrow_mut()), ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
             peer_id: source,
             handler: NotifyHandler::One(connection),
             event: HandlerIn::PutRecordRes {
@@ -7507,7 +7684,7 @@ where
                 value: record.value,
                 request_id,
             },
-        }, Ghost(gid0));
+        }, Ghost(gid0), Ghost(gp));
         proof { // [outputs] the echo queued is the segment's send
             gl::lemma_full_seg_recorded(log0, tnow, Some(pkt), fs, ps, step);
             crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@, ps[0], source, ev);
@@ -7517,11 +7694,13 @@ where
 
     /// Processes a provider record received from a peer.
     fn provider_received(&mut self, key: record::Key, provider: KadPeer,
-        Tracked(tok): Tracked<crate::ports::kad::surface::inputs::EventToken>)
+        Ghost(tok): Ghost<crate::ports::kad::surface::inputs::Input>)
         requires old(self).inv(), // [port, K3] contract
+            old(self).handed(tok), // [A24, KIO] the entry crossed the event: it is the receive record's last
             // [IOMatch-in] the event, from the peer the provider record names
-            tok.view().1 == (HandlerEvent::AddProvider { key, provider }), peer_rank(tok.view().0) == peer_rank(provider.node_id),
+            tok.1 == (HandlerEvent::AddProvider { key, provider }), peer_rank(tok.0) == peer_rank(provider.node_id),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         // [port, K3, I] the ADD_PROVIDER packet the handler delivered (KG2). Its source is taken to be the
         // provider it names: the caller's arm returns before calling here unless `provider.node_id == source`
@@ -7533,9 +7712,8 @@ where
                 provider.node_id, provider.multiaddrs@);
         }
         proof { // [IOMatch-in] the event enters the record; the packet it delivered is read in it
-            self.ginputs.borrow_mut().record(tok);
-            crate::ports::kad::surface::inputs::lemma_reads_last(self.gid(), self.ginputs@.hist(), pkt);
-            assert(crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.ginputs@.hist(), self.glog@@));
+            crate::ports::kad::surface::inputs::lemma_reads_last(self.gid(), self.grecvd@@, pkt);
+            assert(crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.grecvd@@, self.glog@@));
         }
         let ghost log0 = self.glog@@;
         let ghost kv = crate::ports::kad::surface::views::key_view(key);
@@ -7636,24 +7814,24 @@ where
 
     /// [port, K3-5, I] Logs a request served without a change to the node (`ServeFindNode`, `ServeGet`): one segment at
     /// reading `t` that consumes `pkt` and sends the reply with `body`. Ghost state only.
-    fn log_serve(&mut self, Tracked(tok): Tracked<crate::ports::kad::surface::inputs::EventToken>,
+    fn log_serve(&mut self, Ghost(tok): Ghost<crate::ports::kad::surface::inputs::Input>,
         Ghost(pkt): Ghost<spec::Packet>, Ghost(body): Ghost<spec::Body>, Ghost(t): Ghost<nat>, Ghost(step): Ghost<snode::Step>)
         requires
+            old(self).handed(tok), // [A24, KIO] the entry crossed the event: it is the receive record's last
             old(self).inv(),
             snode::node_step(old(self).gcfg@, t, old(self).node_view(), old(self).node_view(), Some(pkt),
                 set![snode::reply(old(self).node_view(), pkt, body, t)], step),
-            crate::ports::kad::surface::inputs::reads(old(self).gid(), tok.view(), pkt), // [IOMatch-in] the request is the event's
+            crate::ports::kad::surface::inputs::reads(old(self).gid(), tok, pkt), // [IOMatch-in] the request is the event's
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, ginputs: self.ginputs, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
             gl::recorded(self.glog@@, snode::reply(old(self).node_view(), pkt, body, t)), // [outputs] the reply is recorded
     {
         let ghost v0 = self.node_view();
         let ghost ps = seq![snode::reply(v0, pkt, body, t)];
         proof { // [IOMatch-in] the event enters the record; the request it delivered is read in it
-            self.ginputs.borrow_mut().record(tok);
-            crate::ports::kad::surface::inputs::lemma_reads_last(self.gid(), self.ginputs@.hist(), pkt);
-            assert(crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.ginputs@.hist(), self.glog@@));
+            crate::ports::kad::surface::inputs::lemma_reads_last(self.gid(), self.grecvd@@, pkt);
+            assert(crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.grecvd@@, self.glog@@));
         }
         proof {
             assert(ps.to_set() =~= set![ps[0]]);
@@ -8413,10 +8591,11 @@ where
     }
 
     /// [port, K3-5, I] Logs a PUT_VALUE echo (`lemma_put_response`). Ghost state only; restores the invariant.
-    fn log_put_response(&mut self, Tracked(tok): Tracked<crate::ports::kad::surface::inputs::EventToken>,
+    fn log_put_response(&mut self, Ghost(tok): Ghost<crate::ports::kad::surface::inputs::Input>,
         Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>,
         Ghost(body): Ghost<spec::Body>, Ghost(ph): Ghost<usize>)
         requires
+            old(self).handed(tok), // [A24, KIO] the entry crossed the event: it is the receive record's last
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, None), // [fix, KAD-01]
             b0.inv(),
@@ -8425,20 +8604,19 @@ where
             crate::ports::kad::surface::transport::response_premise(b0.node_view(), src, qid.idx(), ph as nat, body, None), // [A17b, KG2] the host's premise
             // [IOMatch-in] the event reads as every packet the response could be
             forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, None, p)
-                ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok.view(), p),
+                ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok, p),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, ginputs: self.ginputs, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         proof { // [IOMatch-in] the event enters the record; every packet the response could be is read in it
-            self.ginputs.borrow_mut().record(tok);
             assert forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, None, p)
-                implies crate::ports::kad::surface::inputs::reads_in(b0.gid(), self.ginputs@.hist(), p) by {
-                crate::ports::kad::surface::inputs::lemma_reads_last(b0.gid(), self.ginputs@.hist(), p);
+                implies crate::ports::kad::surface::inputs::reads_in(b0.gid(), self.grecvd@@, p) by {
+                crate::ports::kad::surface::inputs::lemma_reads_last(b0.gid(), self.grecvd@@, p);
             }
         }
-        let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body, ph, self.ginputs@.hist());
+        let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body, ph, self.grecvd@@);
         proof { let gl_to = r.0; let gl_c = self.gcfg@; let gl_id = self.gid(); glog_to(self.glog.borrow_mut(), gl_c, gl_id, gl_to); } // [A21]
         proof { lemma_gqueries_norm(*self, r.2); } // [ghost-mirrors] the replay's queries are r.2 as the pool reads it
         proof {
@@ -8462,11 +8640,12 @@ where
     }
 
     /// [port, K3-5, I] Logs a response event (`lemma_response`). Ghost state only; restores the invariant.
-    fn log_response(&mut self, Tracked(tok): Tracked<crate::ports::kad::surface::inputs::EventToken>,
+    fn log_response(&mut self, Ghost(tok): Ghost<crate::ports::kad::surface::inputs::Input>,
         Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>,
         Ghost(body): Ghost<spec::Body>, Ghost(record): Ghost<Option<Record>>, Ghost(cs): Ghost<Set<spec::PeerId>>,
         Ghost(rs): Ghost<Seq<spec::PeerId>>, Ghost(ph): Ghost<usize>)
         requires
+            old(self).handed(tok), // [A24, KIO] the entry crossed the event: it is the receive record's last
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, record), // [fix, KAD-01]
             b0.inv(),
@@ -8488,20 +8667,19 @@ where
             },
             // [IOMatch-in] the event reads as every packet the response could be
             forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, record, p)
-                ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok.view(), p),
+                ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok, p),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, ginputs: self.ginputs, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         proof { // [IOMatch-in] the event enters the record; every packet the response could be is read in it
-            self.ginputs.borrow_mut().record(tok);
             assert forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, record, p)
-                implies crate::ports::kad::surface::inputs::reads_in(b0.gid(), self.ginputs@.hist(), p) by {
-                crate::ports::kad::surface::inputs::lemma_reads_last(b0.gid(), self.ginputs@.hist(), p);
+                implies crate::ports::kad::surface::inputs::reads_in(b0.gid(), self.grecvd@@, p) by {
+                crate::ports::kad::surface::inputs::lemma_reads_last(b0.gid(), self.grecvd@@, p);
             }
         }
-        let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs, ph, self.ginputs@.hist());
+        let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs, ph, self.grecvd@@);
         proof { let gl_to = r.0; let gl_c = self.gcfg@; let gl_id = self.gid(); glog_to(self.glog.borrow_mut(), gl_c, gl_id, gl_to); } // [A21]
         proof { lemma_gqueries_norm(*self, r.2); } // [ghost-mirrors] the replay's queries are r.2 as the pool reads it
         proof { // [outputs, K3-10] the queue: its entries at entry against the grown log, the arm's event against the output recorded
@@ -8565,13 +8743,25 @@ where
     /// trait method takes no precondition).
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
     #[verifier::rlimit(40)] // [port, K3-5] eleven arms
-    fn on_connection_handler_event_k3(&mut self, source: PeerId, connection: ConnectionId, event: HandlerEvent,
-        Tracked(tok): Tracked<crate::ports::kad::surface::inputs::EventToken>)
+    fn on_connection_handler_event_k3(&mut self, source: PeerId, connection: ConnectionId, event: HandlerEvent)
         requires old(self).inv(), old(self).event_premise(source, &event), // [A17] KG27, KG2: the host's premise of the event
-            tok.view() == (source, event), // [IOMatch-in] the shell's token is this event's
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] the event is handed in: the receive record gains it, with its source; a served request's
+            // reply is handed out
+            crate::protocol::ghost_log_io::recvd_gains(old(self).recvd_of(), self.recvd_of(), seq![(source, event)]),
+            crate::ports::kad::surface::io::sent_some(old(self).sent_of(), self.sent_of()),
     {
         let ghost ev0 = event; // [A17b] the event as the host handed it: its premise is stated of this one
+        // [A24, KIO] The receive wrapper: the event crosses, with its source, before anything else. `tok` names the
+        // record's entry for the arms that have the log consume a packet the event reads as.
+        let ghost tok = (source, event);
+        proof {
+            let ghost r0 = self.grecvd@@;
+            self.grecvd.borrow_mut().cross(seq![tok]);
+            assert(r0 + seq![tok] =~= r0.push(tok));
+            crate::ports::kad::surface::inputs::lemma_recv_ok_more(self.gid(), r0, tok, self.glog@@);
+            crate::ports::kad::surface::io::lemma_sent_some_same(self.gsent@@);
+        }
         // [fix, KAD-02] The outcome of a request is taken only by the phase of the query that sent it; the outcome of a
         // request of a phase that has ended (a bootstrap's earlier phase, a publication's lookup) is dropped. Upstream
         // matched an outcome to its query by the query's identifier alone, which a query keeps across its phases.
@@ -8654,7 +8844,7 @@ where
                     self.lemma_serves_closest(kb, src);
                 }
                 let ghost vs = self.node_view(); // [outputs] the node the reply is from
-                self.log_serve(Tracked(tok), Ghost(pkt), Ghost(spec::Body::FindNodeResp { closer }), Ghost(self.gnow@),
+                self.log_serve(Ghost(tok), Ghost(pkt), Ghost(spec::Body::FindNodeResp { closer }), Ghost(self.gnow@),
                     Ghost(snode::Step::ServeFindNode { closer }));
 
                 self.queued_events
@@ -8669,15 +8859,16 @@ where
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::FindNodeResp { closer }, self.gnow@), source, ev);
                 }
+                let ghost gp = snode::reply(vs, pkt, spec::Body::FindNodeResp { closer }, self.gnow@); // [A24, KIO] the reply's packet, for the send record
                 let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
-                hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
+                hand_out(&mut self.queued_events, &self.glog, Tracked(self.gsent.borrow_mut()), ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                     peer_id: source,
                     handler: NotifyHandler::One(connection),
                     event: HandlerIn::FindNodeRes {
                         closer_peers,
                         request_id,
                     },
-                }, Ghost(gid0));
+                }, Ghost(gid0), Ghost(gp));
                 proof { // [outputs] the reply queued is the segment's send
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::FindNodeResp { closer }, self.gnow@), source, ev);
@@ -8707,7 +8898,7 @@ where
                     assert(ev == ev0);
                     assert(closer =~= crate::ports::kad::surface::scope::closer_of(closer_peers@));
                 }
-                self.log_response(Tracked(tok), Ghost(b0), Ghost(query_id), Ghost(source), Ghost(spec::Body::FindNodeResp { closer }),
+                self.log_response(Ghost(tok), Ghost(b0), Ghost(query_id), Ghost(source), Ghost(spec::Body::FindNodeResp { closer }),
                     Ghost(None), Ghost(cs), Ghost(closer), Ghost(ph));
             }
 
@@ -8753,7 +8944,7 @@ where
                         snode::Step::ServeGetProviders { providers: provs, closer }));
                 }
                 let ghost vs = self.node_view(); // [outputs] the node the reply is from
-                self.log_serve(Tracked(tok), Ghost(pkt), Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(t),
+                self.log_serve(Ghost(tok), Ghost(pkt), Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(t),
                     Ghost(snode::Step::ServeGetProviders { providers: provs, closer }));
 
                 self.queued_events
@@ -8769,8 +8960,9 @@ where
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t), source, ev);
                 }
+                let ghost gp = snode::reply(vs, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t); // [A24, KIO] the reply's packet, for the send record
                 let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
-                hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
+                hand_out(&mut self.queued_events, &self.glog, Tracked(self.gsent.borrow_mut()), ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                     peer_id: source,
                     handler: NotifyHandler::One(connection),
                     event: HandlerIn::GetProvidersRes {
@@ -8778,7 +8970,7 @@ where
                         provider_peers,
                         request_id,
                     },
-                }, Ghost(gid0));
+                }, Ghost(gid0), Ghost(gp));
                 proof { // [outputs] the reply queued is the segment's send
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t), source, ev);
@@ -8863,7 +9055,7 @@ where
                     assert(closer =~= crate::ports::kad::surface::scope::closer_of(closer_peers@));
                     assert(provs =~= crate::ports::kad::surface::scope::closer_of(provider_peers@).to_set());
                 }
-                self.log_response(Tracked(tok), Ghost(b0), Ghost(query_id), Ghost(source),
+                self.log_response(Ghost(tok), Ghost(b0), Ghost(query_id), Ghost(source),
                     Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(None), Ghost(cs), Ghost(closer), Ghost(ph));
             }
             HandlerEvent::QueryError { query_id, error } => {
@@ -8895,7 +9087,7 @@ where
                     return;
                 }
 
-                self.provider_received(key, provider, Tracked(tok));
+                self.provider_received(key, provider, Ghost(tok));
             }
 
             HandlerEvent::GetRecord { key, request_id } => {
@@ -8972,7 +9164,7 @@ where
                 }
                 let ghost vs = self.node_view(); // [outputs] the node the reply is from
                 let ghost gvs = self.grec_of(); // [ghost-mirrors] its records' provenance
-                self.log_serve(Tracked(tok), Ghost(pkt), Ghost(spec::Body::GetValueResp { record: wrec, closer }), Ghost(tnow),
+                self.log_serve(Ghost(tok), Ghost(pkt), Ghost(spec::Body::GetValueResp { record: wrec, closer }), Ghost(tnow),
                     Ghost(snode::Step::ServeGet { ttl, closer }));
 
                 self.queued_events
@@ -8995,8 +9187,9 @@ where
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::GetValueResp { record: wrec, closer }, tnow), source, ev);
                 }
+                let ghost gp = snode::reply(vs, pkt, spec::Body::GetValueResp { record: wrec, closer }, tnow); // [A24, KIO] the reply's packet, for the send record
                 let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
-                hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
+                hand_out(&mut self.queued_events, &self.glog, Tracked(self.gsent.borrow_mut()), ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                     peer_id: source,
                     handler: NotifyHandler::One(connection),
                     event: HandlerIn::GetRecordRes {
@@ -9004,7 +9197,7 @@ where
                         closer_peers,
                         request_id,
                     },
-                }, Ghost(gid0));
+                }, Ghost(gid0), Ghost(gp));
                 proof { // [outputs] the reply queued is the segment's send; a served record is the store's, so its wire
                         // copy has its key and value
                     if let Some(r) = rec0 {
@@ -9107,12 +9300,12 @@ where
                     assert(ev == ev0);
                     assert(closer =~= crate::ports::kad::surface::scope::closer_of(closer_peers@));
                 }
-                self.log_response(Tracked(tok), Ghost(b0), Ghost(query_id), Ghost(source),
+                self.log_response(Ghost(tok), Ghost(b0), Ghost(query_id), Ghost(source),
                     Ghost(spec::Body::GetValueResp { record: None, closer }), Ghost(rec), Ghost(cs), Ghost(closer), Ghost(ph));
             }
 
             HandlerEvent::PutRecord { record, request_id } => {
-                self.record_received(source, connection, request_id, record, Tracked(tok));
+                self.record_received(source, connection, request_id, record, Ghost(tok));
             }
 
             HandlerEvent::PutRecordRes { query_id, .. } => {
@@ -9197,7 +9390,7 @@ where
                 }
                 // [port, K3-5, I] one segment: `RecvResponse` (an acknowledgement), or none
                 proof { assert(ev == ev0); } // [A17b, KG2] the host's premise of this event, at the node's view at entry
-                self.log_put_response(Tracked(tok), Ghost(b0), Ghost(query_id), Ghost(source), Ghost(body), Ghost(ph));
+                self.log_put_response(Ghost(tok), Ghost(b0), Ghost(query_id), Ghost(source), Ghost(body), Ghost(ph));
             }
         };
     }
@@ -9207,6 +9400,9 @@ where
     fn on_swarm_event_k3(&mut self, event: FromSwarm)
         requires old(self).inv(), swarm_premise(&event), // [port, K3-4b] contract; [A17] KG2: the host's premise of the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
     {
         let ghost b0 = *self; // [port, K3-4b, I]
         self.listen_addresses.on_swarm_event(&event);
@@ -9252,6 +9448,7 @@ where
     fn handle_pending_outbound_connection_k3(&mut self, maybe_peer: Option<PeerId>) -> (r: Result<Vec<Multiaddr>, ConnectionDenied>)
         requires old(self).inv(), // [port, K3-9] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         let Some(peer_id) = maybe_peer else {
             return Ok(vec![]);
@@ -9328,6 +9525,7 @@ where
                 && old(self).queries.pool()[qid].id == b0.queries.pool()[qid].id
                 && old(self).queries.pool()[qid].phase == b0.queries.pool()[qid].phase, // [fix, KAD-02]
         ensures
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
             *self == *old(self),
     {
@@ -9365,6 +9563,7 @@ where
     fn address_failed(&mut self, peer_id: PeerId, address: &Multiaddr)
         requires old(self).inv(), // [port, K3-4b] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         let key = kbucket::Key::from(peer_id);
         self.catch_up(); // [port, K3-4b, I]
@@ -9447,6 +9646,7 @@ where
         let mut k: usize = 0;
         while k < ids.len()
             invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= k <= ids@.len(),
+                self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
             decreases ids@.len() - k,
         {
             let ghost bk = *self; // [port, K3-4b, I]
@@ -9467,6 +9667,7 @@ where
     )
         requires old(self).inv(), // [port, K3-4b] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let ConnectionEstablished {
@@ -9479,6 +9680,7 @@ where
         let mut j: usize = 0;
         while j < failed_addresses.len()
             invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= j <= failed_addresses@.len(),
+                self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
             decreases failed_addresses@.len() - j,
         {
             let addr = &failed_addresses[j];
@@ -9499,8 +9701,11 @@ where
     )
         requires old(self).inv(), // [port, K3-4b] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         let ghost log_in = self.log_of(); // [H] the log at entry (`old` is shadowed by the event's field below)
+        let ghost gs_in = self.gsent; // [A24, KIO] the records at entry
+        let ghost gr_in = self.grecvd;
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let AddressChange {
             peer_id: peer,
@@ -9614,6 +9819,7 @@ where
         let mut k: usize = 0;
         while k < ids.len()
             invariant self.inv(), gl::log_grows(log_in, self.log_of()), 0 <= k <= ids@.len(),
+                self.gsent == gs_in && self.grecvd == gr_in, // [A24, KIO] no I/O in the loop
             decreases ids@.len() - k,
         {
             let ghost bk = *self; // [port, K3-4b, I]
@@ -9632,6 +9838,9 @@ where
     fn on_dial_failure(&mut self, ev: DialFailure)
         requires old(self).inv(), dial_premise(&ev), // [port, K3-4b] contract; [A17] KG2: the host's premise of the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [A24, KIO] no I/O: both records as they were
+            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
     {
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let DialFailure { peer_id, error, .. } = ev;
@@ -9649,6 +9858,7 @@ where
                     let mut j: usize = 0;
                     while j < addresses.len()
                         invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= j <= addresses@.len(),
+                            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                         decreases addresses@.len() - j,
                     {
                         let (addr, _) = &addresses[j];
@@ -9663,6 +9873,7 @@ where
                 let mut k: usize = 0;
                 while k < ids.len()
                     invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= k <= ids@.len(),
+                        self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                     decreases ids@.len() - k,
                 {
                     let ghost bk = *self; // [port, K3-4b, I]
@@ -9700,6 +9911,7 @@ where
     )
         requires old(self).inv(), // [port, K3-4b] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
         // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
         let ConnectionClosed {
@@ -9717,6 +9929,7 @@ where
             let mut k: usize = 0;
             while k < ids.len()
                 invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= k <= ids@.len(),
+                    self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                 decreases ids@.len() - k,
             {
                 let ghost bk = *self; // [port, K3-4b, I]
@@ -9838,8 +10051,7 @@ where
         connection: ConnectionId,
         event: THandlerOutEvent<Self>,
     ) {
-        // [IOMatch-in] the token for this event, which only this shell makes (`surface/inputs.rs`)
-        self.on_connection_handler_event_k3(source, connection, event, Tracked::assume_new()) // [port, K3-5, T13-shell] the body, in `verus!`
+        self.on_connection_handler_event_k3(source, connection, event) // [port, K3-5, T13-shell] the body, in `verus!`
     }
 
     fn poll(

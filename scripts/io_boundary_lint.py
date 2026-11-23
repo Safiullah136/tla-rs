@@ -117,12 +117,23 @@ CASES = {
         'src/ports/openraft/replication/stream_protocol.rs': dict(
             wrappers=['next_request'], fields=['StreamProtocol.gsent']),
     },
+    # [A24, KIO] Kademlia (libp2p/coupling.md §21): a message to a handler is put on a way out by `hand_out` (the
+    # swarm queue) or parked for a dial (`park_recorded`, called where `poll_k3` parks it); the events a handler
+    # hands in come through the one entry
+    'kad': {
+        'src/ports/kad/behaviour.rs': dict(
+            wrappers=['hand_out', 'park_recorded', 'on_connection_handler_event_k3'],
+            fresh=['with_config'], fields=['Behaviour.gsent', 'Behaviour.grecvd']),
+    },
 }
 
 # Calls that hand messages to code outside the proof without touching a record: each may appear only inside the
 # listed wrapper (anywhere in `src`), so the record is extended where the messages leave.
 RAW = {
     'openraft': [(r'\.heartbeat_handle\.broadcast\(', 'hand_heartbeats')],
+    # Kademlia: a request is parked for a dial only where `poll_k3` records it, and a new connection's handler is
+    # given the parked requests only by `preload_new_handler` (outside the verified region: KG20)
+    'kad': [(r'\.pending_rpcs\.push\(', 'poll_k3'), (r'\.on_behaviour_event\(', 'preload_new_handler')],
 }
 
 # [A24, phase 2, step 3] OpenRaft's readings that depend on the receiver's state, and their rows: file -> function ->
@@ -136,7 +147,7 @@ ANN = {
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['kad', 'timely']
+PENDING = ['timely']
 
 
 def enclosing_fn(lines, i):

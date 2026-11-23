@@ -4,13 +4,18 @@
 //! entry points close every segment they open (`inv` has `fully_closed`). So the receipt is read at the `Close`
 //! (`at_close`), and the run model asks that the log be closed at every call boundary, which `inv` gives.
 //!
-//! The wire is the model's packet. The behaviour keeps no record of the events it hands the handler, and the event
-//! the handler hands back is not the event the sender handed out (the handler and the transport lie between: KG2,
-//! KG20). Both records are therefore read off the log (`gx::picks`): what a node has handed out is the packets its
-//! `Send`s record, what it has been handed is the packets its segments consumed. The two halves of IOMatch then
-//! hold by construction, and what ties them to the host's events stays where it was: `sent_ok` at `poll` (the
-//! message the swarm sends from the result is such a `Send`) and `recv_ok` in `inv` (a consumed packet is one an
-//! event the host handed in reads as).
+//! The wire is the model's packet.
+//!
+//! [A24, KIO] *What a node has handed out* is read off its send record (`Behaviour::sent_of`, `surface/io.rs`): the
+//! packets of the messages the behaviour put on a way out to a handler, each entered by a send wrapper with the
+//! packet of the step that logged it. A `Send` the log records for a message that never got that far is not in
+//! it. Until A24 this was every `Send` of the log.
+//!
+//! *What a node has been handed* is still read off the log (`gx::picks`): the packets its segments consumed. The
+//! receive record (`Behaviour::recvd_of`) holds events, not packets: the event a handler hands in is not the event
+//! the sender handed out (the handler and the transport lie between: KG2, KG20), and which packet an event is read
+//! as is decided by the arm that consumes it. `recv_ok` in `inv` ties the two: every packet consumed, an event of
+//! the receive record reads as (`lemma_exec_recv`).
 //!
 //! What stays trusted (P1 to P3 at this wire): a node's calls do not overlap; a packet a call consumed was
 //! recorded as sent by a call, of some node, that had returned before the consuming call began, and names the
@@ -32,6 +37,7 @@ use crate::protocol::ghost_log_run::RunProtocol;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
 use crate::ports::kad::Behaviour;
 use crate::ports::kad::store::RecordStore;
+use crate::ports::kad::surface::io as kio;
 
 verus! {
 
@@ -107,11 +113,13 @@ impl ExecBridge<KadNodeP> for KadWire {
 // Runs of behaviours
 // ---------------------------------------------------------------
 
-/// One call of a behaviour: what every verified entry point ensures (the step contract: `inv` kept, the log grows).
+/// One call of a behaviour: what every verified entry point ensures (the step contract: `inv` kept, the log grows,
+/// [A24, KIO] the send record gains what the call handed out: nothing, `sent_same`, or some messages, `sent_some`).
 #[verifier::prophetic]
 pub open spec fn kad_call<TStore: RecordStore>(a: Behaviour<TStore>, b: Behaviour<TStore>) -> bool {
     &&& b.inv()
     &&& gl::log_grows(a.log_of(), b.log_of())
+    &&& kio::sent_some(a.sent_of(), b.sent_of())
 }
 
 /// A fresh behaviour: what `Behaviour::with_config` ensures.
@@ -126,7 +134,7 @@ pub open spec fn kad_fresh<TStore: RecordStore>(a: Behaviour<TStore>) -> bool {
 pub open spec fn kad_run<TStore: RecordStore>(st: Seq<Behaviour<TStore>>, ts: Seq<int>, te: Seq<int>) -> gx::NodeRun<KadNodeP, spec::Packet> {
     gx::NodeRun {
         logs: Seq::new(st.len(), |x: int| st[x].log_of()),
-        sent: Seq::new(st.len(), |x: int| gx::picks(st[x].log_of(), send_pkt())),
+        sent: Seq::new(st.len(), |x: int| kio::pkts(st[x].sent_of())), // [A24, KIO] the send record's packets
         recvd: Seq::new(st.len(), |x: int| gx::picks(st[x].log_of(), recv_pkt())),
         ts: ts,
         te: te,
@@ -183,16 +191,21 @@ pub proof fn lemma_kad_node_ok<TStore: RecordStore>(c: spec::Config, i: int, st:
     assert forall|x: int| 0 <= x < gx::ncalls(r) implies #[trigger] gx::call_ok(r, x) by {
         assert(kad_call(st[x], st[x + 1]));
         lemma_kad_grows(st[x].log_of(), st[x + 1].log_of());
-        gx::lemma_picks_grows::<KadNodeP, spec::Packet>(st[x].log_of(), st[x + 1].log_of(), send_pkt());
+        kio::lemma_pkts_grows(st[x].sent_of(), st[x + 1].sent_of()); // [A24, KIO]
         gx::lemma_picks_grows::<KadNodeP, spec::Packet>(st[x].log_of(), st[x + 1].log_of(), recv_pkt());
     }
     assert forall|x: int| 0 <= x <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<KadNodeP, KadWire>(b, c, i, r, x) by {
         let l = st[x].log_of();
-        let sent = gx::picks(l, send_pkt());
+        let sent = kio::pkts(st[x].sent_of());
         let recvd = gx::picks(l, recv_pkt());
         assert(r.logs[x] == l && r.sent[x] == sent && r.recvd[x] == recvd);
+        lemma_kad_kept(c, i, st, ts, te, x);
+        st[x].lemma_exec_io(); // [A24, KIO] every packet of the send record is a `Send` of the log
         assert forall|u: int| 0 <= u < sent.len() implies b.recorded(c, i, l, #[trigger] sent[u]) by {
-            gx::lemma_picks_from::<KadNodeP, spec::Packet>(l, send_pkt(), u);
+            kio::lemma_tx_ok_recorded(st[x].gid(), st[x].sent_of(), l, u);
+            let p = sent[u];
+            let t = choose|t: int| 0 <= t < l.len() && #[trigger] l[t] == gk::Entry::<KadNodeP>::Send(p.dst as int, p);
+            assert(send_pkt()(l[t]) == Option::Some(p));
         }
         assert forall|q: int| 0 <= q < l.len() && b.is_rcv(#[trigger] l[q]) implies
             exists|t: int| 0 <= t < recvd.len() && b.reads(c, i, l[q], #[trigger] recvd[t]) by {

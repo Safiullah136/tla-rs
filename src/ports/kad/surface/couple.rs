@@ -448,7 +448,9 @@ impl<TStore: crate::ports::kad::record::store::RecordStore> crate::ports::kad::b
         // the application is an output it records
         &&& queue_ok_seq(self.queued_events@, self.gid(), self.glog@@)
         // [IOMatch-in] every packet the log has a segment consume, an event the host handed in reads as
-        &&& crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.ginputs@.hist(), self.glog@@)
+        &&& crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.grecvd@@, self.glog@@)
+        // [A24, KIO] every message put on a way out, with its packet, is a `Send` the log records
+        &&& crate::ports::kad::surface::io::tx_ok(self.gid(), self.gsent@@, self.glog@@)
     }
 
     /// [port, K3-7] The periodic jobs are well formed, and a provider job's snapshot holds copies of the node's own
