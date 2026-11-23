@@ -130,7 +130,7 @@ CASES = {
             ('structural', r'^wf$|_wf$|well_formed|hosted|home_of|primary_home|tx_known|is_env|action_home'),
             ('views', r'view|^spec_|lower_of|gmap|gset|gpushed|^f_|lock_at|write_at|has_version|cf_of|opt_bytes_eq|opt_slice_eq|in_range|restrict|least_g|write_matches|pending_lock|appended|buffer_frame|modify_size|cf_size|kid|kof|with_ts|ts_of|user_of|is_encoded|enc_key|dec_key|lex_lt|lock_of|write_of|bytes_len|short_len|key_hash|cur_|cb_|seek_result|next_result|write_ref_is|lock_lets_through|ts_set_has|cow_lock|write_type_of_lock|lock_type_of|newest_writer|no_data_below|entry_value|pg_frame|read_of'),
         ],
-        modules={'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'codec': 'views'},
+        modules={'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'state_match': 'coupling', 'bindings': 'bindings', 'codec': 'views'},
         entries=[('lib::ports::tikv::storage::txn::commands::commit', 'src/ports/tikv/storage/txn/commands/commit.rs', []),
                  ('lib::ports::tikv::storage::txn::commands::prewrite', 'src/ports/tikv/storage/txn/commands/prewrite.rs', []),
                  ('lib::ports::tikv::storage::mvcc::reader::point_getter', 'src/ports/tikv/storage/mvcc/reader/point_getter.rs', []),

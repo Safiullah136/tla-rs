@@ -52,7 +52,7 @@ use crate::ports::tikv::shims::concurrency_manager::lock_min;
 
 verus! {
 
-broadcast use crate::ports::tikv::surface::codec::axiom_kid, crate::ports::tikv::surface::codec::axiom_kof, axiom_with_ts;
+broadcast use crate::ports::tikv::surface::codec::axiom_kid, crate::ports::tikv::surface::codec::axiom_kof, axiom_with_ts, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 // ---------------------------------------------------------------------------------------------------
 // The batches' layout: a pessimistic record's entries (`lock_batch_p`, `lock_batch_ap`)

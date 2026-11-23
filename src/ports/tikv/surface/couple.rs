@@ -6,6 +6,7 @@
 //! one key (`lemma_commit_cert`): the action's local guard holds of the projection, the batch's two entries carry
 //! the projection to the action's effect, and the view stays well formed.
 
+use crate::ports::tikv::surface::state_match::coupled;
 use vstd::prelude::*;
 use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, Ev, TLabel, no_ev, home_of, primary_home, local_guard, local_apply, local_cert};
@@ -817,7 +818,7 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
 /// carry the Couple to the action's effect, and the view stays well formed.
 pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, lock: Lock, start_ts: TimeStamp, cts: int, b: Seq<u8>)
     requires
-        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        coupled(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         // [T3b-5 step 3b] no installed record at `cts`; a rollback at it, if any, marked on the lock (the record then
         // carries it as its flag: TiKV's overlapped rollback)
@@ -832,9 +833,9 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int)),
             commit_label(cfg, s, kid(kb), start_ts.0 as int, cts)),
-        couple(cfg, i, commit_view(v, kb, cts, b), local_apply(cfg, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int))),
-        view_ok(commit_view(v, kb, cts, b)),
+        coupled(cfg, i, commit_view(v, kb, cts, b), local_apply(cfg, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int))),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let k = kid(kb);
     let t = start_ts.0 as int;
     let ev = commit_ev(cts);
@@ -1128,7 +1129,7 @@ pub open spec fn lock_record_ok(l: Lock) -> bool {
 /// minimum is the transaction's initial floor: the client contract), and the view stays well formed.
 pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, start_ts: TimeStamp, b: Seq<u8>)
     requires
-        view_ok(v), couple(cfg, i, v, s),
+        coupled(cfg, i, v, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         lock_at(v, kb) is None,
         forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0,
@@ -1141,9 +1142,9 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: start_ts.0 as int, key: kid(kb) }),
             prewrite_label(kid(kb), start_ts.0 as int)),
-        couple(cfg, i, prewrite_view(v, kb, b), local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: start_ts.0 as int, key: kid(kb) })),
-        view_ok(prewrite_view(v, kb, b)),
+        coupled(cfg, i, prewrite_view(v, kb, b), local_apply(cfg, s, prewrite_ev(), Action::Prewrite { txn: start_ts.0 as int, key: kid(kb) })),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let k = kid(kb);
     let t = start_ts.0 as int;
     let a = Action::Prewrite { txn: t, key: k };
@@ -1511,7 +1512,7 @@ pub open spec fn read_label(v: MvccView, kb: Seq<u8>, ts: int) -> TLabel {
 /// is untouched.
 pub proof fn lemma_read_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, key: Key, ts: TimeStamp, bypass: TsSet)
     requires
-        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        coupled(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(key.0@), mine(cfg, i, kid(key.0@)),
         ts.0 < u64::MAX,
         forall|t: TimeStamp| !(#[trigger] ts_set_has(bypass, t)),
@@ -1520,8 +1521,9 @@ pub proof fn lemma_read_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, key: Key, 
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, read_ev(), Action::ReadKey { read: read_of(v, key.0@, ts.0 as int) }),
             read_label(v, key.0@, ts.0 as int)),
-        couple(cfg, i, v, local_apply(cfg, s, read_ev(), Action::ReadKey { read: read_of(v, key.0@, ts.0 as int) })),
+        coupled(cfg, i, v, local_apply(cfg, s, read_ev(), Action::ReadKey { read: read_of(v, key.0@, ts.0 as int) })),
 {
+    broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM]
     let kb = key.0@;
     let k = kid(kb);
     let t = ts.0 as int;

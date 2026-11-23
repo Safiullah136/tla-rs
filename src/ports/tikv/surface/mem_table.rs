@@ -16,6 +16,8 @@ use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_store_se
 
 verus! {
 
+broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM] `coupled` is `view_ok` and the Couple
+
 /// [PL-8c] The table's keys as the host keeps them (host-contract.md §1): distinct, hosted here, encoded, each holding a
 /// pessimistic lock in the effective column.
 pub open spec fn table_ok(cfg: TCfg, i: int, v: MvccView, keys: Seq<Seq<u8>>) -> bool {

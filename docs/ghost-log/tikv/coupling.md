@@ -1418,13 +1418,13 @@ The framework's contract (Reflex §4.2–4.3: `StateMatch`, `IOMatch`, `LogRefin
 
 | paper | TiKV | where |
 |---|---|---|
-| `StateMatch` | `state_match(cfg, i, log, v) = view_ok(v) && couple(cfg, i, v, replay(log))`: the applied MVCC view (lock, write and default column families) is well formed and represents the replay of the store's history, clause by clause (`couple`, §2) | `surface/store.rs` |
+| `StateMatch` | [SM, §4.45] `state_match(cfg, i, v, s) = sview(cfg, i, v, s) == s`, in the one format (`theory/contract-framework.md` §8.4), with its ties `replay_fields_inv`, the code's own clauses `code_inv` (`view_ok` among them) and the replay's `replay_shape`: together `coupled(cfg, i, v, replay(log))`. Until 2026-11-22 it was `view_ok(v) && couple(cfg, i, v, replay(log))` (the Couple, §2), which the proofs still use; `lemma_couple_format` proves the two equal | `surface/state_match.rs` |
 | `LogRefines` | `log_refines(cfg, i, log) = log_inv(cfg, i, log) && fully_closed(log)`: every segment of the store's history is closed and certified; across stores, `store_composed` and `theorem_run` (the run is a behaviour of the spec) | `surface/store.rs`, `surface/compose_bridge.rs` |
 | `IOMatch`, input | `io_in(cfg, si, log, env, others, cmd)`: a request's claims are records of the run (the transaction begun, its commit ticket, the primary's reply or decision for a secondary's commit or a resolver's rollback); `lemma_io_in_of_stable`: every admitted request has them | `surface/ready.rs` |
 | `IOMatch`, output | `io_out(log, outs)` over the replies a host sent (`Reply`: a commit's status, a read's value), each with its record (`reply_matched`): a status reply's `ObserveStatus` segment with the commit it reports authorized there, a read reply's `ReadKey` segment (its value `read_out`'s at that view). [CS-3] Both hosts keep it on their reply path: `CHost` in its fine invariant (`SchedGhost::outs`), `Host` in `host_inv` (`Host::outs`); a commit naming keys appends `ObserveStatus` under the engine's lock before its reply leaves, and its success means the commit at the request's timestamp (`replies::lemma_commit_reply`) | `surface/store.rs`, `surface/replies.rs`, `storage/txn/scheduler.rs` |
 | auxiliary invariants | `store_facts(cfg, i, replay(log))`: the facts the certificates read of the replayed state | `surface/couple.rs` |
 
-`store_inv(cfg, i, log, v) = log_refines && state_match && store_facts` is the code-step contract: every effect keeps it
+`store_inv(cfg, i, log, v) = log_refines && coupled && store_facts` (until [SM]: `log_refines && state_match && store_facts`) is the code-step contract: every effect keeps it
 (`effect_ok`, `Engine::write`'s precondition). Two differences from the paper's general shape. TiKV's histories are always
 fully closed — a command's segments are appended, closed, at its effect — so a code step and a closing proof coincide.
 And TiKV's RPC layer is outside the port: a request arrives as a `Command`, so the input half reads the request's claims
@@ -1991,3 +1991,106 @@ Left out, as designed: reads and async decisions (updates that name no request; 
 **Gate (TIO-6.0–6.3).** Green on `eaf51f5d` (origin/main `333794de` merged in), six jobs: 10,502 verified, 0 errors, 0
 trigger notes; step contracts no new gap; harness 671 lines identical; controls `tio6-*` 6/6 and `tio5-req` rejected.
 Logs: `~/gate-logs/tikv-crun-eaf51f5d`.
+
+### 4.45 [SM] StateMatch in the one format (2026-11-22, the user: "那你做tikv吧")
+
+The ninth case in the format of `theory/contract-framework.md` §8.4. Form only: no exec change, no strength change, the
+top theorems as they were.
+
+**Before.** `state_match(cfg, i, log, v) = view_ok(v) && couple(cfg, i, v, replay(log))`, in `surface/store.rs`. The
+Couple (`couple.rs`, §2) is a relation of about twenty clauses between the store's applied MVCC state `v` (the lock
+column, the in-memory pessimistic locks included, and the write column) and the store's projection `Proj` (23 fields).
+It is used 186 times in 16 files, and `store_inv` 50 times in 16 files, both hosts included (`Host`, and `CHost`
+through `sched_store::store_ok`). Rule 5 already held: every predicate takes the spec state `s: Proj` as an argument,
+and the port has no mirror fields.
+
+**What a reviewer reads now** (`surface/state_match.rs`):
+- `sview(cfg, i, v, s)`: the view, each of `Proj`'s fields marked. Four are `[mixed]` by key: `locks`, `installed`,
+  `mins` and `pess` are the code's on the keys the store hosts (`mine`: the lock record's transaction; the installing
+  record's commit timestamp; an async or raised lock's minimum; a pessimistic lock's `for_update_ts`) and the replay's
+  on the other keys. The other 19 are `[replay]`. No field is plain `[code]`: the equation over a whole map would need
+  the replay to have no entry for a key another store hosts, a fact about the history the Couple does not state.
+- `state_match(cfg, i, v, s) = sview(cfg, i, v, s) == s`.
+- `replay_fields_inv`: 23 ties in `Proj`'s order. Seven connect a field to the code: `tie_rollback` (subset, and the
+  cover of the rollback records by rollbacks and fences), `tie_lock_min` (a lock record's minimum; a pessimistic one's
+  is the transaction's initial floor), `tie_fence`, `tie_cp` (a pessimistic lock's conflict point), `tie_aborted`,
+  `tie_gave_up` (`giveup_plain`, `giveup_gone`), `tie_pushed` (`push_held`). Sixteen are `true` with a reason: the
+  other keys' part of the four mixed fields, `reads` (IOMatch's), `commits` and `decided` (connected through
+  `replay_shape`), the two authorities (`store_facts`'s), and the environment's seven fields (a store keeps them at
+  their initial values).
+- `code_inv(cfg, i, v)`: `view_ok`, one installing record per transaction and hosted key (what makes `installed` a
+  function of the view; the Couple implies it), a pessimistic lock record's three facts (its transaction known, its
+  floor at a secondary, no rollback of its transaction on the key), and the client contract on the records' kinds and
+  on the lock on a primary.
+- `replay_shape(cfg, i, s)` (rule 4, the replay alone): committed iff the primary's write is installed or the
+  transaction decided, at the record's timestamp; `giveup_lock`.
+- `coupled = state_match && replay_fields_inv && code_inv && replay_shape`, opaque, is what `store_inv` states
+  (`log_refines && coupled(cfg, i, v, replay(log)) && store_facts`).
+
+Clauses on a hosted key read the code-sourced fields from the code (`lock_at(v, kof(k))`, not `s.locks[k]`), so each
+clause is placed by what it then mentions: the code alone goes to `code_inv`, the code and a replay field to that
+field's tie, the replay alone to `replay_shape`. Clauses about a transaction's primary keep reading `s`, since the
+Couple does not say the primary is a hosted key.
+
+**The Couple kept (quinn's way (a)).** `lemma_couple_format`: `coupled(cfg, i, v, s) <==> view_ok(v) && couple(cfg,
+i, v, s)`, a broadcast lemma triggered on `coupled`. The proofs are unchanged: the modules that use `store_inv` or
+the certificates state `broadcast use lemma_couple_format`, at module level (Verus allows one module-level
+`broadcast use` per module, so it joins the existing line). Three modules state it inside the functions that need it
+instead: `couple.rs` in its three certificates, since the lemma reads `couple.rs`; `segments.rs` (six functions) and
+`onepc_pess.rs` (three), because at module level the axiom's presence alone made two unrelated proofs fail
+(`lemma_pinv_others_step`, a map frame, and the spelled-out fold of `lemma_async_step_async`; both pass as before
+without it). The lemma is proved through what the mixed maps hold key by key
+(`lemma_lock_maps`, `lemma_installed_map`); a map is built over a finite domain (vstd's `Map` is finite), the ids of
+the lock column's keys and of the write column's records.
+
+**The audit surface.** The TiKV index's roots include eight certificate lemmas whose statements named the Couple
+(`lemma_commit_cert`, `lemma_prewrite_cert`, `lemma_read_cert`, `lemma_abort_cert`, `lemma_collapse_cert`,
+`lemma_commit_segments`, `lemma_prewrite_segments`, `lemma_commit_marked_from_view`). Keeping them would keep the Couple
+on the surface beside the format, and the lemma's statement with them. Their statements now take and give `coupled`
+(`view_ok(v), couple(..)` in a requires became `coupled(..)`; `couple(..), view_ok(..)` in an ensures became
+`coupled(..)`); their bodies are unchanged. So the Couple and `lemma_couple_format` are internal, and no reviewer
+reads them.
+
+**Verified.** `state_match` 7/0; the 92 TiKV modules of origin/main `d1ebbbc5` 1,521/0, as at the base (10m00 against
+8m45), at the default rlimit. `scripts/statematch_lint.py` has a `tikv` row (23 fields: 4 mixed, 19 replay).
+Negative controls, each rejected with one error, in `lemma_couple_of_format` (the format gives the Couple), as quinn's
+way (a) predicts: the view's `locks` read whole from the replay (`view-locks`); `tie_fence` emptied (`tie-fence`);
+`code_inv` without one installing record per transaction and key (`code-unique`); `replay_shape` without
+`giveup_lock` (`shape-giveup`).
+
+**The audit index**, regenerated: `couple` and the old `state_match` leave it; `sview` (views), `coupled`, `code_inv`,
+`replay_shape`, `replay_fields_inv`, the 23 ties and the mixed maps' helpers (coupling) join it. The coupling category
+grows from 35 items in 251 lines to 70 in 323: the format spells out what the Couple held in one conjunction, and 16
+of the ties are `true` with their reason.
+
+**Gate.** Green on `b158f937` (origin/main `30643201` merged in), six jobs: 10,567 verified, 0 errors, 0 trigger
+notes; the audit surfaces match their indexes (TiKV 1,000 items, 17 roots); step contracts no new gap; harness 671
+lines identical; tests 2,733/0; Mako 413/0; drift clean. Logs: `~/gate-logs/tikv-statematch-b158f937`.
+
+**The field table** (generated: `python3 scripts/statematch_lint.py tikv --table`):
+
+| `Proj` field | Source | View reads | Tie | Clauses, when, relation |
+|---|---|---|---|---|
+| `locks` | mixed: hosted keys code (the lock record's transaction), other keys replay | `locks_of(cfg, i, v, s.locks)` | `tie_locks`: `true` | when: -; relation: true. reason: the code part is the hosted keys' (the view); the other keys are another store's, and nothing here stands for them. |
+| `installed` | mixed: hosted keys code (the installing record's commit timestamp), other keys replay | `installed_of(cfg, i, v, s.installed)` | `tie_installed`: `true` | when: -; relation: true. reason: as `tie_locks`, for the installed records of the other keys. |
+| `rollback` | replay | `s.rollback` | `tie_rollback`: `&&& forall\|t: int, k: int\| mine(cfg, i, k) ==> (#[trigger] s.rollback.contains((t, k)) ==> rolls_back(v, kof(k), t)) &&& forall\|t: int, k: int\| mine(cfg, i, k) && #[trigger] rolls_back(v, kof(k), t) ==> s.rollback.contains((t, k)) \|\| s.fence.contains((t, k))` | when: a hosted key. relation: subset (every rollback is a rollback record, `rolls_back`) and cover (every rollback record is a rollback or a fence: the one clause about two fields, under this one; `tie_fence` names it). |
+| `reads` | replay | `s.reads` | `tie_reads`: `true` | when: -; relation: true. reason: a read changes no state of the store; its reply is matched to its record by IOMatch (`read_out`, `reply_matched`). |
+| `lock_min` | replay | `s.lock_min` | `tie_lock_min`: `forall\|k: int\| mine(cfg, i, k) && (#[trigger] lock_at(v, kof(k))) is Some ==> s.lock_min.dom().contains(k) && (!is_pess_lock(lock_at(v, kof(k)).unwrap()) ==> s.lock_min[k] == lock_floor(lock_at(v, kof(k)).unwrap())) && (is_pess_lock(lock_at(v, kof(k)).unwrap()) ==> s.lock_min[k] == cfg.c[lock_txn(lock_at(v, kof(k)).unwrap())].initial_floor)` | when: a hosted key with a lock record. relation: eq — present; a prewrite record's minimum (`lock_floor`); a pessimistic record's minimum is not coupled: the transaction's initial floor (pessimistic.md §4). |
+| `mins` | mixed: hosted keys code (an async or raised lock record's minimum), other keys replay | `mins_of(cfg, i, v, s.mins)` | `tie_mins`: `true` | when: -; relation: true. reason: as `tie_locks`, for the minima of the other keys. |
+| `fence` | replay | `s.fence` | `tie_fence`: `forall\|t: int, k: int\| mine(cfg, i, k) ==> (#[trigger] s.fence.contains((t, k)) ==> rolls_back(v, kof(k), t) && !plain_rollback(v, kof(k), t))` | when: a hosted key. relation: subset (a fence is a protected rollback record: `check_secondary_locks`'s, never collapsed); the cover of the rollback records is `tie_rollback`'s. |
+| `pess` | mixed: hosted keys code (a pessimistic lock record's for_update_ts), other keys replay | `pess_of(cfg, i, v, s.pess)` | `tie_pess`: `true` | when: -; relation: true. reason: as `tie_locks`, for the pessimistic marks of the other keys. |
+| `cp` | replay | `s.cp` | `tie_cp`: `forall\|k: int\| mine(cfg, i, k) && (#[trigger] lock_at(v, kof(k))) is Some && is_pess_lock(lock_at(v, kof(k)).unwrap()) ==> s.cp.dom().contains((lock_txn(lock_at(v, kof(k)).unwrap()), k)) && s.cp[(lock_txn(lock_at(v, kof(k)).unwrap()), k)] == lock_at(v, kof(k)).unwrap().for_update_ts.0` | when: a hosted key with a pessimistic lock record. relation: eq (the lock's transaction's conflict point on the key is the record's `for_update_ts`); the other entries stay after their lock goes, and no clause reads them. |
+| `commits` | replay | `s.commits` | `tie_commits`: `true` | when: -; relation: true. reason: no clause reads the view; a commit is its primary's installed record or the decision (`replay_shape`), and the installed record is the view's. |
+| `decided` | replay | `s.decided` | `tie_decided`: `true` | when: -; relation: true. reason: the async decision is told to the primary and is not in its storage until the commit lands there; `replay_shape` connects it to `commits`. |
+| `aborted` | replay | `s.aborted` | `tie_aborted`: `&&& forall\|t: int\| tx_known(cfg, t) && primary_home(cfg, t) == i && rolls_back(v, kof(cfg.c[t].primary), t) ==> #[trigger] s.aborted.contains(t) &&& forall\|t: int\| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.aborted.contains(t) ==> rolls_back(v, kof(cfg.c[t].primary), t) \|\| exists\|c: int\| #[trigger] crate::ports::tikv::surface::views::has_version(v, kof(cfg.c[t].primary), c) && c > t` | when: a known transaction whose primary this store homes. relation: a rollback record of the transaction on its primary says it aborted; an aborted transaction has that record or a later version on its primary (the record collapsed, `Collapse`). An aborted transaction without the record is a given-up one (`tie_gave_up`). |
+| `gave_up` | replay | `s.gave_up` | `tie_gave_up`: `&&& giveup_plain(cfg, i, v, s) &&& giveup_gone(cfg, i, v, s)` | when: a known transaction whose primary this store homes. relation: superset — an unprotected rollback record on the primary (`giveup_plain`), and an aborted transaction whose record there is gone (`giveup_gone`, the clause about `aborted` too), were given up by the client. Its clause on the replay alone (`giveup_lock`) is `replay_shape`'s. |
+| `pushed` | replay | `s.pushed` | `tie_pushed`: `push_held(cfg, i, v, s)` | when: a known transaction whose primary this store homes. relation: bound — a pushed transaction holds its primary with a prewrite lock, or committed, or has a protected rollback record there (`push_held`). |
+| `commit_auth` | replay | `s.commit_auth` | `tie_commit_auth`: `true` | when: -; relation: true. reason: the commit authority the store gives out; `store_facts` ties it to `commits`. |
+| `abort_auth` | replay | `s.abort_auth` | `tie_abort_auth`: `true` | when: -; relation: true. reason: the abort authority the store gives out; `store_facts` ties it to `aborted`. |
+| `clock` | replay | `s.clock` | `tie_clock`: `true` | when: -; relation: true. reason: the environment node's field (the TSO's clock); a store's projection keeps its initial value (`compose.rs`'s `dinv`). |
+| `snapshots` | replay | `s.snapshots` | `tie_snapshots`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
+| `tickets` | replay | `s.tickets` | `tie_tickets`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
+| `cancelled` | replay | `s.cancelled` | `tie_cancelled`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
+| `bypass` | replay | `s.bypass` | `tie_bypass`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
+| `initial_floor` | replay | `s.initial_floor` | `tie_initial_floor`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
+| `safe_point` | replay | `s.safe_point` | `tie_safe_point`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |

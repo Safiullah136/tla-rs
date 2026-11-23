@@ -30,7 +30,7 @@ use crate::ports::tikv::surface::abort::{rl_key, rl_txn, rl_cts};
 
 verus! {
 
-broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas;
+broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 /// The engine's specification state (`Engine`'s spec accessors), as one value.
 pub ghost struct StoreSt {

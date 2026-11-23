@@ -52,7 +52,7 @@ use crate::ports::tikv::shims::engine_traits::{CF_LOCK, CF_WRITE, CF_DEFAULT};
 
 verus! {
 
-broadcast use axiom_lock_enc, axiom_with_ts, axiom_kof;
+broadcast use axiom_lock_enc, axiom_with_ts, axiom_kof, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 // ---------------------------------------------------------------------------------------------------------------
 // the batch

@@ -40,6 +40,8 @@ use crate::ports::tikv::txn_types::{Key, Mutation, OldValue, TimeStamp, TsSet, t
 
 verus! {
 
+broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM] `coupled` is `view_ok` and the Couple
+
 // ---------------------------------------------------------------------------------------------------
 // The single-store run
 // ---------------------------------------------------------------------------------------------------

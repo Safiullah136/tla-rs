@@ -24,6 +24,8 @@ use crate::ports::tikv::txn_types::OldValue;
 
 verus! {
 
+broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM] `coupled` is `view_ok` and the Couple
+
 /// [PL-6c] An item's premises (`acq_static`'s, read per item): a pessimistic transaction's request on a key it may lock,
 /// hosted here and encoded; a TSO start, a bounded TTL, the request's primary the transaction's, the feature switch off,
 /// the request's minimum at most the transaction's floor (the client contract, as the acquire's).

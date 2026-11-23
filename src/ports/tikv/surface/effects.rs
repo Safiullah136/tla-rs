@@ -82,6 +82,8 @@ use vstd::iset::ISet;
 
 verus! {
 
+broadcast use crate::ports::tikv::surface::state_match::lemma_couple_format; // [SM] `coupled` is `view_ok` and the Couple
+
 /// What the effect of `cmd`, certified at the snapshot's view `v0` and taken at the current history `h` / view `vn`,
 /// hands the store: the batch, the history extended by the command's segments, the schedule extended — with the
 /// store's invariant at the new history and view, the composition, the batch held by the command's tokens, and the

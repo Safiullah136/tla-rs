@@ -97,6 +97,16 @@ CASES = {
         replay=r'(?!)',
         forbid=r'\bevents\b|\bresponses\b|\brecvd\b|\bhistory\(',
     ),
+    # TiKV: a store's view is its MVCC state; the four per-key fields are the code's on the keys the store hosts and the
+    # replay's on the others ([mixed] by key); the proofs keep the Couple, equal to the format by `lemma_couple_format`
+    # (coupling.md §4.45)
+    'tikv': dict(
+        spec=('src/protocol/TiKV/ghost_log.rs', 'Proj'),
+        view=('src/ports/tikv/surface/state_match.rs', 'sview'),
+        ties='src/ports/tikv/surface/state_match.rs',
+        replay=r's\.{f}',
+        forbid=r'\blog\b|\breplay\(',      # the view takes the spec state, never the history
+    ),
     # quinn: three rows, the endpoint and its two kinds of stream part (nested records)
     'quinn': dict(
         spec=('src/protocol/Quic/endpoint.rs', 'Endpoint'),

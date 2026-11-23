@@ -36,7 +36,7 @@ use crate::ports::tikv::txn_types::{Key, Lock, TimeStamp};
 
 verus! {
 
-broadcast use axiom_lock_enc, axiom_with_ts;
+broadcast use axiom_lock_enc, axiom_with_ts, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 // ---------------------------------------------------------------------------------------------------------------
 // the pending locks

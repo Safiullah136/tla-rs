@@ -44,7 +44,7 @@ use crate::ports::tikv::shims::concurrency_manager::lock_min;
 
 verus! {
 
-broadcast use axiom_with_ts;
+broadcast use axiom_with_ts, crate::ports::tikv::surface::state_match::lemma_couple_format;
 
 // ---------------------------------------------------------------------------------------------------------------
 // the chain at the effect's view, its batch held
