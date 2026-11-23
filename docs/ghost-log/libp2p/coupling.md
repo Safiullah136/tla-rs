@@ -952,5 +952,9 @@ is read as is decided by the arm that consumes it. `recv_ok` ties the two (`lemm
 **Changes to executable code**: none. `hand_out` gained two ghost parameters and the entry lost its token
 parameter (`port-audit.md` §4.5).
 
-**Controls** (`scripts/kad_io_negative_controls.sh`, 8 verified and 3 lint).
+**Controls** (`scripts/kad_io_negative_controls.sh`, 8 verified and 3 lint; 11 of 11 rejected on `9c083ca2`): a
+wrapper that records nothing (`hand_out`, `park_recorded`); `hand_out` without `send_rec` in its premise; a poll
+that says it handed nothing out; `inv` without `tx_ok`; a run's call without `sent_some`; the entry not recording
+its event, and saying nothing was handed in; and the lint: a record extended in `poll_k3`, a request parked
+outside `poll_k3`, a handler given an event outside `preload_new_handler`.
 

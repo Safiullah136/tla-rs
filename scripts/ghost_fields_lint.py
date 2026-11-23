@@ -103,7 +103,8 @@ TABLE = {
     # Kademlia: `inv` has replay(glog) == node_view, and node_view reads grec, gqueries, glearned
     ('kad', 'behaviour.rs', 'Behaviour.glog'): ('H', 'the ghost log'),
     ('kad', 'behaviour.rs', 'Behaviour.gcfg'): ('K', 'the model constants'),
-    ('kad', 'behaviour.rs', 'Behaviour.ginputs'): ('IO', 'the events the host handed in (IOMatch-in)'),
+    ('kad', 'behaviour.rs', 'Behaviour.gsent'): ('IO', 'the messages put on a way out to a handler, each with its packet (A24, KIO)'),
+    ('kad', 'behaviour.rs', 'Behaviour.grecvd'): ('IO', 'the events the handlers handed in (IOMatch-in; IoRec since A24)'),
     ('kad', 'query/peers/closest/disjoint.rs', 'ClosestDisjointPeersIter.glearned'):
         ('MIRROR', "the peers the spec's union view learned from recorded replies (KAD-10)"),
     ('kad', 'behaviour.rs', 'Behaviour.gtab'):
