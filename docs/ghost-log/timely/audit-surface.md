@@ -51,13 +51,13 @@ Method declarations whose contracts every implementation the host supplies is as
 | scope | 22 | 61 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | scope-generated | 1 | 50 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
 | coupling | 10 | 37 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
-| bindings | 22 | 82 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
-| trusted | 109 | 311 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
+| bindings | 20 | 80 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
+| trusted | 107 | 300 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 48 | 234 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | instance | 36 | 229 | the protocol-side log instance (labels, `action_holds`, the composition step) |
-| library | 57 | 262 | the common library's visible definitions (shared by the four cases, read once) |
+| library | 58 | 263 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 104 | 502 | the protocol specification (hand-written) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **823** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **810** | |
 
 ## views (91 items, 332 lines)
 
@@ -211,7 +211,7 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `obeys_refines_spec` | `src/ports/timely/progress/timestamp.rs:401` | 1 |  |
 | `spec_records` | `src/ports/timely/progress/subgraph.rs:448` | 1 | [D4] The initial records (what `initialize` injected), for contracts. |
 
-## bindings (22 items, 82 lines)
+## bindings (20 items, 80 lines)
 
 what the code emits or consumes against what the log records (the framework's obligations 2 and 3).
 
@@ -233,14 +233,12 @@ what the code emits or consumes against what the log records (the framework's ob
 | `output_loc` | `src/ports/timely/outputs.rs:24` | 3 | The scope's output `o` as a location of the graph: child 0's input `o`. |
 | `res_of` | `src/ports/timely/surface/bindings.rs:58` | 3 | A summary's action on a timestamp, as a function. |
 | `spec_pushed` | `src/ports/timely/progress/reachability.rs:1296` | 3 | [D2] The pushed changes, for contracts. |
-| `received` | `src/ports/timely/progress/broadcast.rs:56` | 1 | [IOMatch-in] The transport's record of what it delivered: the messages taken out of the puller so far, in order, each as its sender, its sequence number and ... |
-| `received` | `src/ports/timely/progress/broadcast.rs:221` | 1 | [IOMatch-in] What the transport has delivered to this worker (the channel's record). |
-| `sent` | `src/ports/timely/progress/broadcast.rs:52` | 1 | [R8] The transport's record: the batches handed to the pusher so far, in order, as the spec's multisets over `(location, time)`. The model of the channel the... |
-| `sent` | `src/ports/timely/progress/broadcast.rs:219` | 1 | [R8] What this caster has handed the transport (the channel's record). |
+| `received` | `src/ports/timely/progress/broadcast.rs:212` | 1 | [IOMatch-in] What the transport has delivered to this worker (the channel's record). |
+| `sent` | `src/ports/timely/progress/broadcast.rs:210` | 1 | [R8] What this caster has handed the transport (the channel's record). |
 | `spec_received` | `src/ports/timely/progress/subgraph.rs:703` | 1 | [IOMatch-in] What the transport has delivered to the worker (the progcaster's record), for contracts. |
 | `spec_sent` | `src/ports/timely/progress/subgraph.rs:701` | 1 | [R8] What the worker has handed its transport (the progcaster's record), for contracts. |
 
-## trusted (109 items, 311 lines)
+## trusted (107 items, 300 lines)
 
 contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host).
 
@@ -248,13 +246,13 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 |---|---|---|---|
 | `assemble` | `src/ports/timely/progress/subgraph.rs:1015` | 38 | [port, D2, T13] The constructor's last step: the fields `build` computed, as one scope. Trusted at D2 (construction is plain Rust); the postcondition is the ... |
 | `allocate_with` | `src/ports/timely/progress/reachability.rs:1813` | 19 |  |
-| `pull` | `src/ports/timely/progress/broadcast.rs:84` | 13 | `self.puller.pull()`, the message taken out of the puller's slot (the original drains it in place; the slot's content is dead either way). A delivered messag... |
-| `push` | `src/ports/timely/progress/broadcast.rs:63` | 10 | `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot. [SB-3] IOMatch at the send: the caller names the message its log rec... |
+| `pull` | `src/ports/timely/progress/broadcast.rs:74` | 8 | `self.puller.pull()`, the message taken out of the puller's slot (the original drains it in place; the slot's content is dead either way). A delivered messag... |
 | `sort_by_first_key` | `src/ports/timely/shims.rs:1208` | 8 | `sort_unstable_by(\|x, y\| x.0.cmp(&y.0))` on pairs: a permutation, sorted by the first component (by `Ord`'s `cmp_spec`, for a key type whose `cmp` is specifi... |
-| `log_recv` | `src/ports/timely/progress/broadcast.rs:149` | 7 | The receive-side log: the `iter()` inside compacts the received batch (its keys stay). |
+| `log_recv` | `src/ports/timely/progress/broadcast.rs:134` | 7 | The receive-side log: the `iter()` inside compacts the received batch (its keys stay). |
 | `peek` | `src/ports/timely/shims.rs:453` | 7 |  |
 | `pop` | `src/ports/timely/shims.rs:440` | 7 |  |
 | `is_empty` | `src/ports/timely/shims.rs:2302` | 6 | `ChangeBatch::is_empty` through the guard (the contract is that method's). |
+| `push` | `src/ports/timely/progress/broadcast.rs:57` | 6 | `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot. [SB-3] IOMatch at the send: the caller names the message its log rec... |
 | `sort` | `src/ports/timely/shims.rs:1232` | 6 | `sort`: a permutation, as above. |
 | `drain` | `src/ports/timely/shims.rs:1137` | 5 | `drain(..)`: hands out every element and leaves the vector empty (a heap buffer keeps its capacity; the inline elements are handed out without allocating). |
 | `drain_vec` | `src/ports/timely/shims.rs:1359` | 5 |  |
@@ -301,7 +299,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `is_empty` | `src/ports/timely/shims.rs:472` | 2 |  |
 | `is_zero` | `src/ports/timely/shims.rs:714` | 2 | [port, G1] `summary == &Default::default()`: the default is the zero summary (G10), and `==` is equality on every summary type the port runs with (the intege... |
 | `len` | `src/ports/timely/shims.rs:465` | 2 |  |
-| `log_send` | `src/ports/timely/progress/broadcast.rs:113` | 2 | The send-side log: `changes` is compact already, so the `iter()` inside changes nothing. |
+| `log_send` | `src/ports/timely/progress/broadcast.rs:98` | 2 | The send-side log: `changes` is compact already, so the `iter()` inside changes nothing. |
 | `new` | `src/ports/timely/shims.rs:424` | 2 |  |
 | `partition_point` | `src/ports/timely/shims.rs:1267` | 2 | `partition_point`: an index within bounds (where the predicate flips is the caller's business). |
 | `position` | `src/ports/timely/progress/reachability.rs:3442` | 2 | `get_mut`, as the position of the key's entry (the caller indexes `entries`). |
@@ -338,7 +336,6 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `outputs` | `src/ports/timely/shims.rs:2161` | 1 |  |
 | `path` | `src/ports/timely/progress/subgraph.rs:1093` | 1 |  |
 | `pending` | `src/ports/timely/shims.rs:2287` | 1 |  |
-| `received` | `src/ports/timely/progress/broadcast.rs:56` | 1 | [IOMatch-in] The transport's record of what it delivered: the messages taken out of the puller so far, in order, each as its sender, its sequence number and ... |
 | `record_count` | `src/ports/timely/shims.rs:2687` | 1 |  |
 | `record_count` | `src/ports/timely/shims.rs:2745` | 1 |  |
 | `record_count` | `src/ports/timely/shims.rs:2766` | 1 |  |
@@ -347,7 +344,6 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `remaining` | `src/ports/timely/shims.rs:983` | 1 |  |
 | `remaining` | `src/ports/timely/shims.rs:1342` | 1 |  |
 | `schedule` | `src/ports/timely/progress/subgraph.rs:1099` | 1 |  |
-| `sent` | `src/ports/timely/progress/broadcast.rs:52` | 1 | [R8] The transport's record: the batches handed to the pusher so far, in order, as the spec's multisets over `(location, time)`. The model of the channel the... |
 | `shape` | `src/ports/timely/progress/broadcast.rs:47` | 1 |  |
 | `validate_progress` | `src/ports/timely/progress/subgraph.rs:3174` | 1 |  |
 | `view` | `src/ports/timely/shims.rs:419` | 1 |  |
@@ -386,7 +382,7 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `keys_subset` | `src/ports/timely/progress/change_batch.rs:81` | 3 | [D2] Every key of `a` is a key of `b`: what compaction keeps (it merges and drops entries, never invents a key) and what `update` adds one key to. |
 | `node0_rows_empty` | `src/ports/timely/refine.rs:1619` | 3 | [D7] Node 0 (the scope itself) has no internal connectivity in the tracker's tables (`build_tracker` gives each of its ports `PortConnectivity::default()`). |
 | `nonzero_delta` | `src/ports/timely/shims.rs:1001` | 3 | The predicate `retain_nonzero` keeps (one spec closure, so every use is the same term). |
-| `shape` | `src/ports/timely/progress/broadcast.rs:214` | 3 |  |
+| `shape` | `src/ports/timely/progress/broadcast.rs:205` | 3 |  |
 | `shape` | `src/ports/timely/progress/reachability.rs:1275` | 3 | [D2] The tracker's shape, for contracts (the field is private). |
 | `shape_nonneg` | `src/ports/timely/alpha.rs:445` | 3 | A shape whose counts are non-negative (every shape of a tracker is). |
 | `shape_of` | `src/ports/timely/progress/reachability.rs:1201` | 3 | [D2] The number of input and output ports of every operator. |
@@ -454,7 +450,7 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `n` | `src/protocol/Timely/ghost_log_compose.rs:220` | 1 |  |
 | `node_of` | `src/protocol/Timely/ghost_log_compose.rs:231` | 1 |  |
 
-## library (57 items, 262 lines)
+## library (58 items, 263 lines)
 
 the common library's visible definitions (shared by the four cases, read once).
 
@@ -517,6 +513,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `nevents` | `src/protocol/ghost_log_compose.rs:504` | 1 |  |
 | `node_of` | `src/protocol/ghost_log_compose.rs:233` | 1 | Node `i`'s state in a distributed state. |
 | `view` | `src/protocol/ghost_log_handle.rs:331` | 1 | The history's records. |
+| `view` | `src/protocol/ghost_log_io.rs:34` | 1 | The messages, in the order they crossed. |
 
 ## spec (104 items, 502 lines)
 

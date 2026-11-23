@@ -45,15 +45,9 @@ pub struct ProgressChannel<T: Timestamp> {
 
 impl<T: Timestamp> ProgressChannel<T> {
     pub uninterp spec fn shape(&self) -> Seq<(int, int)>;
-    /// [R8] The transport's record: the batches handed to the pusher so far, in order, as the
-    /// spec's multisets over `(location, time)`. The model of the channel the output binding
-    /// (`Subgraph::logs_core`) is stated against; the composition's FIFO queues are fed by the
-    /// same `Send` records (G2).
-    pub uninterp spec fn sent(&self) -> Seq<ZMset<(int, T)>>;
-    /// [IOMatch-in] The transport's record of what it delivered: the messages taken out of the puller so far,
-    /// in order, each as its sender, its sequence number and the spec's multiset of its batch. The model of
-    /// the channel the input binding (`Subgraph::logs_core`) is stated against.
-    pub uninterp spec fn received(&self) -> Seq<(int, int, ZMset<(int, T)>)>;
+    // [A24, TMIO] The transport keeps no record any more: what was handed to the pusher and what the puller delivered
+    // cross the caster's own records (`Progcaster::gsent`, `grecvd`, the library's `IoRec`) in `Progcaster::send` and
+    // `recv`, the only callers of `push` and `pull` (`scripts/io_boundary_lint.py`).
 
     /// `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot.
     /// [SB-3] IOMatch at the send: the caller names the message its log records (`auth`, ghost); while the batch's
@@ -66,10 +60,6 @@ impl<T: Timestamp> ProgressChannel<T> {
         ensures
             self.shape() == old(self).shape(),
             r is Some ==> r == to_push,
-            // [R8] a pushed batch is appended to the record; nothing else changes it
-            to_push is Some ==> self.sent() == old(self).sent().push(batch_msg(self.shape(), to_push.unwrap().payload.2@)),
-            to_push is None ==> self.sent() == old(self).sent(),
-            self.received() == old(self).received(), // [IOMatch-in] pushing changes nothing on the receive side
     {
         let mut to_push = to_push;
         self.pusher.push(&mut to_push);
@@ -84,11 +74,6 @@ impl<T: Timestamp> ProgressChannel<T> {
     pub fn pull(&mut self) -> (r: Option<ProgressMsg<T>>)
         ensures
             self.shape() == old(self).shape(),
-            self.sent() == old(self).sent(), // [R8] pulling changes nothing on the send side
-            // [IOMatch-in] a delivered message is appended to the record; nothing else changes it
-            r is Some ==> self.received() == old(self).received().push((r.unwrap().payload.0 as int, r.unwrap().payload.1 as int,
-                batch_msg(self.shape(), r.unwrap().payload.2@))),
-            r is None ==> self.received() == old(self).received(),
             r is Some ==> r.unwrap().payload.2.wf() && r.unwrap().payload.2.wf_ord(),
             r is Some ==> forall|i: int| 0 <= i < r.unwrap().payload.2@.len()
                 ==> Tracker::<T>::loc_ok(self.shape(), (#[trigger] r.unwrap().payload.2@[i]).0.0),
@@ -203,6 +188,12 @@ pub struct Progcaster<T:Timestamp> {
     channel_identifier: usize,
     /// An optional logger to record progress messages.
     progress_logging: ProgressLogging<T>,
+    /// [A24, TMIO] The send record: the batches handed to the transport's pusher, in order, as the spec's multisets
+    /// over `(location, time)`; crossed in `send` only, before the hand-over.
+    gsent: Tracked<crate::protocol::ghost_log_io::IoRec<ZMset<(int, T)>>>,
+    /// [A24, TMIO] The receive record: the messages the transport's puller delivered, in order, each as its sender,
+    /// its sequence number and the spec's multiset of its batch; crossed in `recv` only, as each is taken.
+    grecvd: Tracked<crate::protocol::ghost_log_io::IoRec<(int, int, ZMset<(int, T)>)>>,
 }
 
 impl<T:Timestamp+Send> Progcaster<T> {
@@ -216,9 +207,9 @@ impl<T:Timestamp+Send> Progcaster<T> {
     }
 
     /// [R8] What this caster has handed the transport (the channel's record).
-    pub closed spec fn sent(&self) -> Seq<ZMset<(int, T)>> { self.channel.sent() }
+    pub closed spec fn sent(&self) -> Seq<ZMset<(int, T)>> { self.gsent@@ }
     /// [IOMatch-in] What the transport has delivered to this worker (the channel's record).
-    pub closed spec fn received(&self) -> Seq<(int, int, ZMset<(int, T)>)> { self.channel.received() }
+    pub closed spec fn received(&self) -> Seq<(int, int, ZMset<(int, T)>)> { self.grecvd@@ }
 
     /// Sends pointstamp changes to all workers.
     // [R8] Returns (ghost) whether a batch went out: the transport receives the compacted buffer
@@ -256,6 +247,13 @@ impl<T:Timestamp+Send> Progcaster<T> {
                     assert(zmset_of(compacted) == zmset_of(old(changes)@));
                     assert(batch_msg(self.shape(), compacted) == batch_msg(self.shape(), old(changes)@));
                 }
+            }
+            // [A24, TMIO] the batch crosses the send record, then is handed to the transport (record before hand-out)
+            proof {
+                let ghost s0 = self.gsent@@;
+                let ghost m = batch_msg(self.shape(), compacted);
+                self.gsent.borrow_mut().cross(seq![m]);
+                crate::protocol::ghost_log_io::lemma_crossed_one(s0, self.gsent@@, m);
             }
             let to_push = self.channel.push(to_push, Ghost(auth), Ghost(known));
             proof {
@@ -320,6 +318,13 @@ impl<T:Timestamp+Send> Progcaster<T> {
             // [port, D2, T13] the message is owned (taken out of the puller's slot): `.payload`
             // instead of the `Deref` the original goes through.
             let mut message = message;
+            // [A24, TMIO] the delivered message crosses the receive record as it is taken
+            proof {
+                let ghost r0 = self.grecvd@@;
+                let ghost m = (message.payload.0 as int, message.payload.1 as int, batch_msg(self.shape(), message.payload.2@));
+                self.grecvd.borrow_mut().cross(seq![m]);
+                crate::protocol::ghost_log_io::lemma_crossed_one(r0, self.grecvd@@, m);
+            }
             let source = message.payload.0;
             let counter = message.payload.1;
             let recv_changes = &mut message.payload.2;
@@ -429,6 +434,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
             identifier,
             channel_identifier,
             progress_logging: ProgressLogging::new(progress_logging),
+            gsent: Tracked::assume_new(), grecvd: Tracked::assume_new(), // [A24, TMIO] the records (plain Rust: ghost, erased)
         }
     }
 }

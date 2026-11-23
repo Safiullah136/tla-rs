@@ -98,6 +98,13 @@ CASES = {
         'src/ports/qdrant/host/entry.rs': dict(wrappers=['apply_normal_entry']),
         'src/ports/qdrant/host/mod.rs': dict(fields=['ConsensusManager.responses', 'ConsensusManager.recvd']),
     },
+    # [A24, TMIO] Timely (timely/roadmap.md): the progress channel. `Progcaster::send` hands a batch to the trusted
+    # pusher, `Progcaster::recv` takes the delivered messages from the trusted puller; the caster holds both records.
+    # (Data messages between operators are outside the progress protocol's spec: no record.)
+    'timely': {
+        'src/ports/timely/progress/broadcast.rs': dict(
+            wrappers=['send', 'recv'], fields=['Progcaster.gsent', 'Progcaster.grecvd']),
+    },
     # [A24] openraft (openraft/roadmap.md 0.10; the receive record since phase 2). The Engine
     # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them
     # (`handle_vote_req`'s reply); the carrier's `broadcast_heartbeat` hands the heartbeat events to the workers;
@@ -134,6 +141,8 @@ RAW = {
     # Kademlia: a request is parked for a dial only where `poll_k3` records it, and a new connection's handler is
     # given the parked requests only by `preload_new_handler` (outside the verified region: KG20)
     'kad': [(r'\.pending_rpcs\.push\(', 'poll_k3'), (r'\.on_behaviour_event\(', 'preload_new_handler')],
+    # [A24, TMIO] the trusted transport's two calls, each inside the caster's wrapper only
+    'timely': [(r'\.channel\.push\(', 'send'), (r'\.channel\.pull\(', 'recv')],
 }
 
 # [A24, phase 2, step 3] OpenRaft's readings that depend on the receiver's state, and their rows: file -> function ->
@@ -147,7 +156,7 @@ ANN = {
 }
 
 # Cases whose I/O records are not yet `IoRec` (contract-framework §8.5, the plan's steps 1 to 3): listed, not checked.
-PENDING = ['timely']
+PENDING = []
 
 
 def enclosing_fn(lines, i):
@@ -229,7 +238,7 @@ def main():
         print(b)
     print(f"io boundary: {seen['fields']} record fields, {seen['cross']} extensions, {seen['fresh']} fresh records, "
           f"{seen['calls']} calls of listed crossings, {seen['raw']} raw hand-overs, {seen['ann']} row-tagged readings over "
-          f"{len(CASES)} case(s) ({', '.join(CASES)}); not yet on IoRec: {', '.join(PENDING)}; "
+          f"{len(CASES)} case(s) ({', '.join(CASES)}); not yet on IoRec: {', '.join(PENDING) or 'none'}; "
           f"{'no violation' if not bad else str(len(bad)) + ' VIOLATION(S)'}")
     sys.exit(1 if bad else 0)
 
