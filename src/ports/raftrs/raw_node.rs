@@ -57,7 +57,8 @@ use crate::ports::raftrs::raft::RaftCore; // [0b-0] named in the advance contrac
 verus! {
 
 
-broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 H3] the view over a view is the view
+broadcast use crate::ports::raftrs::surface::bindings::lemma_sent_step, crate::ports::raftrs::surface::bindings::lemma_recv_step, crate::ports::raftrs::surface::bindings::lemma_recv_step_none, // [8.6] the steps' two halves against the log, from `wf` and the core's `recvs_of`
+    crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 H3] the view over a view is the view
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
@@ -1163,7 +1164,8 @@ impl<T: Storage> RawNode<T> {
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
                 ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(old(self).raft.universe(), old(self).raft.c@, m.snapshot.unwrap()),
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@) || crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, self.recvd@@, seq![m]), // [A24] IOMatch at the step: what crossed
+        ensures crate::ports::raftrs::surface::bindings::recv_step(old(self).recvd@@, self.recvd@@, self.raft.universe(), old(self).raft.log@@, self.raft.log@@), // [8.6] against the log: every `Recv` written here reads the message handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@) || crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, self.recvd@@, seq![m]), // [A24] IOMatch at the step: what crossed
     {
         if Self::gated_msg_type(m.get_msg_type()) {
             return Err(Error::StepOutsideGate);
@@ -1189,7 +1191,8 @@ impl<T: Storage> RawNode<T> {
             old(self).persist_storage_ok(),
             old(self).ready_matches(rd), // [0b-0]
             old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9] `advance` applies up to the last Ready's committed entries
-        ensures r is Ok ==> crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, r->Ok_0.spec_messages()), r is Err ==> crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+        ensures crate::ports::raftrs::surface::bindings::sent_step(old(self).sent@@, self.sent@@, self.raft.universe(), self.raft.log@@), // [8.6] against the log: what was handed out here is recorded
+            r is Ok ==> crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, r->Ok_0.spec_messages()), r is Err ==> crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
             r is Ok ==> self.light_certified(r->Ok_0), // [A13 F3]
     {
         if !self.persist_records_check(rd.number()) {
@@ -1344,7 +1347,8 @@ impl<T: Storage> RawNode<T> {
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).raft.step_pre(m),
             old(self).raft.propose_in_universe(m), // [A9 B34]
-        ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, self.recvd@@, seq![m]), // [A24] IOMatch at the step: what crossed
+        ensures crate::ports::raftrs::surface::bindings::recv_step(old(self).recvd@@, self.recvd@@, self.raft.universe(), old(self).raft.log@@, self.raft.log@@), // [8.6] against the log: every `Recv` written here reads the message handed in
+            crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, self.recvd@@, seq![m]), // [A24] IOMatch at the step: what crossed
             self.recvd@@ == old(self).recvd@@.push(m), // [A19] the message joins the I/O record
     {
         proof { self.recvd.borrow_mut().cross(seq![m]); crate::protocol::ghost_log_io::lemma_crossed_one(old(self).recvd@@, self.recvd@@, m); } // [A19, A24] the receive wrapper: the message handed in joins the record
@@ -1523,7 +1527,8 @@ impl<T: Storage> RawNode<T> {
             (old(self).prev_ss.raft_state != StateRole::Leader && old(self).raft.r.state == StateRole::Leader) ==>
                 forall|i: int| 0 <= i < old(self).records@.len() ==>
                     (#[trigger] old(self).records@[i]).last_entry is None && old(self).records@[i].snapshot is None,
-        ensures crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, rd.spec_light_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+        ensures crate::ports::raftrs::surface::bindings::sent_step(old(self).sent@@, self.sent@@, self.raft.universe(), self.raft.log@@), // [8.6] against the log: what was handed out here is recorded
+            crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, rd.spec_light_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
             self.records@.len() > 0,
             // [A11 B45] every message this Ready hands out has its sends in the Ready's
             // certificate (the last pending one): a host that sends them only after the
@@ -1964,7 +1969,8 @@ impl<T: Storage> RawNode<T> {
             // [A9] the host applied every configuration entry the Readies handed it
             // (`apply_conf_change`, in log order) before advancing
             old(self).raft.apply_ok(old(self).commit_since_index as int),
-        ensures crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, light.spec_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+        ensures crate::ports::raftrs::surface::bindings::sent_step(old(self).sent@@, self.sent@@, self.raft.universe(), self.raft.log@@), // [8.6] against the log: what was handed out here is recorded
+            crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, light.spec_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
             self.light_certified(light), // [A13 F3]
     {
         let applied = self.commit_since_index;
@@ -1986,7 +1992,8 @@ impl<T: Storage> RawNode<T> {
     pub fn advance_append(&mut self, rd: Ready) -> (light: LightReady)
         requires old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
             old(self).snap_records_ok(), // [A10 B43]
-        ensures crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, light.spec_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+        ensures crate::ports::raftrs::surface::bindings::sent_step(old(self).sent@@, self.sent@@, self.raft.universe(), self.raft.log@@), // [8.6] against the log: what was handed out here is recorded
+            crate::protocol::ghost_log_io::sent_gains(old(self).sent@@, self.sent@@, light.spec_messages()), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
             self.raft.prs.conf == old(self).raft.prs.conf,
             // [A13 F3, B45] the LightReady has a certificate of its own (the last pending one):
             // its messages are recorded in it, and it carries the hard state with the LightReady's

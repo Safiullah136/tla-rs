@@ -1635,6 +1635,14 @@ cases left: a lifetime invariant of the form "every record entry is in the log" 
 free; one of the form "every receipt of the log reads some record entry" does not give the receive half, and the
 cost is a clause on every function between the entry and the log.
 
+**raft-rs as built (2026-11-24, branch `raftrs-iomatch-step`; `raftrs/roadmap.md` A25).** *Among* in both
+directions (`bindings::sent_step`, `bindings::recv_step`) at the six steps that do I/O. The send half is from
+`sent_ok` in `wf`, as in Kademlia. The receive half cost nothing below the top: the core has stated `recvs_of`
+(every `Recv` this call wrote reads the message it was handed) on `Raft::step` and its handlers since A19, so the
+step's statement is that clause and the record's gain. The contrast with Kademlia is the point: a case whose inner
+functions already state the per-call receive fact gets the step's half by one lemma; a case that kept only the
+lifetime invariant has to add the clause all the way down.
+
 **Plan for the other cases (2026-11-23; one session per case, in parallel).**
 
 *Goal, the same for every case.* Every top-level function that does I/O in a direction states, in its own
@@ -1665,7 +1673,7 @@ found three steps that stated the gain and not the log.
 | quinn | done (above) | | | |
 | Qdrant | `src/ports/qdrant/host/entry.rs` (`apply_entries`, `apply_normal_entry`), `host/agreement.rs` `rx_inv` | send: `sent_gains(.., answers_since(h0, h1))`, an equation already. Receive: `recvd_gains` with the record's own suffix, the tie to the agreement log only in `rx_inv` | send: `sent_equal`. Receive: state at the step what `rx_inv` gives over the step (the readings gained are the agreement log's new entries): `recvd_equal` if it holds per step, else `recvd_among` | half a day to a day; both steps are guarded by `no_conf_changes` (R1), keep the guard |
 | TiKV | `src/ports/tikv/storage/txn/scheduler.rs` (`run_next`, `effect`, `deadline`, `arrive`), `surface/store.rs` `replied`, `io_out`; `host_call` | receive: `host_call` (the new segments claim only what a request handed in carries). Send: `replied` says which replies; that each observed reply is in the history is in `io_out` (invariant) | send: `sent_among` at the three reply steps with the reading "a reply the spec observes is matched in the history" (`reply_matched`; replies the spec does not observe are vacuous). Receive: restate `host_call`'s clause as `recvd_among` if its shape fits (it is over `ins`, the whole record, not the gain: say so if it does not) | a day; the sequential `Host` only (the concurrent `CHost`'s steps are critical sections, outside the step table) |
-| raft-rs | `src/ports/raftrs/raw_node.rs` (`ready`, `advance*`, `step`, `step_checked`), `surface/bindings.rs` `sent_ok`, `recvd_ok`, `surface/step.rs` (`step_contract!`) | half 1 with the real messages; half 2 only in `wf` (lifetime `sent_ok`, `recvd_ok`) | send: `sent_among` at the four emitting steps, reading "every component of the message is recorded" (`comps_recorded_in`, for a modeled type). Receive: `recvd_among` at `step` / `step_checked` with `recv_reads` from this call's log length. Both follow from `wf` after the step plus half 1; put the derivation in one lemma each | a day; 27 methods carry the macro, only six do I/O. `wf` is large: prove the lemmas outside the step bodies |
+| raft-rs | done (above) | | | |
 | Kademlia | done (above) | | | |
 | Timely | `src/ports/timely/progress/subgraph.rs` (`Subgraph::step`, `outputs_ok`, `logs`), `progress/broadcast.rs` (`Progcaster::send` / `recv`) | half 1 at the caster's two methods only; `step` states `wf`, `logs`, growth; not on the strict check | first the strict check (half 1 at `step`: what the caster's two records gained), then half 2: the batch sent is the log's `SendUpd` (the lifetime equation is inside `logs`, guarded), the batches received are its `RecvUpd`s | 1 to 2 days; `timely/roadmap.md` §13 lists strict steps and the run model on the records as left |
 | delta-rs | `src/ports/deltars/kernel/transaction/mod.rs` (`into_future_entry`), `shims/object_store.rs`, `coupling/writer.rs` `io_ok` | half 1 at the store shims; the entry states the run's result (`writer_ok`, `wl_done`); not in the step table | add the case to the step table with the entry as its one step; state there what the two records gained over the commit and `io_ok`'s two halves as `sent_equal` (the log's sends are the puts, in order) and `recvd_among` | 1 to 2 days; the entry is `async` (ghost arguments are plain `Ghost` values there) |

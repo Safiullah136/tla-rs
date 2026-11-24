@@ -2587,3 +2587,31 @@ Verified: `ports::raftrs::raw_node` 71/0, `ports::raftrs_exec_bridge` 12/0, `por
 
 Left as a host contract: the `pub` fields `RawNode::raft` and `Raft::msgs` (upstream's), through which a host
 could read the queue or call `Raft::step` without the record.
+
+### A25: IOMatch at a step, against the log (2026-11-24, branch `raftrs-iomatch-step`; theory/contract-framework.md §8.6)
+
+A24 left the two halves of IOMatch against the log in `RawNode::wf` in their lifetime form (`sent_ok`, `recvd_ok`).
+The six steps that do I/O now state them of the call, in the library's forms (`surface/bindings.rs`).
+
+- *Send* (`sent_step`, the library's `sent_among` with `msg_rec`): at `ready`, `advance`, `advance_append` and
+  `advance_checked`, the send record only grew and every message it gained in this call, if of a modeled type, has
+  every component recorded as a `Send` of the log after the call. From `sent_ok` after the step and the gain
+  (`lemma_sent_step`). *Among*, not *equal*: a message is recorded by the step that queues it and handed out by a
+  later `ready` or `advance`.
+- *Receive* (`recv_step`, the library's `recvd_among` with `rx_reads`): at `step` and `step_checked`, the receive
+  record only grew and every `Recv` the log gained in this call reads a message the record gained in this call.
+  The core already stated it per call (`recvs_of`, on `Raft::step` and every handler under it, since A19), so
+  nothing was added below `RawNode`: `lemma_recv_step` is `recvs_of` and the record's gain, and
+  `lemma_recv_step_none` covers the returns that leave the log as it was. *Among*, not *equal*: a message may be
+  handed in and no `Recv` recorded.
+- The three lemmas are broadcast in `raw_node.rs` (the predicates are opaque and appear in these six contracts
+  only), so no step's proof gained a line.
+- `scripts/locality/step_contracts.py`: raft-rs is `log_io`; the six steps are marked `in log`.
+- Audit surface regenerated: bindings +4 (`msg_rec`, `recv_step`, `rx_reads`, `sent_step`), library +3 (`gain`,
+  `recvd_among`, `sent_among`), the six entries restated.
+- Controls: `scripts/raftrs_step_negative_controls.sh` (the send half without `sent_ok`; the receive half without
+  `recvs_of`; a reading that asks more than the core states; the step check on `ready` and `step` without the
+  statements).
+- No executable line changed.
+- *Gate* on `337ed72f`: all six jobs pass, 10,620 verified, 0 errors, 0 trigger notes; controls 4 of 4 rejected.
+  Logs in `~/gate-logs/raftrs-iomatch-step-337ed72f`.
