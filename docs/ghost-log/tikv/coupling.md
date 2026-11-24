@@ -2134,3 +2134,6 @@ matched in the history *before* the step (`tk8-before`: a commit's status is rec
 `recvd_among` in place of `recvd_within` (`tk8-gain`: the request arrived at an earlier step).
 
 Verified at the default rlimit: `ghost_log_io` + `run_model` 41, `store` 10, `scheduler` 133, 0 errors, no trigger notes.
+
+**Gate.** Green on `58f1f7e9` (from origin/main `a30f4af6`), six jobs: 10,610 verified, 0 errors, 0 trigger notes; step
+contracts no new gap; harness 671 lines identical. Logs: `~/gate-logs/tikv-iostep-58f1f7e9`.
