@@ -1317,3 +1317,6 @@ No executable line changed. Verified at the default rlimit: `progress::broadcast
 `lemma_io_step`), 0 errors, no trigger notes.
 
 Still open from §13: the run model on the records (`protocol/Timely/exec.rs` reads sends and receipts off the log).
+
+**Gate.** Green on `ff5940f2` (from origin/main `0dab81b9`), six jobs: 10,618 verified, 0 errors, 0 trigger notes; the
+audit surface matches the index; step contracts no new gap. Logs: `~/gate-logs/timely-iostep-ff5940f2`.
