@@ -1320,3 +1320,6 @@ Still open from §13: the run model on the records (`protocol/Timely/exec.rs` re
 
 **Gate.** Green on `ff5940f2` (from origin/main `0dab81b9`), six jobs: 10,618 verified, 0 errors, 0 trigger notes; the
 audit surface matches the index; step contracts no new gap. Logs: `~/gate-logs/timely-iostep-ff5940f2`.
+
+**Merge gate.** Green on `350471d9` (origin/main `93d11477`, raft-rs's §8.6, merged in), six jobs: 10,621 verified, 0
+errors, 0 trigger notes; step contracts no new gap. Logs: `~/gate-logs/timely-iostep-350471d9`.
