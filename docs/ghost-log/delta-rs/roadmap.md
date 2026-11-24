@@ -461,3 +461,8 @@ theorem are as they were.
   | `dl9-nostate` | the step's statement without `io_ok` | `lemma_io_step` |
   | `dl9-step` | the entry does not state `io_step` | `step_contracts.py --check` (the entry, send and receive) |
 
+- **Gate** on `2fa71102` (this branch with `origin/main` `499d603f` merged in, which brought Timely's step): all six
+  jobs pass, 10,622 verified, 0 errors, 0 trigger notes. The three verifier controls were run on the branch before
+  the merge (`730149f4`'s tree), `dl9-step` on `2fa71102`: 4 of 4 rejected. Logs in
+  `~/gate-logs/deltars-iomatch-step-2fa71102`.
+
