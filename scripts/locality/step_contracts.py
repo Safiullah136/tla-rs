@@ -83,6 +83,7 @@ STEPS = {
                  crate_visible=True, inv=r'scheduler::impl&%\d+::host_inv$', growth=['extends'],
                  send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
                  send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                 log_io=True,   # [§8.6] `host_call` (every step's) holds `sent_among` (`out_rec`) and `recvd_within` (`seg_reads`)
                  emit=['run_next', 'effect', 'deadline'], take=['arrive']),
     # smoltcp [A24] (smoltcp/coupling.md §13): IOMatch at the step in the library's words, on the socket's I/O records.
     # `process` is handed a segment and returns a reply (`process_io`: `sent_gains` and `recvd_gains`), `dispatch`
@@ -198,8 +199,9 @@ KNOWN_GAPS[('quinn', 'read', 'inv')] = ('accepted', 'the handle lends itself to 
 IO_HINT = re.compile(r'sent|send|recv|receiv|reply|recorded|output|outs_|wire|inbound|delivers|told|pushed|io_|iomatch', re.I)
 # [§8.6] IOMatch at a step against the log, in the library's words (`protocol/ghost_log_io.rs`): the strength a step
 # states of each direction it does I/O in
-LOG_IO = {'send': ['sent_equal', 'sent_among'], 'recv': ['recvd_equal', 'recvd_among']}
-LOG_MARK = {'sent_equal': '=log', 'recvd_equal': '=log', 'sent_among': 'in log', 'recvd_among': 'in log'}
+LOG_IO = {'send': ['sent_equal', 'sent_among'], 'recv': ['recvd_equal', 'recvd_among', 'recvd_within']}
+LOG_MARK = {'sent_equal': '=log', 'recvd_equal': '=log', 'sent_among': 'in log', 'recvd_among': 'in log',
+            'recvd_within': 'in record'}   # a receipt the log gained reads a message of the record (handed in by this step or earlier)
 
 LIB_PREFIXES = ('core::', 'alloc::', 'std::', 'builtin::')
 

@@ -153,6 +153,37 @@ pub open spec fn recvd_among<M, E>(recvd0: Seq<M>, recvd1: Seq<M>, lo: int, l1: 
             exists|t: int| 0 <= t < gain(recvd0, recvd1).len() && reads(l1[q], Some(#[trigger] gain(recvd0, recvd1)[t]))
 }
 
+/// [IOMatch at a step, receive half, within] The receive record only grew, and every receipt the log gained reads a
+/// message of the record after the step: one handed in by this step or by an earlier one. The mirror of `sent_among`
+/// (there a send is recorded by an earlier step than the one that hands it out; here a message is handed in by an
+/// earlier step than the one that records its receipt: a request queued at its arrival and served later). It does not
+/// say which step handed the message in; `recvd_among` does, and implies this.
+pub open spec fn recvd_within<M, E>(recvd0: Seq<M>, recvd1: Seq<M>, lo: int, l1: Seq<E>, reads: spec_fn(E, Option<M>) -> bool) -> bool {
+    &&& recvd0.is_prefix_of(recvd1)
+    &&& forall|q: int| lo <= q < l1.len() && reads(#[trigger] l1[q], None) ==>
+            exists|t: int| 0 <= t < recvd1.len() && reads(l1[q], Some(#[trigger] recvd1[t]))
+}
+
+/// A receipt that reads a message the record gained reads a message of the record.
+pub proof fn lemma_recvd_within_of_among<M, E>(recvd0: Seq<M>, recvd1: Seq<M>, lo: int, l1: Seq<E>, reads: spec_fn(E, Option<M>) -> bool)
+    requires recvd_among(recvd0, recvd1, lo, l1, reads),
+    ensures recvd_within(recvd0, recvd1, lo, l1, reads),
+{
+    let g = gain(recvd0, recvd1);
+    assert forall|q: int| lo <= q < l1.len() && reads(#[trigger] l1[q], None) implies
+        exists|t: int| 0 <= t < recvd1.len() && reads(l1[q], Some(#[trigger] recvd1[t])) by {
+        let t = choose|t: int| 0 <= t < g.len() && reads(l1[q], Some(#[trigger] g[t]));
+        assert(recvd1[recvd0.len() + t] == g[t]);
+    }
+}
+
+/// A step that wrote nothing into the log: the receive half holds, whatever the reading.
+pub proof fn lemma_recvd_within_none<M, E>(recvd0: Seq<M>, recvd1: Seq<M>, l1: Seq<E>, reads: spec_fn(E, Option<M>) -> bool)
+    requires recvd0.is_prefix_of(recvd1),
+    ensures recvd_within(recvd0, recvd1, l1.len() as int, l1, reads),
+{
+}
+
 /// [IOMatch at a step, send half, equal] The send record only grew, and its gain, read by `view`, is `new`: the
 /// messages the log gained as sent, in order.
 pub open spec fn sent_equal<M, W>(sent0: Seq<M>, sent1: Seq<M>, view: spec_fn(M) -> W, new: Seq<W>) -> bool {
