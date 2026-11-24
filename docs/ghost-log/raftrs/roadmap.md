@@ -2613,4 +2613,5 @@ The six steps that do I/O now state them of the call, in the library's forms (`s
   `recvs_of`; a reading that asks more than the core states; the step check on `ready` and `step` without the
   statements).
 - No executable line changed.
-
+- *Gate* on `337ed72f`: all six jobs pass, 10,620 verified, 0 errors, 0 trigger notes; controls 4 of 4 rejected.
+  Logs in `~/gate-logs/raftrs-iomatch-step-337ed72f`.
