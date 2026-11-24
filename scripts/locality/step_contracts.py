@@ -62,6 +62,7 @@ STEPS = {
     'raft-rs': dict(inv=r'raw_node::impl&%\d+::wf$', growth=['log_grows'],
                     send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
                     send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
+                    log_io=True,   # [§8.6] `bindings::sent_step` is the library's `sent_among`, `bindings::recv_step` its `recvd_among`
                     emit=['ready', 'advance', 'advance_append', 'advance_checked'], take=['step', 'step_checked'],
                     io_sig=dict(emit=r'\b(Ready|LightReady|Message)\b', take=r'\bMessage\b')),
     # [A24, KIO] strict (libp2p/coupling.md §21): the handler entry takes an event (`recvd_gains`) and may hand out a

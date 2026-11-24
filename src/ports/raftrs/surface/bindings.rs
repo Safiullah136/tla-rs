@@ -237,4 +237,74 @@ pub open spec fn recvd_ok(recvd: Seq<Message>, base: nat, voters: Set<u64>, l: S
         exists|j: int| 0 <= j < recvd.len() && recv_modeled(recvd[j]) && #[trigger] recv_reads(voters, l[k], recvd[j])
 }
 
+// ---------------------------------------------------------------
+// [IOMatch at a step, against the log; theory/contract-framework.md §8.6] The two halves of one call, in the
+// library's forms. The lifetime forms above (`sent_ok`, `recvd_ok`) stay in `RawNode::wf`.
+// ---------------------------------------------------------------
+
+/// How a handed-out message stands to the log: a modeled one has every component recorded as a `Send`.
+pub open spec fn msg_rec(voters: Set<u64>, l: Seq<GEntry>) -> spec_fn(Message) -> bool {
+    |m: Message| modeled_msg_type(m.msg_type) ==> comps_recorded_in(l, voters, m, msg_view_count(m))
+}
+
+/// [send half] The library's *among*: the send record only grew, and every message it gained in this call has its
+/// components recorded in the log after the call. (Among, not equal: a message is recorded by the step that queues
+/// it and handed out by a later `ready` or `advance`.)
+#[verifier::opaque]
+pub open spec fn sent_step(s0: Seq<Message>, s1: Seq<Message>, voters: Set<u64>, l: Seq<GEntry>) -> bool {
+    crate::protocol::ghost_log_io::sent_among(s0, s1, msg_rec(voters, l))
+}
+
+/// The step's send half from the invariant's: a record every message of which is recorded, and that only grew.
+pub broadcast proof fn lemma_sent_step(s0: Seq<Message>, s1: Seq<Message>, voters: Set<u64>, l: Seq<GEntry>)
+    requires sent_ok(s1, voters, l), crate::protocol::ghost_log_exec::grows(s0, s1),
+    ensures #[trigger] sent_step(s0, s1, voters, l),
+{
+    reveal(sent_step);
+    assert(s0 =~= s1.subrange(0, s0.len() as int)) by { assert(s1.take(s0.len() as int) == s0); }
+    let g = crate::protocol::ghost_log_io::gain(s0, s1);
+    assert forall|k: int| 0 <= k < g.len() implies msg_rec(voters, l)(#[trigger] g[k]) by {
+        assert(g[k] == s1[s0.len() + k]);
+    }
+}
+
+/// How the log reads a handed-in message: an entry is a receipt when it is a `Recv` (`None`), and it reads the
+/// message `x` when `x` is a modeled wire message and the record reads it (`recv_reads`).
+pub open spec fn rx_reads(voters: Set<u64>) -> spec_fn(GEntry, Option<Message>) -> bool {
+    |e: GEntry, m: Option<Message>| e is Recv && (m matches Some(x) ==> recv_modeled(x) && recv_reads(voters, e, x))
+}
+
+/// [receive half] The library's *among*: the receive record only grew, and every `Recv` the log gained in this
+/// call reads a message the record gained in this call. (Among, not equal: a message may be handed in and no
+/// `Recv` recorded, where the spec does not see it as a wire message or the node drops it.)
+#[verifier::opaque]
+pub open spec fn recv_step(r0: Seq<Message>, r1: Seq<Message>, voters: Set<u64>, l0: Seq<GEntry>, l1: Seq<GEntry>) -> bool {
+    crate::protocol::ghost_log_io::recvd_among(r0, r1, l0.len() as int, l1, rx_reads(voters))
+}
+
+/// A call handed `m`, whose new `Recv` records read `m` (`recvs_of`, what the core's handlers state).
+pub broadcast proof fn lemma_recv_step(r0: Seq<Message>, r1: Seq<Message>, voters: Set<u64>, l0: Seq<GEntry>, l1: Seq<GEntry>, m: Message)
+    requires crate::protocol::ghost_log_io::recvd_gains(r0, r1, seq![m]), recvs_of(voters, l0, l1, m),
+    ensures #![trigger recv_step(r0, r1, voters, l0, l1), recvs_of(voters, l0, l1, m)] recv_step(r0, r1, voters, l0, l1),
+{
+    reveal(recv_step);
+    reveal(recvs_of);
+    crate::protocol::ghost_log_io::lemma_gain_of(r0, r1, seq![m]);
+    let g = crate::protocol::ghost_log_io::gain(r0, r1);
+    assert forall|q: int| l0.len() <= q < l1.len() && rx_reads(voters)(#[trigger] l1[q], None) implies
+        exists|t: int| 0 <= t < g.len() && rx_reads(voters)(l1[q], Some(#[trigger] g[t])) by {
+        assert(g[0] == m);
+        assert(rx_reads(voters)(l1[q], Some(g[0])));
+    }
+}
+
+/// A call that left the log as it was recorded no `Recv`.
+pub broadcast proof fn lemma_recv_step_none(r0: Seq<Message>, r1: Seq<Message>, voters: Set<u64>, l: Seq<GEntry>)
+    requires crate::protocol::ghost_log_exec::grows(r0, r1),
+    ensures #[trigger] recv_step(r0, r1, voters, l, l),
+{
+    reveal(recv_step);
+    assert(r0 =~= r1.subrange(0, r0.len() as int)) by { assert(r1.take(r0.len() as int) == r0); }
+}
+
 } // verus!
