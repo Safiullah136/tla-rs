@@ -1705,6 +1705,12 @@ library gained `recvd_within` and `host_call` states it with `seg_reads` (a segm
 that carries what its label claims). The case's older clause stays beside it (one request for all of a step's
 segments, in the record before the step). The table's receive mark sits at `arrive`; the content is at `effect`.
 
+**Timely as built (2026-11-24, branch `timely-iostep`; timely/roadmap.md §14).** `Subgraph::step`, the case's one
+step, is now on the strict check: it states both records' gains (the sub-steps frame the caster; `send_progress` and
+`Progcaster::send` state the send record's growth unconditionally), and, under the bindings' guard before and after
+(`io_bound`), `io_step`: `sent_equal` and `recvd_equal` with the identity reading against the log's new `Send`s and
+the messages of its new `RecvUpd` segments. The forms fit; the guard is the case's.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.

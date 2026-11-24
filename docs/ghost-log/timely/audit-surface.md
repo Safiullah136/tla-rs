@@ -13,10 +13,10 @@ The port's public entry points, with the names their `requires` clauses use: wha
 
 | Entry point | Where | Requires names | Ensures names |
 |---|---|---|---|
-| `name` | `src/ports/timely/progress/subgraph.rs:1090` | (none) | (none) |
-| `path` | `src/ports/timely/progress/subgraph.rs:1093` | (none) | (none) |
-| `schedule` | `src/ports/timely/progress/subgraph.rs:1099` | (none) | (none) |
-| `step` | `src/ports/timely/progress/subgraph.rs:1116` | `logs`, `wf` | `log_of`, `logs`, `wf` |
+| `name` | `src/ports/timely/progress/subgraph.rs:1120` | (none) | (none) |
+| `path` | `src/ports/timely/progress/subgraph.rs:1123` | (none) | (none) |
+| `schedule` | `src/ports/timely/progress/subgraph.rs:1129` | (none) | (none) |
+| `step` | `src/ports/timely/progress/subgraph.rs:1146` | `logs`, `wf` | `gain`, `io_bound`, `io_step`, `log_of`, `logs`, `recvd_gains`, `sent_gains`, `spec_received`, `spec_sent`, `wf` |
 
 ## Host contracts: traits implemented outside the verified region
 
@@ -48,16 +48,16 @@ Method declarations whose contracts every implementation the host supplies is as
 | Category | Items | Lines | What it is |
 |---|---|---|---|
 | views | 91 | 332 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
-| scope | 22 | 61 | which executions the theorem covers (the gate, the laws and flags it assumes) |
+| scope | 23 | 64 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | scope-generated | 1 | 50 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
 | coupling | 10 | 37 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
-| bindings | 20 | 80 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
+| bindings | 21 | 86 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 107 | 300 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 48 | 234 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | instance | 36 | 229 | the protocol-side log instance (labels, `action_holds`, the composition step) |
-| library | 58 | 263 | the common library's visible definitions (shared by the four cases, read once) |
+| library | 65 | 286 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 104 | 502 | the protocol specification (hand-written) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **810** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **819** | |
 
 ## views (91 items, 332 lines)
 
@@ -157,7 +157,7 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `view` | `src/ports/timely/shims.rs:419` | 1 |  |
 | `view` | `src/ports/timely/shims.rs:665` | 1 |  |
 
-## scope (22 items, 61 lines)
+## scope (23 items, 64 lines)
 
 which executions the theorem covers (the gate, the laws and flags it assumes).
 
@@ -173,6 +173,7 @@ which executions the theorem covers (the gate, the laws and flags it assumes).
 | `acyclic_flag_ok` | `src/ports/timely/acyclic.rs:64` | 3 | [G1] The tracker's ghost flag is justified by its graph: set only by the gated `build`, after the check. Opaque, and a function of the tables, so that every ... |
 | `antichain_laws` | `src/ports/timely/surface/scope.rs:102` | 3 | Everything `MutableAntichain`'s functional contract assumes of its element type. |
 | `exact` | `src/ports/timely/progress/change_batch.rs:65` | 3 | [D3] Every accumulation so far was within `i64`: the batch's entries fold to the multiset the operations describe (`zmset_of`). Set by `new` / `clear`, clear... |
+| `io_bound` | `src/ports/timely/progress/subgraph.rs:702` | 3 | [§8.6] The guard under which the I/O records are bound to the log (`logs_core`'s): lawful types, the gate, an exact view. |
 | `no_zero_path` | `src/ports/timely/acyclic.rs:32` | 3 | No proper cycle sums to zero. |
 | `ord_compat` | `src/ports/timely/surface/scope.rs:97` | 3 | `Ord` is a linear extension of the partial order (roadmap G4: what makes the sorted compacted updates rebuild the frontier without displacing an element). |
 | `spec_out_exact` | `src/ports/timely/progress/reachability.rs:1330` | 3 |  |
@@ -201,7 +202,7 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | Definition | Where | Lines | Says |
 |---|---|---|---|
 | `logs_core` | `src/ports/timely/progress/subgraph.rs:686` | 13 | [D3] The log part of `logs`. |
-| `init_ready` | `src/ports/timely/progress/subgraph.rs:734` | 5 | [D4] Ready for `initialize`'s injection: nothing sent, nothing tracked, no action logged (what `assemble` delivers, G13). |
+| `init_ready` | `src/ports/timely/progress/subgraph.rs:764` | 5 | [D4] Ready for `initialize`'s injection: nothing sent, nothing tracked, no action logged (what `assemble` delivers, G13). |
 | `logs` | `src/ports/timely/progress/subgraph.rs:536` | 5 | [D3] The refinement of the Combined model's worker: the views run along the log (for a lawful type, inside the gate, while exact) and end at the current view... |
 | `refines` | `src/ports/timely/progress/reachability.rs:1388` | 4 | [D3] The refinement: the tracker's configuration (`pconfig_of`) is the last of a behavior of the spec's propagation model over its dataflow (`dataflow_of`), ... |
 | `reachable` | `src/ports/timely/progress/reachability.rs:1378` | 3 | [D3] The ghost trace and flags, for contracts. [R4 2026-10-16] The configuration is reachable in the propagation model: some behavior ends at it. (The behavi... |
@@ -211,17 +212,18 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `obeys_refines_spec` | `src/ports/timely/progress/timestamp.rs:401` | 1 |  |
 | `spec_records` | `src/ports/timely/progress/subgraph.rs:448` | 1 | [D4] The initial records (what `initialize` injected), for contracts. |
 
-## bindings (20 items, 80 lines)
+## bindings (21 items, 86 lines)
 
 what the code emits or consumes against what the log records (the framework's obligations 2 and 3).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
 | `sum_to_parts` | `src/ports/timely/surface/bindings.rs:152` | 10 |  |
-| `outputs_ok` | `src/ports/timely/progress/subgraph.rs:709` | 8 | [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the frontier each child has been told at an input (`told`: the sum of t... |
+| `outputs_ok` | `src/ports/timely/progress/subgraph.rs:739` | 8 | [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the frontier each child has been told at an input (`told`: the sum of t... |
 | `rows_dist` | `src/ports/timely/surface/bindings.rs:191` | 8 | `allocate_from`'s distribution of the rows (T28): a child's port gets its row flattened into the tracker's tables, a scope input its row as the scope summary's. |
 | `row_of` | `src/ports/timely/surface/bindings.rs:181` | 7 | A location's row of a table of summaries to the outputs (none: no summaries). |
 | `entries_parts` | `src/ports/timely/surface/bindings.rs:74` | 6 | A location's scope-output table entries, from the two tables. |
+| `io_step` | `src/ports/timely/progress/subgraph.rs:709` | 6 | [§8.6] crate::protocol::ghost_log_io::Match at a step against the log (`o` the scope on entry), in the library's words: the send record's gain is the log's n... |
 | `out_pending` | `src/ports/timely/progress/subgraph.rs:554` | 6 | [D7] The scope's output side in flight (roadmap §3.3.3): each output capability, plus what the tracker's output batch still holds, is the output view (the im... |
 | `scope_out_ok` | `src/ports/timely/progress/subgraph.rs:563` | 4 | [D7] Between calls nothing is pending at the outputs: each output capability is the output view's image. |
 | `loc_entries` | `src/ports/timely/surface/bindings.rs:82` | 3 | A location's scope-output table entries. |
@@ -235,8 +237,8 @@ what the code emits or consumes against what the log records (the framework's ob
 | `spec_pushed` | `src/ports/timely/progress/reachability.rs:1296` | 3 | [D2] The pushed changes, for contracts. |
 | `received` | `src/ports/timely/progress/broadcast.rs:212` | 1 | [IOMatch-in] What the transport has delivered to this worker (the channel's record). |
 | `sent` | `src/ports/timely/progress/broadcast.rs:210` | 1 | [R8] What this caster has handed the transport (the channel's record). |
-| `spec_received` | `src/ports/timely/progress/subgraph.rs:703` | 1 | [IOMatch-in] What the transport has delivered to the worker (the progcaster's record), for contracts. |
-| `spec_sent` | `src/ports/timely/progress/subgraph.rs:701` | 1 | [R8] What the worker has handed its transport (the progcaster's record), for contracts. |
+| `spec_received` | `src/ports/timely/progress/subgraph.rs:733` | 1 | [IOMatch-in] What the transport has delivered to the worker (the progcaster's record), for contracts. |
+| `spec_sent` | `src/ports/timely/progress/subgraph.rs:731` | 1 | [R8] What the worker has handed its transport (the progcaster's record), for contracts. |
 
 ## trusted (107 items, 300 lines)
 
@@ -244,7 +246,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `assemble` | `src/ports/timely/progress/subgraph.rs:1015` | 38 | [port, D2, T13] The constructor's last step: the fields `build` computed, as one scope. Trusted at D2 (construction is plain Rust); the postcondition is the ... |
+| `assemble` | `src/ports/timely/progress/subgraph.rs:1045` | 38 | [port, D2, T13] The constructor's last step: the fields `build` computed, as one scope. Trusted at D2 (construction is plain Rust); the postcondition is the ... |
 | `allocate_with` | `src/ports/timely/progress/reachability.rs:1813` | 19 |  |
 | `pull` | `src/ports/timely/progress/broadcast.rs:74` | 8 | `self.puller.pull()`, the message taken out of the puller's slot (the original drains it in place; the slot's content is dead either way). A delivered messag... |
 | `sort_by_first_key` | `src/ports/timely/shims.rs:1208` | 8 | `sort_unstable_by(\|x, y\| x.0.cmp(&y.0))` on pairs: a permutation, sorted by the first component (by `Ord`'s `cmp_spec`, for a key type whose `cmp` is specifi... |
@@ -306,9 +308,9 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `push` | `src/ports/timely/shims.rs:432` | 2 |  |
 | `refuse_zero_cycle` | `src/ports/timely/progress/reachability.rs:948` | 2 | [G1] The gate's refusal: construction stops here, where the original printed its two lines and went on. Trusted: it does not return. |
 | `release` | `src/ports/timely/shims.rs:2321` | 2 | Ends the borrow (the guard's drop, made explicit): the invariant must hold again. |
-| `schedule` | `src/ports/timely/progress/subgraph.rs:2874` | 2 |  |
+| `schedule` | `src/ports/timely/progress/subgraph.rs:2938` | 2 |  |
 | `set_pending` | `src/ports/timely/shims.rs:2314` | 2 | [D6] Ghost: set the cell's `pending` component (no runtime effect). |
-| `shut_down` | `src/ports/timely/progress/subgraph.rs:2914` | 2 |  |
+| `shut_down` | `src/ports/timely/progress/subgraph.rs:2978` | 2 |  |
 | `sort_dedup` | `src/ports/timely/shims.rs:546` | 2 | [D4] `sort_unstable()` then `dedup()`: the same set of elements (what `summarize_outputs`'s reverse-edge list needs; the order is the lookup's business). |
 | `split2` | `src/ports/timely/shims.rs:936` | 2 | [P-2] The two elements of an inline pair, moved out (a slice pattern, which Verus does not accept: trusted, one line). |
 | `zero_of` | `src/ports/timely/shims.rs:704` | 2 | [D4, G10] `Default::default()` of a path summary is the zero summary (`spec_zero`), as the trait's documentation promises ("`Self::default()` is expected to ... |
@@ -328,13 +330,13 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `is_empty` | `src/ports/timely/shims.rs:2768` | 1 |  |
 | `less_equal` | `src/ports/timely/dataflow/operators/capability.rs:232` | 1 |  |
 | `less_than` | `src/ports/timely/dataflow/operators/capability.rs:230` | 1 |  |
-| `name` | `src/ports/timely/progress/subgraph.rs:1090` | 1 |  |
+| `name` | `src/ports/timely/progress/subgraph.rs:1120` | 1 |  |
 | `next` | `src/ports/timely/shims.rs:967` | 1 |  |
 | `next` | `src/ports/timely/shims.rs:995` | 1 |  |
 | `next` | `src/ports/timely/shims.rs:1353` | 1 |  |
 | `outputs` | `src/ports/timely/shims.rs:2132` | 1 | The number of outputs (internals / produceds) the contents carry. |
 | `outputs` | `src/ports/timely/shims.rs:2161` | 1 |  |
-| `path` | `src/ports/timely/progress/subgraph.rs:1093` | 1 |  |
+| `path` | `src/ports/timely/progress/subgraph.rs:1123` | 1 |  |
 | `pending` | `src/ports/timely/shims.rs:2287` | 1 |  |
 | `record_count` | `src/ports/timely/shims.rs:2687` | 1 |  |
 | `record_count` | `src/ports/timely/shims.rs:2745` | 1 |  |
@@ -343,9 +345,9 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `remaining` | `src/ports/timely/shims.rs:955` | 1 |  |
 | `remaining` | `src/ports/timely/shims.rs:983` | 1 |  |
 | `remaining` | `src/ports/timely/shims.rs:1342` | 1 |  |
-| `schedule` | `src/ports/timely/progress/subgraph.rs:1099` | 1 |  |
+| `schedule` | `src/ports/timely/progress/subgraph.rs:1129` | 1 |  |
 | `shape` | `src/ports/timely/progress/broadcast.rs:47` | 1 |  |
-| `validate_progress` | `src/ports/timely/progress/subgraph.rs:3174` | 1 |  |
+| `validate_progress` | `src/ports/timely/progress/subgraph.rs:3238` | 1 |  |
 | `view` | `src/ports/timely/shims.rs:419` | 1 |  |
 | `will_return_none` | `src/ports/timely/progress/operate.rs:502` | 1 |  |
 | `will_return_none` | `src/ports/timely/shims.rs:956` | 1 |  |
@@ -360,8 +362,8 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 |---|---|---|---|
 | `frame_parts` | `src/ports/timely/progress/reachability.rs:1221` | 35 | [D2] What `propagate_all` keeps while one operator's port is borrowed, over the fields themselves (a borrowed `per_operator` forbids mentioning `self`): the ... |
 | `wf` | `src/ports/timely/progress/subgraph.rs:400` | 34 | [D2] Well-formed: the tracker is, and describes exactly the children (node 0 mirrors the scope: as many "inputs" as the scope has outputs and vice versa); ev... |
-| `wf_at` | `src/ports/timely/progress/subgraph.rs:2791` | 11 | [D2] The child at position `n` of a scope whose tracker has `shape`: its row of the shape is its port counts, its per-input interests and per-output edge lis... |
-| `same_shape` | `src/ports/timely/progress/subgraph.rs:2858` | 10 | [D2] The fields the verified scope relies on, unchanged by a child call. |
+| `wf_at` | `src/ports/timely/progress/subgraph.rs:2855` | 11 | [D2] The child at position `n` of a scope whose tracker has `shape`: its row of the shape is its port counts, its per-input interests and per-output edge lis... |
+| `same_shape` | `src/ports/timely/progress/subgraph.rs:2922` | 10 | [D2] The fields the verified scope relies on, unchanged by a child call. |
 | `wf` | `src/ports/timely/progress/operate.rs:605` | 10 | [D2] Every batch is well-formed. |
 | `structural` | `src/ports/timely/refine.rs:440` | 8 | The structural facts the spec's view needs of a tracker: a shape it can index, and connectivity tables without duplicates (the builder's antichains; one stre... |
 | `wf` | `src/ports/timely/progress/reachability.rs:224` | 8 | [D2] The three lists describe the same operators; every operator's edge list has one entry per output. [D3] Its connectivity has one row per input, naming on... |
@@ -450,7 +452,7 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `n` | `src/protocol/Timely/ghost_log_compose.rs:220` | 1 |  |
 | `node_of` | `src/protocol/Timely/ghost_log_compose.rs:231` | 1 |  |
 
-## library (58 items, 263 lines)
+## library (65 items, 286 lines)
 
 the common library's visible definitions (shared by the four cases, read once).
 
@@ -476,12 +478,17 @@ the common library's visible definitions (shared by the four cases, read once).
 | `group_ok_from` | `src/protocol/ghost_log_local.rs:546` | 5 | What a group operation keeps, from the initial state `s0`: the log refines, is well-formed and routed. |
 | `wf` | `src/protocol/ghost_log_local.rs:40` | 5 | W1: openers appear only at segment boundaries (a trigger cannot fire in the middle of an action); W2: every Close is justified by its group's trigger. |
 | `certs_ok_env` | `src/protocol/ghost_log_compose.rs:857` | 4 | A certificate with environment marks: the node's certificate, and its marks at closed points. |
+| `recvd_equal` | `src/protocol/ghost_log_io.rs:196` | 4 | [IOMatch at a step, receive half, equal] The receive record only grew, and its gain, read by `view`, is `new`: the messages the log gained as received, in or... |
 | `sched_ok_env` | `src/protocol/ghost_log_compose.rs:863` | 4 | Every step names a node that still has an event to run. |
 | `segment_routed` | `src/protocol/ghost_log_local.rs:80` | 4 | The sends of one closed segment `(i, j)` are routed by its label. |
+| `sent_equal` | `src/protocol/ghost_log_io.rs:189` | 4 | [IOMatch at a step, send half, equal] The send record only grew, and its gain, read by `view`, is `new`: the messages the log gained as sent, in order. |
+| `as_is` | `src/protocol/ghost_log_io.rs:257` | 3 | The reading of a record whose entries are the log's messages themselves. |
 | `behavior_of_env` | `src/protocol/ghost_log_compose.rs:887` | 3 |  |
+| `crossed` | `src/protocol/ghost_log_io.rs:66` | 3 | The record went from `r0` to `r1` by exactly the messages `ms`, in order. |
 | `dstep_env` | `src/protocol/ghost_log_compose.rs:869` | 3 | Node `i` runs its event `k`: a segment through `dstep`, an environment mark through `estep`. |
 | `env_ok` | `src/protocol/ghost_log_compose.rs:541` | 3 | Environment marks sit at closed points: the hook records one only between segments (the certificate's extra condition for a protocol with environment events). |
 | `fully_closed` | `src/protocol/ghost_log_core.rs:233` | 3 | No segment is open. |
+| `gain` | `src/protocol/ghost_log_io.rs:136` | 3 | What a record gained from `r0` to `r1`. |
 | `is_close` | `src/protocol/ghost_log_core.rs:136` | 3 |  |
 | `is_env_mark` | `src/protocol/ghost_log_compose.rs:482` | 3 |  |
 | `is_event` | `src/protocol/ghost_log_compose.rs:487` | 3 | An event record: a Close, or an environment mark. |
@@ -489,6 +496,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `is_opener` | `src/protocol/ghost_log_core.rs:958` | 3 | A group opener: a receipt or a spontaneous trigger. |
 | `log_inv_from` | `src/protocol/ghost_log_core.rs:223` | 3 | The log-side invariant: the closed prefix refines; the open segment is free. |
 | `nsegs` | `src/protocol/ghost_log_compose.rs:53` | 3 | The number of closed segments. |
+| `recvd_gains` | `src/protocol/ghost_log_io.rs:77` | 3 | IOMatch at a step that is handed messages: its receive record gained exactly `inp`, what the step was given. |
 | `refines_from` | `src/protocol/ghost_log_core.rs:213` | 3 | Every closed segment is one action. Opaque: what it means is the business of the lemmas below, never of an implementation's proof. |
 | `routed` | `src/protocol/ghost_log_local.rs:86` | 3 | Every closed segment is routed. |
 | `seg_hi` | `src/protocol/ghost_log_compose.rs:61` | 3 |  |
@@ -496,6 +504,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `seg_post_from` | `src/protocol/ghost_log_compose.rs:73` | 3 |  |
 | `segno` | `src/protocol/ghost_log_compose.rs:511` | 3 | The segment a Close event closes: the segments closed before it. |
 | `sends_of` | `src/protocol/ghost_log_bind.rs:138` | 3 | The messages of the log's `Send` records, in order. |
+| `sent_gains` | `src/protocol/ghost_log_io.rs:72` | 3 | IOMatch at a step that hands messages out: its send record gained exactly `out`, what the step returned to its host (or put on the network). |
 | `apply` | `src/protocol/ghost_log_core.rs:51` | 1 | The effect of one field write on the state. |
 | `cfg_ok` | `src/protocol/ghost_log_compose.rs:226` | 1 |  |
 | `consts` | `src/protocol/ghost_log_compose.rs:228` | 1 | The constants of node `i`. |

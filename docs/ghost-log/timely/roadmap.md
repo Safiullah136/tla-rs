@@ -1279,3 +1279,41 @@ call (contract-framework §8.5).
 
 **Gate.** Green on `f09b37bc` (origin/main `f9d87fe9`), six jobs: 10,567 verified, 0 errors, 0 trigger notes; the
 audit surface matches the regenerated index; step contracts no new gap. Logs: `~/gate-logs/timely-io-f09b37bc`.
+
+## 14. IOMatch at the step: strict, and against the log in the library's words (§8.6 of the contract framework, 2026-11-24)
+
+§13 left the step level open: the records were crossed in `Progcaster::send` / `recv`, but `Subgraph::step`, the one
+step of the case, stated only `wf`, `logs` and the log's growth. It now states both halves.
+
+**As built.**
+- *Frames.* `accept_frontier`, `harvest_inputs`, `propagate_pointstamps` and `activate_child` ensure
+  `self.progcaster == old(self).progcaster` (they do no I/O; their loops already carried it). `send_progress` ensures
+  the receive record as it was and the send record as it was or one batch longer. `Progcaster::send` ensures, whatever
+  the batch's reading, that a batch handed over is one message the send record gained (until now its equation on the
+  record was conditional on an exact buffer).
+- *Half 1 at `step`.* `sent_gains(sent0, sent1, gain(sent0, sent1))` and the same for the receive record: the records
+  gained what the call handed to the transport and what the transport delivered to it. The call returns neither, so
+  the gains are named as the records' own suffixes (as Qdrant's `apply_entries` does).
+- *Half 2 at `step`, equal.* `io_bound()` is the guard of `logs_core` (lawful types, the gate, an exact view).
+  `io_step(o)`: `sent_equal(.., as_is, sends_of(log1).skip(|sends_of(log0)|))` and `recvd_equal(.., as_is,
+  recv_msgs_of(log1).skip(|recv_msgs_of(log0)|))`: the batches handed over are the log's new `Send`s and the messages
+  delivered the messages of its new `RecvUpd` segments, each in order, read as they are. `step` ensures
+  `old.io_bound() && self.io_bound() ==> self.io_step(old)`; `lemma_io_step` derives it from the bindings before and
+  after (`logs_core`) and the records' growth. The guard is the bindings' own: outside it the record and the log are
+  not tied (an inexact buffer is sent as it is, and the log records nothing for it).
+- *The check.* Timely's row is strict and `log_io`: `step` is both the emitting and the taking step and reads `=log`
+  in both columns. The audit-surface index is regenerated (`io_bound` under scope, `io_step` under bindings; the
+  library's step forms).
+
+**What the library's forms say and do not say here.** Both halves are equations and fit `sent_equal` /
+`recvd_equal` with the identity reading. They hold under a guard on both ends of the step, which the forms leave to
+the case, as Qdrant's R1 guard. Nothing else to report.
+
+**Controls** (`scripts/timely/negative_controls_step.py`, each rejected): `io_step` without its send half (`tm8-def`);
+`step` without `io_step` (`tm8-step`); the gain equal to all the log's sends (`tm8-sends`) or all its `RecvUpd`s
+(`tm8-recvs`), not the new ones.
+
+No executable line changed. Verified at the default rlimit: `progress::broadcast` 3, `progress::subgraph` 65 (with
+`lemma_io_step`), 0 errors, no trigger notes.
+
+Still open from §13: the run model on the records (`protocol/Timely/exec.rs` reads sends and receipts off the log).

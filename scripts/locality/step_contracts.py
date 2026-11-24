@@ -73,7 +73,13 @@ STEPS = {
                 send_io=['sent_some'], recv_io=['recvd_gains'], strict_io=True,
                 log_io=True,   # [§8.6] `io::sent_step` is the library's `sent_among`, `inputs::rx_step` its `recvd_among`
                 emit=['poll_k3', 'on_connection_handler_event_k3'], take=['on_connection_handler_event_k3']),
-    'timely': dict(inv=r'subgraph::impl&%\d+::wf$', growth=['is_prefix_of'], send=['outputs_ok'], recv=['received']),
+    # [A24, §8.6] strict since 2026-11-24 (timely/roadmap.md §14): `step` hands batches to the progress transport and is
+    # handed the messages it delivered; it states both records' gains, and, under the bindings' guard, `io_step`
+    # (`sent_equal`, `recvd_equal` against the log's new sends and `RecvUpd`s). Until then: `outputs_ok`, `received`
+    'timely': dict(inv=r'subgraph::impl&%\d+::wf$', growth=['is_prefix_of'],
+                   send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
+                   send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True, log_io=True,
+                   emit=['step'], take=['step']),
     # the sequential host (the concurrent `CHost`'s steps are critical sections under its atomic invariant, not
     # function boundaries: outside this table)
     # [A24, TIO-3] strict (tikv/coupling.md §4.42): the arrival takes a request (`recvd_gains`, no reply); the other three
