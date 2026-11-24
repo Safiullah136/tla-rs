@@ -157,6 +157,25 @@ pub open spec fn io_out(log: Seq<Entry>, outs: Seq<Out>) -> bool {
         && out_fits(outs[j])
 }
 
+/// [§8.6] How a reply of the send record is recorded in the history: one the spec observes is matched there
+/// (`reply_matched`: its `ObserveStatus` or `ReadKey` record); one it does not observe (an error, a prewrite's answer)
+/// has no record to have. The reading fits what crossed either way (`out_fits`).
+pub open spec fn out_rec(log: Seq<Entry>) -> spec_fn(Out) -> bool {
+    |o: Out| (o.rep is Some ==> reply_matched(log, o.rep->Some_0)) && out_fits(o)
+}
+
+/// [§8.6] IOMatch at a step, the send half against the history, from the lifetime form after the step (`io_out`): every
+/// reply the send record gained is recorded in the history after the step (the library's `sent_among`).
+pub proof fn lemma_sent_among_io_out(log: Seq<Entry>, o0: Seq<Out>, o1: Seq<Out>)
+    requires io_out(log, o1), o0.is_prefix_of(o1),
+    ensures crate::protocol::ghost_log_io::sent_among(o0, o1, out_rec(log)),
+{
+    let g = crate::protocol::ghost_log_io::gain(o0, o1);
+    assert forall|k: int| 0 <= k < g.len() implies out_rec(log)(#[trigger] g[k]) by {
+        assert(g[k] == o1[o0.len() + k]);
+    }
+}
+
 /// [TIO-4] One reply keeps its record as the history grows.
 pub proof fn lemma_reply_matched_extends(log: Seq<Entry>, log2: Seq<Entry>, r: Reply)
     requires reply_matched(log, r), crate::ports::tikv::surface::segments::extends(log, log2),

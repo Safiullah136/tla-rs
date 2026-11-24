@@ -2094,3 +2094,46 @@ lines identical; tests 2,733/0; Mako 413/0; drift clean. Logs: `~/gate-logs/tikv
 | `bypass` | replay | `s.bypass` | `tie_bypass`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
 | `initial_floor` | replay | `s.initial_floor` | `tie_initial_floor`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
 | `safe_point` | replay | `s.safe_point` | `tie_safe_point`: `true` | when: -; relation: true. reason: the environment node's field, as `tie_clock`. |
+
+### 4.46 IOMatch at the step, against the history, in the library's words (§8.6 of the contract framework, 2026-11-24)
+
+The sequential `Host`'s four steps stated half 1 since TIO-3 (`replied`, `recvd_gains`, `recvd_same`). Half 2: the
+send half was only in the invariant (`io_out`); the receive half was `host_call`'s clause in the case's own words.
+Both are now in `host_call`, which every step names, in the library's forms. The concurrent `CHost` is outside the
+step table (its steps are critical sections); its run invariant states the same per boundary (§4.44).
+
+**As built.**
+- *Send, among.* `store::out_rec(log)`: a reply the spec observes is matched in `log` (`reply_matched`); one it does
+  not observe has no record to have; the reading fits what crossed (`out_fits`). `host_call` states
+  `sent_among(outs0, outs1, out_rec(the history after the step))`. It follows from `io_out` after the step
+  (`lemma_sent_among_io_out`). *Among*, not *equal*: the history's records are not all replies, and a reply the spec
+  does not observe adds none.
+- *Receive, within: a new form in the library.* A request is handed in at `arrive`, which writes nothing into the
+  history; its segments are written by a later `effect`. So at `effect` the history gains segments and the receive
+  record gains nothing, and `recvd_among` (every receipt the log gained reads a message *the record gained in this
+  step*) is false there; at `arrive` it is true and says nothing. The library gained the mirror of `sent_among`
+  (the user's decision, 2026-11-24): `recvd_within(r0, r1, lo, l1, reads)`, every receipt the log gained reads a
+  message of the record after the step, handed in by this step or an earlier one; `recvd_among` implies it
+  (`lemma_recvd_within_of_among`). The check knows the name (`in record`).
+  `run_model::seg_reads(cfg, env)`: a segment's `Close` is a receipt, and it reads a request that is TSO-ticketed
+  and, a first-slice effect, carries every fact the segment's label claims. `host_call` states
+  `recvd_within(ins0, ins1, |history0|, history1, seg_reads(cfg, env))`, from its own older clause
+  (`lemma_segs_read`: a new `Close` ends a segment past the old history's, whose label the clause speaks of).
+- *What the case keeps beside it.* The older clause stays: the segments of one step all serve *one* request, and
+  it was in the record *before* the step (`h0.ins`). `recvd_within` says neither (each receipt may read a different
+  message, of the record after the step).
+- *The check.* TiKV is `log_io`: `run_next`, `effect`, `deadline` read `in log` (send); `arrive` reads `in record`
+  (receive). The table shows the receive mark at the step that takes a request; the statement with content is at
+  `effect`, which records the segments (its receive column is `recvd_same`: it is handed nothing).
+- No exec function's contract or body changed: the three lemmas that prove `host_call` (`lemma_call_quiet`,
+  `lemma_call_arrive`, `lemma_call_effect`) prove the two new clauses.
+
+**Controls** (`scripts/tikv/negative_controls_step.py`, each rejected): `host_call` without the send half
+(`tk8-def`: the step check reports the three reply steps); `deadline` without `host_call` (`tk8-step`); a reply
+matched in the history *before* the step (`tk8-before`: a commit's status is recorded by the step itself);
+`recvd_among` in place of `recvd_within` (`tk8-gain`: the request arrived at an earlier step).
+
+Verified at the default rlimit: `ghost_log_io` + `run_model` 41, `store` 10, `scheduler` 133, 0 errors, no trigger notes.
+
+**Gate.** Green on `58f1f7e9` (from origin/main `a30f4af6`), six jobs: 10,610 verified, 0 errors, 0 trigger notes; step
+contracts no new gap; harness 671 lines identical. Logs: `~/gate-logs/tikv-iostep-58f1f7e9`.

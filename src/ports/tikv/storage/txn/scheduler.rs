@@ -6340,6 +6340,13 @@ pub(crate) open spec fn host_call<E: Engine, L: LockManager>(h0: Host<E, L>, h1:
     &&& extends(h0.e.log(), h1.e.log())
     &&& h0.ins@@.is_prefix_of(h1.ins@@)
     &&& h0.outs@@.is_prefix_of(h1.outs@@)
+    // [§8.6] IOMatch at the step, the send half against the history, in the library's words: every reply the send record
+    // gained is recorded in the history after the step (one the spec observes is matched there; `out_rec`)
+    &&& crate::protocol::ghost_log_io::sent_among(h0.outs@@, h1.outs@@, crate::ports::tikv::surface::store::out_rec(h1.e.log()))
+    // [§8.6] the receive half against the history, in the library's words: every segment the history gained reads a
+    // request of the receive record (handed in by an earlier step: `recvd_within`, `seg_reads`). More, below: the
+    // segments of one step all serve one request, handed in before the step
+    &&& crate::protocol::ghost_log_io::recvd_within(h0.ins@@, h1.ins@@, h0.e.log().len() as int, h1.e.log(), rm::seg_reads(h0.e.cfg(), h0.e.env()))
     &&& (h1.e.log() == h0.e.log() || exists|cmd: Command| #[trigger] h0.ins@@.contains(cmd) && cmd_ticketed(h0.e.env(), cmd)
             && (rm::slice_eff(h0.e.env(), cmd) ==> rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd)))
 }
@@ -6381,6 +6388,8 @@ pub(crate) proof fn lemma_call_quiet<E: Engine, L: LockManager>(h0: Host<E, L>, 
     lemma_extends_refl(h0.e.log());
     lemma_prefix_refl(h0.ins@@);
     lemma_replied_prefix(h0.outs@@, h1.outs@@, rep);
+    crate::ports::tikv::surface::store::lemma_sent_among_io_out(h1.e.log(), h0.outs@@, h1.outs@@); // [§8.6]
+    crate::protocol::ghost_log_io::lemma_recvd_within_none(h0.ins@@, h1.ins@@, h1.e.log(), rm::seg_reads(h0.e.cfg(), h0.e.env())); // [§8.6] no segment added
 }
 
 /// [TIO-5c] The arrival: the request crosses the receive record, the store as it was.
@@ -6394,6 +6403,8 @@ pub(crate) proof fn lemma_call_arrive<E: Engine, L: LockManager>(h0: Host<E, L>,
     lemma_extends_refl(h0.e.log());
     crate::protocol::ghost_log_io::lemma_crossed_grows(h0.ins@@, h1.ins@@, seq![c]);
     lemma_prefix_refl(h0.outs@@);
+    crate::ports::tikv::surface::store::lemma_sent_among_io_out(h1.e.log(), h0.outs@@, h1.outs@@); // [§8.6]
+    crate::protocol::ghost_log_io::lemma_recvd_within_none(h0.ins@@, h1.ins@@, h1.e.log(), rm::seg_reads(h0.e.cfg(), h0.e.env())); // [§8.6] no segment added
 }
 
 /// [TIO-5c] The effect of the command in flight at `idx`: the segments it added serve that command, which was handed in
@@ -6411,6 +6422,7 @@ pub(crate) proof fn lemma_call_effect<E: Engine, L: LockManager>(h0: Host<E, L>,
 {
     lemma_prefix_refl(h0.ins@@);
     lemma_replied_prefix(h0.outs@@, h1.outs@@, rep);
+    crate::ports::tikv::surface::store::lemma_sent_among_io_out(h1.e.log(), h0.outs@@, h1.outs@@); // [§8.6]
     let f = h0.inflight.entries@[idx];
     let cmd = f.cmd;
     assert(h0.executing(f.cid));
@@ -6421,6 +6433,7 @@ pub(crate) proof fn lemma_call_effect<E: Engine, L: LockManager>(h0: Host<E, L>,
     assert(h0.live(f.cid) == Some(cmd));
     assert(h0.ins@@.contains(cmd));
     assert(cmd_ticketed(h0.e.env(), cmd));
+    rm::lemma_segs_read(h0.e.cfg(), h0.e.env(), h0.e.log(), h1.e.log(), h0.ins@@, h1.ins@@, cmd); // [§8.6]
 }
 
 /// [TIO-5c] A status reply the host handed out is matched in its history (IOMatch's output half) and names a

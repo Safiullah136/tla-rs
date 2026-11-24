@@ -1592,6 +1592,12 @@ with the case's own reading as a parameter:
 queue the host drains: raft-rs's `Ready`, Kademlia's poll, OpenRaft's commands), so the step's gain is not the
 step's new `Send`s. It does not say every recorded send is handed out.
 
+- *Within* (receive only; added 2026-11-24 for TiKV, the mirror of `sent_among`). `recvd_within(r0, r1, lo, l1,
+  reads)`: the record only grew and every receipt the log gained from `lo` on reads a message of the record after
+  the step, handed in by this step or an earlier one. For a case where a message is handed in by an earlier step
+  than the one that records its receipt (a request queued at its arrival and served later). `recvd_among` implies
+  it. The check marks it `in record`.
+
 **The check.** `scripts/locality/step_contracts.py`: a case marked `log_io` must have every step that does I/O in a
 direction reach one of the four names from its own postconditions (not through the invariant). The table marks the
 strength (`=log`, `in log`); a step without it is a `missing-log` gap, which stops the gate.
@@ -1690,6 +1696,14 @@ equation in the library. Broadcast derivations did not fire at every exit of the
 
 **Merge gate (smoltcp and Qdrant).** Green on `61979016` (origin/main `5218a4f6` with both case branches merged), six
 jobs: 10,602 verified, 0 errors, 0 trigger notes; step contracts no new gap. Logs: `~/gate-logs/iostep-merge-61979016`.
+
+**TiKV as built (2026-11-24, branch `tikv-iostep`; tikv/coupling.md §4.46).** Both halves are clauses of `host_call`,
+which each of the sequential host's four steps names. Send: `sent_among` with `out_rec` (a reply the spec observes is
+matched in the history after the step), from `io_out` after the step. Receive: `recvd_among` does not fit (a request
+is handed in at `arrive`, its segments are recorded by a later `effect`, where the record gains nothing), so the
+library gained `recvd_within` and `host_call` states it with `seg_reads` (a segment's `Close` reads a ticketed request
+that carries what its label claims). The case's older clause stays beside it (one request for all of a step's
+segments, in the record before the step). The table's receive mark sits at `arrive`; the content is at `effect`.
 
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 

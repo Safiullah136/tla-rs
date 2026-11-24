@@ -554,4 +554,46 @@ pub proof fn lemma_status_primary(cfg: TCfg, i: int, log: Seq<Entry>, rep: Reply
     assert(gc::seg_label::<TikvP>(log, k) == crate::ports::tikv::surface::compose_bridge::observe_label(t));
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [§8.6] IOMatch at a step, the receive half against the history (theory/contract-framework.md §8.6)
+// ---------------------------------------------------------------------------------------------------
+
+/// [§8.6] How the history's records read the receive record: a segment's `Close` is a receipt (a store's segment is
+/// recorded for a request), and it reads a request that is TSO-ticketed and, when it is a first-slice effect, carries
+/// every fact the segment's label claims.
+pub open spec fn seg_reads(cfg: TCfg, env: Seq<Entry>) -> spec_fn(Entry, Option<Command>) -> bool {
+    |e: Entry, m: Option<Command>| match e {
+        CEntry::Close(lab) => m is Some ==> crate::ports::tikv::surface::ready::cmd_ticketed(env, m->Some_0)
+            && (slice_eff(env, m->Some_0) ==> label_of_cmd(cfg, lab, m->Some_0)),
+        _ => false,
+    }
+}
+
+/// [§8.6] A step whose new segments serve one request of the receive record (handed in by this step or an earlier
+/// one): every receipt the history gained reads a request of the record (the library's `recvd_within`).
+pub proof fn lemma_segs_read(cfg: TCfg, env: Seq<Entry>, l0: Seq<Entry>, l1: Seq<Entry>, ins0: Seq<Command>, ins1: Seq<Command>, cmd: Command)
+    requires
+        crate::ports::tikv::surface::segments::extends(l0, l1),
+        ins0.is_prefix_of(ins1), ins0.contains(cmd),
+        crate::ports::tikv::surface::ready::cmd_ticketed(env, cmd),
+        slice_eff(env, cmd) ==> segs_claim(cfg, l0, l1, cmd),
+    ensures crate::protocol::ghost_log_io::recvd_within(ins0, ins1, l0.len() as int, l1, seg_reads(cfg, env)),
+{
+    let u = choose|u: int| 0 <= u < ins0.len() && ins0[u] == cmd;
+    assert(ins1[u] == ins0[u]) by { assert(ins0 =~= ins1.subrange(0, ins0.len() as int)); assert(ins1.subrange(0, ins0.len() as int)[u] == ins1[u]); }
+    assert forall|q: int| l0.len() as int <= q < l1.len() && seg_reads(cfg, env)(#[trigger] l1[q], None) implies
+        exists|t: int| 0 <= t < ins1.len() && seg_reads(cfg, env)(l1[q], Some(#[trigger] ins1[t])) by {
+        let lab = l1[q]->Close_0;
+        if slice_eff(env, cmd) {
+            let k = lemma_close_is_seg_hi(l1, q);
+            lemma_seg_past_prefix(l1, l0, k);
+            assert(gc::seg_label::<TikvP>(l1, k) == lab);
+            assert forall|f: Fact| #[trigger] claimed(lab, f) implies cmd_facts(cfg, cmd, f) by {
+                assert(claimed(gc::seg_label::<TikvP>(l1, k), f));
+            }
+        }
+        assert(seg_reads(cfg, env)(l1[q], Some(ins1[u])));
+    }
+}
+
 } // verus!
