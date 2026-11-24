@@ -1008,3 +1008,7 @@ poll without `sent_step`.
 **Audit surface.** Regenerated: bindings +4 (`rec_in`, `rx_reads`, `rx_step`, `sent_step`), library +3 (`gain`,
 `recvd_among`, `sent_among`), the two entries restated.
 
+**Gate (2026-11-24).** On `a8fafac8`, clean and pushed: all six jobs pass, 10,613 verified, 0 errors, 0 trigger
+notes; controls 15 of 15 rejected. Merged with `origin/main` `b5a934ae` (TiKV's steps, the library's
+`recvd_within`) at `f7b8c8d8`: all green, 10,617 verified, 0 errors, 0 trigger notes. Logs in
+`~/gate-logs/kad-iomatch-step-a8fafac8` and `-f7b8c8d8`.
