@@ -222,13 +222,16 @@ impl<T:Timestamp+Send> Progcaster<T> {
             old(changes).exact() && key_laws::<(Location, T)>() ==> batch_msg(old(self).shape(), old(changes)@) == auth,
         ensures changes.wf() && changes.wf_ord(), changes@.len() == 0, self.shape() == old(self).shape(),
             !pushed@ ==> self.sent() == old(self).sent(),
-            self.received() == old(self).received(), // [IOMatch-in]
+            // [§8.6] half 1, whatever the batch's reading: a batch handed over is one message the send record gained
+            pushed@ ==> exists|m: ZMset<(int, T)>| #[trigger] crate::protocol::ghost_log_io::sent_gains(old(self).sent(), self.sent(), seq![m]),
+            self.received() == old(self).received(), // [crate::protocol::ghost_log_io::Match-in]
             old(changes).exact() && key_laws::<(Location, T)>() ==> {
                 &&& pushed@ ==> self.sent() == old(self).sent().push(batch_msg(self.shape(), old(changes)@))
                 &&& !pushed@ ==> zmset_of(old(changes)@) == ZMset::<(Location, T)>::empty()
             },
     {
         let ghost mut pushed = false;
+        let ghost mut gm: ZMset<(int, T)> = ZMset::empty(); // [§8.6] the batch that crossed, if one did
         let ghost known = old(changes).exact() && key_laws::<(Location, T)>(); // [SB-3] the batch's reading is known
         changes.compact();
         if !changes.is_empty() {
@@ -253,6 +256,8 @@ impl<T:Timestamp+Send> Progcaster<T> {
                 let ghost s0 = self.gsent@@;
                 let ghost m = batch_msg(self.shape(), compacted);
                 self.gsent.borrow_mut().cross(seq![m]);
+                assert(crate::protocol::ghost_log_io::sent_gains(s0, self.gsent@@, seq![m])); // [§8.6]
+                gm = m;
                 crate::protocol::ghost_log_io::lemma_crossed_one(s0, self.gsent@@, m);
             }
             let to_push = self.channel.push(to_push, Ghost(auth), Ghost(known));
@@ -273,6 +278,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
             // [port, D2, T8] the sequence number wraps as the original's does in release.
             self.counter = self.counter.wrapping_add(1);
         }
+        proof { if pushed { assert(crate::protocol::ghost_log_io::sent_gains(old(self).sent(), self.sent(), seq![gm])); } } // [§8.6]
         Ghost(pushed)
     }
 

@@ -697,6 +697,36 @@ where
         }
     }
 
+    /// [§8.6] The guard under which the I/O records are bound to the log (`logs_core`'s): lawful types, the gate, an
+    /// exact view.
+    pub open spec fn io_bound(&self) -> bool {
+        laws_hold::<TInner>() && self.gate() && self.view_exact()
+    }
+
+    /// [§8.6] crate::protocol::ghost_log_io::Match at a step against the log (`o` the scope on entry), in the library's words: the send record's
+    /// gain is the log's new `Send`s and the receive record's gain the messages of the log's new `RecvUpd` segments,
+    /// each in order, read as they are.
+    pub open spec fn io_step(&self, o: Self) -> bool {
+        &&& crate::protocol::ghost_log_io::sent_equal(o.spec_sent(), self.spec_sent(), crate::protocol::ghost_log_io::as_is::<ZMset<(int, TInner)>>(),
+                gl::sends_of(self.log_of()).skip(gl::sends_of(o.log_of()).len() as int))
+        &&& crate::protocol::ghost_log_io::recvd_equal(o.spec_received(), self.spec_received(), crate::protocol::ghost_log_io::as_is::<(int, int, ZMset<(int, TInner)>)>(),
+                gl::recv_msgs_of(self.log_of()).skip(gl::recv_msgs_of(o.log_of()).len() as int))
+    }
+
+    /// [§8.6] `io_step` from the bindings before and after (`logs_core`) and the records' growth.
+    pub proof fn lemma_io_step(&self, o: Self)
+        requires o.logs_core(), self.logs_core(), o.io_bound(), self.io_bound(),
+            o.spec_sent().is_prefix_of(self.spec_sent()), o.spec_received().is_prefix_of(self.spec_received()),
+        ensures self.io_step(o),
+    {
+        let (s0, s1) = (o.spec_sent(), self.spec_sent());
+        let (r0, r1) = (o.spec_received(), self.spec_received());
+        crate::protocol::ghost_log_io::lemma_gain_crossed(s0, s1);
+        crate::protocol::ghost_log_io::lemma_sent_equal_as_is(s0, s1, crate::protocol::ghost_log_io::gain(s0, s1));
+        crate::protocol::ghost_log_io::lemma_gain_crossed(r0, r1);
+        crate::protocol::ghost_log_io::lemma_recvd_equal_as_is(r0, r1, crate::protocol::ghost_log_io::gain(r0, r1));
+    }
+
     /// [R8] What the worker has handed its transport (the progcaster's record), for contracts.
     pub closed spec fn spec_sent(&self) -> Seq<ZMset<(int, TInner)>> { self.progcaster.sent() }
     /// [IOMatch-in] What the transport has delivered to the worker (the progcaster's record), for contracts.
@@ -1117,8 +1147,17 @@ where
         requires old(self).wf(), old(self).logs(),
         ensures self.wf(), self.logs(),
             old(self).log_of().is_prefix_of(self.log_of()), // [R2] the log only grows; every segment closed
+            // [§8.6] crate::protocol::ghost_log_io::Match at the step, half 1: the two records gained what the call handed to the transport and
+            // what the transport delivered to it (their gains; the call returns neither)
+            crate::protocol::ghost_log_io::sent_gains(old(self).spec_sent(), self.spec_sent(), crate::protocol::ghost_log_io::gain(old(self).spec_sent(), self.spec_sent())),
+            crate::protocol::ghost_log_io::recvd_gains(old(self).spec_received(), self.spec_received(), crate::protocol::ghost_log_io::gain(old(self).spec_received(), self.spec_received())),
+            // [§8.6] half 2, against the log, while the bindings hold before and after (`io_bound`: the guard of
+            // `logs_core`): the batches handed over are the log's new `Send`s, the messages delivered the log's new
+            // `RecvUpd`s, each in order (`sent_equal`, `recvd_equal`, read as they are)
+            old(self).io_bound() && self.io_bound() ==> self.io_step(*old(self)),
     {
         let ghost lh = laws_hold::<TInner>();
+        let ghost s_in = *self; // [§8.6]
 
         // This method performs several actions related to progress tracking
         // and child operator scheduling. The actions have been broken apart
@@ -1194,7 +1233,7 @@ where
         let ghost s1 = *self;
         let mut previous = 0;
         while let Some(Reverse(index)) = self.temp_active.pop()
-            invariant self.wf(), self.logs(), s1.log@@.is_prefix_of(self.log@@),
+            invariant self.wf(), self.logs(), s1.log@@.is_prefix_of(self.log@@), self.progcaster == s1.progcaster,
         {
             // De-duplicate, and don't revisit.
             if index > previous {
@@ -1245,6 +1284,23 @@ where
         }
         // [D3, R2] every action closed its own segment: nothing to close here
         proof { lemma_prefix_trans(old(self).log@@, s0.log@@, self.log@@); }
+        proof { // [§8.6] the records only grew over the call (the receive at `recv`, the send at `send_progress`); half 2
+            // from the bindings before and after
+            let (a0, a1) = (s_in.spec_sent(), self.spec_sent());
+            let (b0, b1) = (s_in.spec_received(), self.spec_received());
+            assert(b0.is_prefix_of(b1)) by { assert(b0 =~= b1.subrange(0, b0.len() as int)); }
+            assert(a0.is_prefix_of(a1)) by {
+                if crate::protocol::ghost_log_io::sent_same(a0, a1) {
+                    assert(a0 =~= a1.subrange(0, a0.len() as int));
+                } else {
+                    let m = choose|m: ZMset<(int, TInner)>| #[trigger] crate::protocol::ghost_log_io::sent_gains(a0, a1, seq![m]);
+                    crate::protocol::ghost_log_io::lemma_crossed_grows(a0, a1, seq![m]);
+                }
+            }
+            crate::protocol::ghost_log_io::lemma_gain_crossed(a0, a1);
+            crate::protocol::ghost_log_io::lemma_gain_crossed(b0, b1);
+            if s_in.io_bound() && self.io_bound() { self.lemma_io_step(s_in); }
+        }
 
         incomplete || tracking
     }
@@ -1280,6 +1336,7 @@ where
     fn activate_child(&mut self, child_index: usize) -> bool
         requires old(self).wf(), child_index < old(self).children@.len(),
         ensures self.wf(),
+            self.progcaster == old(self).progcaster, // [§8.6] no I/O: both records as they were
             // [R5b] the `RecvCap` marks of the messages the child consumed (the trusted hook in
             // `extract_progress`), then the PerformOp segment
             gl::action_after_marks(old(self).log@@, self.log@@, old(self).me(), LAction::PerformOp { child: child_index as int, delta: self.lview().temp.sub(old(self).lview().temp) }, self.lview()),
@@ -1476,6 +1533,7 @@ where
     fn accept_frontier(&mut self)
         requires old(self).wf(),
         ensures self.wf(), self.inputs == 0 ==> *self == *old(self),
+            self.progcaster == old(self).progcaster, // [§8.6] no I/O: both records as they were
             old(self).log@@.is_prefix_of(self.log@@), self.exact == old(self).exact,
             self.gate() == old(self).gate(),
             old(self).logs() ==> self.logs(),
@@ -1579,6 +1637,7 @@ where
     fn harvest_inputs(&mut self)
         requires old(self).wf(),
         ensures self.wf(), self.inputs == 0 ==> *self == *old(self),
+            self.progcaster == old(self).progcaster, // [§8.6] no I/O: both records as they were
             old(self).log@@.is_prefix_of(self.log@@), self.exact == old(self).exact,
             self.gate() == old(self).gate(),
             old(self).logs() ==> self.logs(),
@@ -1778,6 +1837,7 @@ where
     fn propagate_pointstamps(&mut self)
         requires old(self).wf(),
         ensures self.wf(),
+            self.progcaster == old(self).progcaster, // [§8.6] no I/O: both records as they were
             // [R3] the Propagate segment, then the marks of what each input was told
             gl::marks_after(gl::action_seg(old(self).log@@, old(self).me(), LAction::Propagate, self.lview()), self.log@@),
             old(self).logs() ==> self.logs(),
@@ -2200,6 +2260,10 @@ where
     fn send_progress(&mut self)
         requires old(self).wf(),
         ensures self.wf(),
+            // [§8.6] half 1: nothing handed in; the send record as it was, or it gained the one batch handed over
+            self.spec_received() == old(self).spec_received(),
+            crate::protocol::ghost_log_io::sent_same(old(self).spec_sent(), self.spec_sent())
+                || exists|m: ZMset<(int, TInner)>| #[trigger] crate::protocol::ghost_log_io::sent_gains(old(self).spec_sent(), self.spec_sent(), seq![m]),
             old(self).log@@.is_prefix_of(self.log@@),
             old(self).logs() ==> self.logs(),
     {
