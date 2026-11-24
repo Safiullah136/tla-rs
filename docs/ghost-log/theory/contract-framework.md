@@ -1255,15 +1255,60 @@ the Couple, so it would have stayed on the surface beside the format. Their stat
 (bodies unchanged); the Couple and the equality lemma are internal. Clauses on a hosted key read the code-sourced
 fields from the code, so each clause is placed by what it then mentions (rule 4).
 
-### 8.5 The I/O boundary across the cases (2026-11-21)
+### 8.5 The I/O boundary across the cases (inventory 2026-11-21; state 2026-11-24)
 
 The statements about messages (IOMatch, the run theorem's network premise) are over the log or over ghost I/O
 records, not over the real messages. The design meant one thing to connect them: an I/O wrapper. Every real send
 and receive goes through it (it forwards a call to a network interface, or it is the point where a queue or a
-return value crosses to the host), and its contract says the record gains exactly what crossed. This is an
-inventory of what each case has, read from the code of `208409e2` by three read-only surveys (not re-checked line
-by line; each survey's own "not determined" items are kept below). Nothing here is a wrong proof. It is a list of
-where the connection is proved, where it is a stated assumption, and where it is missing.
+return value crosses to the host), and its contract says the record gains exactly what crossed.
+
+This section has three parts: the state now; the inventory of 2026-11-21 that started the work (kept as found); and
+the record of each case's change (the "as built" paragraphs, here and in §8.6).
+
+#### The state on `main` (`4fc4af85`, 2026-11-24)
+
+Put together from each case's "as built" paragraph and the two checks' own tables (`scripts/io_boundary_lint.py`:
+who may extend a record; `scripts/locality/step_contracts.py`: what each step states), not re-read line by line.
+Every case but Mako keeps both records as the library's `IoRec`; a record is extended only in the functions listed
+as its wrappers, which the gate's lint checks. "Step, against the log" is §8.6's column: *equal* (the record's
+gain, read as the log reads messages, is what the log gained, in order), *among* (every message handed out is
+recorded; every receipt the log gained reads a message handed in), *within* (TiKV's receive: a receipt reads a
+message handed in at this call or an earlier one).
+
+| Case | Messages leave by | Records | Send wrappers | Receive wrappers | What stays trusted, or past the wrapper | Step, against the log (send / receive) | Run model reads |
+|---|---|---|---|---|---|---|---|
+| raft-rs | an internal queue, returned in `Ready` / `LightReady` | `RawNode::sent`, `::recvd` | `hand_out` (the queue leaving for a `Ready`) | `step` | `RawNode::raft` and `Raft::msgs` are `pub`, as upstream: a host that reads the queue or calls `Raft::step` directly goes past both (a host contract) | among / among, at the six steps that do I/O (`sent_step`, `recv_step`) | the records |
+| OpenRaft | a command queue the host drains; returned replies; stream requests; heartbeat events | `EngineOutput::gsent`, `::grecvd`; `StreamProtocol::gsent` (each entry a component, its other end, and the physical message it belongs to) | `hand_out` (the queue); the returned vote replies; `hand_heartbeats`; `next_request` (a stream) | the handlers that are handed a message, `handle_notification`, and the two readings of a request past the Engine's step (`ghost_learn_commit`, `ghost_ae_echo`) | as on 2026-11-21, the queue's exit and the snapshot send are host code not in the port; `heartbeat_handle.broadcast` is a forwarding call; five readings that depend on the receiver's own state rest on boundary rows (the lint lists them, `ANN`) | among / among (`sent_step` with the gain closed under payload readings, `recv_step` with `read_ok`) | the records; the network premise is on physical messages |
+| Kademlia | a queue the host drains through `poll`; requests parked for a dial, given to the new connection's handler | `Behaviour::gsent` (peer, event, and the log's packet), `::grecvd` (peer, event) | `hand_out` (the queue); `park_recorded` (a proof function, at the parking site) | the handler entry, once, at its top | `preload_new_handler` (gives a handler the parked requests) is outside the verified region (KG20); the lint keeps it the only such caller. The parking site and its `park_recorded` are tied by reading, not by a statement. The record says "put on a way out", not "left" | among / among (`sent_step`, `rx_step`) | `sent` from the record; `recvd` off the log |
+| smoltcp | `dispatch` calls the host's `emit`; `process` returns a reply | `SocketGhost::sent`, `::recvd` (the packet as it crossed, with its reading) | `emit_recorded`; `process` (its reply) | `process` | none known; the old premise on the host's closure is gone | equal / among (the converse, "the segment handed in was consumed", stays beside it in `consumes_seg`) | the records |
+| quinn | bytes written into the host's buffer | `StreamsState::gsent`, `::grecvd` | the six `send_*` | `couple::glog_rec` (a proof function: the frame is recorded where the log records the segment that consumes it) | a STREAM frame's payload is copied after its header by the caller, its bytes proved the frame's; BLOCKED frames (outside the spec) are not claimed | equal / equal | the records |
+| Qdrant | a call to the host's notifier | `ConsensusManager::responses`, `::recvd` | `notify_operation` (verified, around the forwarding call `host_notify`) | `apply_normal_entry` | `host_notify` is a forwarding call; upstream's configuration change answers an `AddPeer`'s submitter itself (R1, out of scope: the steps state their I/O with no configuration change in range) | equal / among (with the case's equation beside it) | the records |
+| TiKV | the client's callback | `Host::outs`, `::ins`; in the concurrent host `SchedGhost::outs`, `::ins`, inside the atomic invariant | `execute_recorded`; in the concurrent host `execute_recorded_c` and `read_get` (through `ghost_store_hand_over`) | `arrive`; in the concurrent host the arrival event (`ghost_store_arrive`) | the forwarding call to the client; the two proof-function crossings may be called only where the message crosses (the lint's `callers`). What the verified slice leaves out is listed in `tikv/coupling.md` | sequential host: among / within (a request is handed in at `arrive`, its segments recorded by a later `effect`). The concurrent host's steps are critical sections, outside the step table | the records, in both hosts' run theorems |
+| Timely | a call to the progress channel | `Progcaster::gsent`, `::grecvd` | `Progcaster::send` | `Progcaster::recv` | `channel.push` / `channel.pull` are forwarding calls (the lint keeps each inside its wrapper); data messages between operators have no record (outside the progress protocol's spec) | equal / equal at `Subgraph::step`, under the bindings' guard (`io_bound`) | the log (open: `timely/roadmap.md` §14) |
+| delta-rs | a call to the object store | `StoreView::puts`, `::recvd` (an answer with the history the writer then knows) | the `put_opts` shim | the `put_opts`, read and replay shims; the entry (the prepared snapshot crosses as the store's first answer) | the forwarding calls to the store; the entry's one host contract (`entry_ok`); `IntoFuture::into_future` is unverified glue that only calls the entry | equal / among at the one step, a commit (`into_future_entry`) | the records |
+| Mako | the return value of `step` | none | none | none | as on 2026-11-21 (out of the main set) | not on the forms | no record (`run_ok` over the logs) |
+
+What the 2026-11-21 inventory found, and where each point stands:
+
+1. *"No case has the wrapper as designed."* Nine have: the library's `IoRec`, extended by `cross` only, and the four
+   predicates of a crossing. The step's statement against the log is the library's too (§8.6).
+2. *"Sends are in better shape than receives."* Every case has a receive wrapper. Three state the receive half as
+   an equation at the step (quinn, Timely under its guard, and Qdrant beside the library's form); the others
+   *among* or *within*, with the reason in each case's paragraph.
+3. *"'Only through the wrapper' is nowhere enforced by a check."* The lint enforces it for the records (`.cross(`
+   only in listed wrappers; for OpenRaft, Kademlia and Timely also the raw hand-over calls). It does not see a
+   host that reaches a `pub` queue (raft-rs) or code outside the verified region (Kademlia's `preload_new_handler`).
+4. *"The equation rarely reaches the step."* It does in every case: the strict check asks each step for both
+   records' change, and each step that does I/O for its statement against the log.
+5. *"Four cases' run models do not read an I/O record."* Two are left: Timely reads the log, Kademlia reads its
+   receipts off the log (its sends are from the record). Mako is unchanged.
+
+#### The inventory of 2026-11-21 (before the work; kept as found)
+
+What each case had, read from the code of `208409e2` by three read-only surveys (not re-checked line by line; each
+survey's own "not determined" items are kept below). Nothing here is a wrong proof. It is a list of where the
+connection was proved, where it was a stated assumption, and where it was missing. Later notes inside a cell
+("Since ...") were added as cases changed; the table above is the current state.
 
 | Case | Messages leave by | Send record | Send wrapper and its contract on the record | Paths past the wrapper | Receive record | Receive entries and what they say | Run model's `sent` / `recvd` |
 |---|---|---|---|---|---|---|---|
