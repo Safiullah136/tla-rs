@@ -71,6 +71,7 @@ STEPS = {
     'kad': dict(inv=r'behaviour::impl&%\d+::inv$', growth=['log_grows'],
                 send=['sent_same', 'sent_some'], recv=['recvd_same', 'recvd_gains'],
                 send_io=['sent_some'], recv_io=['recvd_gains'], strict_io=True,
+                log_io=True,   # [§8.6] `io::sent_step` is the library's `sent_among`, `inputs::rx_step` its `recvd_among`
                 emit=['poll_k3', 'on_connection_handler_event_k3'], take=['on_connection_handler_event_k3']),
     'timely': dict(inv=r'subgraph::impl&%\d+::wf$', growth=['is_prefix_of'], send=['outputs_ok'], recv=['received']),
     # the sequential host (the concurrent `CHost`'s steps are critical sections under its atomic invariant, not

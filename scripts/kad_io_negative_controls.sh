@@ -20,6 +20,15 @@
 # 7. The entry does not record the event it was handed: `on_connection_handler_event_k3` must fail.
 # 8. The entry says nothing was handed in (`recvd_same` for `recvd_gains`): `on_connection_handler_event_k3` must
 #    fail.
+# Against the log (theory/contract-framework.md §8.6):
+# 12. The step's send half is claimed without the invariant's `tx_ok` (the record against the log):
+#     `io::lemma_sent_step` must fail.
+# 13. `rx_new` says nothing of the packets a call consumes: `inputs::lemma_rx_step`, the entry's receive half, must
+#     fail.
+# 14. A helper that has the log consume a packet does not state `rx_new` (`log_serve`): the entry must fail (it
+#     cannot say what its call consumed, the event reads as).
+# 15. A poll hands requests out and does not state them against the log (`poll_k3` without `sent_step`):
+#     `scripts/locality/step_contracts.py --check` must report it (`missing-log`).
 # Lint:
 # 9. A record extended outside the wrappers (in `poll_k3`): `scripts/io_boundary_lint.py` must report it.
 # 10. A request parked for a dial outside `poll_k3`, where the parked request is recorded: the lint must report
@@ -75,6 +84,8 @@ control "a parked request crosses with no entry" $K \
     "park_recorded" ports::kad::behaviour
 control "a poll says it handed nothing out" $K \
     "            crate::ports::kad::surface::io::sent_some(old(self).sent_of(), self.sent_of()),
+            // [contract-framework 8.6] against the log: every message handed out here is a \`Send\` the log holds
+            crate::ports::kad::surface::io::sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()),
             crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
             // [outputs] what the swarm sends" \
     "            crate::protocol::ghost_log_io::sent_same(old(self).sent_of(), self.sent_of()), // NEGATIVE CONTROL
@@ -97,6 +108,54 @@ control "the entry says nothing was handed in" $K \
     "            crate::protocol::ghost_log_io::recvd_gains(old(self).recvd_of(), self.recvd_of(), seq![(source, event)])," \
     "            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()), // NEGATIVE CONTROL" \
     "on_connection_handler_event_k3" ports::kad::behaviour
+# against the log (theory/contract-framework.md 8.6)
+I=src/ports/kad/surface/io.rs
+N=src/ports/kad/surface/inputs.rs
+control "the step's send half without the invariant's record against the log" $I \
+    "    requires tx_ok(id, s1, log), sent_some(s0, s1)," \
+    "    requires sent_some(s0, s1), // NEGATIVE CONTROL: no tx_ok" \
+    "lemma_sent_step" ports::kad::surface::io
+control "what a call consumes need not be what the event reads as" $N \
+    "    forall|i: int| l0.len() <= i < l1.len() ==> (#[trigger] close_recv(l1[i]) matches Some(p) ==> reads(id, tok, p))
+}
+
+/// Quiet growth consumed nothing, so nothing to read." \
+    "    forall|i: int| l0.len() <= i < l1.len() ==> (#[trigger] close_recv(l1[i]) matches Some(p) ==> true) // NEGATIVE CONTROL
+}
+
+/// Quiet growth consumed nothing, so nothing to read." \
+    "lemma_rx_step" ports::kad::surface::inputs
+control "a helper that consumes a packet does not say the event reads as it" $K \
+    "            crate::ports::kad::surface::inputs::rx_new(self.gid(), tok, old(self).log_of(), self.log_of()), // [8.6] what it consumes, the event handed in reads as
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
+            gl::recorded(self.glog@@, snode::reply(old(self).node_view(), pkt, body, t))," \
+    "            /* NEGATIVE CONTROL: no rx_new */
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
+            gl::recorded(self.glog@@, snode::reply(old(self).node_view(), pkt, body, t))," \
+    "on_connection_handler_event_k3" ports::kad::behaviour
+# the step check: a poll that hands requests out and does not state them against the log
+[ -z "$(git status --porcelain $K)" ] || { echo "$K has changes: commit them first" >&2; exit 2; }
+mutate $K "            // [contract-framework 8.6] against the log: every message handed out here is a \`Send\` the log holds
+            crate::ports::kad::surface::io::sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()),
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
+            // [outputs] what the swarm sends" \
+    "            /* NEGATIVE CONTROL: no sent_step */
+            crate::protocol::ghost_log_io::recvd_same(old(self).recvd_of(), self.recvd_of()),
+            // [outputs] what the swarm sends" 2>/dev/null
+if [ -z "$(git status --porcelain $K)" ]; then
+    echo "NOT APPLIED: step check"; rc=1
+else
+    d=$(mktemp -d "${TMPDIR:-/tmp}/kad-vir.XXXXXX")
+    "$verus" --crate-type=dylib src/lib.rs --no-verify --log vir --log vir-option=no_type --log-dir "$d/vir" --triggers-mode silent >/dev/null 2>&1
+    python3 scripts/locality/parse_vir.py "$d/vir/crate.vir" "$d/funcs.json" >/dev/null
+    if python3 scripts/locality/step_contracts.py "$d/funcs.json" kad --check > "$d/steps.md"; then
+        echo "ACCEPTED: a poll with no statement against the log"; rc=1
+    elif grep -q "kad send .*poll_k3" "$d/steps.md"; then
+        echo "rejected: a poll with no statement against the log (step_contracts.py reports poll_k3)"
+    else echo "NO VERDICT: step check"; rc=1; fi
+    rm -rf "$d"
+fi
+git checkout -q $K
 lint_control() {   # name, text to replace, replacement
     [ -z "$(git status --porcelain $K)" ] || { echo "$K has changes: commit them first" >&2; exit 2; }
     mutate $K "$2" "$3" 2>/dev/null

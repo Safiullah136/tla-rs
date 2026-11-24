@@ -3362,6 +3362,7 @@ where
         requires old(self).inv(),
         ensures
             self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
             self.gpending() == old(self).gpending(),
             self.gissued() == old(self).gissued(),
@@ -3449,6 +3450,7 @@ where
                 || old(self).kbuckets.bucket_view(i as int) == (spec::Bucket { pending: None, ..op }),
         ensures
             self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
             self.gpending() == old(self).gpending(),
             self.gissued() == old(self).gissued(),
@@ -3505,6 +3507,7 @@ where
             forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), old(self).kbuckets.bucket_at(j)),
         ensures
             self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
             self.gpending() == old(self).gpending(),
             self.gissued() == old(self).gissued(),
@@ -4220,6 +4223,7 @@ where
             crate::ports::kad::record::expired_at(b0.store.providers_view()[(kv, pr)].expires, ti),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             *self == (Behaviour { glog: self.glog, gnow: self.gnow, ..*old(self) }),
     {
         let ghost id = b0.gid();
@@ -5855,12 +5859,14 @@ where
         ensures
             self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
             self.queued_events == old(self).queued_events, // [outputs] the queue is kept
             // each provider returned is one of the node's for the key, live at one reading (the earliest of the readings
             // its entries were checked at)
             exists|t: nat| #[trigger] providers_live(self.node_view(), crate::ports::kad::surface::views::key_view(*key), r@, t),
     {
+        broadcast use crate::ports::kad::surface::inputs::group_quiet; // [8.6] quiet growth chains
         self.catch_up(); // [port, K3-5, I]
         let ghost kv = crate::ports::kad::surface::views::key_view(*key);
         let ps = self.store.providers(key);
@@ -5872,6 +5878,7 @@ where
             invariant
                 self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O in the loop
                 self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()), 0 <= i <= ps.len(), kv == crate::ports::kad::surface::views::key_view(*key),
+                crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6]
                 self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
                 self.queued_events == old(self).queued_events, // [outputs]
                 ps@.map_values(|p: ProviderRecord| peer_rank(p.provider)).no_duplicates(),
@@ -5884,6 +5891,7 @@ where
                 },
             decreases ps.len() - i,
         {
+            broadcast use crate::ports::kad::surface::inputs::group_quiet; // [8.6] quiet growth chains (a loop body is its own query)
             let p = &ps[i];
             // [port, K3-5, I] the reading is bound so that ghost code can name it (same evaluation order)
             let now = Instant::now();
@@ -5973,11 +5981,13 @@ where
     fn table_addrs_k3(&mut self, key: &kbucket::Key<PeerId>) -> (r: Option<Vec<Multiaddr>>)
         requires old(self).inv(), old(self).gtab@ == old(self).kbuckets,
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gtab@ == self.kbuckets, self.store == old(self).store, // [H] the log only grows
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
             self.node_view().providers == old(self).node_view().providers,
             self.queued_events == old(self).queued_events, // [outputs] the queue is kept
             self.local_peer_id == old(self).local_peer_id, self.gcfg == old(self).gcfg,
     {
+        broadcast use crate::ports::kad::surface::inputs::group_quiet; // [8.6] quiet growth chains
         let ghost log0 = self.glog@@;
         let ghost t0 = self.kbuckets;
         let ghost v0 = self.node_view();
@@ -6017,8 +6027,10 @@ where
             // [K3-5] the peer's address is known only on a connection the node dialed (`ProtocolConfirmed`)
             new_status == NodeStatus::Connected && address is Some ==> old(self).gcfg@.servers.contains(peer_rank(peer)),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
+        broadcast use crate::ports::kad::surface::inputs::group_quiet; // [8.6] quiet growth chains
         let key = kbucket::Key::from(peer);
         self.catch_up(); // [port, K3, I]
         let ghost log0 = self.glog@@;
@@ -7485,9 +7497,11 @@ where
             old(self).handed(tok), // [A24, KIO] the entry crossed the event: it is the receive record's last
             tok == (source, HandlerEvent::PutRecord { record, request_id }), // [IOMatch-in] the event
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::rx_new(self.gid(), tok, old(self).log_of(), self.log_of()), // [8.6] what it consumes, the event handed in reads as
             // [A24, KIO] the echo, if the record is taken, is handed out; nothing is handed in here
             crate::ports::kad::surface::io::sent_some(old(self).gsent@@, self.gsent@@), self.grecvd == old(self).grecvd,
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         proof { crate::ports::kad::surface::io::lemma_sent_some_same(self.gsent@@); } // [A24, KIO] nothing handed out so far
         // [port, K3, I] the PUT_VALUE packet the handler delivered (KG2), and the wire record it carries
         let ghost v0 = self.node_view();
@@ -7708,8 +7722,10 @@ where
             // [IOMatch-in] the event, from the peer the provider record names
             tok.1 == (HandlerEvent::AddProvider { key, provider }), peer_rank(tok.0) == peer_rank(provider.node_id),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::rx_new(self.gid(), tok, old(self).log_of(), self.log_of()), // [8.6] what it consumes, the event handed in reads as
             self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24, KIO] no I/O: both records as they were
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         // [port, K3, I] the ADD_PROVIDER packet the handler delivered (KG2). Its source is taken to be the
         // provider it names: the caller's arm returns before calling here unless `provider.node_id == source`
         // (that arm is not yet in the verified region)
@@ -7832,9 +7848,11 @@ where
             crate::ports::kad::surface::inputs::reads(old(self).gid(), tok, pkt), // [IOMatch-in] the request is the event's
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::rx_new(self.gid(), tok, old(self).log_of(), self.log_of()), // [8.6] what it consumes, the event handed in reads as
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
             gl::recorded(self.glog@@, snode::reply(old(self).node_view(), pkt, body, t)), // [outputs] the reply is recorded
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         let ghost v0 = self.node_view();
         let ghost ps = seq![snode::reply(v0, pkt, body, t)];
         proof { // [IOMatch-in] the event enters the record; the request it delivered is read in it
@@ -7868,6 +7886,7 @@ where
             Self::informed(b0.queries, old(self).queries, qid, src),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::quiet(old(self).log_of(), self.log_of()), // [8.6] no packet consumed
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
@@ -8068,7 +8087,7 @@ where
     /// content (a GET_VALUE reply's record given by `record`), `cs` the peers the code learnt from.
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
     proof fn lemma_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, record: Option<Record>,
-        cs: Set<spec::PeerId>, rs: Seq<spec::PeerId>, ph: usize, h: Seq<crate::ports::kad::surface::inputs::Input>) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
+        cs: Set<spec::PeerId>, rs: Seq<spec::PeerId>, ph: usize, h: Seq<crate::ports::kad::surface::inputs::Input>, tok: crate::ports::kad::surface::inputs::Input) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02] the dispatcher's check
             b0.queries.pool().contains_key(qid) ==> body_matches(b0.queries.pool()[qid].spec_info(), body, record), // [fix, KAD-01]
@@ -8086,8 +8105,12 @@ where
             crate::ports::kad::surface::inputs::recv_ok(b0.gid(), h, b0.glog@@),
             forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, record, p)
                 ==> crate::ports::kad::surface::inputs::reads_in(b0.gid(), h, p),
+            // [8.6] and the event `tok` handed in at this call reads as each
+            forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, record, p)
+                ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok, p),
         ensures
             crate::ports::kad::surface::inputs::recv_ok(b0.gid(), h, r.0), // [IOMatch-in]
+            crate::ports::kad::surface::inputs::rx_new(b0.gid(), tok, b0.glog@@, r.0), // [8.6] what the log gained consumes only what `tok` reads as
             query_inv(p1, r.2, b0.gcfg@),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
@@ -8102,6 +8125,7 @@ where
             reports_output(b0.queries, qid, peer_rank(src), body, record) ==> crate::ports::kad::surface::outputs::output_recorded(r.0, b0.glog@@.len() as int + 3,
                 |o: spec::Output| response_output(o, qid, body, record)),
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         let c = b0.gcfg@;
         let id = b0.gid();
         let p0 = b0.queries;
@@ -8413,7 +8437,7 @@ where
     /// once (`puts_ok`), and the publication's view gains it.
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
     proof fn lemma_put_ack(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, ph: usize,
-        h: Seq<crate::ports::kad::surface::inputs::Input>)
+        h: Seq<crate::ports::kad::surface::inputs::Input>, tok: crate::ports::kad::surface::inputs::Input)
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>))
         requires
             b0.queries.pool().contains_key(qid) ==> b0.queries.pool()[qid].spec_phase() == ph, // [fix, KAD-02]
@@ -8426,13 +8450,18 @@ where
             crate::ports::kad::surface::inputs::recv_ok(b0.gid(), h, b0.glog@@),
             forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, None, p)
                 ==> crate::ports::kad::surface::inputs::reads_in(b0.gid(), h, p),
+            // [8.6] and the event `tok` handed in at this call reads as each
+            forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, None, p)
+                ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok, p),
         ensures
             crate::ports::kad::surface::inputs::recv_ok(b0.gid(), h, r.0), // [IOMatch-in]
+            crate::ports::kad::surface::inputs::rx_new(b0.gid(), tok, b0.glog@@, r.0), // [8.6] what the log gained consumes only what `tok` reads as
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued()),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), ..b0.node_view() }),
             waits_ok(p1, r.1), // [port, K3-4b]
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
         let c = b0.gcfg@;
         let id = b0.gid();
@@ -8558,7 +8587,7 @@ where
     /// [port, K3-5] What a PUT_VALUE echo logs: an acknowledgement (`lemma_put_ack`) for a publication in its second phase;
     /// otherwise as any response (`lemma_response`: a lookup cannot have issued the request a PUT_VALUE echo answers, KG28).
     proof fn lemma_put_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, ph: usize,
-        h: Seq<crate::ports::kad::surface::inputs::Input>)
+        h: Seq<crate::ports::kad::surface::inputs::Input>, tok: crate::ports::kad::surface::inputs::Input)
         -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
         requires b0.inv(), Self::put_responded(b0.queries, p1, qid, src), body is PutValueResp,
             crate::ports::kad::surface::transport::response_premise(b0.node_view(), src, qid.idx(), ph as nat, body, None), // [A17b, KG2] the host's premise
@@ -8568,17 +8597,22 @@ where
             crate::ports::kad::surface::inputs::recv_ok(b0.gid(), h, b0.glog@@),
             forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, None, p)
                 ==> crate::ports::kad::surface::inputs::reads_in(b0.gid(), h, p),
+            // [8.6] and the event `tok` handed in at this call reads as each
+            forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, None, p)
+                ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok, p),
         ensures
             crate::ports::kad::surface::inputs::recv_ok(b0.gid(), h, r.0), // [IOMatch-in]
+            crate::ports::kad::surface::inputs::rx_new(b0.gid(), tok, b0.glog@@, r.0), // [8.6] what the log gained consumes only what `tok` reads as
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued()),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@@, r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
             waits_ok(p1, r.1), // [port, K3-4b]
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         let p0 = b0.queries;
         if p0.pool().contains_key(qid)
             && (p0.pool()[qid].spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. }) {
-            let r = Self::lemma_put_ack(b0, p1, qid, src, body, ph, h);
+            let r = Self::lemma_put_ack(b0, p1, qid, src, body, ph, h, tok);
             (r.0, r.1, r.2, b0.node_view().outputs)
         } else {
             if p0.pool().contains_key(qid) {
@@ -8592,7 +8626,7 @@ where
             }
             assert(Seq::<spec::PeerId>::empty().to_set().remove(b0.gid()) =~= Set::<spec::PeerId>::empty());
             assert(Self::responded(p0, p1, qid, src, Set::empty()));
-            let r = Self::lemma_response(b0, p1, qid, src, body, None, Set::empty(), Seq::empty(), ph, h);
+            let r = Self::lemma_response(b0, p1, qid, src, body, None, Set::empty(), Seq::empty(), ph, h, tok);
             Self::lemma_responded_puts(p0, p1, qid, src, Set::empty(), b0.gpending(), r.1, b0.gissued());
             r
         }
@@ -8615,8 +8649,10 @@ where
                 ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok, p),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::rx_new(self.gid(), tok, old(self).log_of(), self.log_of()), // [8.6] what it consumes, the event handed in reads as
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         proof { // [IOMatch-in] the event enters the record; every packet the response could be is read in it
             assert forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, None, p)
@@ -8624,7 +8660,7 @@ where
                 crate::ports::kad::surface::inputs::lemma_reads_last(b0.gid(), self.grecvd@@, p);
             }
         }
-        let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body, ph, self.grecvd@@);
+        let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body, ph, self.grecvd@@, tok);
         proof { let gl_to = r.0; let gl_c = self.gcfg@; let gl_id = self.gid(); glog_to(self.glog.borrow_mut(), gl_c, gl_id, gl_to); } // [A21]
         proof { lemma_gqueries_norm(*self, r.2); } // [ghost-mirrors] the replay's queries are r.2 as the pool reads it
         proof {
@@ -8678,8 +8714,10 @@ where
                 ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok, p),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::inputs::rx_new(self.gid(), tok, old(self).log_of(), self.log_of()), // [8.6] what it consumes, the event handed in reads as
             *self == (Behaviour { glog: self.glog, ..*old(self) }),
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6]
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         proof { // [IOMatch-in] the event enters the record; every packet the response could be is read in it
             assert forall|p: spec::Packet| #[trigger] crate::ports::kad::surface::transport::response_pkt(b0.node_view(), src, qid.idx(), ph as nat, body, record, p)
@@ -8687,7 +8725,7 @@ where
                 crate::ports::kad::surface::inputs::lemma_reads_last(b0.gid(), self.grecvd@@, p);
             }
         }
-        let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs, ph, self.grecvd@@);
+        let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs, ph, self.grecvd@@, tok);
         proof { let gl_to = r.0; let gl_c = self.gcfg@; let gl_id = self.gid(); glog_to(self.glog.borrow_mut(), gl_c, gl_id, gl_to); } // [A21]
         proof { lemma_gqueries_norm(*self, r.2); } // [ghost-mirrors] the replay's queries are r.2 as the pool reads it
         proof { // [outputs, K3-10] the queue: its entries at entry against the grown log, the arm's event against the output recorded
@@ -8760,7 +8798,10 @@ where
             crate::ports::kad::surface::io::sent_some(old(self).sent_of(), self.sent_of()),
             // [contract-framework 8.6] against the log: the reply handed out, if any, is a `Send` the log holds
             crate::ports::kad::surface::io::sent_step(self.gid(), old(self).sent_of(), self.sent_of(), self.log_of()),
+            // [contract-framework 8.6] against the log: every packet a segment consumed in this call, the event handed in reads as
+            crate::ports::kad::surface::inputs::rx_step(self.gid(), old(self).recvd_of(), self.recvd_of(), old(self).log_of(), self.log_of()),
     {
+        broadcast use crate::ports::kad::surface::inputs::group_rx; // [8.6] quiet growth chains with the one consuming segment
         broadcast use crate::ports::kad::surface::io::lemma_sent_step; // [8.6] the step's send half, from `inv`'s `tx_ok`
         let ghost ev0 = event; // [A17b] the event as the host handed it: its premise is stated of this one
         // [A24, KIO] The receive wrapper: the event crosses, with its source, before anything else. `tok` names the
@@ -8787,6 +8828,7 @@ where
         if let Some(id) = response_id {
             if let Some(query) = self.queries.get(&id.query) {
                 if query.phase != id.phase {
+                    proof { crate::ports::kad::surface::inputs::lemma_rx_step(self.gid(), tok, old(self).recvd_of(), self.recvd_of(), old(self).log_of(), self.log_of()); } // [8.6]
                     return;
                 }
             }
@@ -9095,6 +9137,7 @@ where
             HandlerEvent::AddProvider { key, provider } => {
                 // Only accept a provider record from a legitimate peer.
                 if provider.node_id != source {
+                    proof { crate::ports::kad::surface::inputs::lemma_rx_step(self.gid(), tok, old(self).recvd_of(), self.recvd_of(), old(self).log_of(), self.log_of()); } // [8.6]
                     return;
                 }
 
@@ -9404,6 +9447,7 @@ where
                 self.log_put_response(Ghost(tok), Ghost(b0), Ghost(query_id), Ghost(source), Ghost(body), Ghost(ph));
             }
         };
+        proof { crate::ports::kad::surface::inputs::lemma_rx_step(self.gid(), tok, old(self).recvd_of(), self.recvd_of(), old(self).log_of(), self.log_of()); } // [8.6]
     }
 
     /// [port, K3-4b, T13-shell] `NetworkBehaviour::on_swarm_event`'s body: the swarm's connection events (coupling.md §12).

@@ -278,4 +278,104 @@ pub proof fn lemma_reads_last(id: spec::PeerId, hist: Seq<Input>, p: spec::Packe
     assert(reads(id, hist[hist.len() - 1], p));
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [IOMatch at a step, receive half, against the log; theory/contract-framework.md §8.6] What one call of the
+// handler entry adds: the packets its segments consume, the event it was handed reads as.
+// ---------------------------------------------------------------------------------------------------
+
+/// Every packet a segment logged between `l0` and `l1` consumed, the event `tok` reads as.
+#[verifier::opaque]
+pub open spec fn rx_new(id: spec::PeerId, tok: Input, l0: Seq<gl::Entry>, l1: Seq<gl::Entry>) -> bool {
+    forall|i: int| l0.len() <= i < l1.len() ==> (#[trigger] close_recv(l1[i]) matches Some(p) ==> reads(id, tok, p))
+}
+
+/// Quiet growth consumed nothing, so nothing to read.
+pub broadcast proof fn lemma_rx_new_quiet(id: spec::PeerId, tok: Input, l0: Seq<gl::Entry>, l1: Seq<gl::Entry>)
+    requires quiet(l0, l1),
+    ensures #[trigger] rx_new(id, tok, l0, l1),
+{
+    reveal(rx_new);
+    reveal(quiet);
+}
+
+/// A general segment that consumes a packet the event reads as.
+pub broadcast proof fn lemma_rx_new_full_seg(id: spec::PeerId, tok: Input, log: Seq<gl::Entry>, now: nat,
+    p: spec::Packet, fs: Seq<gl::Field>, ps: Seq<spec::Packet>, step: crate::protocol::Kademlia::node::Step)
+    requires reads(id, tok, p),
+    ensures #[trigger] rx_new(id, tok, log, gl::full_seg(log, now, Some(p), fs, ps, step)),
+{
+    reveal(rx_new);
+    lemma_full_seg_shape(log, now, Some(p), fs, ps, step);
+}
+
+/// Two growths in a row.
+pub proof fn lemma_rx_new_trans(id: spec::PeerId, tok: Input, l0: Seq<gl::Entry>, l1: Seq<gl::Entry>, l2: Seq<gl::Entry>)
+    requires rx_new(id, tok, l0, l1), rx_new(id, tok, l1, l2), gl::log_grows(l1, l2),
+    ensures rx_new(id, tok, l0, l2),
+{
+    reveal(rx_new);
+    assert forall|i: int| l0.len() <= i < l2.len() implies (#[trigger] close_recv(l2[i]) matches Some(p) ==> reads(id, tok, p)) by {
+        if i < l1.len() { assert(l2[i] == l1[i]); }
+    }
+}
+
+/// Quiet growth, then growth whose consumptions the event reads.
+pub broadcast proof fn lemma_rx_new_after_quiet(id: spec::PeerId, tok: Input, l0: Seq<gl::Entry>, l1: Seq<gl::Entry>, l2: Seq<gl::Entry>)
+    requires quiet(l0, l1), rx_new(id, tok, l1, l2), gl::log_grows(l1, l2),
+    ensures #![trigger quiet(l0, l1), rx_new(id, tok, l1, l2)] rx_new(id, tok, l0, l2),
+{
+    lemma_rx_new_quiet(id, tok, l0, l1);
+    lemma_rx_new_trans(id, tok, l0, l1, l2);
+}
+
+/// Growth whose consumptions the event reads, then quiet growth.
+pub broadcast proof fn lemma_rx_new_then_quiet(id: spec::PeerId, tok: Input, l0: Seq<gl::Entry>, l1: Seq<gl::Entry>, l2: Seq<gl::Entry>)
+    requires rx_new(id, tok, l0, l1), quiet(l1, l2), gl::log_grows(l1, l2),
+    ensures #![trigger rx_new(id, tok, l0, l1), quiet(l1, l2)] rx_new(id, tok, l0, l2),
+{
+    lemma_rx_new_quiet(id, tok, l1, l2);
+    lemma_rx_new_trans(id, tok, l0, l1, l2);
+}
+
+/// What a step that is handed an event uses: quiet growth chains with the one segment that consumes its packet.
+pub broadcast group group_rx {
+    lemma_rx_new_quiet,
+    lemma_rx_new_full_seg,
+    lemma_rx_new_after_quiet,
+    lemma_rx_new_then_quiet,
+    lemma_quiet_refl_b,
+    lemma_quiet_trans_b,
+}
+
+/// How the log reads a handed-in event: an entry is a receipt when its segment consumed a packet (`None`), and it
+/// reads the event `x` when `x` reads as that packet.
+pub open spec fn rx_reads(id: spec::PeerId) -> spec_fn(gl::Entry, Option<Input>) -> bool {
+    |e: gl::Entry, m: Option<Input>| close_recv(e) is Some && (m matches Some(x) ==> reads(id, x, close_recv(e)->Some_0))
+}
+
+/// [IOMatch at a step, receive half, against the log] The library's *among*: the receive record only grew, and
+/// every packet the log has a segment consume from `l0` on, an event the record gained in this call reads as.
+/// (Among, not equal: an event may be handed in and no packet consumed, where the spec has no step for it.)
+#[verifier::opaque]
+pub open spec fn rx_step(id: spec::PeerId, r0: Seq<Input>, r1: Seq<Input>, l0: Seq<gl::Entry>, l1: Seq<gl::Entry>) -> bool {
+    crate::protocol::ghost_log_io::recvd_among(r0, r1, l0.len() as int, l1, rx_reads(id))
+}
+
+/// The step's statement: the record gained the event, and what the log consumed since, the event reads as.
+pub proof fn lemma_rx_step(id: spec::PeerId, tok: Input, r0: Seq<Input>, r1: Seq<Input>, l0: Seq<gl::Entry>, l1: Seq<gl::Entry>)
+    requires crate::protocol::ghost_log_io::recvd_gains(r0, r1, seq![tok]), rx_new(id, tok, l0, l1),
+    ensures rx_step(id, r0, r1, l0, l1),
+{
+    reveal(rx_step);
+    reveal(rx_new);
+    crate::protocol::ghost_log_io::lemma_gain_of(r0, r1, seq![tok]);
+    let g = crate::protocol::ghost_log_io::gain(r0, r1);
+    assert forall|q: int| l0.len() <= q < l1.len() && rx_reads(id)(#[trigger] l1[q], None) implies
+        exists|t: int| 0 <= t < g.len() && rx_reads(id)(l1[q], Some(#[trigger] g[t])) by {
+        assert(close_recv(l1[q]) is Some);
+        assert(g[0] == tok);
+        assert(rx_reads(id)(l1[q], Some(g[0])));
+    }
+}
+
 } // verus!

@@ -966,3 +966,45 @@ failed in lint alone: the two record fields were not in the ghost-field census.)
 **Merge gate (2026-11-23).** On `b577f1a5` (this branch with `origin/main` `960bb8da` merged in, which brought
 Timely's records; `io_boundary_lint.py` keeps both rows and lists no case as pending): all six jobs pass; rolling
 10,582 verified, 0 errors; 0 trigger notes. Logs in `~/gate-logs/kad-io-b577f1a5`.
+
+## 22. IOMatch at the step, against the log (2026-11-24; theory/contract-framework.md §8.6)
+
+§21 left the two halves of IOMatch against the log in `inv` (`tx_ok`, `recv_ok`): true after every step, but said
+of the whole record. The two steps that do I/O now state them of the call, in the library's forms.
+
+**Send (`io::sent_step`, the library's `sent_among`).** At `poll_k3` and at the handler entry: the send record only
+grew, and every message it gained in this call is a `Send` of the log after the call, with the packet the record
+holds (`rec_in`). It follows from `tx_ok` after the step and the gain (`lemma_sent_step`); the entry gets it by a
+broadcast, `poll_k3` by a call at each of its five returns (a loop body is its own query). *Among*, not *equal*: a
+request is recorded by the step that builds it and is handed out, or parked, by a poll; and the log's sends to
+other ends are not in this record.
+
+**Receive (`inputs::rx_step`, the library's `recvd_among`).** At the handler entry: the receive record only grew,
+and every packet a segment consumed in this call, the event handed in at this call reads as (`rx_reads`). This
+does not follow from `recv_ok`, which says "some event of the record": the call has to say which. So the helpers
+on the entry's paths state what they add to the log:
+
+- the five that have the log consume a packet (`log_serve`, `log_response`, `log_put_response`,
+  `provider_received`, `record_received`) ensure `rx_new(id, tok, l0, l1)`: every packet consumed between the two
+  logs, the event `tok` reads as. `lemma_response`, `lemma_put_ack` and `lemma_put_response` take the event and
+  ensure it of the log they build;
+- the eight that log without consuming (`catch_up`, `log_lookup`, `log_maint`, `log_expire_provider`,
+  `provider_peers`, `table_addrs_k3`, `connection_updated`, `log_request_failed`) ensure `quiet(l0, l1)`, which
+  they proved inside and did not export.
+
+The entry chains them (`group_rx`: quiet growth before and after the one consuming segment) and states `rx_step`
+at its three exits (`lemma_rx_step`). *Among*, not *equal*: an event may be handed in and no packet consumed,
+where the spec has no step for it (a stale phase, a mismatched reply).
+
+**The step check.** Kademlia is `log_io`: `poll_k3` and the entry are marked `in log`.
+
+**What it does not change.** No executable line. The run model still reads `recvd` off the log; `sent_some` stays
+beside `sent_step` (the run model's `kad_call` reads it). The two open points of §21 are as they were.
+
+**Controls** (`scripts/kad_io_negative_controls.sh`, 4 restated, 12 to 15 added): the send half claimed without
+`tx_ok`; `rx_new` saying nothing of what is consumed; a consuming helper without `rx_new`; and the step check on a
+poll without `sent_step`.
+
+**Audit surface.** Regenerated: bindings +4 (`rec_in`, `rx_reads`, `rx_step`, `sent_step`), library +3 (`gain`,
+`recvd_among`, `sent_among`), the two entries restated.
+
