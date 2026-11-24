@@ -954,6 +954,9 @@ impl<'a> PreparedCommit<'a> { // [DL8-3, A24] the real entry
             out.2@.log@.consts() == wconsts(i@, self.txn_owner(), self.txn_in(h0@)),
             writer_ok(WriterRun { me: self.txn_owner(), k: self.txn_in(h0@), sv: out.1@, report: report_of(out.0) }),
             wl_done(out.2@, self.txn_in(h0@), out.1@, report_of(out.0)),
+            // [contract-framework 8.6] IOMatch at the step, against the log, in the library's forms: over this commit the
+            // puts are the log's sends (equal) and every receipt of the log reads an answer of the store (among)
+            crate::ports::deltars::coupling::writer::io_step(out.2@, out.1@),
     {
         let ghost h0 = h0@;
         let ghost i = i@;
@@ -969,6 +972,7 @@ impl<'a> PreparedCommit<'a> { // [DL8-3, A24] the real entry
         let mut wl = WLog::new(Ghost(wconsts(i, me, K)));
         proof { lemma_wl_fresh(wl, K, sv); }
         let r = self.into_future_body(&mut sv, &mut wl).await;
+        proof { crate::ports::deltars::coupling::writer::lemma_io_step(wl, sv); } // [8.6]
         (r, Ghost(sv), Ghost(wl))
     }
 }

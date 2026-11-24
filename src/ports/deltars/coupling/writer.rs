@@ -472,4 +472,64 @@ pub open spec fn wl_done(wl: WLog, K: TxnIn, sv: StoreView, o: model::Outcome) -
     &&& wcert(wl)
 }
 
+// ---------------------------------------------------------------
+// [IOMatch at the step, against the log; theory/contract-framework.md §8.6] The case has one step, a commit
+// (`PreparedCommit::into_future_entry`): it makes the two records and the log, empty, and returns them. So what
+// the records gained in the call is the records, and what the log gained is the log.
+// ---------------------------------------------------------------
+
+/// How the log reads a put the store was handed: the request the spec's writer `i` sends.
+pub open spec fn put_view(i: int) -> spec_fn((Seq<Bytes>, Bytes)) -> DMsg {
+    |p: (Seq<Bytes>, Bytes)| put_msg(i, p)
+}
+
+/// How the log reads an answer of the store: an entry is a receipt (`None`), and it reads the answer `x` when the
+/// message it names is `x`'s reading for writer `i`.
+pub open spec fn rx_reads(i: int) -> spec_fn(Entry<DeltaD>, Option<SAns>) -> bool {
+    |e: Entry<DeltaD>, a: Option<SAns>| recv_of()(e) is Some && (a matches Some(x) ==> recv_of()(e) == Some(ans_msg(i, x)))
+}
+
+/// [IOMatch at the step] Over one commit, from records and a log that began empty:
+/// - what crossed: the send record gained its puts, the receive record the store's answers;
+/// - send, *equal*: the puts, read as the writer's requests, are the messages the log records as sent, in order;
+/// - receive, *among*: every receipt of the log reads an answer the store gave in this call. (Among, not equal:
+///   the writer reads the store more often than the spec's writer learns from it.)
+#[verifier::opaque]
+pub open spec fn io_step(wl: WLog, sv: StoreView) -> bool {
+    &&& crate::protocol::ghost_log_io::sent_gains(Seq::<(Seq<Bytes>, Bytes)>::empty(), sv.puts@@, sv.puts@@)
+    &&& crate::protocol::ghost_log_io::recvd_gains(Seq::<SAns>::empty(), sv.recvd@@, sv.recvd@@)
+    &&& crate::protocol::ghost_log_io::sent_equal(Seq::<(Seq<Bytes>, Bytes)>::empty(), sv.puts@@, put_view(widx(wl)), sent_rec(wl.log@@))
+    &&& crate::protocol::ghost_log_io::recvd_among(Seq::<SAns>::empty(), sv.recvd@@, 0, wl.log@@, rx_reads(widx(wl)))
+}
+
+/// The step's statement is the invariant's at the return (`io_ok`), the records having begun empty.
+pub proof fn lemma_io_step(wl: WLog, sv: StoreView)
+    requires io_ok(wl, sv),
+    ensures io_step(wl, sv),
+{
+    reveal(io_step);
+    let i = widx(wl);
+    let ps = sv.puts@@;
+    let rs = sv.recvd@@;
+    let l = wl.log@@;
+    let e0 = Seq::<(Seq<Bytes>, Bytes)>::empty();
+    let a0 = Seq::<SAns>::empty();
+    assert(e0 + ps =~= ps);
+    assert(a0 + rs =~= rs);
+    crate::protocol::ghost_log_io::lemma_gain_of(e0, ps, ps);
+    crate::protocol::ghost_log_io::lemma_gain_of(a0, rs, rs);
+    assert(ps.map_values(put_view(i)) =~= sent_rec(l)) by {
+        assert forall|j: int| 0 <= j < ps.len() implies #[trigger] ps.map_values(put_view(i))[j] == sent_rec(l)[j] by {
+            assert(sent_rec(l)[j] == put_msg(i, ps[j]));
+        }
+    }
+    assert forall|q: int| 0 <= q < l.len() && rx_reads(i)(#[trigger] l[q], None) implies
+        exists|t: int| 0 <= t < rs.len() && rx_reads(i)(l[q], Some(#[trigger] rs[t])) by {
+        crate::protocol::ghost_log_exec::lemma_picks_has::<DeltaD, DMsg>(l, recv_of(), q);
+        let j = choose|j: int| 0 <= j < recv_rec(l).len() && #[trigger] recv_rec(l)[j] == recv_of()(l[q])->Some_0;
+        let t = choose|t: int| 0 <= t < rs.len() && recv_rec(l)[j] == #[trigger] ans_msg(i, rs[t]);
+        assert(rx_reads(i)(l[q], Some(rs[t])));
+    }
+}
+
 } // verus!

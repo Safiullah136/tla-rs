@@ -1643,6 +1643,12 @@ step's statement is that clause and the record's gain. The contrast with Kademli
 functions already state the per-call receive fact gets the step's half by one lemma; a case that kept only the
 lifetime invariant has to add the clause all the way down.
 
+**delta-rs as built (2026-11-24, branch `deltars-iomatch-step`; `delta-rs/roadmap.md` §11).** The degenerate
+shape: one step, a commit, that makes its records and its log empty and returns them. The gain is then the whole
+record and the step's statement is the invariant's at the return over a gain from the empty record
+(`writer::io_step`): send *equal* (the puts, read as the writer's requests, are the log's sends, in order), receive
+*among*. The step check took a case option for a step that takes its object by value (`by_value`).
+
 **Plan for the other cases (2026-11-23; one session per case, in parallel).**
 
 *Goal, the same for every case.* Every top-level function that does I/O in a direction states, in its own
@@ -1676,7 +1682,7 @@ found three steps that stated the gain and not the log.
 | raft-rs | done (above) | | | |
 | Kademlia | done (above) | | | |
 | Timely | `src/ports/timely/progress/subgraph.rs` (`Subgraph::step`, `outputs_ok`, `logs`), `progress/broadcast.rs` (`Progcaster::send` / `recv`) | half 1 at the caster's two methods only; `step` states `wf`, `logs`, growth; not on the strict check | first the strict check (half 1 at `step`: what the caster's two records gained), then half 2: the batch sent is the log's `SendUpd` (the lifetime equation is inside `logs`, guarded), the batches received are its `RecvUpd`s | 1 to 2 days; `timely/roadmap.md` §13 lists strict steps and the run model on the records as left |
-| delta-rs | `src/ports/deltars/kernel/transaction/mod.rs` (`into_future_entry`), `shims/object_store.rs`, `coupling/writer.rs` `io_ok` | half 1 at the store shims; the entry states the run's result (`writer_ok`, `wl_done`); not in the step table | add the case to the step table with the entry as its one step; state there what the two records gained over the commit and `io_ok`'s two halves as `sent_equal` (the log's sends are the puts, in order) and `recvd_among` | 1 to 2 days; the entry is `async` (ghost arguments are plain `Ghost` values there) |
+| delta-rs | done (above) | | | |
 
 *Rules for every session.* A fresh worktree and branch per case; never the main checkout; never `origin/raft-rs`.
 No executable line changes (a rewrite Verus forces goes into the case's port-audit ledger). At most three Verus

@@ -151,6 +151,17 @@ STEPS = {
                    send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True,
                    log_io=True,   # [§8.6] send: `sent_equal` against the history's new answers; receive: `rx_step` (`recvd_among` against the agreement log)
                    emit=['apply_entries', 'apply_normal_entry'], take=['apply_entries', 'apply_normal_entry']),
+    # [§8.6] delta-rs: one step, a commit (`PreparedCommit::into_future_entry`; delta-rs/roadmap.md §11). It takes
+    # the prepared commit by value (`by_value`: no `&mut self`), makes the two records and the log, empty, and
+    # returns them, so its "invariant" is the host's premise before (`entry_ok`) and the writer's theorem after
+    # (`wl_done`), and what the records gained in the call is the records (`io_step`)
+    'delta-rs': dict(entries=[('lib::ports::deltars::kernel::transaction', 'src/ports/deltars/kernel/transaction/mod.rs',
+                               ['into_future_entry'])],
+                     by_value=True, only=['into_future_entry'],
+                     inv=r'(transaction::impl&%\d+::entry_ok|coupling::writer::wl_done)$', growth=[],
+                     send=['sent_gains', 'sent_same'], recv=['recvd_gains', 'recvd_same'],
+                     send_io=['sent_gains'], recv_io=['recvd_gains'], strict_io=True, log_io=True,
+                     emit=['into_future_entry'], take=['into_future_entry']),
 }
 
 # Gaps a reviewer has read (2026-11-06, `theory/contract-framework.md` §8.2), each with its reason. `accepted`: the
@@ -191,6 +202,8 @@ QUINN_STEPS = ['accept', 'finish', 'open', 'read', 'received_reset', 'reset', 's
 # [A24] quinn's I/O columns are strict (every step states both directions in its growth predicate), so the send and
 # receive gaps accepted until 2026-11-21 (frames leave only through the writers, come in only through the handlers)
 # are no longer listed: a step that does no I/O says so (`sent_same`, `recvd_same`).
+KNOWN_GAPS[('delta-rs', 'into_future_entry', 'growth')] = ('accepted', 'the log is made in the call, empty (`WLog::new`), and returned: '
+                                                            'there is no log before the step to grow from')
 KNOWN_GAPS[('quinn', 'set_params', 'growth')] = ('accepted', 'the coupling starts here: the log is created, empty, from the fresh '
                                                  'endpoint (`coupled_live` holds after, not before)')
 for n in ['zero_rtt_rejected', 'retransmit_all_for_0rtt']:
@@ -352,6 +365,8 @@ def audit(name, by):
     rows = []
     files = [path for _, path, _ in (step.get('entries') or case.get('entries', [])) if path]
     for p in entries(case, step, by):
+        if step.get('only') and last(p) not in step['only']:
+            continue
         f = by[p]
         pre, post = refs(f, 'require'), refs(f, 'ensure')
         if step.get('inv_form') == 'implication':
@@ -360,7 +375,7 @@ def audit(name, by):
             if not inv or not mut_self(f, last(p), files):
                 continue                                      # not a step
         else:
-            if not any(re.search(step['inv'], q) for q in pre) or not mut_self(f, last(p), files):
+            if not any(re.search(step['inv'], q) for q in pre) or not (step.get('by_value') or mut_self(f, last(p), files)):
                 continue                                      # not a step: an accessor, a constructor, a check
             inv = sorted({last(q) for q in post if re.search(step['inv'], q)})
         growth = sorted({last(q) for q in post if last(q) in step['growth']})

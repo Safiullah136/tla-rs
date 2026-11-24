@@ -423,3 +423,41 @@ The user chose (A) (2026-11-21).
 
 - **Gate** on `e92bf816` (the six jobs, clean pushed tree): green, 10,433 verified / 0 errors, 0 trigger notes;
   logs in `~/gate-logs/deltars-io-dl8-e92bf816`. Not merged into main (waits for the user).
+
+## 11. DL9: IOMatch at the step, against the log (2026-11-24; `theory/contract-framework.md` §8.6)
+
+The last case of §8.6. Branch `deltars-iomatch-step` from origin/main `93d11477`.
+
+**What a step is here.** The case has one: a commit, `PreparedCommit::into_future_entry`. It makes the store view
+with its two records (`StoreView::new`, empty) and the writer's log (`WLog::new`, empty) and returns them as ghost
+values. So what the records gained in the call is the records, and what the log gained is the log: the step's
+statement against the log is the invariant's at the return (`io_ok`, inside `wl_done`), restated over a gain from
+the empty record. It was there in the case's own words; it is now in the library's.
+
+**`io_step(wl, sv)`** (`coupling/writer.rs`, opaque; `lemma_io_step` from `io_ok`), ensured by the entry:
+
+- what crossed: `sent_gains(empty, puts, puts)`, `recvd_gains(empty, recvd, recvd)`;
+- send, *equal*: `sent_equal(empty, puts, put_view(i), sent_rec(log))`: the puts the store was handed, read as the
+  writer's requests (`put_msg`), are the messages the log records as sent, in order;
+- receive, *among*: `recvd_among(empty, recvd, 0, log, rx_reads(i))`: every receipt of the log reads an answer the
+  store gave in this call (`ans_msg`). Among, not equal: the writer reads the store more often than the spec's
+  writer learns from it (a replay or a read that tells nothing new records no receipt).
+
+**The step check.** delta-rs is in `scripts/locality/step_contracts.py` (it was not: the entry takes the prepared
+commit by value and the check looked for `&mut self`; `by_value`, and `only` to keep the file's other functions
+out). Its row: `into_future_entry`, send `=log`, receive `in log`. Its "invariant" is the host's premise before
+(`entry_ok`) and the writer's theorem after (`wl_done`). The growth cell is an accepted gap: the log is made in
+the call, so there is none before it to grow from.
+
+**What it does not change.** No executable line. The shims' wrapper contracts, the loop's `io_ok` and the run
+theorem are as they were.
+
+**Controls** (`scripts/deltars/negative_controls.py`):
+
+  | control | what is undone | what fails |
+  |---|---|---|
+  | `dl9-put-view` | a put read as another writer's request | `lemma_io_step` (the send half, equal) |
+  | `dl9-rx-reads` | the receive reading asks that every receipt read the snapshot's answer | `lemma_io_step` (the receive half) |
+  | `dl9-nostate` | the step's statement without `io_ok` | `lemma_io_step` |
+  | `dl9-step` | the entry does not state `io_step` | `step_contracts.py --check` (the entry, send and receive) |
+

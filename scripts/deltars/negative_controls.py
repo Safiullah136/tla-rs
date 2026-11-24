@@ -5,8 +5,10 @@ copy, verify it stand-alone, and report the obligations Verus rejects. Each cont
   scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1, d2, d3, nocheck, spec-d3, spec-noread,
                                                                          dl7-norecord, dl7-version, dl7-nolands, dl7-conflict, dl7-vacuity,
                                                                          dl8-put-nocross, dl8-read-nocross, dl8-replay-nocross, dl8-stale,
-                                                                         dl8-noentry, dl8-reading, dl8-lint)
+                                                                         dl8-noentry, dl8-reading, dl8-lint,
+                                                                         dl9-put-view, dl9-rx-reads, dl9-nostate, dl9-step)
   A LINT control runs scripts/io_boundary_lint.py on the tree (mutated in place, then restored) instead of the verifier.
+  The STEP control (dl9-step) does the same with a VIR dump and scripts/locality/step_contracts.py.
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -154,7 +156,30 @@ def dl8_reading(port):
     (the views it learned) are no longer among the answers' readings (`recvs_answered` fails where the log learns)."""
     _sub(port, "coupling/writer.rs", "    DMsg::Hist { to: i, h: dh(a.known) }", "    DMsg::Hist { to: i, h: dh(Seq::<Bytes>::empty()) }")
 
+def dl9_put_view(port):
+    """[contract-framework 8.6] The step reads a put as another writer's request: the puts are then not the log's sends
+    (`lemma_io_step`, the send half, *equal*)."""
+    _sub(port, "coupling/writer.rs", "    |p: (Seq<Bytes>, Bytes)| put_msg(i, p)", "    |p: (Seq<Bytes>, Bytes)| put_msg(i + 1, p)")
+
+def dl9_rx_reads(port):
+    """The step's receive reading asks more than the invariant gives (every receipt reads the snapshot's answer):
+    `lemma_io_step`, the receive half, must fail."""
+    _sub(port, "coupling/writer.rs", "(a matches Some(x) ==> recv_of()(e) == Some(ans_msg(i, x)))",
+         "(a matches Some(x) ==> recv_of()(e) == Some(ans_msg(i, x)) && x.answer is Snapshot)")
+
+def dl9_nostate(port):
+    """The step's statement is claimed without the invariant's record against the log (`io_ok`): `lemma_io_step` must
+    fail."""
+    _sub(port, "coupling/writer.rs", "    requires io_ok(wl, sv),\n    ensures io_step(wl, sv),", "    ensures io_step(wl, sv),")
+
 LINT = "LINT"
+STEP = "STEP"
+
+def dl9_step():
+    """The entry returns without stating its I/O against the log: `scripts/locality/step_contracts.py --check` must
+    report it (run in place on the tree with a VIR dump, then restored)."""
+    return ("src/ports/deltars/kernel/transaction/mod.rs",
+            "            crate::ports::deltars::coupling::writer::io_step(out.2@, out.1@),\n", "")
 
 def dl8_lint():
     """No way past: the receive record extended outside its wrappers (in the committer). It verifies (nothing crosses),
@@ -167,7 +192,8 @@ def dl8_lint():
 CONTROLS = {"dl7-norecord": dl7_norecord, "dl7-version": dl7_version, "dl7-nolands": dl7_nolands, "dl7-conflict": dl7_conflict,
             "dl7-vacuity": dl7_vacuity, "d1": undo_d1, "d2": undo_d2, "d3": undo_d3, "nocheck": no_check, "spec-d3": spec_d3, "spec-noread": spec_noread,
             "dl8-put-nocross": dl8_put_nocross, "dl8-read-nocross": dl8_read_nocross, "dl8-replay-nocross": dl8_replay_nocross,
-            "dl8-stale": dl8_stale, "dl8-noentry": dl8_noentry, "dl8-reading": dl8_reading, "dl8-lint": LINT}
+            "dl8-stale": dl8_stale, "dl8-noentry": dl8_noentry, "dl8-reading": dl8_reading, "dl8-lint": LINT,
+            "dl9-put-view": dl9_put_view, "dl9-rx-reads": dl9_rx_reads, "dl9-nostate": dl9_nostate, "dl9-step": STEP}
 
 def run_lint(name):
     rel_path, a, b = dl8_lint()
@@ -185,9 +211,32 @@ def run_lint(name):
         print(f"   {line}")
     return r.returncode != 0
 
+def run_step(name, verus):
+    rel_path, a, b = dl9_step()
+    p = os.path.join(ROOT, rel_path)
+    orig = open(p).read()
+    assert orig.count(a) == 1, a
+    work = tempfile.mkdtemp(prefix="deltars-neg-step-")
+    open(p, "w").write(orig.replace(a, b))
+    try:
+        subprocess.run([verus, "--crate-type=dylib", "src/lib.rs", "--no-verify", "--log", "vir", "--log", "vir-option=no_type",
+                        "--log-dir", os.path.join(work, "vir"), "--triggers-mode", "silent"], cwd=ROOT, capture_output=True, text=True)
+        subprocess.run([sys.executable, "scripts/locality/parse_vir.py", os.path.join(work, "vir/crate.vir"), os.path.join(work, "funcs.json")],
+                       cwd=ROOT, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "scripts/locality/step_contracts.py", os.path.join(work, "funcs.json"), "delta-rs", "--check"],
+                           cwd=ROOT, capture_output=True, text=True)
+    finally:
+        open(p, "w").write(orig)
+        shutil.rmtree(work)
+    hit = [l for l in r.stdout.splitlines() if "delta-rs" in l and "into_future_entry" in l and ("send" in l or "recv" in l)]
+    print(f"== {name}: step check exit {r.returncode}; {'; '.join(x.strip() for x in hit)}")
+    return r.returncode != 0 and len(hit) > 0
+
 def run(name, verus):
     if CONTROLS[name] == LINT:
         return run_lint(name)
+    if CONTROLS[name] == STEP:
+        return run_step(name, verus)
     work = tempfile.mkdtemp(prefix=f"deltars-neg-{name}-")
     shutil.copytree(os.path.join(ROOT, "src/ports/deltars"), os.path.join(work, "deltars"))
     shutil.copytree(os.path.join(ROOT, "src/protocol/Delta"), os.path.join(work, "Delta"))
