@@ -1057,6 +1057,14 @@ outputs the host still holds), and the certified log of the closed tickets. Thre
 | **IOMatch** | every message the host physically sends was recorded as a `Send` *by the time it leaves*, and every message consumed was recorded as the opener | inbound: the entry point's precondition names the request and the opener is `Recv` of its view (B/K rows 29, 32, 36, 47); outbound, sent at the step (a refusal, a leader's streams, the vote request): `raw_recorded` at the step (`ghost_reject`, `ghost_send_all`, `ghost_campaign`); outbound, held by the host for an io's flush (the follower's append reply, the vote reply, the echo): `reply_bound(dep, m)` at the step (`append_entries`, `handle_append_entries`: raw-recorded already, or *owed* by the ticket on that io) and `released` at the flush report (`handle_local_io`: the owed sends of every ticket the io covers are raw-recorded now, where the host sends them); the binding is an invariant clause (`resp_ok`: every queued and every pending reply is bound under its condition, kept across steps and ticket operations) and `theorem_respond_release` states it at the host's send point (a pending reply whose io the flushed cursor covers, `pop_if_satisfied`, is raw-recorded). `wire_ok` (`SendVote`, over the view) stays as before |
 | **LogRefines** | every certified group is a spec step from the state the groups before it leave (LogLegal: the library's `log_legal`), in the order the tickets opened, and the grouping is valid (GroupValid: `group_valid`; the two are `ticket_ok`, see `../verification-guide.md` §7); the view is a well-formed, routed, closed log too | `log_ok` (gstate.rs) = `tl_ok` (the library's `ticket_ok` + the port's ledger clauses) and the view's sequential facts, kept by every operation through `tickets.rs`; the composition theorem (`compose_bridge.rs`) reads the nodes' *certified* logs |
 
+**The entry theorem for one node (2026-11-26).** `Engine::theorem_node_refines` (`compose_bridge.rs`): at a handler
+boundary (`inv`), the certified log `gcert` and the sequential view `glog` (every open ticket as if closed, with all its
+sends) each read at its boundaries is a behavior of the node's RaftOR specification. It is the library's
+`theorem_log_refines` applied to the two certificates `lemma_node_cert` gives (`node_cert` holds `log_inv` and
+`fully_closed`). The port's top theorems do not use it: the composition and run theorems (`theorem_openraft_safety`,
+`theorem_exec_openraft` and its variants) state the cluster's interleavings, which is more; this states the
+single-node reading.
+
 **Two moments, two ios.** A step records its opener and writes when it runs; its sends when the host sends
 them: at the step, or at the flush report of the io the host's reply condition names (`Open.rel`; `Open.sent`
 records where). The ticket is certified when the host reports the io it depends on flushed (`Open.dep`, the

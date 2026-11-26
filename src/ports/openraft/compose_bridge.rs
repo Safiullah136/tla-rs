@@ -41,6 +41,22 @@ impl Engine {
         crate::protocol::ghost_log_tickets_bridge::lemma_cert_log_ok::<crate::protocol::RaftOR::ghost_log::RaftOrP>(
             crate::protocol::RaftOR::ghost_log::init_state(), self.state.gs.tl@@.hist, self.state.gs.tl@@.book, self.state.gc());
     }
+
+    /// The entry theorem at a handler boundary, for one node (`ghost_log_core::theorem_log_refines`, through
+    /// `RaftOR::ghost_log::theorem_log_refines`): the certified log, and the sequential view (every open ticket as if
+    /// closed, with all its sends), each read at its boundaries, is a behavior of the node's RaftOR specification
+    /// (`LInit`, then one `LNextAtomic` per segment). The composition theorem states more (the cluster's interleavings);
+    /// this is the single-node reading of the same certificates (`lemma_node_cert`).
+    pub(crate) proof fn theorem_node_refines(&self)
+        requires self.inv(),
+        ensures
+            crate::protocol::RaftOR::ghost_log::is_behavior(crate::protocol::RaftOR::ghost_log::trace_of(self.state.gcert()), self.state.gc()),
+            crate::protocol::RaftOR::ghost_log::is_behavior(crate::protocol::RaftOR::ghost_log::trace_of(self.state.glog()), self.state.gc()),
+    {
+        self.lemma_node_cert();
+        crate::protocol::RaftOR::ghost_log::theorem_log_refines(self.state.gcert(), self.state.gc());
+        crate::protocol::RaftOR::ghost_log::theorem_log_refines(self.state.glog(), self.state.gc());
+    }
 }
 
 /// [O5] A cluster of Engines: node `i` is the universe's `i`-th node by rank, each holds the invariant, and all share
