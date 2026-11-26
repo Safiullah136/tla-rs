@@ -1063,7 +1063,8 @@ sends) each read at its boundaries is a behavior of the node's RaftOR specificat
 `theorem_log_refines` applied to the two certificates `lemma_node_cert` gives (`node_cert` holds `log_inv` and
 `fully_closed`). The port's top theorems do not use it: the composition and run theorems (`theorem_openraft_safety`,
 `theorem_exec_openraft` and its variants) state the cluster's interleavings, which is more; this states the
-single-node reading.
+single-node reading. Gate green on `213ea092` (10,623 verified, 0 errors, 0 trigger notes; logs
+`~/gate-logs/openraft-log-refines-213ea092`).
 
 **Two moments, two ios.** A step records its opener and writes when it runs; its sends when the host sends
 them: at the step, or at the flush report of the io the host's reply condition names (`Open.rel`; `Open.sent`
