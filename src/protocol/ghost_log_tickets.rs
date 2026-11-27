@@ -43,6 +43,25 @@
 //! The sequential discipline is the special case where at most one ticket is
 //! open, so the opening order is the closing order, insertion is an append, and
 //! nothing is re-validated (the bridge, O10-6).
+//!
+//! **What the library guarantees, and what a case owes** (`theory/contract-framework.md` §8.7).
+//! - Guaranteed, for the certified groups: GroupValid and LogLegal (`ticket_ok`), so the certified log
+//!   is a legal closed log and the entry and composition theorems apply to it
+//!   (`theorem_tickets_refines`). A `Close` may come any time after its ticket opened: it inserts its
+//!   group at the ticket's place and re-validates the groups after it.
+//! - Guaranteed, for the pending effects: the accounting (`accounted`): the raw replay is the certified
+//!   state followed by the pending effects, each enabled where it stands. A pending action can always
+//!   be placed after the certified ones, or dropped.
+//! - Not guaranteed: anything about a pending action as an action. Until its `Close` the library
+//!   checks its effects one by one (`P::enabled`), not that they form its labelled step.
+//! - Owed by a case that exposes a pending action before its `Close`: a message it sends (the case
+//!   proves the send legal, e.g. from the certified state: openraft's `ahead.rs`), and a write that
+//!   becomes durable (the case's restart certificate is computed from what is durable, not from what
+//!   closed: openraft's `keep.rs`). A case that sends only certified actions' messages and keeps across
+//!   a restart only what its restart certificate keeps owes nothing more: an action that was never
+//!   certified had no effect outside the node.
+//! - A case's choice, not a safety obligation: closing a ticket in the step it becomes certifiable
+//!   (openraft's `quiet`), which keeps the certified log complete.
 
 use vstd::prelude::*;
 use crate::protocol::ghost_log_core::{LogProtocol, Entry, replay_from, valid_from, is_opener, is_close, is_mark, is_behavior};

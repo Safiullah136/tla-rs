@@ -306,6 +306,7 @@ pub proof fn lemma_tl_empty(c: LConstants)
     ensures tl_ok(empty_tlog(), c), view(empty_tlog()) == Seq::<Entry>::empty(), cert(empty_tlog()) == Seq::<Entry>::empty(),
         crate::ports::openraft::coupling::ahead::ahead_ok(empty_tlog(), c),   // [O12]
 {
+    reveal(canonical);   // [8.7] the empty certified log is canonical
     lemma_book_empty::<RaftOrP>();
     lemma_log_refines_empty::<RaftOrP>(init_state(), c);
     let tl = empty_tlog();
@@ -1301,6 +1302,7 @@ proof fn lemma_next_group(tl: TLog, c: LConstants, l2: Seq<Entry>) -> (r: (Entry
     }),
 {
     reveal(seq_disc);
+    reveal(canonical);   // [8.7] canonical is opaque in the library: the segment's shape is read from it
     let l = view(tl);
     let n = l.len() as int;
     lemma_view_ok(tl, c);

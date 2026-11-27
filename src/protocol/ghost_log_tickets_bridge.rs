@@ -1926,7 +1926,9 @@ pub proof fn ticket_close_group<P: LocalInv>(s0: P::State, h: Seq<Rec<P>>, b: Bo
 // opened as tickets whose sends may be owed.
 // ---------------------------------------------------------------
 
-/// No `Set` after a `Send` within a segment.
+/// No `Set` after a `Send` within a segment. Opaque: its two-trigger quantifier, left open, was instantiated millions of
+/// times in openraft's larger step contexts (1.7M, 2.4M); a proof that reads it reveals it.
+#[verifier::opaque]
 pub open spec fn canonical<P: LogProtocol>(log: Seq<Entry<P>>) -> bool {
     forall|i: int, j: int| 0 <= i < j < log.len() && (#[trigger] log[i]) is Send && (#[trigger] log[j]) is Set ==>
         exists|k: int| i < k < j && is_close::<P>(#[trigger] log[k])
@@ -2022,6 +2024,7 @@ pub proof fn lemma_canonical_append<P: LogProtocol>(l: Seq<Entry<P>>, opener: En
     requires canonical::<P>(l), fully_closed::<P>(l), no_marks::<P>(l), is_opener::<P>(opener),
     ensures canonical::<P>(l + seg_entries::<P>(opener, sets, sends) + seq![Entry::<P>::Close(label)]),
 {
+    reveal(canonical);
     let es = seg_entries::<P>(opener, sets, sends);
     let l2 = l + es + seq![Entry::<P>::Close(label)];
     let n = l.len() as int;

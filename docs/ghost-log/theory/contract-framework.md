@@ -1770,6 +1770,50 @@ step, is now on the strict check: it states both records' gains (the sub-steps f
 (`io_bound`), `io_step`: `sent_equal` and `recvd_equal` with the identity reading against the log's new `Send`s and
 the messages of its new `RecvUpd` segments. The forms fit; the guard is the case's.
 
+### 8.7 The ticket library's contract (2026-11-27)
+
+The ticket library (`ghost_log_tickets.rs`, `ghost_log_tickets_bridge.rs`; OpenRaft uses it, Qdrant in one module) lets an
+action's records spread over several calls and certifies the action later, at its ticket's place in the opening
+order. This section states what the library itself guarantees and what a case that uses it must prove on its own. The
+library's header states the same.
+
+**Guaranteed by the library.**
+- *The certified groups.* GroupValid and LogLegal (`ticket_ok`): the certified log is a legal closed log, so the entry
+  theorem and the composition theorem apply to it. A `Close` may come any number of steps after its ticket opened: it
+  inserts its group at the ticket's place and re-validates the groups after it (`close_ok`).
+- *The pending effects.* The accounting (`accounted`): the raw replay is the certified state followed by the pending
+  effects, each enabled where it stands. So a pending action can always be placed after the certified ones, or
+  dropped.
+
+**Not guaranteed.** Anything about a pending action as an action. Until its `Close`, the library checks its effects one
+by one (`P::enabled`), not that together they form its labelled step.
+
+**Owed by a case.** Only when the case exposes a pending action before its `Close`:
+- a message the action sends: the case proves the send legal, for example from the certified state (OpenRaft's
+  `ahead.rs`, `ahead_at`);
+- a write that becomes durable: the case's restart certificate is computed from what is durable, not from what has
+  closed (OpenRaft's `keep.rs`: `keep_log(tl, io)` counts the tickets the durable io covers).
+
+Why nothing more is needed. A message may leave only for a certified action, and a `Close` is a certification. So an
+action whose certification was forgotten, and with it its `Close`, sent nothing; if it also left nothing durable that a
+restart keeps, it had no effect outside the node, and the accounting places it after the certified behavior. Closing a
+ticket in the step it becomes certifiable (OpenRaft's `quiet`) keeps the certified log complete; it is a case's
+choice, not a safety obligation.
+
+**What OpenRaft adds, for itself.** Its tickets are complete when they open: `tl_group_open` takes the whole group
+(opener, writes, sends, label) and requires it to be its action from the state before it (`segment_ok`); afterwards
+only `sent` changes (`tl_release`). So its sequential view reads every open ticket as closed, `groups_ok` checks each
+one as an action, and the run theorem without restarts reads the view (`theorem_exec_openraft`). It also states `quiet`
+(in its operations' postconditions), the early sends (`ahead.rs`) and the restart certificate (`keep.rs`). A case
+whose tickets are not complete when they open cannot read them as closed: until they close, their actions are checked
+effect by effect only.
+
+**`canonical` made opaque (2026-11-27).** The library's `canonical` (no `Set` after a `Send` within a segment) is a
+two-trigger quantifier; left open, it was instantiated 1.7M and 2.4M times in two of OpenRaft's step contexts, and one of
+them carried a local `hide`. It is now opaque. The three proofs that read its body reveal it: the library's
+`lemma_canonical_append`, and OpenRaft's `lemma_tl_empty` and `lemma_next_group` (`coupling/tickets.rs`). The local
+`hide` (`coupling/vote.rs`) is gone.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
