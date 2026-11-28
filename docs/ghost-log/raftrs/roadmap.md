@@ -2615,3 +2615,94 @@ The six steps that do I/O now state them of the call, in the library's forms (`s
 - No executable line changed.
 - *Gate* on `337ed72f`: all six jobs pass, 10,620 verified, 0 errors, 0 trigger notes; controls 4 of 4 rejected.
   Logs in `~/gate-logs/raftrs-iomatch-step-337ed72f`.
+
+### A26: persistence and the application as I/O; no direct access (planned 2026-11-28, branch `raftrs-io-channels`)
+
+**Why.** IOMatch is what a reader has to trust: the views of what crosses the boundary, and the records it is
+compared with. StateMatch can then stay internal, because a wrong or even fabricated state view cannot change what
+the node is seen to do. That holds only if IOMatch covers every channel through which the node's state reaches the
+outside. Today it covers the network only. Three gaps let internal state out unchecked:
+- what the host is told to persist: the hard state is tied to the replay by the Ready certificate
+  (`certs.rs` `cert_local_ok`), but the entries and the snapshot only indirectly (through StateMatch and the
+  restart contract);
+- what the application is handed: `read_states` are bound (`read_outs_ok_of`), the `committed_entries` it applies
+  are not bound at all, nor the soft state or `status()`;
+- direct access: `RawNode::raft` is `pub` (as upstream), `Raft`, `RaftCore` and `RaftLog` have 7, 30 and 7 `pub`
+  fields (part of them made `pub` for the contracts, T9), `Raft` derefs to `RaftCore`, `store()` and `mut_store()`
+  hand out the store, and `status()` borrows the node. TiKV reaches past the API at about 290 sites
+  (`../tikv/b2-survey.md`).
+
+**Goal.** Every crossing of the node's boundary is either a recorded I/O whose step contract ties it to the log
+(IOMatch), or a query whose result is a stated projection of the replay, or excluded with a reason. Nothing else is
+reachable from a host written in safe Rust.
+
+**Vocabulary.** The log's events become three pairs. `Send`/`Recv`: messages of the specification exchanged with
+peers (as now). `Expose`/`Confirm`: interactions with the host, the storage and the application that are not
+messages of the specification. `Expose(kind)` hands the outside the state as of this position of the log; it
+carries no free data, its content is a function of the replay there, and the I/O record holds what really crossed.
+`Confirm(kind)` is the outside reporting that something is done. `Set`/`Close`/`Tick` are unchanged. Both new
+events are passive (they change no specification state and LogLegal ignores them), as the `Mark` they replace.
+In raft-rs: `Ready{number, term, vote, commit}` becomes `Expose(Persist(n))` and `Persisted(n)` becomes
+`Confirm(Persisted(n))`; new are `Expose(Deliver(i))`, `Confirm(Applied(i))` and `Confirm(Compacted(i))`.
+The core's single `Entry::Mark` is split only in A26-6, because every case uses it.
+
+**The channels and how each is closed.**
+
+| Channel | Direction | Where in raft-rs | Event | Record and IOMatch |
+|---|---|---|---|---|
+| network | out / in | `Ready`/`LightReady` messages; `step` | `Send` / `Recv` | `sent` / `recvd` (A24, A25), unchanged |
+| persistence | out | `Ready.entries`, `Ready.hs`, `Ready.snapshot`, handed out by `ready()` | `Expose(Persist(n))` | `stored` gains exactly what the Ready asks to persist; the entries equal the replay's log over the range since the last `Persist`, the hard state equals the replay's term, vote and commit, the snapshot's prefix equals the replay's log prefix |
+| persistence | in | host reports (`advance`, `on_persist_ready`); `Storage` reads while running and at `new_from_store` | `Confirm(Persisted(n))` | the storage contract restated over the record: the store's view is the fold of the confirmed `stored` operations, less the host's compactions; a restart starts from the replay at the last `Persisted` |
+| storage, host-side | in | the host compacts | `Confirm(Compacted(i))` | the A23 bounds (`compact_host_ok`) as the event's condition; this is A23-3 |
+| application | out | `committed_entries` (`Ready`, `LightReady`, `take_committed_entries`) | `Expose(Deliver(i))` | `delivered` gains the entries handed out; their indices continue the last delivered one without a gap, none above the replay's commit, each equal to the replay's entry there; a snapshot handed to the application is delivered as its prefix |
+| application | out | `read_states` | (unchanged) | moved into `delivered`, the existing binding kept |
+| application | in | `advance_apply`, `advance_apply_to` | `Confirm(Applied(i))` | the applied index never passes what was delivered |
+| application | in | `propose`, `propose_conf_change`, `read_index` | segment opener as now | `requested` (an `IoRec`); a `ClientRequest`, `ProposeConfChange` or `ReadRequest` reads a request handed in at this call or earlier (the library's *within*). Not a `Recv`: clients are not nodes of the run model |
+| queries | out | soft state, `status()`, the accessors a host needs (term, leader, role, commit, applied, progress) | none | the postcondition `r == π(replay(log))`, π a small projection the reviewer reads |
+
+**No direct access.** In safe Rust a field that is not `pub` cannot be read from another crate; what remains are the
+public items. So: `RawNode::raft` and the `pub` fields of `Raft`, `RaftCore` and `RaftLog` become private or
+`pub(crate)`, the contracts reading them through `open(crate)` spec accessors (this also undoes T9); `mut_store()`
+and `store()` go, the reference host's storage writes go through wrappers that record them; `status()` returns
+copies; the query functions of the table replace the fields hosts read. A lint over the crate's public surface fails
+on a `pub` mutable field, a function returning a reference into the node, a `Deref` to an internal type, or a
+closure parameter that receives one. What stays outside is a host that uses `unsafe` on the node (a trusted
+assumption) and a host that runs past the API (TiKV's 290 sites; written as the host contract "through the API
+only" until its glue is moved to the query functions). This changes the upstream API: the change is recorded in
+the T ledger as a deliberate exception to the port rule (user's decision, 2026-11-28).
+
+**The theorem.** Per node, the certificate plus the new records' IOMatch. For the system, one new statement about the
+application rather than the specification: the sequences of entries any two nodes deliver to their applications are
+prefixes of one another (State Machine Safety lifted through `delivered`). The crash run restates the restart through
+`stored`.
+
+**Steps.**
+
+| Step | Content | Estimate |
+|---|---|---|
+| A26-1 | `delivered` + `Expose(Deliver)` + `Confirm(Applied)`; `read_states` folded in; the application-level theorem in `exec_bridge.rs` | 2–3 days |
+| A26-2 | ban direct access: visibility, accessors, removal of `store`/`mut_store`, query functions with their projections; the harness, benchmarks and differential tests moved to the API (`scripts/bench/raftrs/*` read internals today); the public-surface lint in the gate | 2–3 days |
+| A26-3 | `stored` + `Expose(Persist)` + `Confirm(Persisted)`; the certificates restated over the record; the storage contract over the record; `Confirm(Compacted)` (A23-3) | 3–5 days |
+| A26-4 | `requested` for the application's requests | 1–2 days |
+| A26-5 | the channel lint: every output position of the public API (return fields, `&mut` parameters, host-trait arguments) is covered by a record, a listed contract, or a reasoned exclusion | 1 day |
+| A26-6 | the core: `Entry::Mark` split into `Expose` and `Confirm` across the library and every case, mechanical, when no other branch is open on the core | 1–2 days |
+
+**Where to start: A26-1.** It closes the gap that matters most for what the theorem means: today State Machine
+Safety is a statement about the specification's logs and does not reach the entries the application applies. It is
+self-contained (no API change, no crash machinery), and the facts it needs exist: the view of the log equals the
+replay (StateMatch) and the commit index bounds what is handed out. Then A26-2, because it makes "the application
+channel is the public API" true, which A26-5's lint needs. A26-3 is the largest and touches the crash run (B45) and
+A23; it comes third. A26-4 to A26-6 follow.
+
+**Risks.**
+- A snapshot handed to the application replaces entries by state; its data matching the prefix is the application's
+  contract (the data is the sender's state machine), so `Deliver` of a snapshot binds the prefix, not the bytes.
+- A26-2 breaks every consumer of the internals: the in-tree harness and benchmarks, and the TiKV fork. The fork is
+  not rebuilt in this step.
+- A26-3 restates the certificates the crash run is proved over; rlimit pressure in `certs.rs` and `crash_*.rs` is
+  likely.
+- Other sessions may hold raft-rs branches; A26-6 touches every case and waits for a quiet window.
+
+**Other cases**, after raft-rs: the same table per case. delta-rs already has its storage as recorded I/O; TiKV hands
+writes to a trusted engine model; OpenRaft's storage commands share the command queue with its messages; Qdrant's
+storage actions and Kademlia's record store are to be checked.
