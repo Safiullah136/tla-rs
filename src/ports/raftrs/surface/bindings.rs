@@ -307,4 +307,81 @@ pub broadcast proof fn lemma_recv_step_none(r0: Seq<Message>, r1: Seq<Message>, 
     assert(r0 =~= r1.subrange(0, r0.len() as int)) by { assert(r1.take(r0.len() as int) == r0); }
 }
 
+
+// ---------------------------------------------------------------
+// [A26-1] The application channel: what is delivered to the application
+// ---------------------------------------------------------------
+
+/// [A26-1] One delivery to the application: the committed entries a `LightReady` hands it, or a snapshot that
+/// replaces its state. The element of the record `RawNode::delivered` (what really crossed).
+pub enum Delivery {
+    Entries(Seq<Entry>),
+    Snapshot(Snapshot),
+}
+
+/// [A26-1] The `Expose(Deliver)` mark recording a delivery up to index `to`.
+pub open spec fn deliver_mark_of(to: u64) -> GEntry {
+    GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Deliver(to))
+}
+
+/// [A26-1] The index a delivery brings the application to.
+pub open spec fn delivery_to(d: Delivery) -> int {
+    match d {
+        Delivery::Entries(es) => if es.len() > 0 { es.last().index as int } else { 0 },
+        Delivery::Snapshot(sn) => sn.spec_metadata().index as int,
+    }
+}
+
+/// [A26-1] A delivery continues the application's sequence from `prev`: entries come after it, one after another; a
+/// snapshot does not go back. (Not "right after": a store compacted past the applied index at a restart makes
+/// raft-rs resume from the store's first entry, `RaftLog::next_entries_since`.)
+pub open spec fn delivery_follows(d: Delivery, prev: int) -> bool {
+    match d {
+        Delivery::Entries(es) => {
+            &&& es.len() > 0
+            &&& es[0].index as int > prev
+            &&& forall|i: int| 0 <= i < es.len() ==> #[trigger] es[i].index as int == es[0].index + i
+        }
+        Delivery::Snapshot(sn) => sn.spec_metadata().index as int >= prev,
+    }
+}
+
+/// [A26-1] IOMatch of one delivery against the spec state `s` at its mark: every entry delivered is committed in `s`
+/// and is `s`'s entry at its index; a snapshot is `s`'s committed prefix up to its index.
+pub open spec fn delivery_reads(u: Set<u64>, d: Delivery, s: LState) -> bool {
+    match d {
+        Delivery::Entries(es) => forall|i: int| 0 <= i < es.len() ==> {
+            &&& 1 <= (#[trigger] es[i]).index && es[i].index as int <= s.commit_index && es[i].index as int <= s.log.len()
+            &&& entry_view(u, es[i]) == s.log[es[i].index - 1]
+        },
+        Delivery::Snapshot(sn) => {
+            &&& sn.spec_metadata().index as int <= s.commit_index && sn.spec_metadata().index as int <= s.log.len()
+            &&& sn.prefix@ == s.log.take(sn.spec_metadata().index as int)
+        },
+    }
+}
+
+/// [A26-1] Position `p` of the log holds the `Expose(Deliver)` mark of delivery `x`, which reads the replay there.
+pub open spec fn delivery_at(u: Set<u64>, x: Delivery, l: Seq<GEntry>, p: int) -> bool {
+    &&& 0 <= p < l.len()
+    &&& l[p] == deliver_mark_of(delivery_to(x) as u64)
+    &&& delivery_reads(u, x, replay(l.take(p)))
+}
+
+/// [A26-1] The delivery is recorded in the log: a mark at which it reads the replay.
+pub open spec fn delivery_recorded(u: Set<u64>, x: Delivery, l: Seq<GEntry>) -> bool {
+    exists|p: int| #[trigger] delivery_at(u, x, l, p)
+}
+
+/// [A26-1] IOMatch of the application channel over the node's lifetime: the deliveries `d` follow one another from
+/// `base` (where this incarnation's application started) up to the node's cursor, and each is recorded by an
+/// `Expose(Deliver)` mark of the log at which it reads the replay. Opaque: a step's proof uses it through
+/// `outputs.rs`'s lemmas (growth, a delivery, a fresh node).
+#[verifier::opaque]
+pub open spec fn delivered_ok(d: Seq<Delivery>, base: int, cursor: int, u: Set<u64>, l: Seq<GEntry>) -> bool {
+    &&& forall|k: int| 0 <= k < d.len() ==> delivery_follows(#[trigger] d[k], if k == 0 { base } else { delivery_to(d[k - 1]) })
+    &&& cursor == (if d.len() == 0 { base } else { delivery_to(d.last()) })
+    &&& forall|k: int| 0 <= k < d.len() ==> delivery_recorded(u, #[trigger] d[k], l)
+}
+
 } // verus!

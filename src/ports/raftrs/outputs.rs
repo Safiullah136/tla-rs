@@ -341,4 +341,73 @@ pub broadcast proof fn lemma_recvd_ok_more(recvd: Seq<crate::ports::raftrs::eraf
     }
 }
 
+
+// ---------------------------------------------------------------
+// [A26-1] The application channel (`surface/bindings.rs`: `delivered_ok`)
+// ---------------------------------------------------------------
+
+/// [A26-1] The log's growth keeps a delivery's mark where it was, with the same replay before it.
+pub proof fn lemma_delivery_recorded_grow(u: Set<u64>, x: crate::ports::raftrs::surface::bindings::Delivery, l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires crate::ports::raftrs::surface::bindings::delivery_recorded(u, x, l), log_grows(l, l2),
+    ensures crate::ports::raftrs::surface::bindings::delivery_recorded(u, x, l2),
+{
+    let p = choose|p: int| #[trigger] crate::ports::raftrs::surface::bindings::delivery_at(u, x, l, p);
+    crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(l, l2, p);
+    assert(l2.take(p) =~= l.take(p));
+    assert(crate::ports::raftrs::surface::bindings::delivery_at(u, x, l2, p));
+}
+
+pub broadcast proof fn lemma_delivered_ok_grow(d: Seq<crate::ports::raftrs::surface::bindings::Delivery>, base: int, cursor: int, u: Set<u64>, l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires crate::ports::raftrs::surface::bindings::delivered_ok(d, base, cursor, u, l), log_grows(l, l2),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::delivered_ok(d, base, cursor, u, l), log_grows(l, l2)]
+        crate::ports::raftrs::surface::bindings::delivered_ok(d, base, cursor, u, l2),
+{
+    reveal(crate::ports::raftrs::surface::bindings::delivered_ok);
+    assert forall|k: int| 0 <= k < d.len() implies crate::ports::raftrs::surface::bindings::delivery_recorded(u, #[trigger] d[k], l2) by {
+        lemma_delivery_recorded_grow(u, d[k], l, l2);
+    }
+}
+
+/// [A26-1] A fresh node has delivered nothing: its cursor is its base.
+pub proof fn lemma_delivered_ok_fresh(base: int, u: Set<u64>, l: Seq<GEntry>)
+    ensures crate::ports::raftrs::surface::bindings::delivered_ok(Seq::<crate::ports::raftrs::surface::bindings::Delivery>::empty(), base, base, u, l),
+{
+    reveal(crate::ports::raftrs::surface::bindings::delivered_ok);
+}
+
+/// [A26-1] The cursor is where the deliveries left it.
+pub proof fn lemma_delivered_cursor(d: Seq<crate::ports::raftrs::surface::bindings::Delivery>, base: int, cursor: int, u: Set<u64>, l: Seq<GEntry>)
+    requires crate::ports::raftrs::surface::bindings::delivered_ok(d, base, cursor, u, l),
+    ensures cursor == (if d.len() == 0 { base } else { crate::ports::raftrs::surface::bindings::delivery_to(d.last()) }),
+{
+    reveal(crate::ports::raftrs::surface::bindings::delivered_ok);
+}
+
+/// [A26-1] A delivery recorded with its mark just pushed: the record and the log grow together.
+pub proof fn lemma_delivered_ok_push(d: Seq<crate::ports::raftrs::surface::bindings::Delivery>, base: int, prev: int, u: Set<u64>, l: Seq<GEntry>, x: crate::ports::raftrs::surface::bindings::Delivery)
+    requires
+        crate::ports::raftrs::surface::bindings::delivered_ok(d, base, prev, u, l),
+        crate::ports::raftrs::surface::bindings::delivery_follows(x, prev),
+        crate::ports::raftrs::surface::bindings::delivery_reads(u, x, replay(l)),
+    ensures
+        crate::ports::raftrs::surface::bindings::delivered_ok(d.push(x), base, crate::ports::raftrs::surface::bindings::delivery_to(x), u, l.push(crate::ports::raftrs::surface::bindings::deliver_mark_of(crate::ports::raftrs::surface::bindings::delivery_to(x) as u64))),
+{
+    reveal(crate::ports::raftrs::surface::bindings::delivered_ok);
+    let e = crate::ports::raftrs::surface::bindings::deliver_mark_of(crate::ports::raftrs::surface::bindings::delivery_to(x) as u64);
+    let l2 = l.push(e);
+    let d2 = d.push(x);
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
+    assert(l2.take(l.len() as int) =~= l);
+    assert(crate::ports::raftrs::surface::bindings::delivery_at(u, x, l2, l.len() as int));
+    assert forall|k: int| 0 <= k < d2.len() implies crate::ports::raftrs::surface::bindings::delivery_recorded(u, #[trigger] d2[k], l2) by {
+        if k < d.len() { lemma_delivery_recorded_grow(u, d[k], l, l2); }
+    }
+    assert forall|k: int| 0 <= k < d2.len() implies crate::ports::raftrs::surface::bindings::delivery_follows(#[trigger] d2[k],
+        if k == 0 { base } else { crate::ports::raftrs::surface::bindings::delivery_to(d2[k - 1]) }) by {
+        if k < d.len() { assert(d2[k] == d[k]); if k > 0 { assert(d2[k - 1] == d[k - 1]); } }
+        else if k > 0 { assert(d2[k - 1] == d.last()); }
+    }
+    assert(d2.last() == x);
+}
+
 } // verus!

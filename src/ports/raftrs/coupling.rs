@@ -2168,6 +2168,29 @@ impl<T: Storage> Raft<T> {
         }
     }
 
+    /// [A26-1] Records a delivery to the application up to `to` (`Expose(Deliver)`): a passive mark at a boundary,
+    /// committed in the replay. Nothing else of the node moves.
+    pub fn ghost_mark_deliver(&mut self, Ghost(to): Ghost<u64>)
+        requires old(self).inv(), to as int <= replay(old(self).log@@).commit_index,
+        ensures
+            log_grows(old(self).log@@, self.log@@),
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@),
+            self.inv(),
+            self.log@@ == old(self).log@@.push(crate::ports::raftrs::surface::bindings::deliver_mark_of(to)),
+            exec_frame_sans_tv(old(self), self), crate::ports::raftrs::certs::marks_kept(old(self).log@@, self.log@@),
+            replay(self.log@@) == replay(old(self).log@@),
+            old(self).has_ready() ==> self.has_ready() && self.last_cert() == old(self).last_cert(),
+            self.tv == old(self).tv,
+    {
+        let ghost l = self.log@@;
+        let ghost e = crate::ports::raftrs::surface::bindings::deliver_mark_of(to);
+        proof { self.log.borrow_mut().mark(e->Mark_0); crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@); if routed(l) { lemma_routed_push_non_close(l, e); } } // [A21]
+        proof {
+            self.lemma_wire_ok_push(l, e);
+            crate::ports::raftrs::certs::lemma_last_ready_push(l, e);
+        }
+    }
+
     /// Routing tickets. A segment with no sends routes trivially; a segment
     /// whose sends all go to `d` routes under any label that admits `d`.
     pub proof fn lemma_seg_dsts_ok_no_sends(&self, label: ActionLabel)

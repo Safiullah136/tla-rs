@@ -168,6 +168,10 @@ pub type Entry = crate::protocol::ghost_log_core::Entry<RaftP>;
 pub enum LMark {
     Ready { number: u64, term: u64, vote: u64, commit: u64 },
     Persisted(u64),
+    /// [A26-1] `Expose(Deliver)`: the application now holds the committed prefix of the log up to this index (the
+    /// entries handed to it, or a snapshot of that prefix). Carries no data: what was delivered is the replay at the
+    /// mark's position, and the node's record of deliveries (`RawNode::delivered`) holds what really crossed.
+    Deliver(u64),
 }
 
 /// Raft as an instance of the core: its state, fields, values, labels and
