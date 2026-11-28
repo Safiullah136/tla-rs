@@ -1812,7 +1812,8 @@ effect by effect only.
 two-trigger quantifier; left open, it was instantiated 1.7M and 2.4M times in two of OpenRaft's step contexts, and one of
 them carried a local `hide`. It is now opaque. The three proofs that read its body reveal it: the library's
 `lemma_canonical_append`, and OpenRaft's `lemma_tl_empty` and `lemma_next_group` (`coupling/tickets.rs`). The local
-`hide` (`coupling/vote.rs`) is gone.
+`hide` (`coupling/vote.rs`) is gone. Verified: the 188 modules of OpenRaft, its bridges, the ticket library and Qdrant, 1,890/0 as
+before; gate green on `cd000698` (10,623 verified, 0 errors, 0 trigger notes; logs `~/gate-logs/tickets-contract-cd000698`).
 
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
