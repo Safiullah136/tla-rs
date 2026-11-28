@@ -505,3 +505,7 @@ told and returned without crossing), `dl10-told-wrong` (another outcome crosses)
 answer returned without crossing): each rejected, the first two at `wl_finish`, the third at the wrapper. Control `d2`
 follows the listing's new signature.
 
+**Gate.** On `50692ed5`: format, test, rolling (10,624 verified, 0 errors, 0 trigger notes; the audit surfaces match,
+step contracts no new gap, harness 671 lines identical), Mako and drift pass; lint failed on one thing, the new ghost
+field `WLog.told` not yet in the ghost-field table. `dd1bb0c5` adds that row (no other change), and the lint job passes
+on it. Logs: `~/gate-logs/deltars-channels-dd1bb0c5`.
