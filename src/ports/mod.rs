@@ -31,6 +31,8 @@ pub mod raftrs_crash_fold;
 pub mod raftrs_crash_induct;
 #[path = "raftrs/exec_bridge.rs"]
 pub mod raftrs_exec_bridge; // [A20-3] raft-rs as an instance of the run model
+#[path = "raftrs/app_bridge.rs"]
+pub mod raftrs_app_bridge; // [A26-1] what the nodes deliver to their applications agrees
 /// [O5] openraft port -> composition-theorem certificate (verification-only; see file).
 #[path = "openraft/compose_bridge.rs"]
 pub mod openraft_compose_bridge;

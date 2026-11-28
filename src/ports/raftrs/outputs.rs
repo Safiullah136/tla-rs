@@ -389,6 +389,7 @@ pub proof fn lemma_delivered_ok_push(d: Seq<crate::ports::raftrs::surface::bindi
         crate::ports::raftrs::surface::bindings::delivered_ok(d, base, prev, u, l),
         crate::ports::raftrs::surface::bindings::delivery_follows(x, prev),
         crate::ports::raftrs::surface::bindings::delivery_reads(u, x, replay(l)),
+        fully_closed(l),
     ensures
         crate::ports::raftrs::surface::bindings::delivered_ok(d.push(x), base, crate::ports::raftrs::surface::bindings::delivery_to(x), u, l.push(crate::ports::raftrs::surface::bindings::deliver_mark_of(crate::ports::raftrs::surface::bindings::delivery_to(x) as u64))),
 {

@@ -366,4 +366,91 @@ verus! {
             // This gives us RaftSystemNextAppendCommitted(rs, rs_)
         }
     }
+
+    // =========================================================================
+    // [A26-1] What a server has committed stays committed, on every server
+    // =========================================================================
+
+    /// One step only extends the committed log (the history variable `commit_log`).
+    pub proof fn lemma_commit_log_step(ds: RaftDistributedState, ds_: RaftDistributedState)
+        requires
+            RaftSafetyInvariant(ds),
+            RaftDistributedNext(ds, ds_),
+        ensures
+            prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int),
+    {
+        lemma_distributed_next_implies_legacy(ds, ds_);
+        let st = extract_step(ds, ds_);
+        lemma_election_inv_from_safety(ds);
+        lemma_commit_log_extends(ds, ds_, st);
+    }
+
+    /// Along a behavior the committed log only grows.
+    pub proof fn lemma_commit_log_grows(b: RaftBehavior, k1: int, k2: int)
+        requires IsValidRaftBehavior(b), 0 <= k1 <= k2 < b.len(),
+        ensures prefix_eq(b[k2].commit_log, b[k1].commit_log, b[k1].commit_log.len() as int),
+        decreases k2 - k1,
+    {
+        if k1 < k2 {
+            lemma_commit_log_grows(b, k1, k2 - 1);
+            lemma_invariant_holds_throughout_behavior(b, k2 - 1);
+            assert(RaftDistributedNext(b[k2 - 1], b[k2]));
+            lemma_commit_log_step(b[k2 - 1], b[k2]);
+        }
+    }
+
+    /// The committed-prefix clause of the invariant at a point of a behavior (kept apart: the whole invariant in
+    /// scope is costly).
+    pub proof fn lemma_commit_prefix_at(b: RaftBehavior, k: int)
+        requires IsValidRaftBehavior(b), 0 <= k < b.len(),
+        ensures ServerCommitPrefix(b[k]),
+    {
+        lemma_invariant_holds_throughout_behavior(b, k);
+    }
+
+    /// Two servers' committed entries at one index, read off two committed logs of which one extends the other.
+    pub proof fn lemma_committed_agree(d1: RaftDistributedState, d2: RaftDistributedState, i: int, j: int, idx: int)
+        requires
+            ServerCommitPrefix(d1), ServerCommitPrefix(d2),
+            prefix_eq(d2.commit_log, d1.commit_log, d1.commit_log.len() as int),
+            0 <= i < d1.num_servers, 0 <= j < d2.num_servers,
+            0 <= idx < d1.server_states[i].commit_index,
+            idx < d2.server_states[j].commit_index,
+        ensures
+            idx < d1.server_states[i].log.len(), idx < d2.server_states[j].log.len(),
+            d1.server_states[i].log[idx] == d2.server_states[j].log[idx],
+    {
+        let s1 = d1.server_states[i];
+        let s2 = d2.server_states[j];
+        assert(prefix_eq(s1.log, d1.commit_log, s1.commit_index));
+        assert(prefix_eq(s2.log, d2.commit_log, s2.commit_index));
+        assert(s1.log[idx] == d1.commit_log[idx]);
+        assert(s2.log[idx] == d2.commit_log[idx]);
+        assert(d2.commit_log[idx] == d1.commit_log[idx]);
+    }
+
+    /// [A26-1] State Machine Safety across time: an entry a server holds committed at one point of a behavior is
+    /// the entry any server holds committed at that index at any other point. (The invariant `StateMachineSafety`
+    /// compares two servers at one point.)
+    pub proof fn theorem_committed_stable(b: RaftBehavior, k1: int, k2: int, i: int, j: int, idx: int)
+        requires
+            IsValidRaftBehavior(b), 0 <= k1 < b.len(), 0 <= k2 < b.len(),
+            0 <= i < b[k1].num_servers, 0 <= j < b[k2].num_servers,
+            0 <= idx < b[k1].server_states[i].commit_index,
+            idx < b[k2].server_states[j].commit_index,
+        ensures
+            idx < b[k1].server_states[i].log.len(), idx < b[k2].server_states[j].log.len(),
+            b[k1].server_states[i].log[idx] == b[k2].server_states[j].log[idx],
+    {
+        lemma_commit_prefix_at(b, k1);
+        lemma_commit_prefix_at(b, k2);
+        if k1 <= k2 {
+            lemma_commit_log_grows(b, k1, k2);
+            lemma_committed_agree(b[k1], b[k2], i, j, idx);
+        } else {
+            lemma_commit_log_grows(b, k2, k1);
+            lemma_committed_agree(b[k2], b[k1], j, i, idx);
+        }
+    }
+
 }

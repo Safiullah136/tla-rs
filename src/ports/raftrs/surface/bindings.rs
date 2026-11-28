@@ -365,6 +365,7 @@ pub open spec fn delivery_reads(u: Set<u64>, d: Delivery, s: LState) -> bool {
 pub open spec fn delivery_at(u: Set<u64>, x: Delivery, l: Seq<GEntry>, p: int) -> bool {
     &&& 0 <= p < l.len()
     &&& l[p] == deliver_mark_of(delivery_to(x) as u64)
+    &&& fully_closed(l.take(p)) // a boundary: the replay there is a state of the node's run
     &&& delivery_reads(u, x, replay(l.take(p)))
 }
 
