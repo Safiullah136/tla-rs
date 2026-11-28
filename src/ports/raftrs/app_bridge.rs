@@ -15,6 +15,12 @@ use crate::protocol::ghost_log_core as gk;
 use crate::ports::raftrs::surface::bindings::{Delivery, delivery_to, delivery_reads, delivery_at, delivery_recorded, delivered_ok};
 use crate::ports::raftrs::surface::views::entry_view;
 use crate::ports::raftrs::eraftpb::Entry;
+use crate::ports::raftrs::raw_node::RawNode;
+use crate::ports::raftrs::storage::Storage;
+use crate::ports::raftrs::surface::views::idx_view;
+use crate::protocol::Raft::ghost_log_compose::cfg0_ok;
+use crate::protocol::ghost_log_exec as gx;
+use crate::ports::raftrs_exec_bridge::{rn_run_ok, rn_runs, rs_cfg, RaftRsWire, lemma_rn_kept, theorem_exec_raftrs};
 
 verus! {
 
@@ -73,6 +79,8 @@ pub proof fn lemma_committed_at_steps(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<
 }
 
 /// [A26-1] Entries committed at two boundaries of two certified logs of one run agree at every common index.
+#[verifier::rlimit(100)] // the composition's definitions in scope (default 10 exceeded; passes at 100 in its own solver)
+#[verifier::spinoff_prover]
 pub proof fn theorem_committed_at_boundaries(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>, sched: Seq<int>, i: int, j: int, p1: int, p2: int, idx: int)
     requires
         certs_ok(logs, n, cfg0), sched_ok(logs, n, cfg0, sched), causal(logs, n, cfg0, sched),
@@ -148,6 +156,44 @@ pub proof fn theorem_deliveries_agree(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<
         }
     }
     theorem_committed_at_boundaries(logs, n, cfg0, sched, i, j, p1, p2, idx);
+}
+
+/// [A26-1] raft-rs, end to end, for the applications: in every run of fresh nodes of one universe (each call a
+/// wrapped step, under P1-P3, as `theorem_exec_raftrs`), any two deliveries any two nodes made to their applications
+/// hand out the same entry at every index both cover. What the host is handed is what `deliver` recorded
+/// (`RawNode::delivered`), so this is about the entries and snapshots the applications really received.
+pub proof fn theorem_exec_raftrs_app<T: Storage>(u: Set<u64>, sts: Seq<Seq<RawNode<T>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>, i: int, j: int, ka: int, kb: int, idx: int)
+    requires
+        0 < u.len() <= u64::MAX,
+        cfg0_ok(u.len() as int, idx_view(u, u)),
+        sts.len() == u.len(), ts.len() == u.len(), te.len() == u.len(),
+        forall|x: int| 0 <= x < u.len() ==> rn_run_ok(u, x, #[trigger] sts[x], ts[x], te[x]),
+        gx::net_ok::<RaftP, RaftRsWire>(RaftRsWire { u: u }, rs_cfg(u), rn_runs(sts, ts, te)),
+        0 <= i < u.len(), 0 <= j < u.len(),
+        0 <= ka < sts[i].last().delivered@@.len(), 0 <= kb < sts[j].last().delivered@@.len(),
+        delivered_at(u, sts[i].last().delivered@@[ka], idx) is Some,
+        delivered_at(u, sts[j].last().delivered@@[kb], idx) is Some,
+    ensures
+        delivered_at(u, sts[i].last().delivered@@[ka], idx) == delivered_at(u, sts[j].last().delivered@@[kb], idx),
+{
+    let n = u.len() as int;
+    let cfg0 = idx_view(u, u);
+    let runs = rn_runs(sts, ts, te);
+    let logs = gx::finals(runs);
+    let sched = theorem_exec_raftrs(u, sts, ts, te);
+    let si = sts[i].last();
+    let sj = sts[j].last();
+    assert(rn_run_ok(u, i, sts[i], ts[i], te[i]));
+    assert(rn_run_ok(u, j, sts[j], ts[j], te[j]));
+    lemma_rn_kept(u, i, sts[i], ts[i], te[i], sts[i].len() - 1);
+    lemma_rn_kept(u, j, sts[j], ts[j], te[j], sts[j].len() - 1);
+    assert(logs[i] == gx::final_log(runs[i]));
+    assert(logs[j] == gx::final_log(runs[j]));
+    assert(logs[i] == si.raft.log@@);
+    assert(logs[j] == sj.raft.log@@);
+    crate::ports::raftrs::outputs::lemma_delivered_member(si.delivered@@, si.deliver_base@, si.commit_since_index as int, u, si.raft.log@@, ka);
+    crate::ports::raftrs::outputs::lemma_delivered_member(sj.delivered@@, sj.deliver_base@, sj.commit_since_index as int, u, sj.raft.log@@, kb);
+    theorem_deliveries_agree(logs, n, cfg0, sched, u, i, j, si.delivered@@[ka], sj.delivered@@[kb], idx);
 }
 
 } // verus!

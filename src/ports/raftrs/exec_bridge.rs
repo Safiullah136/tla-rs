@@ -372,6 +372,7 @@ pub proof fn theorem_exec_raftrs<T: Storage>(u: Set<u64>, sts: Seq<Seq<RawNode<T
         forall|i: int| 0 <= i < u.len() ==> rn_run_ok(u, i, #[trigger] sts[i], ts[i], te[i]),
         gx::net_ok::<RaftP, RaftRsWire>(RaftRsWire { u: u }, rs_cfg(u), rn_runs(sts, ts, te)),
     ensures
+        certs_ok(gx::finals(rn_runs(sts, ts, te)), u.len() as int, idx_view(u, u)), // [A26-1] the certificates the schedule is built from
         sched_ok(gx::finals(rn_runs(sts, ts, te)), u.len() as int, idx_view(u, u), sched),
         causal(gx::finals(rn_runs(sts, ts, te)), u.len() as int, idx_view(u, u), sched),
         forall|i: int| 0 <= i < u.len() ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(gx::finals(rn_runs(sts, ts, te))[i]),

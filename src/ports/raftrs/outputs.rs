@@ -375,6 +375,17 @@ pub proof fn lemma_delivered_ok_fresh(base: int, u: Set<u64>, l: Seq<GEntry>)
     reveal(crate::ports::raftrs::surface::bindings::delivered_ok);
 }
 
+/// [A26-1] What the invariant says of one delivery: it is recorded in the log, and a batch's entries follow one another.
+pub proof fn lemma_delivered_member(d: Seq<crate::ports::raftrs::surface::bindings::Delivery>, base: int, cursor: int, u: Set<u64>, l: Seq<GEntry>, k: int)
+    requires crate::ports::raftrs::surface::bindings::delivered_ok(d, base, cursor, u, l), 0 <= k < d.len(),
+    ensures
+        crate::ports::raftrs::surface::bindings::delivery_recorded(u, d[k], l),
+        d[k] is Entries ==> forall|t: int| 0 <= t < d[k]->Entries_0.len() ==> #[trigger] d[k]->Entries_0[t].index as int == d[k]->Entries_0[0].index + t,
+{
+    reveal(crate::ports::raftrs::surface::bindings::delivered_ok);
+    assert(crate::ports::raftrs::surface::bindings::delivery_follows(d[k], if k == 0 { base } else { crate::ports::raftrs::surface::bindings::delivery_to(d[k - 1]) }));
+}
+
 /// [A26-1] The cursor is where the deliveries left it.
 pub proof fn lemma_delivered_cursor(d: Seq<crate::ports::raftrs::surface::bindings::Delivery>, base: int, cursor: int, u: Set<u64>, l: Seq<GEntry>)
     requires crate::ports::raftrs::surface::bindings::delivered_ok(d, base, cursor, u, l),
