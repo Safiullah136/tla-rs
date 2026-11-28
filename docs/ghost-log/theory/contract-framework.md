@@ -1815,6 +1815,56 @@ them carried a local `hide`. It is now opaque. The three proofs that read its bo
 `hide` (`coupling/vote.rs`) is gone. Verified: the 188 modules of OpenRaft, its bridges, the ticket library and Qdrant, 1,890/0 as
 before; gate green on `cd000698` (10,623 verified, 0 errors, 0 trigger notes; logs `~/gate-logs/tickets-contract-cd000698`).
 
+### 8.8 The channels other than the network, across the cases (survey 2026-11-28)
+
+§8.5 and §8.6 cover one channel, the messages exchanged with peers. raft-rs's A26 (`raftrs/roadmap.md`, planned on
+branch `raftrs-io-channels`) asks for the others: every crossing of the node's boundary is to be a recorded I/O tied
+to the log, or a query whose result is a stated projection of the replay, or excluded with a reason. This section
+records where the other eight cases stand against A26's kinds of channel. It is a survey, not a plan: four read-only
+surveys of `main` (`703e6597`) read the code and the case documents; their findings were put together here and not
+re-checked line by line. Effort sizes are judgments.
+
+The kinds: *persistence* (what the node tells storage to write; what it reads back, and the host's reports),
+*application out* (what is handed to the application that is not a peer message), *application in* (its requests),
+*queries* (accessors of node state), *direct access* (the public surface: `pub` fields, references into the node,
+closures over internals). In a cell: *step* means the crossing is already a step or mark of the log with a statement
+at the call; *record* an `IoRec` as in §8.5; *contract* a verified statement against the replay or the ghost state;
+*trusted* a host trait, an `external_body` or a boundary row; *unbound* nothing.
+
+| Case | Persistence | Application out | Application in | Queries | Direct access |
+|---|---|---|---|---|---|
+| OpenRaft | out: the storage commands leave by the command queue the messages use, **unbound** as a crossing (`push_command` states only `sent_same`); in: the flush report is a contract (`ghost_settle`: `released`, `quiet`) on trusted rows; the state machine's apply report unbound; restart trusted (K rows 41, 42, 54) | the write reply unbound (the responder queue is drained by host code not in the port); the read reply a step of the log on trusted rows, no record | contract (`inv`, `log_grows`); the step does not say which entries a payload became | unbound | every field of `Engine`, `RaftState`, `EngineOutput`, `CoreProtocol` is `pub` (made so for the contracts, T13); about 30 `&`/`&mut` accessors |
+| smoltcp | none | `recv_slice` a step (`Step::Read`, the bytes stated); `peek`, `peek_slice` and `recv(f)` unbound | `send_slice` a step; `listen`/`connect`/`close`/`abort` keep the invariant without naming their step; `send(f)` unbound | `is_open`, `may_send` against the code's state; the rest have no postcondition | `Socket`: 40 fields, none `pub`; what leaks is `peek` (a reference into the buffer) and the two closure entries |
+| quinn | none; the host's ack and loss reports are trusted premises (`ack_ok`, `lost_ok`) | bytes read are a step (`logged_read`, `read_matches`); stream events (`poll`) and `accept` unbound | steps (`logged_app`) | unbound | `StreamsState`: 37 fields, none `pub` |
+| Kademlia | the record store is in the view (StateMatch; `tie_store` is `true`); stores other than `MemoryStore` on a trusted trait contract (KG5); a persisted store at start out of scope (KG11) | five kinds of event under a contract (`event_ok`); `RoutingUpdated`, `InboundRequest` and the others unbound; dial requests unbound | contract (`surface/app.rs`); `set_mode`, `QueryMut::finish` unverified (KG34) | mostly unbound | `store_mut` hands out `&mut` the store, past the log; `MemoryStore::retain(f)`; `Behaviour`'s fields are `pub(crate)` and the port is a module of the one crate |
+| Qdrant | out: a write is already an event of the log (`Event::Act`), its execution trusted (`apply_action`, C1); the apply cursor trusted (C3); in: the reload (`read_cluster_state`) trusted, no event; no start or restart in the port | the reply to the submitter a record (§8.5); `apply_entries`' "stop" result unbound | not in the port (premises on the proposer) | `state()`, `context()` without a postcondition | `ConsensusManager`: 7 of 7 fields `pub` (QT-H5); `apply_action`, `apply_with_state_machine` are `pub` |
+| delta-rs | the puts and the reads are records (§8.5); `get_latest_version` and `conflict_read_set` are trusted reads outside the record | the returned version is in the log (`told`, `wl_finish`), not on the record form; `PostCommit.data` unstated | one trusted entry contract (`entry_ok`) | constants | fields private but for `PostCommit`, `CommitData`; `into_future_body`, `put_opts` are `pub` |
+| TiKV | out: the write batch is tied only in the trusted `Engine` trait's precondition (`store_inv` of `view_after`), **no record**; in: a snapshot is a projection already (`mvcc_view() == view()`), the host's reports (refusal, applied, table loss) trusted trait events; no restart | replies records (§8.5); the transaction status cache and the concurrency manager are trusted side holders of state | records (§8.5) | unbound | `Host` 7 of 7 fields `pub`, `SchedGhost` 17 of 17; the port is a module of the one crate |
+| Timely | none; construction trusted (G11, G13 to G15) | to the children: a contract (`outputs_ok`) beside a `Told` mark; to the parent: `internals` under `scope_out_ok`, `consumeds` and `produceds` **unbound** at the write | the children's reports an existential statement, no record; the parent's frontier a logged action on a trusted read (G16) | constants | `Subgraph` private but for `path`; `SharedProgress` 4 of 4 fields `pub`; `Tracker` hands out `&mut` batches |
+
+What the table says:
+
+1. **The kinds fit every case, with very different weight.** Persistence exists in five cases (OpenRaft, TiKV, Qdrant,
+   Kademlia, delta-rs); smoltcp, quinn and Timely have no storage and exclude it.
+2. **Several crossings are already steps of the log and lack only the common form**: smoltcp's and quinn's reads and
+   writes by the application, Qdrant's `Event::Act`, delta-rs's `told`, Timely's `Told` mark. These are small.
+3. **Three large gaps.** OpenRaft's storage commands have no record (every handler's frame changes, and its solver
+   budgets are tight). TiKV's write batch has no record (three write paths; in the concurrent host the record lives in
+   the atomic invariant). Kademlia's `store_mut` lets a host change the store with nothing logged, which breaks
+   `replay == node_view` silently.
+4. **Queries are unbound almost everywhere.** Most need one postcondition, the result as a projection of the replay.
+   smoltcp's `state()` is the exception: it has eleven values and the view only `open`, so it needs a relation.
+5. **Direct access comes in two kinds.** smoltcp, quinn, Timely and delta-rs keep their fields private. OpenRaft, TiKV
+   and Qdrant made theirs `pub` for the contracts and need spec accessors, as raft-rs's A26-2. Kademlia and TiKV are
+   modules of the one crate, so `pub(crate)` does not keep other code of the crate out.
+6. **Start and restart rest on trusted premises** in Qdrant, TiKV, Timely and Kademlia, which have no restart model;
+   the likely outcome there is an exclusion with its reason.
+
+Not determined by the surveys: where OpenRaft's host drains its command and responder queues; Kademlia's 28 event
+sites one by one; TiKV's cursor contract and whether the lint stops in-crate code from calling the engine directly;
+whether Timely's lint restricts the callers of `Progcaster::send` and `recv`; the upstream visibility of the fields the
+ports made `pub`.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
