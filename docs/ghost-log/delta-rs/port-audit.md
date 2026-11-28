@@ -134,6 +134,8 @@ committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
   - `EagerSnapshot::version` returns `snapshot_version`;
   - `try_new` and `update` set `snapshot_version` to the version asked for;
   - `get_latest_version` returns a version at or after its argument (with the gate of §5);
+    [DL10] the trusted call is now `host_get_latest_version`; `get_latest_version` is a verified wrapper that takes
+    the writer's view (`sv`, a ghost argument: diff-2) and records the answer (`roadmap.md` §12);
   - `put_options` returns `PutMode::Create`.
 
   The rest are DL2's (the put-if-absent register, replay, predicate extension). `coupling.md` §4 lists them per

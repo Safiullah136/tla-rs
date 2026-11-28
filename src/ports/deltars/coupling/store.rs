@@ -40,6 +40,9 @@ pub enum SAnswer {
     Replay { v: Option<int> },
     /// A put's answer: it landed, or the version was taken, or neither (an error).
     Put { v: int, landed: bool, taken: bool },
+    /// [A26] `get_latest_version(from)`: the listing's answer, a version at or above `from`, or none (an error). It
+    /// tells the writer nothing of the history (the view is as it was).
+    List { from: int, got: Option<int> },
 }
 
 /// [DL8] One answer of the store, and the history the writer knows after it: its reading as the spec's message (the

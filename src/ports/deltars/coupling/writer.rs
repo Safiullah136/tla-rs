@@ -106,6 +106,9 @@ pub struct WLog {
     pub log: Tracked<GLog<DeltaD>>,
     // [DL8] the receive record moved to the view (`StoreView::recvd`): the store's shims, which take the view, cross it
     pub hk: Ghost<Seq<Bytes>>,
+    /// [A26, application out] What the writer told its application, as it crossed: the outcome the commit returns.
+    /// An I/O record, extended by `wl_finish` only, at the return (`scripts/io_boundary_lint.py`).
+    pub told: Tracked<crate::protocol::ghost_log_io::IoRec<model::Outcome>>,
 }
 
 impl WLog {
@@ -113,13 +116,15 @@ impl WLog {
     pub fn new(Ghost(c): Ghost<DConsts>) -> (r: Self)
         requires !c.store,
         ensures wcert(r), wlog_ok(r.log@, c), wnode(r.log@) == init_node(), r.log@@ == Seq::<Entry<DeltaD>>::empty(), r.hk@ == Seq::<Bytes>::empty(),
+            r.told@@ == Seq::<model::Outcome>::empty(),
     {
         let tracked g: GLog<DeltaD> = GLog::new(c);
         proof {
             GLog::<DeltaD>::lemma_spec_of(Seq::<Entry<DeltaD>>::empty(), c);
             g.lemma_ok();
         }
-        WLog { log: Tracked(g), hk: Ghost(Seq::empty()) }
+        let tracked told: crate::protocol::ghost_log_io::IoRec<model::Outcome> = crate::protocol::ghost_log_io::IoRec::new(); // [A26]
+        WLog { log: Tracked(g), hk: Ghost(Seq::empty()), told: Tracked(told) }
     }
 }
 
@@ -226,6 +231,7 @@ pub open spec fn wl_coupled(wl: WLog, K: TxnIn, sv: StoreView) -> bool {
     &&& wl_io(wl, sv)
     &&& io_ok(wl, sv)
     &&& wcert(wl)
+    &&& wl.told@@ == Seq::<model::Outcome>::empty()   // [A26] nothing told yet: nothing crossed to the application
 }
 
 /// THE SEND INTERFACE'S CONDITION (`shims/object_store.rs::put_opts`, `FileSystemCommitter::commit`): the request
@@ -240,6 +246,7 @@ pub proof fn lemma_wl_fresh(wl: WLog, K: TxnIn, sv: StoreView)
         wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K)), wnode(wl.log@) == init_node(),
         wl.hk@ == Seq::<Bytes>::empty(), sv.puts@@.len() == 0,
         wl.log@@ == Seq::<Entry<DeltaD>>::empty(), rx_known(sv), wcert(wl),
+        wl.told@@ == Seq::<model::Outcome>::empty(),
     ensures wl_coupled(wl, K, sv),
 {
     assert(dh(wl.hk@) =~= init_node().hist);
@@ -322,6 +329,7 @@ pub proof fn lemma_wl_push(wl: WLog, wl0: WLog, K: TxnIn, a: StoreView, n: Store
         forall|j: int| 0 <= j < wnode(wl0.log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(wl0.log@).puts[j],
         wnode(wl.log@).puts.last().hv == dh(a.h@@.take(v)),
         recvs_answered(wl, a), wcert(wl),
+        wl.told@@ == Seq::<model::Outcome>::empty(), // [A26]
         sent_rec(wl.log@@) == sent_rec(wl0.log@@).push(DMsg::Put { from: widx(wl0), v, d: dc(b) }),
     ensures wl_coupled(wl, K, n),
 {
@@ -360,6 +368,7 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         put_recorded(*wl, v, b),
         wl.hk@ == sv.h@@,
         wnode(wl.log@).told is None,
+        wl.told == old(wl).told, // [A26] nothing crosses to the application at a put
         wnode(wl.log@).hist == dh(sv.h@@),
         wnode(wl.log@).puts.len() == wnode(old(wl).log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(old(wl).log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(old(wl).log@).puts[j],
@@ -450,6 +459,8 @@ pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreVi
             model::Outcome::Unknown => {},
         }
         wl_tell(wl.log.borrow_mut(), o);
+        wl.told.borrow_mut().cross(seq![o]); // [A26] the outcome crosses to the application with the return
+        assert(Seq::<model::Outcome>::empty() + seq![o] =~= seq![o]);
         assert(recv_rec(wl.log@@) == recv_rec(w1.log@@)); // [DL8] the telling receives nothing
         wl.log.borrow().lemma_ok();
         assert(l0.is_prefix_of(wl.log@@)) by {
@@ -470,6 +481,14 @@ pub open spec fn wl_done(wl: WLog, K: TxnIn, sv: StoreView, o: model::Outcome) -
     &&& forall|j: int| #![trigger sv.puts@@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@@[j].0)
     &&& io_ok(wl, sv)
     &&& wcert(wl)
+    &&& told_step(wl)
+}
+
+/// [A26, application out] IOMatch of the application channel over the commit, against the log: the record of what
+/// crossed to the application is exactly what the log says the writer told (equal: one outcome at the return, none
+/// before it).
+pub open spec fn told_step(wl: WLog) -> bool {
+    wl.told@@ == (match wnode(wl.log@).told { Some(o) => seq![o], None => Seq::<model::Outcome>::empty() })
 }
 
 // ---------------------------------------------------------------

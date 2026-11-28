@@ -6,7 +6,8 @@ copy, verify it stand-alone, and report the obligations Verus rejects. Each cont
                                                                          dl7-norecord, dl7-version, dl7-nolands, dl7-conflict, dl7-vacuity,
                                                                          dl8-put-nocross, dl8-read-nocross, dl8-replay-nocross, dl8-stale,
                                                                          dl8-noentry, dl8-reading, dl8-lint,
-                                                                         dl9-put-view, dl9-rx-reads, dl9-nostate, dl9-step)
+                                                                         dl9-put-view, dl9-rx-reads, dl9-nostate, dl9-step,
+                                                                         dl10-told-nocross, dl10-told-wrong, dl10-list-nocross)
   A LINT control runs scripts/io_boundary_lint.py on the tree (mutated in place, then restored) instead of the verifier.
   The STEP control (dl9-step) does the same with a VIR dump and scripts/locality/step_contracts.py.
 """
@@ -39,7 +40,7 @@ def undo_d2(port):
     assert s.count(fix) == 1
     pin = ("                            proof { lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); assert(put_lost(*sv, 0)); }\n"
            "                            attempt_number = 2;\n"
-           "                            let latest_version: Version = log_store.get_latest_version(0).await?;\n"
+           "                            let latest_version: Version = log_store.get_latest_version(0, sv).await?;\n"
            "                            let ghost sv2 = *sv;\n"
            "                            let snap = EagerSnapshot::try_new(log_store.as_ref(), Some(latest_version), sv).await?;\n"
            "                            proof { lemma_grows_absent(sv2, *sv); lemma_prefix_trans(sv0.h@@, sv2.h@@, sv.h@@); lemma_puts_grow(K, sv2, *sv); lemma_wl_grow(*wl, K, sv2, *sv); }\n"
@@ -175,6 +176,19 @@ def dl9_nostate(port):
 LINT = "LINT"
 STEP = "STEP"
 
+def dl10_told_nocross(port):
+    """[A26] The outcome is told in the log and returned, and does not cross the application record (`wl_done`'s
+    `told_step` fails at `wl_finish`)."""
+    _sub(port, "coupling/writer.rs", "        wl.told.borrow_mut().cross(seq![o]); // [A26] the outcome crosses to the application with the return\n", "")
+
+def dl10_told_wrong(port):
+    """[A26] The record gains an outcome other than the one told (`Unknown` whatever the result): `told_step` fails."""
+    _sub(port, "coupling/writer.rs", "        wl.told.borrow_mut().cross(seq![o]); // [A26]", "        wl.told.borrow_mut().cross(seq![model::Outcome::Unknown]); // [A26]")
+
+def dl10_list_nocross(port):
+    """[A26] The listing's wrapper returns the store's answer without crossing it (`recvd_gains`, `rx_grows` fail)."""
+    _sub(port, "logstore/mod.rs", "            sv.recvd.borrow_mut().cross(seq![x]); // [A26] the answer crosses\n", "")
+
 def dl9_step():
     """The entry returns without stating its I/O against the log: `scripts/locality/step_contracts.py --check` must
     report it (run in place on the tree with a VIR dump, then restored)."""
@@ -193,7 +207,8 @@ CONTROLS = {"dl7-norecord": dl7_norecord, "dl7-version": dl7_version, "dl7-nolan
             "dl7-vacuity": dl7_vacuity, "d1": undo_d1, "d2": undo_d2, "d3": undo_d3, "nocheck": no_check, "spec-d3": spec_d3, "spec-noread": spec_noread,
             "dl8-put-nocross": dl8_put_nocross, "dl8-read-nocross": dl8_read_nocross, "dl8-replay-nocross": dl8_replay_nocross,
             "dl8-stale": dl8_stale, "dl8-noentry": dl8_noentry, "dl8-reading": dl8_reading, "dl8-lint": LINT,
-            "dl9-put-view": dl9_put_view, "dl9-rx-reads": dl9_rx_reads, "dl9-nostate": dl9_nostate, "dl9-step": STEP}
+            "dl9-put-view": dl9_put_view, "dl9-rx-reads": dl9_rx_reads, "dl9-nostate": dl9_nostate, "dl9-step": STEP,
+            "dl10-told-nocross": dl10_told_nocross, "dl10-told-wrong": dl10_told_wrong, "dl10-list-nocross": dl10_list_nocross}
 
 def run_lint(name):
     rel_path, a, b = dl8_lint()

@@ -49,16 +49,31 @@ impl Clone for CommitOrBytes {
 }
 
 impl LogStoreHandle {
-    /// `LogStore::get_latest_version`: listing (host contract, roadmap §2).
-    #[verifier::external_body]
+    /// `LogStore::get_latest_version`: listing. [A26] A receive wrapper, as `read_commit_entry`: it forwards to the
+    /// host's log store (`host_get_latest_version`, trusted, gate class 2) and the receive record gains the answer.
+    /// The listing tells nothing of the history: the writer's view and its puts are as they were.
     ///
     /// Contract: a version between `current_version` and the true latest. Gate (port-audit.md §5): versions stay below
     /// `u64::MAX`, and the log grows by fewer than 2^31 versions while one commit retries.
-    pub async fn get_latest_version(&self, current_version: Version) -> (r: DeltaResult<Version>)
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub async fn get_latest_version(&self, current_version: Version, sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: DeltaResult<Version>)
         ensures
             r matches Ok(v) ==> current_version <= v < u64::MAX && v - current_version < 0x7fff_ffff,
+            final(sv).h == old(sv).h, final(sv).me == old(sv).me, final(sv).puts == old(sv).puts,
+            crate::protocol::ghost_log_io::recvd_gains(old(sv).recvd@@, final(sv).recvd@@, seq![crate::ports::deltars::coupling::store::SAns {
+                answer: crate::ports::deltars::coupling::store::SAnswer::List { from: current_version as int, got: list_got(r) }, known: final(sv).h@@ }]),
+            crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
+            crate::ports::deltars::coupling::store::rx_grows(*old(sv), *final(sv)),
     {
-        unimplemented!("host: listing")
+        let r = host_get_latest_version(self, current_version).await; // [A26, port] was the trusted body `unimplemented!`
+        proof {
+            let s1 = *sv;
+            let x = crate::ports::deltars::coupling::store::SAns { answer: crate::ports::deltars::coupling::store::SAnswer::List { from: current_version as int, got: list_got(r) }, known: sv.h@@ };
+            sv.recvd.borrow_mut().cross(seq![x]); // [A26] the answer crosses
+            crate::protocol::ghost_log_io::lemma_crossed_one(s1.recvd@@, sv.recvd@@, x);
+            crate::ports::deltars::coupling::store::lemma_rx_cross(s1, *sv, x);
+        }
+        r
     }
 
     /// `LogStore::read_commit_entry`: the bytes of a version. Its errors are never a commit-conflict verdict
@@ -102,6 +117,21 @@ impl LogStoreHandle {
 /// [DL8] The bytes a read answered with, if any.
 pub open spec fn read_got(r: DeltaResult<Option<Bytes>>) -> Option<Bytes> {
     match r { Ok(Some(b)) => Some(b), _ => None }
+}
+
+/// [A26] What a listing answered: the version, or none.
+pub open spec fn list_got(r: DeltaResult<Version>) -> Option<int> {
+    match r { Ok(v) => Some(v as int), _ => None }
+}
+
+/// [A26, port] The host's log store: `LogStore::get_latest_version`, the listing (gate class 2). Trusted; it touches
+/// no record (`get_latest_version`, the wrapper, extends the receive record).
+#[verifier::external_body]
+pub async fn host_get_latest_version(store: &LogStoreHandle, current_version: Version) -> (r: DeltaResult<Version>)
+    ensures
+        r matches Ok(v) ==> current_version <= v < u64::MAX && v - current_version < 0x7fff_ffff,
+{
+    unimplemented!("host: listing")
 }
 
 /// [DL8, port] The host's log store: `LogStore::read_commit_entry`, the bytes of a version (gate class 2). Trusted;

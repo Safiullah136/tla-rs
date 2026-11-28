@@ -610,7 +610,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                     {
                         Span::current().record("attempt", attempt_number);
                         let latest_version = log_store
-                            .get_latest_version(read_snapshot.version())
+                            .get_latest_version(read_snapshot.version(), sv) // [port, A26] the view, for the record
                             .await?;
 
                         if latest_version > read_snapshot.version() {
@@ -957,6 +957,8 @@ impl<'a> PreparedCommit<'a> { // [DL8-3, A24] the real entry
             // [contract-framework 8.6] IOMatch at the step, against the log, in the library's forms: over this commit the
             // puts are the log's sends (equal) and every receipt of the log reads an answer of the store (among)
             crate::ports::deltars::coupling::writer::io_step(out.2@, out.1@),
+            // [A26] the application channel: what crossed to the caller is the result returned, read as the log reads it
+            out.2@.told@@ == seq![report_of(out.0)],
     {
         let ghost h0 = h0@;
         let ghost i = i@;
