@@ -12,6 +12,10 @@
 #    `RawNode::lemma_storage_of_record` must fail.
 # 6. (A26-3b) The pending window need not be the handed-out entries (clause dropped from `handed_window`):
 #    `RawNode::lemma_storage_of_record` must fail.
+# 7. (A26-3b) The certificate's state need not be the replay's (clause dropped from `handed_cert`):
+#    `RawNode::lemma_restart_of_record` must fail.
+# 8. (A26-3b) The store may end anywhere (the premise on its last index dropped from `lemma_restart_of_record`):
+#    `RawNode::lemma_restart_of_record` must fail.
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -56,4 +60,13 @@ control "the store need not hold the handed-out terms" src/ports/raftrs/surface/
 control "the window need not be what was handed out" $R \
     '        &&& win == d.last().entries
 ' '' "RawNode::lemma_storage_of_record" ports::raftrs::raw_node
+control "the certificate's state need not be the replay's" $R \
+    '        &&& k.view == v
+' '' "RawNode::lemma_restart_of_record" ports::raftrs::raw_node
+control "the store may end anywhere" $R \
+    '            self.stored@@.last().entries.len() > 0 ==>
+                self.raft.r.raft_log.store.spec_last_index() == self.stored@@.last().entries.last().index,
+        ensures
+            Self::store_log_agrees' '        ensures
+            Self::store_log_agrees' "RawNode::lemma_restart_of_record" ports::raftrs::raw_node
 exit $rc

@@ -2854,3 +2854,29 @@ snapshot clauses, from the record.
   Six of six rejected.
 - *Gate.* `4656a7c8`, the six jobs green on a clean pushed tree: 10,690 verified, 0 errors, 0 trigger notes; logs in
   `~/gate-logs/raftrs-io-channels-4656a7c8`. Branch pushed, not merged.
+
+**A26-3b, second step, as built (2026-11-29, branch `raftrs-io-channels`).** The restart's store clauses, from the
+record. The asynchronous case of the first step stays the host's premise (user's decision, 2026-11-29).
+
+- *What the restart asks.* `lemma_restart_cert_of_store` takes a certificate `k` and asks the host that the store
+  holds `k`'s hard state (`store.spec_hard_state() == k.durable`) and `k`'s log (`store_log_agrees`): the store
+  against the replay at a `Ready` mark, which a host cannot see.
+- *The node's half.* `RawNode::cert_as_handed()` (opaque, `handed_cert`): the last certificate's state is the
+  replay's, its hard state the node's, and a hard state on the record's last element is that one. `ready` ensures
+  it beside `window_as_handed`.
+- *The lemma.* `lemma_restart_of_record` (on `RawNode` and on `Node`): `wf`, the two facts from `ready`,
+  `store_holds(store, stored.last())`, no snapshot on the element, and the store ending where the element's
+  entries end, give `store_log_agrees(u, store, last_cert().view.log)`; and when the element carries a hard state
+  and the store has it, `store.spec_hard_state() == last_cert().durable`. Below the element's entries the log is
+  the store's already (the view reads the store there), which is why the last element alone is enough and no
+  fold over the record is needed at this point of a run.
+- *Scope.* The point right after `ready`, the host having persisted that Ready and called nothing else on the
+  node: the same point as the first step. Left as the host's premise: an element with a snapshot; an element
+  without a hard state (the store then keeps an earlier one, and nothing here says it is the certificate's);
+  the configuration clauses of `lemma_restart_cert_of_store` (the stored `ConfState`, the apply order), which are
+  about what the application applied; a crash later than this point (the durable certificate is then an earlier
+  Ready's, and the store is that element's plus what came after).
+- *Not done.* The `Persisted` report tied to the record (`on_persist_ready`, `advance`: the report names an
+  element of `stored`), `Confirm(Compacted)` (A23-3).
+- *Negative controls* (7 and 8): `handed_cert` without the state clause; `lemma_restart_of_record` without the
+  premise on the store's last index. `lemma_restart_of_record` must fail on both.

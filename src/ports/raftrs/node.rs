@@ -385,7 +385,7 @@ impl<T: Storage> Node<T> {
             rd.spec_messages().len() > 0 ==> self@.raft.log@@.len() > 0
                 && crate::ports::raftrs::certs::is_ready_mark(self@.raft.log@@.last())
                 && replay(self@.raft.log@@.drop_last()).role is Leader,
-            self@.handed_out(rd), self@.window_as_handed(),
+            self@.handed_out(rd), self@.window_as_handed(), self@.cert_as_handed(),
     {
         self.inner.ready()
     }
@@ -749,6 +749,25 @@ impl<T: Storage> Node<T> {
             self@.persist_records_ok() && self@.raft.r.store_hs_core_ok() ==> self@.persist_storage_ok(),
     {
         self.inner.lemma_storage_of_record();
+    }
+
+    /// [A26-3b] `RawNode::lemma_restart_of_record`: the restart's store clauses from the record. A host that has
+    /// persisted the last element of `stored` holds the last certificate's log, and its hard state when the
+    /// element carries one: what `lemma_restart_cert_of_store` asks of the store about a certificate.
+    pub proof fn lemma_restart_of_record(&self)
+        requires
+            self@.wf(),
+            self@.window_as_handed(), self@.cert_as_handed(),
+            crate::ports::raftrs::surface::bindings::store_holds(self@.raft.r.raft_log.store, self@.stored@@.last()),
+            self@.stored@@.last().snapshot is None,
+            self@.stored@@.last().entries.len() > 0 ==>
+                self@.raft.r.raft_log.store.spec_last_index() == self@.stored@@.last().entries.last().index,
+        ensures
+            RawNode::<T>::store_log_agrees(self@.raft.universe(), self@.raft.r.raft_log.store, self@.raft.last_cert().view.log),
+            self@.stored@@.last().hs is Some && self@.raft.r.raft_log.store.spec_hard_state() == self@.stored@@.last().hs.unwrap()
+                ==> self@.raft.r.raft_log.store.spec_hard_state() == self@.raft.last_cert().durable,
+    {
+        self.inner.lemma_restart_of_record();
     }
 
     // ---------------------------------------------------------------

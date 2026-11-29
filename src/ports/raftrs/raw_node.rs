@@ -627,6 +627,72 @@ impl<T: Storage> RawNode<T> {
         assert((d0 + seq![x]).last() == x);
     }
 
+    /// [A26-3b] The last certificate is the node as the last element of `stored` was handed out: its state is the
+    /// replay's, its hard state the node's, and a hard state on the element is that one. `ready` establishes it; the
+    /// node's half of the restart's contract. Opaque (`handed_cert`).
+    pub open spec fn cert_as_handed(&self) -> bool {
+        Self::handed_cert(self.raft.last_cert(), replay(self.raft.log@@), self.raft.spec_hard_state(), self.stored@@)
+    }
+
+    #[verifier::opaque]
+    pub open spec fn handed_cert(k: crate::ports::raftrs::coupling::Cert, v: LState, hs: HardState, d: Seq<crate::ports::raftrs::surface::bindings::Persist>) -> bool {
+        &&& k.view == v
+        &&& k.durable == hs
+        &&& d.len() > 0 && d.last().hs is Some ==> d.last().hs.unwrap() == hs
+    }
+
+    proof fn lemma_handed_cert(k: crate::ports::raftrs::coupling::Cert, v: LState, hs: HardState, d0: Seq<crate::ports::raftrs::surface::bindings::Persist>, x: crate::ports::raftrs::surface::bindings::Persist)
+        requires k.view == v, k.durable == hs, x.hs is Some ==> x.hs.unwrap() == hs,
+        ensures Self::handed_cert(k, v, hs, d0 + seq![x]),
+    {
+        reveal(RawNode::handed_cert);
+        assert((d0 + seq![x]).last() == x);
+    }
+
+    /// [A26-3b] The restart's contract from the record. A host that has persisted the last element of `stored`
+    /// (`store_holds`, the store ending where the element's entries end; no snapshot on the element) holds the
+    /// log of the last certificate (`store_log_agrees`), and, when the element carries a hard state and the store
+    /// has it, the certificate's hard state: the two store clauses `lemma_restart_cert_of_store` asks of the host
+    /// about a certificate, from the store and what crossed. The node's half is `window_as_handed` and
+    /// `cert_as_handed`, both from `ready`.
+    pub proof fn lemma_restart_of_record(&self)
+        requires
+            self.wf(),
+            self.window_as_handed(), self.cert_as_handed(),
+            crate::ports::raftrs::surface::bindings::store_holds(self.raft.r.raft_log.store, self.stored@@.last()),
+            self.stored@@.last().snapshot is None,
+            self.stored@@.last().entries.len() > 0 ==>
+                self.raft.r.raft_log.store.spec_last_index() == self.stored@@.last().entries.last().index,
+        ensures
+            Self::store_log_agrees(self.raft.universe(), self.raft.r.raft_log.store, self.raft.last_cert().view.log),
+            self.stored@@.last().hs is Some && self.raft.r.raft_log.store.spec_hard_state() == self.stored@@.last().hs.unwrap()
+                ==> self.raft.r.raft_log.store.spec_hard_state() == self.raft.last_cert().durable,
+    {
+        self.lemma_storage_of_record();
+        reveal(RawNode::handed_window);
+        reveal(RawNode::handed_cert);
+        let rl = self.raft.r.raft_log;
+        let u = self.raft.universe();
+        let lv = self.raft.last_cert().view.log;
+        assert(replay(self.raft.log@@) == self.raft.state_view());
+        assert(lv == self.raft.log_view());
+        assert(lv.len() == rl.spec_last_index());
+        rl.store.lemma_index_facts();
+        assert(rl.unstable.snapshot is None);
+        if rl.unstable.entries.len() > 0 {
+            assert(rl.unstable.entries@.last() == rl.unstable.entries@[rl.unstable.entries@.len() - 1]);
+        }
+        assert(lv.len() == rl.store.spec_last_index());
+        assert forall|idx: int| rl.store.spec_first_index() <= idx <= rl.store.spec_last_index() implies
+            #[trigger] lv[idx - 1] == crate::ports::raftrs::alpha::log_entry_of(u, rl.store.spec_entry_term(idx), rl.store.spec_entry_type(idx), rl.store.spec_entry_data(idx)) by {
+            assert(lv[idx - 1] == rl.entry_view_at(self.raft.base(), idx));
+        }
+        if rl.store.spec_snapshot_index() >= 1 {
+            let si = rl.store.spec_snapshot_index();
+            assert(lv[si - 1] == rl.entry_view_at(self.raft.base(), si));
+        }
+    }
+
     /// [A26-3b] The storage contract from the record. The host's half is `store_holds`: the store holds what the
     /// last element of `stored` handed out (the store and what crossed, nothing of the node). The node's half is
     /// `window_as_handed`. Together they give the window and snapshot clauses of `persist_storage_ok`, which were
@@ -1793,7 +1859,7 @@ impl<T: Storage> RawNode<T> {
                 && crate::ports::raftrs::certs::is_ready_mark(self.raft.log@@.last())
                 && replay(self.raft.log@@.drop_last()).role is Leader,
             // [A26-3b] the record's last element is what this Ready carries to persist, and the pending window is it
-            self.handed_out(rd), self.window_as_handed(),
+            self.handed_out(rd), self.window_as_handed(), self.cert_as_handed(),
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -2021,6 +2087,7 @@ impl<T: Storage> RawNode<T> {
         proof {
             // [A26-3b] the element just recorded is the Ready's, and the window is it
             Self::lemma_handed_push(st_mid, px, pre_cert.r.raft_log.unstable.snapshot, rd.snapshot);
+            Self::lemma_handed_cert(self.raft.last_cert(), replay(self.raft.log@@), self.raft.spec_hard_state(), st_mid, px);
             assert(self.raft.r.raft_log == pre_cert.r.raft_log);
         }
         proof {
