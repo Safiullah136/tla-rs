@@ -71,6 +71,7 @@ TABLE = {
     ('tikv', 'storage/txn/scheduler.rs', 'Host.outs'): ('IO', 'every reply handed to a client, with its reading (CS-3; IoRec since TIO-1)'),
     ('tikv', 'storage/txn/scheduler.rs', 'Host.glog'): ('H', "the store's history behind the library's log handle (TG-1)"),
     ('tikv', 'storage/txn/scheduler.rs', 'Host.writes'): ('IO', 'every batch handed to the engine, as it crossed (TCH)'),
+    ('tikv', 'storage/txn/scheduler.rs', 'Host.cached'): ('IO', 'every status handed to the transaction status cache, as it crossed (TCH-5)'),
     ('tikv', 'storage/txn/scheduler.rs', 'Host.ins'): ('IO', 'every request handed to the host, as it came in (TIO-2; IoRec)'),
     ('tikv', 'storage/txn/scheduler.rs', 'InFlight.v'):
         ('AUX', "the snapshot's view: the state a command read, which its later certificate is computed at"),

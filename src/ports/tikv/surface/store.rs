@@ -75,6 +75,20 @@ pub proof fn lemma_views_push(v: MvccView, ws: Seq<Seq<crate::ports::tikv::stora
     assert(ws.push(b).last() == b);
 }
 
+/// [TCH-5] What a host call may do to the status cache's record: it only grows, and it grows only at a call in which a
+/// batch crossed to the engine (the cache learns the statuses a successful write reports: `WriteResult.known_txn_status`,
+/// which the command's certificate describes).
+pub open spec fn cache_learns(c0: Seq<(TimeStamp, TimeStamp)>, c1: Seq<(TimeStamp, TimeStamp)>,
+    w0: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, w1: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>) -> bool {
+    &&& c0.is_prefix_of(c1)
+    &&& c1 != c0 ==> w1.len() > w0.len()
+}
+
+/// [TCH-5] The statuses a finished write handed to the cache: `known` when the write succeeded, nothing otherwise.
+pub open spec fn cache_gain(ok: bool, known: Seq<(TimeStamp, TimeStamp)>) -> Seq<(TimeStamp, TimeStamp)> {
+    if ok { known } else { Seq::empty() }
+}
+
 /// `Lock::check_ts_conflict` without bypass locks (`lock_lets_through` with an empty set): the lock does not block
 /// a read at `ts`.
 pub open spec fn lets_through_unbypassed(lock: Lock, key: Key, ts: TimeStamp) -> bool {

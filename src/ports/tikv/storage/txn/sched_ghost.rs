@@ -117,6 +117,9 @@ pub tracked struct SchedGhost {
     /// [TCH-3, A26] The refusal record: every refusal of a proposal the engine reported to an executing thread
     /// (`Engine::proposal_refused`), as it came in, in order; crossed at the refused step (`ghost_ctx_effect`) only.
     pub refusals: crate::protocol::ghost_log_io::IoRec<Refusal>,
+    /// [TCH-5, A26] The status cache's record: every status a thread handed to the transaction status cache
+    /// (`TxnStatusCache::insert_committed`), as it crossed; crossed at the write's finish (`ghost_cache_cross`) only.
+    pub cached: crate::protocol::ghost_log_io::IoRec<(crate::ports::tikv::txn_types::TimeStamp, crate::ports::tikv::txn_types::TimeStamp)>,
 }
 
 impl SchedGhost {
@@ -1767,6 +1770,21 @@ pub proof fn lemma_inv_run(k: SchedK, g: SchedGhost)
         super::sched_store::st_run_ok(g.store@),
         super::sched_store::run_inv(g.store@.cfg, g.store@.log, g.ins@, g.outs@, g.hist),
 {
+}
+
+/// [TCH-5] A status handed to the transaction status cache (the write's finish, `on_write_finished`, with no lock held):
+/// it crosses the cache's record. Nothing else of the invariant's value moves.
+pub proof fn ghost_cache_cross(tracked inv: &SchedInv, x: (crate::ports::tikv::txn_types::TimeStamp, crate::ports::tikv::txn_types::TimeStamp), tracked cred: OpenInvariantCredit)
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v0 = g.view(k);
+        let ghost sv0 = g.sview();
+        g.cached.cross(seq![x]);
+        assert(g.view(k) == v0 && g.sview() == sv0);
+        assert(g.wf(k));
+    });
 }
 
 /// [TCH-2] What a state of the atomic invariant says of the engine's applied view: it is the view the host was made

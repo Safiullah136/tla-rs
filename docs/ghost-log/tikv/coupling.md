@@ -2160,8 +2160,7 @@ for the sequential host. No executable line changed.
 - The concurrent host (`CHost`): done in §4.47.
 - The drivers that call `Engine::write` directly (`surface/drivers.rs`) keep no record: they are the earlier,
   host-less runs.
-- The side holders of state (the transaction status cache, the concurrency manager) stay trusted components; the
-  host's reports (`proposal_refused`, `applied`, `lose_mem_locks`) stay trait events; no restart (§8.8).
+- The side holders of state (the transaction status cache, the concurrency manager): §4.49. No restart (§8.8).
 - The engine's reports and the fields' visibility: done in §4.48.
 
 **Verified.** `storage::txn::scheduler`: 133 verified, 0 errors. Controls, each rejected at `lemma_call_effect`'s
@@ -2228,4 +2227,48 @@ ghost steps of `sched_ghost.rs`, which the lint lists.
 **Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 184 verified, 0 errors.
 Controls, six, each rejected: a write passed as a refusal; a refusal with no determinacy premise; a refused step
 allowed to change the store's value; and §4.47's three on the write record (left out, another batch, twice).
+
+### 4.49 [TCH-5] The side holders of state: the status cache's writes recorded; the concurrency manager (2026-11-29, the user)
+
+**The transaction status cache** (`TxnStatusCache`: upstream's LRU, carried verbatim, not verified). Two crossings:
+
+- *Written* at a write's finish (`on_write_finished`, both schedulers): `insert_committed` for each entry of
+  `WriteResult.known_txn_status`, when the write succeeded. The call is under an `assume_specification` with no
+  contract (the cache is opaque).
+- *Read* by the pessimistic prewrite (`status_cache_committed`, `external_body`, no postcondition): a hit sets
+  `ctx.is_retry_request`, which forbids skipping the constraint check. The proof holds for either value of the flag (it
+  is the client's to set), so no property of the answer is used.
+
+This step records the writes. No executable line changed.
+
+- **The record.** Sequential host: `Host::cached` (`IoRec<(TimeStamp, TimeStamp)>`), passed to `on_write_finished`
+  and crossed there at each insert. Concurrent host: `SchedGhost::cached`, crossed by the ghost step
+  `ghost_cache_cross`, called at each insert of the concurrent `on_write_finished`. The lints list both.
+- **The statement, sequential host.** `on_write_finished` ensures the record gained `cache_gain(result is Ok,
+  known_txn_status@)`: exactly the statuses the write reports, in order, when it succeeded; nothing otherwise. What
+  the statuses are is the command's certificate (`csl_known`, `check_known`, `lite_known`, `known_ok`, the commit's
+  and the one-phase commits' own pairs: `effect_ok`). And in `host_call`: `cache_learns` — the record only grows, and
+  grows only at a call in which a batch crossed to the engine.
+- **The statement, concurrent host.** The record alone: the finish runs with no lock held and the invariant says
+  nothing of its content yet.
+
+**Not done (the next step, larger).** The record's meaning against the history: every status handed to the cache is a
+commit the store's history holds (`replay(log).commits`), an invariant stable under the history's growth
+(`theorem_no_reversal`), and with a contract on the cache (it answers only what it was handed) the read becomes a
+projection of the replay. It needs one lemma per kind of command that reports a status (seven kinds), from the
+certificates above; `ResolveLockLite`'s status is the client's claim when it finds no lock, so that kind rests on
+the client contract (`client-model.md` C-2). In the concurrent host the fact must travel from the effect (under the
+engine's lock) to the finish (no lock): a persistent token of the commit, or the crossing moved under the lock.
+
+**The concurrency manager** (`shims/concurrency_manager.rs`: the port's own shim, a working lock table and `max_ts`).
+Not recorded, and on purpose: it is a component with a stated contract, not a channel. Its interface functions
+(`cm_lock_key`, `cm_lock_slot`, `slot_max_ts`, `slot_set`, `cm_unlock_slot`, `cm_peek_key`) carry postconditions over
+the guards' ghost fields (what the slot holds, the `max_ts` read); a read takes a `Fence` token at its key and hands
+it to the store (`Engine::read_snapshot`), and `Engine::fenced` gives back, against the history, that no read above a
+published memory lock's minimum exists (`guards_fenced`, used by the async-commit prewrite). The tie to the history is
+that contract (`host-contract.md` §1; `trusted.txt`); `max_ts` is bumped and never read for a decision outside it.
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 185 verified, 0 errors.
+Controls, four, each rejected: in the sequential `on_write_finished`, the crossing left out, another status crossed
+(the pair swapped), the status crossed twice; a status crossed at the arrival (`lemma_call_arrive`'s premise).
 

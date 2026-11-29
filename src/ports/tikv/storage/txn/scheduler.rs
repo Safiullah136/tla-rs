@@ -2263,6 +2263,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
         sched_details: &SchedulerDetails,
         Ghost(rep): Ghost<Option<crate::ports::tikv::surface::store::Reply>>, // [port, SR] the reply the step recorded, if any
         Tracked(outs): Tracked<&mut crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>>, // [TIO-1] the send record
+        Tracked(cached): Tracked<&mut crate::protocol::ghost_log_io::IoRec<(TimeStamp, TimeStamp)>>, // [TCH-5] the status cache's record
     )
         requires
             // [SR] a recorded reply goes with a successful write whose result is given here and says what it says
@@ -2284,8 +2285,12 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
                 ==> TxnSchedulerInner::cmds_kept(old(self).inner, self.inner) && self.inner.id_alloc == old(self).inner.id_alloc,
             TxnSchedulerInner::exec_kept(old(self).inner, self.inner, cid),
             crate::ports::tikv::surface::store::replied(old(outs)@, outs@, rep), // [TIO-1] its reply (none if it chains a command), then the woken commands' errors
+            // [TCH-5] the cache was handed the statuses a successful write reports, in order, and nothing else
+            cached@ == old(cached)@ + crate::ports::tikv::surface::store::cache_gain(result is Ok, known_txn_status@),
     {
         let ghost o0 = outs@; // [TIO-1]
+        let ghost c0 = cached@; // [TCH-5]
+        proof { assert(c0 + Seq::<(TimeStamp, TimeStamp)>::empty() =~= c0); }
         proof { crate::ports::tikv::surface::store::lemma_replied_refl(o0, rep); }
         // TODO: Does async apply prewrite worth a special metric here?
         if pipelined {
@@ -2319,14 +2324,23 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             let mut k: usize = 0;
             while k < known_txn_status.len()
                 invariant *self == *old(self),
+                    0 <= k <= known_txn_status@.len(), cached@ == c0 + known_txn_status@.take(k as int), // [TCH-5]
                 decreases known_txn_status@.len() - k,
             {
                 let (start_ts, commit_ts) = known_txn_status[k];
                 self.inner
                     .txn_status_cache
                     .insert_committed(start_ts, commit_ts, now);
+                proof { // [TCH-5] the status crosses to the cache
+                    cached.cross(seq![(start_ts, commit_ts)]);
+                    assert(known_txn_status@.take(k as int + 1) =~= known_txn_status@.take(k as int) + seq![(start_ts, commit_ts)]);
+                    assert(cached@ =~= c0 + known_txn_status@.take(k as int + 1));
+                }
                 k += 1;
             }
+            proof { assert(known_txn_status@.take(k as int) =~= known_txn_status@); }
+        } else {
+            proof { if result is Ok { assert(c0 + known_txn_status@ =~= c0); } }
         }
 
         let ghost s0 = self.inner;
@@ -3024,6 +3038,9 @@ pub struct Host<E: Engine, L: LockManager> {
     /// write effect (`effect`) only. The engine's applied view moves by these batches and by nothing else
     /// (`store::wrote`, in `host_call`).
     writes: Tracked<crate::protocol::ghost_log_io::IoRec<Seq<crate::ports::tikv::storage::kv::Modify>>>,
+    /// [TCH-5, A26's kinds] The status cache's record: every status handed to the transaction status cache
+    /// (`TxnStatusCache::insert_committed`), as it crossed, in order; crossed at the write's finish (`on_write_finished`) only.
+    cached: Tracked<crate::protocol::ghost_log_io::IoRec<(TimeStamp, TimeStamp)>>,
 }
 
 impl<E: Engine, L: LockManager> Host<E, L> {
@@ -3124,7 +3141,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let latches = Latches::new(latch_size, toks);
         let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
         let tracked glog = super::sched_store::glog_start(super::sched_store::st_of(&e1)); // [TG-1]
-        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_io::IoRec::new()), glog: Tracked(glog), ins: Tracked(crate::protocol::ghost_log_io::IoRec::new()), writes: Tracked(crate::protocol::ghost_log_io::IoRec::new()) }; // [TIO-1], [TIO-2], [TCH] fresh records
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_io::IoRec::new()), glog: Tracked(glog), ins: Tracked(crate::protocol::ghost_log_io::IoRec::new()), writes: Tracked(crate::protocol::ghost_log_io::IoRec::new()), cached: Tracked(crate::protocol::ghost_log_io::IoRec::new()) }; // [TIO-1], [TIO-2], [TCH] fresh records
         proof {
             h.sched.lemma_new_inv();
             assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
@@ -3594,7 +3611,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 let ghost o1 = self.outs@@; // [TIO-1]
                 let ghost log_r = self.e.log();
                 self.sched.on_write_finished(cid, Some(pr), Ok(()), lock_guards, false, false, new_acquired_locks, known_txn_status,
-                    tag, wctx.request_source.as_str(), metadata, &details, Ghost(rep_g), Tracked(self.outs.borrow_mut()));
+                    tag, wctx.request_source.as_str(), metadata, &details, Ghost(rep_g), Tracked(self.outs.borrow_mut()), Tracked(self.cached.borrow_mut()));
                 proof {
                     crate::ports::tikv::surface::store::lemma_io_out_replied(log_r, o1, self.outs@@, rep_g); // [TIO-1] the reply's record is in the history
                     TxnSchedulerInner::<L>::lemma_cmds_kept_trans(s0, s1, self.sched.inner);
@@ -3987,7 +4004,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
     // [TG-1] the store's history so far, taken behind the library's handle (it is a legal closed log: `st_run_ok`)
     let tracked glog = super::sched_store::glog_start(st0);
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0, served: None, sl: false }], srv, srv_next: 0nat, writes: crate::protocol::ghost_log_io::IoRec::new(), refusals: crate::protocol::ghost_log_io::IoRec::new() }; // [TIO-4] fresh records; [TIO-6] the run starts
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0, served: None, sl: false }], srv, srv_next: 0nat, writes: crate::protocol::ghost_log_io::IoRec::new(), refusals: crate::protocol::ghost_log_io::IoRec::new(), cached: crate::protocol::ghost_log_io::IoRec::new() }; // [TIO-4] fresh records; [TIO-6] the run starts
     proof {
         lemma_slots_num();
         super::sched_store::lemma_run_start(st0.cfg, st0.log); // [TIO-6]
@@ -4972,6 +4989,8 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 let (start_ts, commit_ts) = known_txn_status[k];
                 self.txn_status_cache
                     .insert_committed(start_ts, commit_ts, now);
+                let Tracked(cred_c) = create_open_invariant_credit();
+                proof { super::sched_ghost::ghost_cache_cross(self.inv.borrow(), (start_ts, commit_ts), cred_c); } // [TCH-5] the status crosses to the cache
                 k += 1;
             }
         }
@@ -6363,6 +6382,8 @@ spec fn host_call<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>) -> 
     // [TCH] IOMatch of the storage channel: the engine's applied view moved by exactly the batches the write record
     // gained (one at most), and stands otherwise
     &&& crate::ports::tikv::surface::store::wrote(h0.writes@@, h1.writes@@, h0.e.view(), h1.e.view())
+    // [TCH-5] the status cache learns only at a call whose batch crossed to the engine
+    &&& crate::ports::tikv::surface::store::cache_learns(h0.cached@@, h1.cached@@, h0.writes@@, h1.writes@@)
 }
 
 pub(crate) proof fn lemma_prefix_refl<A>(a: Seq<A>)
@@ -6397,9 +6418,11 @@ proof fn lemma_call_quiet<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E,
     requires
         h0.host_inv(), h1.host_inv(), h1.e == h0.e, h1.ins@@ == h0.ins@@,
         h1.writes@@ == h0.writes@@, // [TCH] nothing written
+        h1.cached@@ == h0.cached@@, // [TCH-5]
         crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, rep),
     ensures host_call(h0, h1),
 {
+    lemma_prefix_refl(h0.cached@@);
     lemma_extends_refl(h0.e.log());
     lemma_prefix_refl(h0.ins@@);
     lemma_replied_prefix(h0.outs@@, h1.outs@@, rep);
@@ -6412,10 +6435,12 @@ proof fn lemma_call_arrive<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E
     requires
         h0.host_inv(), h1.host_inv(), h1.e == h0.e,
         h1.writes@@ == h0.writes@@, // [TCH] nothing written
+        h1.cached@@ == h0.cached@@, // [TCH-5]
         crate::protocol::ghost_log_io::recvd_gains(h0.ins@@, h1.ins@@, seq![c]),
         crate::protocol::ghost_log_io::sent_same(h0.outs@@, h1.outs@@),
     ensures host_call(h0, h1),
 {
+    lemma_prefix_refl(h0.cached@@);
     lemma_extends_refl(h0.e.log());
     crate::protocol::ghost_log_io::lemma_crossed_grows(h0.ins@@, h1.ins@@, seq![c]);
     lemma_prefix_refl(h0.outs@@);
@@ -6432,6 +6457,7 @@ proof fn lemma_call_effect<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E
         extends(h0.e.log(), h1.e.log()),
         h1.ins@@ == h0.ins@@,
         crate::ports::tikv::surface::store::wrote(h0.writes@@, h1.writes@@, h0.e.view(), h1.e.view()), // [TCH]
+        crate::ports::tikv::surface::store::cache_learns(h0.cached@@, h1.cached@@, h0.writes@@, h1.writes@@), // [TCH-5]
         crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, rep),
         rm::slice_eff(h0.e.env(), h0.inflight.entries@[idx].cmd) ==>
             rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), h0.inflight.entries@[idx].cmd),
