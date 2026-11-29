@@ -2706,3 +2706,47 @@ A23; it comes third. A26-4 to A26-6 follow.
 **Other cases**, after raft-rs: the same table per case. delta-rs already has its storage as recorded I/O; TiKV hands
 writes to a trusted engine model; OpenRaft's storage commands share the command queue with its messages; Qdrant's
 storage actions and Kademlia's record store are to be checked.
+
+**A26-1 as built (2026-11-28/29, branch `raftrs-io-channels`).** The application channel is recorded I/O.
+
+- *Event.* `LMark::Deliver(to)` (`protocol/Raft/ghost_log.rs`), the `Expose(Deliver)` of the vocabulary: the
+  application now holds the committed prefix up to `to`. Passive, pushed at a boundary by
+  `Raft::ghost_mark_deliver` (`coupling.rs`), which requires `to` committed in the replay and keeps `inv`, the
+  certificates and the replay. The certificate library ignores it (neither a `Ready` nor a `Persisted` mark).
+- *Record.* `RawNode::delivered: IoRec<Delivery>`, `Delivery` being `Entries(Seq<Entry>)` or `Snapshot(Snapshot)`:
+  what was really handed out. Extended only by `RawNode::deliver` (`scripts/io_boundary_lint.py`), called where
+  raft-rs moves its delivery cursor `commit_since_index`: for the committed entries in `gen_light_ready`, for a
+  pending snapshot in `ready`. Both calls sit inside branches raft-rs already has: no executable branch was added.
+- *IOMatch* (`surface/bindings.rs`). `delivery_reads(u, d, s)`: every entry delivered is at a committed index of
+  `s` and its view is `s`'s entry there; a snapshot's ghost prefix is `s`'s log up to its index, committed.
+  `delivery_at`: a `Deliver` mark of the log, at a boundary, at which the delivery reads the replay.
+  `delivered_ok` (in `RawNode::wf`, opaque, used through `outputs.rs`'s lemmas): the deliveries come one after
+  another from `deliver_base` to the cursor and each is recorded. The step template states that the record only
+  grows; `gen_light_ready` states what it gained.
+- *The code's side.* `RaftLog::next_entries_since` now states its result: non-empty, contiguous, from the window on,
+  with the log's term, type and data at each index (it had stated indices only). With StateMatch (the view of the
+  log is the replay) that makes the entries handed out the replay's. For a snapshot the view below its index reads
+  the pending snapshot's prefix.
+- *Not "right after".* `delivery_follows` says a batch comes after the previous delivery, not immediately after: at a
+  restart from a store compacted past the applied index raft-rs resumes from the store's first entry
+  (`next_entries_since` takes the later of the two). Upstream's behaviour, recorded, not changed.
+- *The theorem.* `theorem_committed_stable` (`refinement_proof/committed.rs`): in a behavior, an entry a server holds
+  committed at one point is the entry any server holds committed at that index at any other point (from the
+  history variable `commit_log`, which only grows; the invariant's `StateMachineSafety` compares two servers at one
+  point). `app_bridge.rs`: a boundary of a node's log is the node's state at a step of the schedule
+  (`lemma_boundary_state`), so entries committed at two boundaries of two logs agree
+  (`theorem_committed_at_boundaries`), so two recorded deliveries agree at every index both cover
+  (`theorem_deliveries_agree`). End to end, `theorem_exec_raftrs_app`: under `theorem_exec_raftrs`'s premises, for
+  any two nodes and any two deliveries in their final records, `delivered_at` agrees at every common index.
+  `theorem_exec_raftrs` now also ensures `certs_ok`.
+- *What it does not say.* A snapshot's bytes against its prefix (the application's contract, as planned). That the
+  application applies what it was handed (`Confirm(Applied)` is not recorded yet). Nothing about `read_states`
+  changed: they keep their own binding and were not moved into `delivered`.
+- *Proof notes.* `ready` and `advance_append` assumed `gen_light_ready` left the log alone; they now carry the
+  delivery marks through (the read outputs' witnesses, the recorded components, the growth chain). The invariant
+  had to be opaque: open, `ready` no longer fit its limit. `theorem_committed_at_boundaries` runs at rlimit 100 in
+  its own solver (the composition's definitions in scope).
+- *Negative controls* (`scripts/app_channel_negative_controls.sh`, 2026-11-29; each verifies the one function that
+  must fail): all five rejected. A delivered entry need not be the replay's, need not be committed, a mark need not
+  sit at a boundary, a snapshot need not be the replay's prefix: `theorem_deliveries_agree` fails each time.
+  `next_entries_since` saying nothing of its contents: `gen_light_ready` fails.
