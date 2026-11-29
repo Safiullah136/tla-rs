@@ -1364,3 +1364,6 @@ so before.
 Controls, each rejected: a produced report not crossed; a consumed report crossed without the negation; a capability
 change crossed as `Produced`; `scope_report` reporting an inner entry (child 1's).
 
+**Gate.** Green on `8348b119`, six jobs: 10,627 verified, 0 errors, 0 trigger notes; the audit surfaces match (Timely
+478 items); step contracts no new gap; harness 671 lines identical; tests 2,733/0; Mako and drift pass. Logs:
+`~/gate-logs/timely-channels-8348b119`.
