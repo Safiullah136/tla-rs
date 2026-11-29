@@ -1063,6 +1063,8 @@ storage command through `push_command`; `hand_store` not recording, recording tw
 wrong claim at each of its four sites (the vote not the state's; the purge not the target; a follower's and a
 leader's batch ending elsewhere).
 
+**Gate.** `8adcafda`: six jobs pass, 10,632 verified, 0 errors, 0 notes.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
