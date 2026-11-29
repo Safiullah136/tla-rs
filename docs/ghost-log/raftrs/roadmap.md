@@ -2750,3 +2750,6 @@ storage actions and Kademlia's record store are to be checked.
   must fail): all five rejected. A delivered entry need not be the replay's, need not be committed, a mark need not
   sit at a boundary, a snapshot need not be the replay's prefix: `theorem_deliveries_agree` fails each time.
   `next_entries_since` saying nothing of its contents: `gen_light_ready` fails.
+- *Gate.* At `6faddad0` (2026-11-29, main `771d3177` merged in): format, test, lint, rolling, drift, mako pass;
+  rolling 10,643 verified / 0 errors, no trigger note; the raft-rs audit index regenerated (bindings +7, views +1).
+  Logs `~/gate-logs/raftrs-io-channels-6faddad0`. Branch pushed, not merged. Next: A26-2.
