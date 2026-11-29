@@ -2280,3 +2280,27 @@ Controls, four, each rejected: in the sequential `on_write_finished`, the crossi
 
 **Gate.** `3820c0f2` (§4.48 and §4.49 together): six jobs pass, 10,631 verified, 0 errors, 0 notes; the regression
 harness identical (671 lines). The gate on `d35e68e9` failed at the harness's build (§4.48, visibility).
+
+### 4.50 [TCH-6] The queries: a snapshot is a projection of the replay (2026-11-29, the user)
+
+The host's queries of the engine are its snapshots: the one a command runs on (`Engine::snapshot`) and a reader's
+(`Engine::read_snapshot`). The trait says each is the engine's applied view; the store's invariant couples that view
+to the replay of the history (`coupled`, §4.45). The two were never put together at the place the snapshot is handed
+out. Now they are. No executable line changed, and no proof was needed beyond the statements.
+
+- `store::snap_of(cfg, i, log, sv)`: the snapshot's view `sv` is coupled to `replay(log)` — the replayed fields the
+  view determines are the view's reading, with the ties.
+- **Sequential host.** `Host::run_next`: when the step took a snapshot for the command, `snap_of` of it at the
+  store's history.
+- **Concurrent host.** `CHost::read_snap`: a reader's snapshot is `snap_of` at the history with the read's segment
+  in it (the history after the call).
+
+**Not done.** `CHost::run_next` (a worker taking a command's snapshot): it returns with the engine's lock released
+and names no history, so it has no place to say `snap_of`; what it gives the effect is `exec_ok` at the snapshot's
+view, and the effect re-bases onto the then-current history under the latches (`keys_carried`). `read_get` (the
+getter on the reader's snapshot, off the lock) is stated against the snapshot's view already (`read_out`).
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 185 verified, 0 errors.
+Controls, three wrong claims, none accepted: the reader's snapshot as a projection of the empty history, and of
+another store's (both: postcondition not satisfied); the command's snapshot as a projection of the empty history (not
+proved: the resource limit ran out).

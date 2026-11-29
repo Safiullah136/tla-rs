@@ -3270,6 +3270,9 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             // [TIO-3] IOMatch at the step: a deadline error at most (and the woken commands'), no request taken
             crate::ports::tikv::surface::store::replied(old(self).outs_s()@@, self.outs_s()@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins_s()@@, self.ins_s()@@),
             host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
+            // [TCH-6] the snapshot taken for the command is a projection of the replay of the history
+            self.snaps_s()@.len() > old(self).snaps_s()@.len() ==>
+                crate::ports::tikv::surface::store::snap_of(self.e_s().cfg(), self.e_s().id(), self.e_s().log(), self.snaps_s()@[self.snaps_s()@.len() - 1].mvcc_view()),
     {
         proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]
         let ghost h0 = *self;
@@ -5874,6 +5877,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 && crate::ports::tikv::surface::views::mem_ok(r.unwrap().mvcc_view(), r.unwrap().mem_keys()) // [PL-8]
                 && cell.e.log() == crate::ports::tikv::surface::store::read_log(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.view(), *key, ts),
             r is Err ==> cell.e.log() == old(cell).e.log(),
+            // [TCH-6] the reader's snapshot is a projection of the replay of the history (the read's segment included)
+            r is Ok ==> crate::ports::tikv::surface::store::snap_of(cell.e.cfg(), cell.e.id(), cell.e.log(), r.unwrap().mvcc_view()),
             // [TIO-4] an admitted read's reply is recorded: its ticket, for the getter's hand-over (`read_get`)
             r is Ok && crate::ports::tikv::surface::store::read_admitted(old(cell).e.view(), *key, ts) ==> (tk_out.tk is Some
                 && tk_out.tk->Some_0.id() == self.k().pend_id

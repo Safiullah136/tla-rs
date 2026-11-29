@@ -75,6 +75,14 @@ pub proof fn lemma_views_push(v: MvccView, ws: Seq<Seq<crate::ports::tikv::stora
     assert(ws.push(b).last() == b);
 }
 
+/// [TCH-6, A26's kinds] A query is a projection of the replay: a snapshot with view `sv`, taken when the store's history
+/// was `log`, is coupled to the replay of that history (`coupled`: the paper's StateMatch in the one format — the replayed
+/// fields the view determines are the view's reading, with the ties). What a command or a reader computes from the
+/// snapshot it computes from a reading of the history as it stood then.
+pub open spec fn snap_of(cfg: TCfg, i: int, log: Seq<Entry>, sv: MvccView) -> bool {
+    coupled(cfg, i, sv, replay(log))
+}
+
 /// [TCH-5] What a host call may do to the status cache's record: it only grows, and it grows only at a call in which a
 /// batch crossed to the engine (the cache learns the statuses a successful write reports: `WriteResult.known_txn_status`,
 /// which the command's certificate describes).
