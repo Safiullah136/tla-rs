@@ -21,13 +21,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn apply_action(&mut self, action: Action) -> (r: StorageResult<()>) // [port, QT-H1] `&self`
         ensures
-            final(self).state_machine == old(self).state_machine,
-            final(self).responses == old(self).responses,
-            final(self).recvd == old(self).recvd, // [QD14]
-            final(self).events == old(self).events, // [QD5d]
-            final(self).wal == old(self).wal,
-            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
-            final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
+            final(self).state_machine_s() == old(self).state_machine_s(),
+            final(self).responses_s() == old(self).responses_s(),
+            final(self).recvd_s() == old(self).recvd_s(), // [QD14]
+            final(self).events_s() == old(self).events_s(), // [QD5d]
+            final(self).wal_s() == old(self).wal_s(),
+            final(self).persistent_s().apply_progress_queue == old(self).persistent_s().apply_progress_queue,
+            final(self).toc_s().spec_node_context() == old(self).toc_s().spec_node_context(),
             r is Err ==> r->Err_0 is ServiceError, // [QD5b] the applier reports every failure as a service error
             gate_w(old(self).storage()) && act_view_w(action) is Some ==> gate_w(final(self).storage()),
             r is Ok && gate_w(old(self).storage()) && act_view_w(action) is Some ==>

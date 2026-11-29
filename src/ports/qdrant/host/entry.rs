@@ -106,70 +106,70 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         raw_node: &mut RawNode<T>,
     ) -> (r: StorageResult<bool>) // [port, QT-H10] `anyhow::Result<bool>`
         requires
-            old(self).persistent.apply_progress_queue.0 is Some
-                ==> old(self).persistent.apply_progress_queue.0.unwrap().1 < u64::MAX, // [QD5c] raft indices
+            old(self).persistent_s().apply_progress_queue.0 is Some
+                ==> old(self).persistent_s().apply_progress_queue.0.unwrap().1 < u64::MAX, // [QD5c] raft indices
         ensures
-            final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
-            final(self).wal == old(self).wal,
+            final(self).toc_s().spec_node_context() == old(self).toc_s().spec_node_context(),
+            final(self).wal_s() == old(self).wal_s(),
             final(self).view0() == old(self).view0(),
             old(self).history().is_prefix_of(final(self).history()), // [QD5c] the history only grows
             // [QD14, A24] IOMatch at the step, the send record: the answers to the operations it applied, in order;
             // with no configuration change in range (R1: upstream's configuration change notifies its submitter itself)
-            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
-                crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, answers_since(old(self).history(), final(self).history())),
+            no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::sent_gains(old(self).responses_s()@@, final(self).responses_s()@@, answers_since(old(self).history(), final(self).history())),
             // [§8.6] half 2, the send record against the history, in the library's words: the gain is the history's new answers
-            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
-                crate::protocol::ghost_log_io::sent_equal(old(self).responses@@, final(self).responses@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),
+            no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::sent_equal(old(self).responses_s()@@, final(self).responses_s()@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),
             // [QD14, A24] IOMatch at the step, the receive record: it gained the entries handed to the operation applier,
             // with their readings (`rx_inv` ties the readings to the agreement log); after a full pass, the queued range's
             // non-empty normal entries, in index order; with no configuration change in range (R1)
-            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
-                crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, final(self).recvd@@, final(self).recvd@@.skip(old(self).recvd@@.len() as int)),
-            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                && old(self).persistent.apply_progress_queue.0 is Some ==> {
-                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                io_entries(final(self).recvd@@.skip(old(self).recvd@@.len() as int)) == wal_handed(old(self).wal, first as int, last + 1)
+            no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue) ==>
+                crate::protocol::ghost_log_io::recvd_gains(old(self).recvd_s()@@, final(self).recvd_s()@@, final(self).recvd_s()@@.skip(old(self).recvd_s()@@.len() as int)),
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue)
+                && old(self).persistent_s().apply_progress_queue.0 is Some ==> {
+                let (first, last) = old(self).persistent_s().apply_progress_queue.0.unwrap();
+                io_entries(final(self).recvd_s()@@.skip(old(self).recvd_s()@@.len() as int)) == wal_handed(old(self).wal_s(), first as int, last + 1)
             },
             // [QD5c] the node's invariant, with no configuration change in the queued range (R1)
-            old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+            old(self).node_inv() && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue)
                 ==> final(self).node_inv(),
             // [QD5c] every queued entry applied: the history gained their operations, in index order
-            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                && old(self).persistent.apply_progress_queue.0 is Some ==> {
-                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                ops(final(self).history()) == ops(old(self).history()) + entry_ops(old(self).wal, first as int, last + 1)
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue)
+                && old(self).persistent_s().apply_progress_queue.0 is Some ==> {
+                let (first, last) = old(self).persistent_s().apply_progress_queue.0.unwrap();
+                ops(final(self).history()) == ops(old(self).history()) + entry_ops(old(self).wal_s(), first as int, last + 1)
             },
             // [QD5d] the event log, with no configuration change in range (R1): it grows, and a full pass keeps the
             // node's invariant over it
-            final(self).events@@.h0 == old(self).events@@.h0 && final(self).events@@.me == old(self).events@@.me,
-            old(self).events@@.ev.is_prefix_of(final(self).events@@.ev), // [QD11] unconditional: a configuration change keeps the log
-            r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+            final(self).events_s()@@.h0 == old(self).events_s()@@.h0 && final(self).events_s()@@.me == old(self).events_s()@@.me,
+            old(self).events_s()@@.ev.is_prefix_of(final(self).events_s()@@.ev), // [QD11] unconditional: a configuration change keeps the log
+            r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue)
                 ==> final(self).events_inv(),
             // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
-            old(self).host_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                && old(self).persistent.apply_progress_queue.0 is Some && r == Ok::<bool, StorageError>(false) && ({
-                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                super::p3::p3_scoped(hview(old(self).storage()), old(self).toc.spec_node_context(),
-                    entry_ops(old(self).wal, first as int, last + 1))
+            old(self).host_inv() && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue)
+                && old(self).persistent_s().apply_progress_queue.0 is Some && r == Ok::<bool, StorageError>(false) && ({
+                let (first, last) = old(self).persistent_s().apply_progress_queue.0.unwrap();
+                super::p3::p3_scoped(hview(old(self).storage()), old(self).toc_s().spec_node_context(),
+                    entry_ops(old(self).wal_s(), first as int, last + 1))
             }) ==> final(self).host_inv() && hview(final(self).storage()) == {
-                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                super::p3::p3_run(hview(old(self).storage()), old(self).toc.spec_node_context(),
-                    entry_ops(old(self).wal, first as int, last + 1))
+                let (first, last) = old(self).persistent_s().apply_progress_queue.0.unwrap();
+                super::p3::p3_run(hview(old(self).storage()), old(self).toc_s().spec_node_context(),
+                    entry_ops(old(self).wal_s(), first as int, last + 1))
             },
             // [QD9, QD11] the agreement log (a reading of the node's log), with no configuration change in range (R1):
             // its coupling is kept; after a full pass that left it alive, it gained the queued entries' operations,
             // in order
-            old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+            old(self).agree_inv() && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue)
                 ==> final(self).agree_inv(),
             old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             // [§8.6] half 2, the receive record against the agreement log: every entry the log gained reads an entry the
             // record gained (`recvd_among`), and the readings gained are those entries, in order (`rx_step`)
-            old(self).rx_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue) ==>
-                super::agreement::rx_step(old(self).recvd@@, final(self).recvd@@, final(self).events@@.me, old(self).aread().node.ops, final(self).aread().node.ops),
-            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                && old(self).persistent.apply_progress_queue.0 is Some && final(self).aread().alive ==> {
-                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                final(self).aread().node.ops == old(self).aread().node.ops + entry_ops(old(self).wal, first as int, last + 1)
+            old(self).rx_inv() && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue) ==>
+                super::agreement::rx_step(old(self).recvd_s()@@, final(self).recvd_s()@@, final(self).events_s()@@.me, old(self).aread().node.ops, final(self).aread().node.ops),
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal_s(), old(self).persistent_s().apply_progress_queue)
+                && old(self).persistent_s().apply_progress_queue.0 is Some && final(self).aread().alive ==> {
+                let (first, last) = old(self).persistent_s().apply_progress_queue.0.unwrap();
+                final(self).aread().node.ops == old(self).aread().node.ops + entry_ops(old(self).wal_s(), first as int, last + 1)
             },
     {
         let ghost m0 = *self; // [§8.6]
@@ -538,11 +538,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         raw_node: &mut RawNode<T>,
     ) -> (r: Result<bool, StorageError>)
         ensures
-            final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
-            final(self).wal == old(self).wal,
-            final(self).events == old(self).events, // [QD5c, QD5d, QD11] the node's log (its history and its readings)
-            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
-            final(self).recvd == old(self).recvd, // [QD14] a configuration change is the consensus layer's, not the apply layer's message
+            final(self).toc_s().spec_node_context() == old(self).toc_s().spec_node_context(),
+            final(self).wal_s() == old(self).wal_s(),
+            final(self).events_s() == old(self).events_s(), // [QD5c, QD5d, QD11] the node's log (its history and its readings)
+            final(self).persistent_s().apply_progress_queue == old(self).persistent_s().apply_progress_queue,
+            final(self).recvd_s() == old(self).recvd_s(), // [QD14] a configuration change is the consensus layer's, not the apply layer's message
     {
         unimplemented!("configuration changes are not in QD5 (R1)")
     }
@@ -550,23 +550,23 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn apply_normal_entry(&mut self, entry: &RaftEntry) -> (r: Result<bool, StorageError>) // [port, QT-H1] `&self`
         ensures
-            final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
+            final(self).toc_s().spec_node_context() == old(self).toc_s().spec_node_context(),
             responded_one(*old(self), *final(self), entry.data@, r), // [QD5b] P4
             // [QD14, A24] IOMatch at the step, the receive record: the entry it was handed, with its reading
-            crate::protocol::ghost_log_io::recvd_gains(old(self).recvd@@, final(self).recvd@@, seq![QIo { entry: *entry, msg: rx_reading(*old(self), *final(self)) }]),
+            crate::protocol::ghost_log_io::recvd_gains(old(self).recvd_s()@@, final(self).recvd_s()@@, seq![QIo { entry: *entry, msg: rx_reading(*old(self), *final(self)) }]),
             // [QD14, A24] IOMatch at the step, the send record: the answer handed to the notifier, if any
             match spec_entry_op(entry.data@) {
-                Some(o) => if o is AddPeer || o is RemovePeer { crate::protocol::ghost_log_io::sent_same(old(self).responses@@, final(self).responses@@) }
-                    else { crate::protocol::ghost_log_io::sent_gains(old(self).responses@@, final(self).responses@@, seq![(o, r)]) },
-                None => crate::protocol::ghost_log_io::sent_same(old(self).responses@@, final(self).responses@@),
+                Some(o) => if o is AddPeer || o is RemovePeer { crate::protocol::ghost_log_io::sent_same(old(self).responses_s()@@, final(self).responses_s()@@) }
+                    else { crate::protocol::ghost_log_io::sent_gains(old(self).responses_s()@@, final(self).responses_s()@@, seq![(o, r)]) },
+                None => crate::protocol::ghost_log_io::sent_same(old(self).responses_s()@@, final(self).responses_s()@@),
             },
             old(self).node_inv() ==> final(self).node_inv(), // [QD5c] StateMatch, LogRefines, IOMatch
-            final(self).wal == old(self).wal, // [QD5c]
-            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
+            final(self).wal_s() == old(self).wal_s(), // [QD5c]
+            final(self).persistent_s().apply_progress_queue == old(self).persistent_s().apply_progress_queue,
             final(self).view0() == old(self).view0(),
             // [QD5d] the event log: it only grows; a completed application keeps the node's invariant over it
-            final(self).events@@.h0 == old(self).events@@.h0 && final(self).events@@.me == old(self).events@@.me,
-            old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
+            final(self).events_s()@@.h0 == old(self).events_s()@@.h0 && final(self).events_s()@@.me == old(self).events_s()@@.me,
+            old(self).events_s()@@.ev.is_prefix_of(final(self).events_s()@@.ev),
             old(self).events_inv() && !(r is Err && r->Err_0 is ServiceError) ==> final(self).events_inv(),
             // [QD5c-3] a completed application of the entry's operation, if P3 covers it
             match spec_entry_op(entry.data@) {
@@ -579,9 +579,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             old(self).rx_inv() ==> final(self).rx_inv(), // [QD14] the receive record's readings are the agreement log's
             // [§8.6] half 2 in the library's words. Send: the record's gain is the history's new answers (`sent_equal`).
             // Receive: every entry the agreement log gained reads the entry handed in (`recvd_among`, in `rx_step`)
-            crate::protocol::ghost_log_io::sent_equal(old(self).responses@@, final(self).responses@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),
+            crate::protocol::ghost_log_io::sent_equal(old(self).responses_s()@@, final(self).responses_s()@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),
             old(self).rx_inv() ==>
-                super::agreement::rx_step(old(self).recvd@@, final(self).recvd@@, final(self).events@@.me, old(self).aread().node.ops, final(self).aread().node.ops),
+                super::agreement::rx_step(old(self).recvd_s()@@, final(self).recvd_s()@@, final(self).events_s()@@.me, old(self).aread().node.ops, final(self).aread().node.ops),
             final(self).aread().alive ==> final(self).aread().node.ops == old(self).aread().node.ops + (match spec_entry_op(entry.data@) {
                 Some(o) => if o is AddPeer || o is RemovePeer { Seq::<ConsensusOperations>::empty() } else { seq![o] },
                 None => Seq::<ConsensusOperations>::empty(),

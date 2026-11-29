@@ -106,13 +106,13 @@ impl ExecBridge<QP> for ApplyWire {
 // ---------------------------------------------------------------
 
 /// The answers the notifier was handed, as far as the agreement log records them, as the spec's messages.
-pub open spec fn replies_sent<C: CollectionContainer>(m: ConsensusManager<C>) -> Seq<QMsg> {
+pub open(crate) spec fn replies_sent<C: CollectionContainer>(m: ConsensusManager<C>) -> Seq<QMsg> {
     Seq::new(m.aread().node.ops.len(), |j: int| reply_msg(m.events@@.me, j, m.responses@@[j]))
 }
 
 /// A boundary of peer `i`'s run under the configuration `cfg`: the driver's coupling of the agreement log and
 /// IOMatch's output half, for this node of the spec, from the configuration's start.
-pub open spec fn p_bound<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusManager<C>) -> bool {
+pub open(crate) spec fn p_bound<C: CollectionContainer>(cfg: QCfg, i: int, m: ConsensusManager<C>) -> bool {
     &&& i >= 1
     &&& m.agree_inv()
     &&& m.io_inv()
@@ -124,7 +124,7 @@ pub open spec fn p_bound<C: CollectionContainer>(cfg: QCfg, i: int, m: Consensus
 
 /// One call: what every entry point ensures of the node's log (it grows; its constants and the node's context
 /// stay).
-pub open spec fn p_call<C: CollectionContainer>(a: ConsensusManager<C>, b: ConsensusManager<C>) -> bool {
+pub open(crate) spec fn p_call<C: CollectionContainer>(a: ConsensusManager<C>, b: ConsensusManager<C>) -> bool {
     &&& a.events@@.ev.is_prefix_of(b.events@@.ev)
     &&& b.events@@.h0 == a.events@@.h0 && b.events@@.me == a.events@@.me
     &&& b.toc.spec_node_context() == a.toc.spec_node_context()
@@ -133,7 +133,7 @@ pub open spec fn p_call<C: CollectionContainer>(a: ConsensusManager<C>, b: Conse
 /// Peer `i`'s run as the run model sees it. [QD14] Both records are the driver's I/O records: the answers handed to
 /// the notifier (as far as the agreement log records them) and the readings of the entries handed to the operation
 /// applier (`rx_msgs`; until QD14 read off the agreement log, which `rx_inv` makes the same).
-pub open spec fn p_run<C: CollectionContainer>(st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>) -> NodeRun<QP, QMsg> {
+pub open(crate) spec fn p_run<C: CollectionContainer>(st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>) -> NodeRun<QP, QMsg> {
     NodeRun {
         logs: Seq::new(st.len(), |x: int| st[x].aread().log),
         sent: Seq::new(st.len(), |x: int| replies_sent(st[x])),
@@ -144,7 +144,7 @@ pub open spec fn p_run<C: CollectionContainer>(st: Seq<ConsensusManager<C>>, ts:
 }
 
 /// Peer `i`'s run: an empty log, every boundary as the driver leaves it, one call at a time (P1).
-pub open spec fn p_run_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>) -> bool {
+pub open(crate) spec fn p_run_ok<C: CollectionContainer>(cfg: QCfg, i: int, st: Seq<ConsensusManager<C>>, ts: Seq<int>, te: Seq<int>) -> bool {
     &&& st.len() == ts.len() + 1
     &&& te.len() == ts.len()
     &&& st[0].events@@.ev == Seq::<Event>::empty()

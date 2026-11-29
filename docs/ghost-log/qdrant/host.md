@@ -666,3 +666,39 @@ no trigger notes.
 
 **Gate.** Green on `7fd39d30` (from `origin/iomatch-step` `84ca86d4`), six jobs: 10,600 verified, 0 errors, 0 trigger
 notes; step contracts no new gap. Logs: `~/gate-logs/qdrant-iostep-7fd39d30`.
+
+## 11. QD15: the channels other than the entries and the answers (2026-11-29, the user; raft-rs A26's kinds, `theory/contract-framework.md` §8.8)
+
+What crosses the manager's boundary besides a committed entry coming in and an answer going out: its storage, the
+queries, and its fields. The survey of 2026-11-28 found the writes already events of the node's log (`Event::Act`
+after each `apply_action`, with `events_inv`), and the public surface open. No executable line changed.
+
+**No direct access.** `ConsensusManager`'s seven fields (`persistent`, `toc`, `state_machine`, `wal`, and the ghost
+`responses`, `recvd`, `events`) were `pub` (QT-H5, for the specifications). They are `pub(crate)` now: a host in
+another crate reaches the manager through its entry points only. The public functions' contracts read the fields
+through seven accessors (`persistent_s()`, ..., `events_s()`: `pub open(crate) spec fn`, so the crate's proofs see
+through them and nothing outside does), and the open specification functions that read a field are `open(crate)`.
+`apply_with_state_machine`, `invalidate_state_machine` and `notify_operation` are `pub(crate)` again (upstream:
+`pub(super)`). Verus enforces the rule: a public contract that reads a field directly is rejected ("field expression
+for an opaque datatype"). What this does not cover: code inside the crate (the port is a module of it), and the other
+structs whose fields stay `pub` (`CachedStateMachine`, `Persistent`, `ClusterState`), which are reached through the
+manager's fields only.
+
+**Queries.** `ConsensusStateMachine::state()` and `context()` state their result (`spec_state()`, `spec_context()`),
+the state the coupling reads (`couple::view`). With the manager's invariants that state is the replay's: `host_inv`
+couples the cache to storage when no reload is pending, and `events_inv` says storage reads as the replay of the
+node's log.
+
+**Excluded, with the reason.**
+- The reload (`read_cluster_state`, trusted, C1) and the dirty names: a refresh of the cache from storage; the theorem
+  allows a reload at any point, and StateMatch covers the result. No event.
+- The apply cursor (`entry_applied`, `save`, C3): not model state; a re-applied entry is the retry premise's (P1).
+- Start, restart and snapshot installation: not in the port (`port-audit.md`, scope 3a).
+- `apply_entries`' "stop consensus" result: it comes from the configuration-change path, out of scope (R1).
+- Proposals: not in the port; an operation enters as a committed entry.
+- `validation::compare`: trusted and unconstrained (QT-H6).
+
+**Verified.** The 33 Qdrant modules: 410 verified, 0 errors. Controls: `context()` claiming the opposite of its result
+is rejected; an entry's contract reading `wal` directly is rejected by the type check. The three existing controls
+that patch a contract's text (`qd14-sentsame`, `qd14-recvdsame`, `qd8-step`) follow the accessor form.
+

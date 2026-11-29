@@ -24,7 +24,7 @@ verus! {
 
 impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    pub fn apply_with_state_machine( // [port, QT-H5] `pub(super)`
+    pub(crate) fn apply_with_state_machine( // [port, QT-H5] `pub(super)`
         &mut self, // [port, QT-H1] `&self`
         operation: &ConsensusOperations,
     ) -> (r: StorageResult<bool>)
@@ -355,7 +355,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     }
 
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    pub fn invalidate_state_machine(&mut self) // [port, QT-H1] `&self`; [port, QT-H5] `pub(super)`
+    pub(crate) fn invalidate_state_machine(&mut self) // [port, QT-H1] `&self`; [port, QT-H5] `pub(super)`
         ensures
             final(self).responses == old(self).responses,
             final(self).recvd == old(self).recvd, // [QD14] // [QD5b]
@@ -380,7 +380,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     /// forwards to the host's notifier (`host_notify`, trusted) and the send record gains what it handed out, as
     /// it crossed. (Until QD14 this function was the trusted one, and the equation on `responses` was assumed.)
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    pub fn notify_operation( // [port, QT-H5] `pub(super)`
+    pub(crate) fn notify_operation( // [port, QT-H5] `pub(super)`
         &mut self, // [port, QT-H1] `&self`
         operation: &ConsensusOperations,
         result: StorageResult<bool>,
@@ -580,7 +580,7 @@ pub open spec fn applied_rest_with<C: CollectionContainer>(toc: C, s: ClusterSta
 
 /// [QD5d] The log after an executor call: the environment's writes in the window, then the write if it took effect
 /// (an action outside the slice is recorded as it is: the log stops reading as the model).
-pub open spec fn record_window<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, a: Action)
+pub open(crate) spec fn record_window<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, a: Action)
     -> Seq<Event>
 {
     let envs = env_ops(m0, m1).map_values(|o: EnvOp| Event::Env(o));
@@ -595,10 +595,10 @@ pub open spec fn record_window<C: CollectionContainer>(m0: ConsensusManager<C>, 
 pub proof fn lemma_record_window<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, a: Action,
     base: Seq<Event>, s0: ClusterState)
     requires
-        base.is_prefix_of(m0.events@@.ev),
-        events::no_close(m0.events@@.ev.skip(base.len() as int)),
-        events::ev_ok(m0.events@@.ev) && gate_w(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
-            ==> gate_w(m0.storage()) && hview(m0.storage()) == events::ereplay(m0.events@@.h0, m0.events@@.ev),
+        base.is_prefix_of(m0.events_s()@@.ev),
+        events::no_close(m0.events_s()@@.ev.skip(base.len() as int)),
+        events::ev_ok(m0.events_s()@@.ev) && gate_w(s0) && hview(s0) == events::ereplay(m0.events_s()@@.h0, base)
+            ==> gate_w(m0.storage()) && hview(m0.storage()) == events::ereplay(m0.events_s()@@.h0, m0.events_s()@@.ev),
         gate_w(m0.storage()) && act_view_w(a) is Some ==> gate_w(m1.storage()),
         gate_w(m0.storage()) && act_view_w(a) is Some ==>
             hview(m1.storage()) == hview(m0.storage()) || hview(m1.storage()) == hstep(hview(m0.storage()), a),
@@ -606,8 +606,8 @@ pub proof fn lemma_record_window<C: CollectionContainer>(m0: ConsensusManager<C>
         let ev = record_window(m0, m1, a);
         &&& base.is_prefix_of(ev)
         &&& events::no_close(ev.skip(base.len() as int))
-        &&& events::ev_ok(ev) && gate_w(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
-            ==> gate_w(m1.storage()) && hview(m1.storage()) == events::ereplay(m0.events@@.h0, ev)
+        &&& events::ev_ok(ev) && gate_w(s0) && hview(s0) == events::ereplay(m0.events_s()@@.h0, base)
+            ==> gate_w(m1.storage()) && hview(m1.storage()) == events::ereplay(m0.events_s()@@.h0, ev)
     }),
 {
     let h0 = m0.events@@.h0;

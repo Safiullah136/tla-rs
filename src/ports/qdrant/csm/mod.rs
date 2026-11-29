@@ -36,11 +36,15 @@ impl ConsensusStateMachine {
         Self { state, context }
     }
 
-    pub fn state(&self) -> &ClusterState {
+    pub fn state(&self) -> (r: &ClusterState)
+        ensures *r == self.spec_state(), // [QD15, query] the state the coupling reads (`couple::view`); with the manager's invariants it is the replay's (host.md §10)
+    {
         &self.state
     }
 
-    pub fn context(&self) -> &NodeContext {
+    pub fn context(&self) -> (r: &NodeContext)
+        ensures *r == self.spec_context(), // [QD15, query] the node's constants
+    {
         &self.context
     }
 

@@ -25,13 +25,13 @@ pub fn apply_until_done<C: CollectionContainer>(
 ) -> (r: Option<StorageResult<bool>>)
     requires
         old(manager).host_inv(),
-        rp::p1_scope(old(manager).storage(), old(manager).toc.spec_node_context(), *operation),
+        rp::p1_scope(old(manager).storage(), old(manager).toc_s().spec_node_context(), *operation),
         rp::p1_premises(old(manager).storage(), *operation),
     ensures
         final(manager).host_inv(),
         // done: storage is where one successful attempt from the first state leads
         r is Some ==> view(final(manager).storage())
-            == rp::p1_goal(old(manager).storage(), old(manager).toc.spec_node_context(), *operation),
+            == rp::p1_goal(old(manager).storage(), old(manager).toc_s().spec_node_context(), *operation),
         // every attempt crashed: storage is on the first plan's trajectory
         r is None ==> rp::traj_point(view(old(manager).storage()), rp::p1_acts(old(manager).storage(), *operation),
             view(final(manager).storage())),
