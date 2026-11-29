@@ -33,41 +33,41 @@ The port's public entry points, with the names their `requires` clauses use: wha
 | `messages` | `src/ports/raftrs/raw_node.rs:407` | (none) | `spec_messages` |
 | `take_committed_entries` | `src/ports/raftrs/raw_node.rs:401` | (none) | (none) |
 | `take_messages` | `src/ports/raftrs/raw_node.rs:418` | (none) | `spec_messages` |
-| `advance_checked` | `src/ports/raftrs/raw_node.rs:1371` | `apply_ok`, `index_headroom`, `persist_storage_ok`, `ready_matches`, `wf` | `grows`, `light_certified`, `log_grows`, `recvd_same`, `sent_gains`, `sent_same`, `sent_step`, `spec_messages`, `universe`, `view`, `wf` |
-| `campaign` | `src/ports/raftrs/raw_node.rs:1434` | `headroom`, `singleton_persisted`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `config_in_gate` | `src/ports/raftrs/raw_node.rs:829` | (none) | `config_in_gate_spec` |
-| `config_in_gate_restart` | `src/ports/raftrs/raw_node.rs:970` | (none) | `config_in_gate_restart_spec` |
-| `gated_msg_type` | `src/ports/raftrs/raw_node.rs:1331` | (none) | `gated_msg_type_spec` |
-| `new` | `src/ports/raftrs/raw_node.rs:776` | `spec_first_index`, `spec_hard_state`, `spec_last_index`, `spec_snapshot_index`, `wf` | `wf` |
-| `new_from_store` | `src/ports/raftrs/raw_node.rs:1153` | `restart_cert_ok`, `spec_first_index`, `spec_snapshot_index`, `synchronous`, `wf` | `config_in_gate_restart_spec`, `durable_cert`, `fully_closed`, `restart_log`, `restart_store_ok`, `spec_hard_state`, `view`, `wf` |
-| `new_gated` | `src/ports/raftrs/raw_node.rs:844` | `synchronous`, `wf` | `INVALID_ID`, `config_in_gate_spec`, `fully_closed`, `inv`, `no_recvs`, `spec_last_index`, `view`, `wf` |
-| `persist_records_check` | `src/ports/raftrs/raw_node.rs:729` | `wf` | `persist_records_ok` |
+| `advance_checked` | `src/ports/raftrs/raw_node.rs:1375` | `apply_ok`, `index_headroom`, `persist_storage_ok`, `ready_matches`, `wf` | `grows`, `light_certified`, `log_grows`, `recvd_same`, `sent_gains`, `sent_same`, `sent_step`, `spec_messages`, `universe`, `view`, `wf` |
+| `campaign` | `src/ports/raftrs/raw_node.rs:1438` | `headroom`, `singleton_persisted`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
+| `config_in_gate` | `src/ports/raftrs/raw_node.rs:831` | (none) | `config_in_gate_spec` |
+| `config_in_gate_restart` | `src/ports/raftrs/raw_node.rs:973` | (none) | `config_in_gate_restart_spec` |
+| `gated_msg_type` | `src/ports/raftrs/raw_node.rs:1335` | (none) | `gated_msg_type_spec` |
+| `new` | `src/ports/raftrs/raw_node.rs:777` | `spec_first_index`, `spec_hard_state`, `spec_last_index`, `spec_snapshot_index`, `wf` | `wf` |
+| `new_from_store` | `src/ports/raftrs/raw_node.rs:1156` | `restart_cert_ok`, `spec_first_index`, `spec_snapshot_index`, `synchronous`, `wf` | `config_in_gate_restart_spec`, `durable_cert`, `fully_closed`, `restart_log`, `restart_store_ok`, `spec_hard_state`, `view`, `wf` |
+| `new_gated` | `src/ports/raftrs/raw_node.rs:846` | `synchronous`, `wf` | `INVALID_ID`, `config_in_gate_spec`, `fully_closed`, `inv`, `no_recvs`, `spec_last_index`, `view`, `wf` |
+| `persist_records_check` | `src/ports/raftrs/raw_node.rs:730` | `wf` | `persist_records_ok` |
 | `ping` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `propose` | `src/ports/raftrs/raw_node.rs:1448` | `index_headroom`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
+| `propose` | `src/ports/raftrs/raw_node.rs:1452` | `index_headroom`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `set_priority` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `snap_records_check` | `src/ports/raftrs/raw_node.rs:498` | `wf` | `snap_records_ok` |
-| `step_checked` | `src/ports/raftrs/raw_node.rs:1343` | `propose_in_universe`, `snapshot_ok_ghost`, `universe`, `wf` | `grows`, `log_grows`, `recv_step`, `recvd_gains`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `tick` | `src/ports/raftrs/raw_node.rs:1424` | `headroom`, `singleton_persisted`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
+| `snap_records_check` | `src/ports/raftrs/raw_node.rs:499` | `wf` | `snap_records_ok` |
+| `step_checked` | `src/ports/raftrs/raw_node.rs:1347` | `propose_in_universe`, `snapshot_ok_ghost`, `universe`, `wf` | `grows`, `log_grows`, `recv_step`, `recvd_gains`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
+| `tick` | `src/ports/raftrs/raw_node.rs:1428` | `headroom`, `singleton_persisted`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `set_batch_append` | `src/ports/raftrs/surface/step.rs:42` | `outside_gate`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `skip_bcast_commit` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `read_index` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
+| `read_index` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `crossed`, `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `report_snapshot` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `report_unreachable` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `request_snapshot` | `src/ports/raftrs/raw_node.rs:2624` | `outside_gate`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `store` | `src/ports/raftrs/raw_node.rs:2671` | (none) | (none) |
+| `request_snapshot` | `src/ports/raftrs/raw_node.rs:2642` | `outside_gate`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
+| `store` | `src/ports/raftrs/raw_node.rs:2693` | (none) | (none) |
 | `transfer_leader` | `src/ports/raftrs/surface/step.rs:42` | `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `advance` | `src/ports/raftrs/raw_node.rs:2390` | `apply_ok`, `index_headroom`, `persist_contract`, `ready_matches`, `snap_records_ok`, `wf` | `grows`, `light_certified`, `log_grows`, `recvd_same`, `sent_gains`, `sent_step`, `spec_messages`, `universe`, `view`, `wf` |
-| `advance_append` | `src/ports/raftrs/raw_node.rs:2417` | `persist_contract`, `ready_matches`, `snap_records_ok`, `wf` | `comps_recorded_in`, `conf_g`, `grows`, `has_ready`, `last_cert`, `log_grows`, `log_view`, `modeled_msg_type`, `msg_view_count`, `recvd_same`, `sent_gains`, `sent_step`, `spec_last_index`, `spec_messages`, `universe`, `view`, `wf` |
+| `advance` | `src/ports/raftrs/raw_node.rs:2408` | `apply_ok`, `index_headroom`, `persist_contract`, `ready_matches`, `snap_records_ok`, `wf` | `grows`, `light_certified`, `log_grows`, `recvd_same`, `sent_gains`, `sent_step`, `spec_messages`, `universe`, `view`, `wf` |
+| `advance_append` | `src/ports/raftrs/raw_node.rs:2435` | `persist_contract`, `ready_matches`, `snap_records_ok`, `wf` | `comps_recorded_in`, `conf_g`, `grows`, `has_ready`, `last_cert`, `log_grows`, `log_view`, `modeled_msg_type`, `msg_view_count`, `recvd_same`, `sent_gains`, `sent_step`, `spec_last_index`, `spec_messages`, `universe`, `view`, `wf` |
 | `advance_append_async` | `src/ports/raftrs/surface/step.rs:42` | `persist_contract`, `ready_matches`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `advance_apply` | `src/ports/raftrs/surface/step.rs:42` | `apply_ok`, `index_headroom`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `advance_apply_to` | `src/ports/raftrs/surface/step.rs:42` | `apply_ok`, `index_headroom`, `wf` | `grows`, `log_grows`, `marks_kept`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `apply_conf_change_v2` | `src/ports/raftrs/raw_node.rs:2555` | `apply_pre`, `wf` | `cc_v2_view`, `change_applies`, `config_view`, `gated_cc_view`, `grows`, `log_grows`, `outgoing_view`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `has_ready` | `src/ports/raftrs/raw_node.rs:2173` | `wf` | (none) |
+| `apply_conf_change_v2` | `src/ports/raftrs/raw_node.rs:2573` | `apply_pre`, `wf` | `cc_v2_view`, `change_applies`, `config_view`, `gated_cc_view`, `grows`, `log_grows`, `outgoing_view`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
+| `has_ready` | `src/ports/raftrs/raw_node.rs:2191` | `wf` | (none) |
 | `on_entries_fetched` | `src/ports/raftrs/surface/step.rs:42` | `outside_gate`, `wf` | `grows`, `log_grows`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
 | `on_persist_ready` | `src/ports/raftrs/surface/step.rs:42` | `snap_records_ok`, `wf` | `conf_g`, `crossed`, `grows`, `log_grows`, `log_view`, `recvd_same`, `sent_same`, `universe`, `view`, `wf` |
-| `ready` | `src/ports/raftrs/raw_node.rs:1863` | `wf` | `cert_as_handed`, `comps_recorded_in`, `grows`, `handed_out`, `has_ready`, `is_ready_mark`, `last_cert`, `log_grows`, `modeled_msg_type`, `msg_view_count`, `read_outs_ok_of`, `recvd_same`, `replay`, `sent_gains`, `sent_step`, `spec_light_messages`, `spec_messages`, `spec_read_states`, `tv_early_ok`, `universe`, `view`, `wf`, `window_as_handed` |
-| `snap` | `src/ports/raftrs/raw_node.rs:2568` | (none) | (none) |
-| `step` | `src/ports/raftrs/raw_node.rs:1531` | `propose_in_universe`, `step_pre`, `wf` | `grows`, `log_grows`, `recv_step`, `recvd_gains`, `sent_same`, `universe`, `view`, `wf` |
+| `ready` | `src/ports/raftrs/raw_node.rs:1881` | `wf` | `cert_as_handed`, `comps_recorded_in`, `grows`, `handed_out`, `has_ready`, `is_ready_mark`, `last_cert`, `log_grows`, `modeled_msg_type`, `msg_view_count`, `read_outs_ok_of`, `recvd_same`, `replay`, `sent_gains`, `sent_step`, `spec_light_messages`, `spec_messages`, `spec_read_states`, `tv_early_ok`, `universe`, `view`, `wf`, `window_as_handed` |
+| `snap` | `src/ports/raftrs/raw_node.rs:2586` | (none) | (none) |
+| `step` | `src/ports/raftrs/raw_node.rs:1539` | `propose_in_universe`, `step_pre`, `wf` | `grows`, `log_grows`, `recv_step`, `recvd_gains`, `sent_same`, `universe`, `view`, `wf` |
 | `is_empty_snap` | `src/ports/raftrs/raw_node.rs:144` | (none) | (none) |
 | `is_local_msg` | `src/ports/raftrs/raw_node.rs:109` | (none) | (none) |
 
@@ -230,8 +230,8 @@ which executions the theorem covers (the gate, the laws and flags it assumes).
 | `gated_cc_view` | `src/ports/raftrs/surface/scope.rs:62` | 13 | The spec's change a gated change reads as: a voter added or removed, a joint entry with its adds and removes as server indices, or a leave. |
 | `store_hs_core_ok` | `src/ports/raftrs/raft.rs:1614` | 12 | [A10 B42] The store's persisted hard state is one this node handed out and the host persisted in Ready order: its commit is at most this node's, at most the ... |
 | `cs_shape_ok` | `src/ports/raftrs/surface/scope.rs:85` | 10 | [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters... |
-| `config_in_gate_restart_spec` | `src/ports/raftrs/raw_node.rs:961` | 8 | [A11] The configuration gate for a restart: `config_in_gate_spec` but for `applied`, which the host sets to its state machine's applied index. |
-| `config_in_gate_spec` | `src/ports/raftrs/raw_node.rs:820` | 8 | [A3] The first-submission configuration gate (audit §3.3), decided in exec so that the certificate's assumptions are checked, not trusted. |
+| `config_in_gate_restart_spec` | `src/ports/raftrs/raw_node.rs:964` | 8 | [A11] The configuration gate for a restart: `config_in_gate_spec` but for `applied`, which the host sets to its state machine's applied index. |
+| `config_in_gate_spec` | `src/ports/raftrs/raw_node.rs:822` | 8 | [A3] The first-submission configuration gate (audit §3.3), decided in exec so that the certificate's assumptions are checked, not trusted. |
 | `gated_cc` | `src/ports/raftrs/surface/scope.rs:38` | 5 | A gated change: a simple change of a node of the universe, an entry into a joint configuration naming nodes of the universe, or a leave (the caller's contrac... |
 | `gated_conf_payload` | `src/ports/raftrs/surface/scope.rs:56` | 3 | [A9-2] A conf-typed payload that decodes to a change of a gated shape. |
 | `gated_entry` | `src/ports/raftrs/surface/scope.rs:77` | 3 | [A9] The entry is inside the gate: a command, or a gated change. |
@@ -259,37 +259,37 @@ what the host must establish at the public entry points (the names in their `req
 | Definition | Where | Lines | Says |
 |---|---|---|---|
 | `step_pre` | `src/ports/raftrs/raft.rs:618` | 110 | [port, A2] Precondition of `step`: what a message may ask of the node. The term must fit (a higher term is adopted verbatim), an election request needs `head... |
-| `restart_cert_ok` | `src/ports/raftrs/raw_node.rs:1042` | 27 | [A11 B46, B47] The ghost half of a restart. `prev` is a certificate of the previous incarnation for this cluster (the universe `u`, its constants): the one o... |
-| `persist_records_ok` | `src/ports/raftrs/raw_node.rs:539` | 23 | [port, A3] The host contract of `advance`: what the last `Ready` asked to persist is now in the store. A snapshot record means the store was reset to the sna... |
+| `restart_cert_ok` | `src/ports/raftrs/raw_node.rs:1045` | 27 | [A11 B46, B47] The ghost half of a restart. `prev` is a certificate of the previous incarnation for this cluster (the universe `u`, its constants): the one o... |
+| `persist_records_ok` | `src/ports/raftrs/raw_node.rs:540` | 23 | [port, A3] The host contract of `advance`: what the last `Ready` asked to persist is now in the store. A snapshot record means the store was reset to the sna... |
 | `persist_reads` | `src/ports/raftrs/surface/bindings.rs:415` | 15 | [A26-3] IOMatch of what is handed out to persist against the spec state `s` at its `Ready` mark (`Expose(Persist)`): the entries are `s`'s log, one after ano... |
-| `persist_storage_ok` | `src/ports/raftrs/raw_node.rs:566` | 13 | The storage half: what the host persisted reads back as the entries it was given. Not decidable here (it is a property of the storage implementation); the on... |
-| `restart_store_ok` | `src/ports/raftrs/raw_node.rs:1001` | 11 | [A11 B46] What the restart constructor decides in exec of the store: the hard state's term fits; a persisted commit index lies inside the stored log, at or a... |
+| `persist_storage_ok` | `src/ports/raftrs/raw_node.rs:567` | 13 | The storage half: what the host persisted reads back as the entries it was given. Not decidable here (it is a property of the storage implementation); the on... |
+| `restart_store_ok` | `src/ports/raftrs/raw_node.rs:1004` | 11 | [A11 B46] What the restart constructor decides in exec of the store: the hard state's term fits; a persisted commit index lies inside the stored log, at or a... |
 | `restart_log` | `src/ports/raftrs/certs.rs:719` | 10 | A restart's log (`RawNode::new_from_store`): the persisted certificate's log `prev`, a covered `Ready(0)` mark with the stored hard state, and a step-aside s... |
 | `apply_pre` | `src/ports/raftrs/coupling.rs:4488` | 9 | [A9] What `apply_conf_change` asks of the host (raft-rs's contract, "the app must call this when it applies a configuration change", made explicit): the chan... |
-| `handed_window` | `src/ports/raftrs/raw_node.rs:594` | 9 |  |
+| `handed_window` | `src/ports/raftrs/raw_node.rs:595` | 9 |  |
 | `persist_at` | `src/ports/raftrs/surface/bindings.rs:432` | 9 | [A26-3] Position `p` of the log holds the `Ready` mark numbered as `x`, at a boundary, at which `x` reads the replay. |
 | `rn_call` | `src/ports/raftrs/exec_bridge.rs:254` | 9 | One call of a `RawNode`: what the step template (`surface/step.rs`) ensures of every wrapped method. |
 | `rn_run` | `src/ports/raftrs/exec_bridge.rs:273` | 9 | A node's run as the run model sees it: its states at the call boundaries, and the calls' times. |
 | `rn_run_ok` | `src/ports/raftrs/exec_bridge.rs:289` | 9 | Node `i`'s run in the universe `u`: a fresh node whose id has rank `i`, each call a wrapped step, one call at a time (P1). |
-| `light_certified` | `src/ports/raftrs/raw_node.rs:2380` | 8 | Advances the ready after fully processing it.  Fully processing a ready requires to persist snapshot, entries and hard states, apply all committed entries, s... |
-| `handed_elem` | `src/ports/raftrs/raw_node.rs:611` | 7 |  |
+| `light_certified` | `src/ports/raftrs/raw_node.rs:2398` | 8 | Advances the ready after fully processing it.  Fully processing a ready requires to persist snapshot, entries and hard states, apply all committed entries, s... |
+| `handed_elem` | `src/ports/raftrs/raw_node.rs:612` | 7 |  |
 | `persisted_snapshot_matches` | `src/ports/raftrs/raft_log.rs:318` | 7 | [A10] The host contract behind `stable_snap`: the store applied exactly the pending snapshot `Ready` handed it (it sits at the snapshot's position, with its ... |
 | `persisted_mark` | `src/ports/raftrs/certs.rs:46` | 6 |  |
 | `persisted_rests` | `src/ports/raftrs/raft.rs:600` | 6 | [B45, R2' (P3)] What a leader's persisted index rests on: the commit index (a commit never counts the leader there), or its log (`persisted_ok_log`): the log... |
 | `persisted_window_matches` | `src/ports/raftrs/raft_log.rs:338` | 6 | The host contract behind `stable_entries`: the store holds the unstable window's entries (it persisted exactly what `Ready` handed it). |
 | `rn_fresh` | `src/ports/raftrs/exec_bridge.rs:265` | 6 | A fresh node: what `RawNode::new_gated` ensures. |
-| `store_log_agrees` | `src/ports/raftrs/raw_node.rs:1017` | 6 | [A11] The store holds a spec log `lv` (the one the restart certificate replays): [A14 H3] the log ends where the store does, the stored window reads as `lv` ... |
+| `store_log_agrees` | `src/ports/raftrs/raw_node.rs:1020` | 6 | [A11] The store holds a spec log `lv` (the one the restart certificate replays): [A14 H3] the log ends where the store does, the stored window reads as `lv` ... |
 | `would_commit_by_vote` | `src/ports/raftrs/raft.rs:584` | 6 | [A7 B26] raft-rs consumes the commit position a PreVote carries even when the request's term is above the node's: `maybe_commit_by_vote` runs in the refusal ... |
-| `handed_cert` | `src/ports/raftrs/raw_node.rs:642` | 5 |  |
-| `ready_matches` | `src/ports/raftrs/raw_node.rs:525` | 5 | [0b-0] `rd` is the `Ready` this node last handed out and nothing was stepped since (raft-rs's documented usage of `advance`): its number is the last record's... |
-| `snap_records_ok` | `src/ports/raftrs/raw_node.rs:491` | 5 | [A10 B43] The snapshot records not yet reported persisted name positions at or below the commit index and below the unstable window (what `on_persist_snap` a... |
-| `start_floor` | `src/ports/raftrs/raw_node.rs:1026` | 5 | [A11] The applied configuration floor a restarted node starts with (`conf_applied_floor`): the applied index, or the position before the window. |
+| `handed_cert` | `src/ports/raftrs/raw_node.rs:643` | 5 |  |
+| `ready_matches` | `src/ports/raftrs/raw_node.rs:526` | 5 | [0b-0] `rd` is the `Ready` this node last handed out and nothing was stepped since (raft-rs's documented usage of `advance`): its number is the last record's... |
+| `snap_records_ok` | `src/ports/raftrs/raw_node.rs:492` | 5 | [A10 B43] The snapshot records not yet reported persisted name positions at or below the commit index and below the unstable window (what `on_persist_snap` a... |
+| `start_floor` | `src/ports/raftrs/raw_node.rs:1029` | 5 | [A11] The applied configuration floor a restarted node starts with (`conf_applied_floor`): the applied index, or the position before the window. |
 | `headroom` | `src/ports/raftrs/raft.rs:568` | 4 | [port, A2] Room for one more election: `become_candidate` bumps the term, `become_leader` appends one entry. raft-rs would wrap here (latent overflow, audit ... |
-| `persist_contract` | `src/ports/raftrs/raw_node.rs:580` | 4 |  |
+| `persist_contract` | `src/ports/raftrs/raw_node.rs:581` | 4 |  |
 | `persisted_witness` | `src/ports/raftrs/certs.rs:792` | 4 | A covered `Ready` mark whose certificate's log reaches `p`, with term `term` there: a persisted index the host reported (`on_persist_entries` raises it to a ... |
 | `apply_ok` | `src/ports/raftrs/coupling.rs:4501` | 3 | [A9] What advancing the applied cursor asks of the host: every configuration entry up to `applied` has been applied (in order, through `apply_conf_change`). |
-| `cert_as_handed` | `src/ports/raftrs/raw_node.rs:637` | 3 | [A26-3b] The last certificate is the node as the last element of `stored` was handed out: its state is the replay's, its hard state the node's, and a hard st... |
-| `handed_out` | `src/ports/raftrs/raw_node.rs:606` | 3 | [A26-3b] What `ready` put on the record is what the `Ready` carries: the host reads the last element of `stored` off the `Ready` in its hands. |
+| `cert_as_handed` | `src/ports/raftrs/raw_node.rs:638` | 3 | [A26-3b] The last certificate is the node as the last element of `stored` was handed out: its state is the replay's, its hard state the node's, and a hard st... |
+| `handed_out` | `src/ports/raftrs/raw_node.rs:607` | 3 | [A26-3b] What `ready` put on the record is what the `Ready` carries: the host reads the last element of `stored` off the `Ready` in its hands. |
 | `has_ready` | `src/ports/raftrs/coupling.rs:2055` | 3 |  |
 | `index_headroom` | `src/ports/raftrs/raft.rs:560` | 3 | [port, A2] Room for one more appended entry (`become_leader` appends an empty entry; a proposal appends `entries.len()`). |
 | `last_cert` | `src/ports/raftrs/coupling.rs:2051` | 3 | The last certificate handed out (the last `Ready` mark's). |
@@ -297,14 +297,14 @@ what the host must establish at the public entry points (the names in their `req
 | `persist_recorded` | `src/ports/raftrs/surface/bindings.rs:442` | 3 |  |
 | `persisted_mark_of` | `src/ports/raftrs/certs.rs:82` | 3 |  |
 | `persisted_ok_log` | `src/ports/raftrs/certs.rs:801` | 3 | What a leader's persisted index `p` rests on, read off its log: its log at its election (term `t`), or a covered certificate that agrees with the current log... |
-| `restart_log` | `src/ports/raftrs/raw_node.rs:1139` | 3 | [A11] The ghost log a restart starts with: the previous incarnation's certificate, then one step-aside segment (raft-rs's restart keeps the term, the vote, t... |
+| `restart_log` | `src/ports/raftrs/raw_node.rs:1142` | 3 | [A11] The ghost log a restart starts with: the previous incarnation's certificate, then one step-aside segment (raft-rs's restart keeps the term, the vote, t... |
 | `rn_runs` | `src/ports/raftrs/exec_bridge.rs:283` | 3 |  |
 | `rs_cfg` | `src/ports/raftrs/exec_bridge.rs:299` | 3 |  |
 | `singleton_persisted` | `src/ports/raftrs/raft.rs:609` | 3 | [0b-0 B23] `log_persisted` where it matters for a campaign: a sole voter becomes leader on its own vote, without a persisted Ready in between. |
 | `spec_persisted_messages` | `src/ports/raftrs/raw_node.rs:337` | 3 | [A17b] What `persisted_messages` hands out: the outbox when it is to be sent after persisting, else nothing. |
-| `start_applied` | `src/ports/raftrs/raw_node.rs:990` | 3 | [A11] The applied index a node starts from (`Raft::new`): the configured one, or the position before the store's window. |
-| `start_commit` | `src/ports/raftrs/raw_node.rs:984` | 3 | [A11] The commit index a node starts from (`Raft::new`): the stored hard state's, or the position before the store's window when nothing was ever persisted. |
-| `window_as_handed` | `src/ports/raftrs/raw_node.rs:589` | 3 | [A26-3b] The pending window is what the last element of `stored` handed out: its entries are the unstable entries, and a pending snapshot is its snapshot (po... |
+| `start_applied` | `src/ports/raftrs/raw_node.rs:993` | 3 | [A11] The applied index a node starts from (`Raft::new`): the configured one, or the position before the store's window. |
+| `start_commit` | `src/ports/raftrs/raw_node.rs:987` | 3 | [A11] The commit index a node starts from (`Raft::new`): the stored hard state's, or the position before the store's window when nothing was ever persisted. |
+| `window_as_handed` | `src/ports/raftrs/raw_node.rs:590` | 3 | [A26-3b] The pending window is what the last element of `stored` handed out: its entries are the unstable entries, and a pending snapshot is its snapshot (po... |
 | `has_ready` | `src/ports/raftrs/certs.rs:95` | 1 |  |
 | `last_cert` | `src/ports/raftrs/certs.rs:97` | 1 | The last certificate handed out. |
 
@@ -397,9 +397,9 @@ what the code emits or consumes against what the log records (the framework's ob
 | `read_outs_ok_of` | `src/ports/raftrs/surface/bindings.rs:115` | 3 | Every read output is witnessed in the log (opaque in the core). |
 | `recv_modeled` | `src/ports/raftrs/surface/bindings.rs:196` | 3 | The wire messages whose receipt opens a `Recv` group: the modeled types, except a granted pre-vote answer, which has no component (raft-rs builds it from a d... |
 | `recv_step` | `src/ports/raftrs/surface/bindings.rs:281` | 3 | [receive half] The library's *among*: the receive record only grew, and every `Recv` the log gained in this call reads a message the record gained in this ca... |
-| `report_at` | `src/ports/raftrs/surface/bindings.rs:455` | 3 | [A26-3b] IOMatch of the host's reports "persisted up to `n`" (`Confirm(Persisted)`): position `p` of the log holds the `Persisted` mark with the number hande... |
-| `report_recorded` | `src/ports/raftrs/surface/bindings.rs:459` | 3 |  |
-| `reported_ok` | `src/ports/raftrs/surface/bindings.rs:468` | 3 | [A26-3b] Over the node's lifetime: every report the host made (`RawNode::reported`, what really crossed) is a `Persisted` mark of the log with that number. O... |
+| `report_at` | `src/ports/raftrs/surface/bindings.rs:484` | 3 | [A26-3b] IOMatch of the host's reports "persisted up to `n`" (`Confirm(Persisted)`): position `p` of the log holds the `Persisted` mark with the number hande... |
+| `report_recorded` | `src/ports/raftrs/surface/bindings.rs:488` | 3 |  |
+| `reported_ok` | `src/ports/raftrs/surface/bindings.rs:497` | 3 | [A26-3b] Over the node's lifetime: every report the host made (`RawNode::reported`, what really crossed) is a `Persisted` mark of the log with that number. O... |
 | `rs_witness` | `src/ports/raftrs/surface/bindings.rs:84` | 3 | The witness of a `ReadState`. |
 | `rs_witness_fn` | `src/ports/raftrs/surface/bindings.rs:88` | 3 |  |
 | `rx_reads` | `src/ports/raftrs/surface/bindings.rs:273` | 3 | How the log reads a handed-in message: an entry is a receipt when it is a `Recv` (`None`), and it reads the message `x` when `x` is a modeled wire message an... |
@@ -425,10 +425,10 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `axiom_spec_cc_v2_empty` | `src/ports/raftrs/surface/views.rs:69` | 5 | [A9-2] An empty payload decodes to the default message (protobuf: no field set): the Auto transition with no changes, which is `commit_apply`'s automatic lea... |
 | `get_snapshot` | `src/ports/raftrs/eraftpb.rs:708` | 4 |  |
 | `sort_u64_asc` | `src/ports/raftrs/shims.rs:205` | 4 | T6: the sorts raft-rs does through `sort_unstable[_by]`. Trusted bodies (std's sort); the contracts state what the callers rely on. Route A of the probe (a v... |
-| `campaign` | `src/ports/raftrs/raft.rs:3143` | 3 |  |
+| `campaign` | `src/ports/raftrs/raft.rs:3152` | 3 |  |
 | `mut_store` | `src/ports/raftrs/raft.rs:978` | 3 | Grabs a mutable reference to the store. |
-| `request_snapshot` | `src/ports/raftrs/raft.rs:6290` | 3 | Request a snapshot from a leader. |
-| `send_request_snapshot` | `src/ports/raftrs/raft.rs:7904` | 3 |  |
+| `request_snapshot` | `src/ports/raftrs/raft.rs:6299` | 3 | Request a snapshot from a leader. |
+| `send_request_snapshot` | `src/ports/raftrs/raft.rs:7913` | 3 |  |
 | `vec_drain_front` | `src/ports/raftrs/shims.rs:150` | 3 | `v.drain(..n)` (T3: `Vec::drain` has no vstd spec; A16). Trusted one-liner: the first `n` elements are dropped, the rest keep their order. |
 | `vec_subrange_clone` | `src/ports/raftrs/shims.rs:193` | 3 | `v[lo..hi].to_vec()` (T3: `to_vec` has no vstd spec). Trusted one-liner. |
 | `abort` | `src/ports/raftrs/shims.rs:38` | 2 | The panic escape hatch for code inside `verus!`. raft-rs's panics (`fatal!`, `assert!`, `unreachable!`, ...) keep their runtime meaning -- the process aborts... |
@@ -444,7 +444,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `mut_entries` | `src/ports/raftrs/eraftpb.rs:688` | 2 |  |
 | `mut_learners` | `src/ports/raftrs/eraftpb.rs:335` | 2 |  |
 | `mut_learners_next` | `src/ports/raftrs/eraftpb.rs:365` | 2 |  |
-| `mut_prs` | `src/ports/raftrs/raft.rs:7808` | 2 | Returns a mutable reference to the progress set. [port, A2] modelled like vstd's `vec_index_mut`: the reference starts at the tracker and the node ends up ho... |
+| `mut_prs` | `src/ports/raftrs/raft.rs:7817` | 2 | Returns a mutable reference to the progress set. [port, A2] modelled like vstd's `vec_index_mut`: the reference starts at the tracker and the node ends up ho... |
 | `mut_voters` | `src/ports/raftrs/eraftpb.rs:320` | 2 |  |
 | `mut_voters_outgoing` | `src/ports/raftrs/eraftpb.rs:350` | 2 |  |
 | `parse_conf_change_v1` | `src/ports/raftrs/eraftpb.rs:1319` | 2 |  |
@@ -493,7 +493,7 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `wf` | `src/ports/raftrs/raw_node.rs:459` | 28 |  |
+| `wf` | `src/ports/raftrs/raw_node.rs:460` | 28 |  |
 | `wf` | `src/ports/raftrs/raft_log.rs:111` | 27 | [port, A2] Well-formedness: the storage and the unstable buffer are well-formed, the unstable buffer sits at or after the storage's first index, the three wa... |
 | `wf` | `src/ports/raftrs/log_unstable.rs:65` | 14 | [port, A2] The unstable entries are the contiguous run starting at `offset`, with room for the `+ 1` steps raft-rs takes on the last index and on the snapsho... |
 | `wf` | `src/ports/raftrs/read_only.rs:164` | 13 | [A8] The bookkeeping's shape: the queue lists exactly the map's keys, once each, and every status keeps its request (what the answer is built from). [fix F9]... |

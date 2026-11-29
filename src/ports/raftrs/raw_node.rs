@@ -448,6 +448,7 @@ pub struct RawNode<T: Storage> {
     /// [A26-3] IOMatch's persistence channel: everything a `Ready` or `LightReady` handed the host to persist.
     pub stored: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::raftrs::surface::bindings::Persist>>, // [A26-3] an I/O record: extended by `persist_out` only (`scripts/io_boundary_lint.py`)
     pub reported: Tracked<crate::protocol::ghost_log_io::IoRec<u64>>, // [A26-3b] an I/O record: the host's reports "persisted up to n", extended by `report_in` only (`scripts/io_boundary_lint.py`)
+    pub requested: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::raftrs::surface::bindings::Request>>, // [A26-4] an I/O record: what the application handed in (proposals, reads), extended by `request_in` only (`scripts/io_boundary_lint.py`)
 }
 
 impl<T: Storage> RawNode<T> {
@@ -801,6 +802,7 @@ impl<T: Storage> RawNode<T> {
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
             stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
             reported: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3b]
+            requested: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-4]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
         proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
@@ -943,6 +945,7 @@ impl<T: Storage> RawNode<T> {
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
             stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
             reported: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3b]
+            requested: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-4]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
         proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
@@ -1317,6 +1320,7 @@ impl<T: Storage> RawNode<T> {
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
             stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
             reported: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3b]
+            requested: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-4]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
         proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
@@ -1448,6 +1452,7 @@ impl<T: Storage> RawNode<T> {
     pub fn propose(&mut self, context: impl Into<Bytes>, data: impl Into<Bytes>) -> Result<()>
         requires old(self).raft.index_headroom(),
         ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+            self.requested@@.len() == old(self).requested@@.len() + 1 && self.requested@@.last() is Propose, // [A26-4] the proposal is on the record
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgPropose);
@@ -1455,6 +1460,9 @@ impl<T: Storage> RawNode<T> {
         let mut e = Entry::default();
         e.data = data.into();
         e.context = context.into();
+        let ghost rq0 = self.requested@@;
+        self.request_in(Ghost(crate::ports::raftrs::surface::bindings::Request::Propose { data: e.data@ })); // [A26-4] the payload crosses
+        proof { crate::protocol::ghost_log_exec::lemma_grows_concat(rq0, seq![crate::ports::raftrs::surface::bindings::Request::Propose { data: e.data@ }]); }
         m.set_entries(vec![e]); // [port, T2] `.into()`: already a Vec<Entry>
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         self.raft.step(m)
@@ -1626,6 +1634,16 @@ impl<T: Storage> RawNode<T> {
             crate::ports::raftrs::outputs::lemma_stored_ok_cross(d0, self.raft.universe(), self.raft.log@@, x, self.raft.log@@.len() - 1);
             assert(self.stored@@ == d0.push(x));
         }
+    }
+
+    /// [A26-4] The application's request interface: a proposal's payload or a read's context crosses here and joins
+    /// the I/O record `requested`. Nothing else of the node moves.
+    fn request_in(&mut self, Ghost(x): Ghost<crate::ports::raftrs::surface::bindings::Request>)
+        ensures
+            crate::protocol::ghost_log_io::crossed(old(self).requested@@, self.requested@@, seq![x]),
+            *self == (RawNode { requested: self.requested, ..*old(self) }),
+    {
+        proof { self.requested.borrow_mut().cross(seq![x]); } // [A26-4]
     }
 
     /// [A26-3b] The host's report interface: "persisted up to `n`" crosses here, at the `Persisted` mark just
@@ -2655,10 +2673,14 @@ impl<T: Storage> RawNode<T> {
             rctx@.len() > 0,
             old(self).raft.r.state == StateRole::Leader ==> old(self).raft.r.read_only.next_id < u64::MAX,
         ensures crate::protocol::ghost_log_io::sent_same(old(self).sent@@, self.sent@@), crate::protocol::ghost_log_io::recvd_same(old(self).recvd@@, self.recvd@@), // [A24] IOMatch at the step: what crossed
+            crate::protocol::ghost_log_io::crossed(old(self).requested@@, self.requested@@, seq![crate::ports::raftrs::surface::bindings::Request::Read { ctx: rctx@ }]), // [A26-4] the read's context is on the record
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgReadIndex);
         let mut e = Entry::default();
+        let ghost rq0 = self.requested@@;
+        self.request_in(Ghost(crate::ports::raftrs::surface::bindings::Request::Read { ctx: rctx@ })); // [A26-4] the context crosses
+        proof { crate::protocol::ghost_log_exec::lemma_grows_concat(rq0, seq![crate::ports::raftrs::surface::bindings::Request::Read { ctx: rctx@ }]); }
         e.set_data(rctx); // [port, T2] `rctx.into()`: the reference-counted payload
         m.set_entries(vec![e]); // [port, T2] `.into()`: already a Vec<Entry>
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message

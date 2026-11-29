@@ -54,6 +54,8 @@ macro_rules! step_contract {
                     $crate::protocol::ghost_log_exec::grows(old($this).stored@@, $this.stored@@),
                     // [A26-3b] and the host's reports
                     $crate::protocol::ghost_log_exec::grows(old($this).reported@@, $this.reported@@),
+                    // [A26-4] and the application's requests
+                    $crate::protocol::ghost_log_exec::grows(old($this).requested@@, $this.requested@@),
                     $this.recv_base@ == old($this).recv_base@,
                     $this.raft.c == old($this).raft.c,
                     $this.raft.universe() == old($this).raft.universe(),

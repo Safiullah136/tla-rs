@@ -450,6 +450,35 @@ pub open spec fn stored_ok(d: Seq<Persist>, u: Set<u64>, l: Seq<GEntry>) -> bool
     forall|k: int| 0 <= k < d.len() ==> persist_recorded(u, #[trigger] d[k], l)
 }
 
+// ---------------------------------------------------------------
+// [A26-4] The application's requests
+// ---------------------------------------------------------------
+
+/// [A26-4] What the application hands in: a proposal's payload, a read's context. The element of the record
+/// `RawNode::requested` (what really crossed).
+pub enum Request {
+    Propose { data: Seq<u8> },
+    Read { ctx: Seq<u8> },
+}
+
+/// [A26-4] The action an appended entry closes, read off the entry: a command's value, a configuration entry's
+/// change.
+pub open spec fn prop_label(u: Set<u64>, e: Entry) -> crate::protocol::Raft::ghost_log::ActionLabel {
+    if crate::ports::raftrs::surface::views::is_conf_type(e.entry_type) {
+        crate::protocol::Raft::ghost_log::ActionLabel::ProposeConfChange { change: crate::ports::raftrs::surface::views::change_view(u, e.entry_type, e.data@) }
+    } else {
+        crate::protocol::Raft::ghost_log::ActionLabel::ClientRequest { value: crate::ports::raftrs::surface::views::entry_value_view(e.entry_type, e.data@) }
+    }
+}
+
+/// [A26-4] The log ends with the close of the action that appends `e`: the value (or the change) the leader's log
+/// gained is `e`'s payload as the views read it. What `Raft::append_entry`, the one writer of a `ClientRequest` or
+/// `ProposeConfChange`, states of the entry it was handed. Opaque.
+#[verifier::opaque]
+pub open spec fn prop_closed(l: Seq<GEntry>, u: Set<u64>, e: Entry) -> bool {
+    l.len() > 0 && l.last() == GEntry::Close(prop_label(u, e))
+}
+
 /// [A26-3b] IOMatch of the host's reports "persisted up to `n`" (`Confirm(Persisted)`): position `p` of the log
 /// holds the `Persisted` mark with the number handed in.
 pub open spec fn report_at(n: u64, l: Seq<GEntry>, p: int) -> bool {

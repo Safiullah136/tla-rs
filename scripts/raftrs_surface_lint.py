@@ -45,6 +45,23 @@ if len(calls) != 1 or not calls[0][0].endswith('raw_node.rs'):
     bad.append('`ghost_mark_persisted` must be called at one place, in raw_node.rs: found %s' % calls)
 elif not re.search(r'self\.raft\.ghost_mark_persisted\(number\);\n\s*self\.report_in\(number\);', RAW):
     bad.append('raw_node.rs: `ghost_mark_persisted(number)` must be followed by `report_in(number)`')
+# [A26-4] a `ClientRequest` / `ProposeConfChange` has one writer (`Raft::append_entry`, which states that the action
+# reads the entry it is handed), called at three places with these arguments: the automatic leave's empty
+# configuration entry, a new leader's empty entry, and the proposal message's entries (the application's through
+# `RawNode::propose`, or a follower's forwarded one).
+RAFT = open(os.path.join(ROOT, 'src/ports/raftrs/raft.rs')).read()
+def strip_comments(t): return re.sub(r'//[^\n]*', '', t)
+RAFT_CODE = strip_comments(RAFT)
+if len(re.findall(r'ActionLabel::ClientRequest\s*\{', RAFT_CODE)) != 1 or len(re.findall(r'ActionLabel::ProposeConfChange\s*\{', RAFT_CODE)) != 1:
+    bad.append('raft.rs: `ClientRequest` / `ProposeConfChange` labels must be built at one place (`append_entry`)')
+for f in sorted(glob.glob(os.path.join(ROOT, 'src/ports/raftrs/**/*.rs'), recursive=True)):
+    if f.endswith('raft.rs') and '/raftrs/raft.rs' in f: continue
+    if re.search(r'\.append_entry\(', strip_comments(open(f).read())): bad.append('%s: `append_entry` called outside raft.rs' % os.path.relpath(f, ROOT))
+args = sorted(re.findall(r'self\.append_entry\((.*?)\)\s*\{', RAFT_CODE))
+want = sorted(['&mut vec![entry]', '&mut vec![Entry::default()]', 'm.mut_entries()'])
+if args != want: bad.append('raft.rs: `append_entry` call sites are %s, expected %s' % (args, want))
+if not re.search(r'e\.data = data\.into\(\);\s*e\.context = context\.into\(\);\s*let ghost rq0[^\n]*\n\s*self\.request_in\(Ghost\([^\n]*Request::Propose \{ data: e\.data@ \}\)\);', strip_comments(RAW)):
+    bad.append('raw_node.rs: `propose` must record the entry\'s payload (`request_in`) right after building it')
 if bad:
     print('raft-rs public surface: %d violation(s)' % len(bad))
     for b in bad: print('  ' + b)

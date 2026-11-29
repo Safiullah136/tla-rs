@@ -2524,6 +2524,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // [0b-0] "append_entry never refuses entries whose size is zero" (become_leader)
             (forall|i: int| 0 <= i < old(es)@.len() ==> #[trigger] old(es)@[i].data@.len() == 0) ==> r,
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed == old(self).r.raft_log.committed, // [0b-0],
+            // [A26-4] the action closed is the handed entry's: its payload as the views read it
+            r ==> crate::ports::raftrs::surface::bindings::prop_closed(self.log@@, self.universe(), old(es)@[0]),
     {
         if !self.maybe_increase_uncommitted_size(es) {
             return false;
@@ -2611,6 +2613,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.gate_role());
         }
         self.close_seg_cert(Ghost(RPerm { label: label, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        proof {
+            // [A26-4] the close just written carries the handed entry's payload
+            assert(e0.data == old(es)@[0].data && e0.entry_type == old(es)@[0].entry_type);
+            assert(crate::ports::raftrs::surface::bindings::prop_closed(self.log@@, self.universe(), old(es)@[0])) by {
+                reveal(crate::ports::raftrs::surface::bindings::prop_closed);
+            }
+        }
 
         // Not update self's pr.matched until on_persist_entries
         true

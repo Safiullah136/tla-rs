@@ -2933,3 +2933,35 @@ record. The asynchronous case of the first step stays the host's premise (user's
   Seven of seven rejected.
 - *Gate (A26-3 closed).* `1edaf6f1`, the six jobs green on a clean pushed tree: 10,701 verified, 0 errors, 0 trigger
   notes; logs in `~/gate-logs/raftrs-io-channels-1edaf6f1`. Branch pushed, not merged.
+
+**A26-4 as built (2026-11-29, branch `raftrs-io-channels`).** The application's requests, by the structural route
+(user's decision, 2026-11-29).
+
+- *Why not the plan's statement.* The plan asked that every `ClientRequest`, `ProposeConfChange` or `ReadRequest`
+  of the log read a request handed in. That is a statement about what the log does *not* hold, so every function
+  of the core that may write the log would carry "the requests this call closes read this message", as the
+  receive half does (`recvs_of`, 56 places in `raft.rs`); and a leader's entries have three sources (its own
+  application, a follower's forwarded `MsgPropose`, the empty entry of an election or of the automatic leave), so
+  the binding is not to this node's record alone. Estimated two to four days in the functions closest to their
+  resource limits. Not done.
+- *Record.* `RawNode::requested: IoRec<Request>`, `Request` a proposal's payload or a read's context. Extended
+  only by `RawNode::request_in` (`scripts/io_boundary_lint.py`), called in `propose` right after the entry is
+  built and in `read_index`. `read_index` states the record gained its context; `propose` that it gained one
+  proposal (its payload is an `impl Into<Bytes>`, which a contract cannot name before the conversion; the element
+  recorded is the built entry's payload). The step template states the record only grows.
+- *What is proved.* `Raft::append_entry`, the one writer of a `ClientRequest` or a `ProposeConfChange`, ensures
+  `prop_closed`: the log ends with the close of the action whose value (or change) is the handed entry's payload
+  as the views read it (`prop_label`). So a leader cannot close a request with a value other than the entry's.
+- *What is structural* (`scripts/raftrs_surface_lint.py`). The two labels are built at one place; `append_entry`
+  is called at three, with these arguments: the automatic leave's empty configuration entry, a new leader's empty
+  entry, the proposal message's entries; `propose` records the payload right after building the entry. From
+  `propose` to `append_entry` the entry travels in the message `step` is handed, which no contract follows.
+- *One upstream behaviour to know.* Before `append_entry`, `check_conf_change_proposals` replaces a configuration
+  entry it refuses by an empty normal entry: the value the log gains is then the empty payload's, not what the
+  application proposed. `append_entry`'s statement is about the entry it is handed, after that replacement.
+- *Not covered.* `ReadRequest` against the record (the read path's binding stays what A13 proved of the outputs);
+  `propose_conf_change` (outside the verified region in `RawNode`, not forwarded by `Node`); a follower's
+  forwarded proposal as a recorded receive.
+- *Negative controls* (`scripts/request_channel_negative_controls.sh`): `prop_label` reading the entry's context
+  (`Raft::append_entry` must fail); `propose` without the record (`RawNode::propose` must fail); `read_index`
+  recording an empty context (`RawNode::read_index` must fail).
