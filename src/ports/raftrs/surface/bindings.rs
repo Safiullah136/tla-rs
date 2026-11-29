@@ -385,4 +385,69 @@ pub open spec fn delivered_ok(d: Seq<Delivery>, base: int, cursor: int, u: Set<u
     &&& forall|k: int| 0 <= k < d.len() ==> delivery_recorded(u, #[trigger] d[k], l)
 }
 
+
+// ---------------------------------------------------------------
+// [A26-3] The persistence channel: what the host is told to persist
+// ---------------------------------------------------------------
+
+/// [A26-3] What one `Ready` (or `LightReady`) hands the host to persist: the entries to append, the hard state if
+/// it changed, a snapshot to install, and a `LightReady`'s commit index. The element of the record
+/// `RawNode::stored` (what really crossed).
+pub struct Persist {
+    pub number: u64,
+    pub entries: Seq<Entry>,
+    pub hs: Option<crate::ports::raftrs::eraftpb::HardState>,
+    pub snapshot: Option<Snapshot>,
+    pub commit: Option<u64>,
+}
+
+/// [A26-3] A hard state is the spec state's term, vote and commit index.
+pub open spec fn hs_reads(u: Set<u64>, h: crate::ports::raftrs::eraftpb::HardState, s: LState) -> bool {
+    &&& s.current_term == h.term as int
+    &&& s.commit_index == h.commit as int
+    &&& s.has_voted == (h.vote != 0)
+    &&& s.voted_for == (if h.vote == 0 { 0int } else { rank(u, h.vote) })
+}
+
+/// [A26-3] IOMatch of what is handed out to persist against the spec state `s` at its `Ready` mark
+/// (`Expose(Persist)`): the entries are `s`'s log, one after another, through its end; the hard state is `s`'s; a
+/// snapshot is `s`'s committed prefix up to its index; a commit index is `s`'s.
+pub open spec fn persist_reads(u: Set<u64>, x: Persist, s: LState) -> bool {
+    &&& forall|i: int| 0 <= i < x.entries.len() ==> {
+            &&& 1 <= (#[trigger] x.entries[i]).index && x.entries[i].index as int <= s.log.len()
+            &&& x.entries[i].index as int == x.entries[0].index + i
+            &&& entry_view(u, x.entries[i]) == s.log[x.entries[i].index - 1]
+        }
+    &&& x.entries.len() > 0 ==> x.entries.last().index as int == s.log.len()
+    &&& x.hs is Some ==> hs_reads(u, x.hs.unwrap(), s)
+    &&& x.snapshot is Some ==> {
+            let sn = x.snapshot.unwrap();
+            &&& sn.spec_metadata().index as int <= s.commit_index && sn.spec_metadata().index as int <= s.log.len()
+            &&& sn.prefix@ == s.log.take(sn.spec_metadata().index as int)
+        }
+    &&& x.commit is Some ==> x.commit.unwrap() as int == s.commit_index
+}
+
+/// [A26-3] Position `p` of the log holds the `Ready` mark numbered as `x`, at a boundary, at which `x` reads the replay.
+pub open spec fn persist_at(u: Set<u64>, x: Persist, l: Seq<GEntry>, p: int) -> bool {
+    &&& 0 <= p < l.len()
+    &&& (match l[p] {
+            GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Ready { number, term, vote, commit }) => number == x.number,
+            _ => false,
+        })
+    &&& fully_closed(l.take(p))
+    &&& persist_reads(u, x, replay(l.take(p)))
+}
+
+pub open spec fn persist_recorded(u: Set<u64>, x: Persist, l: Seq<GEntry>) -> bool {
+    exists|p: int| #[trigger] persist_at(u, x, l, p)
+}
+
+/// [A26-3] IOMatch of the persistence channel over the node's lifetime: everything handed out to persist is
+/// recorded by a `Ready` mark of the log at which it reads the replay. Opaque (used through `outputs.rs`'s lemmas).
+#[verifier::opaque]
+pub open spec fn stored_ok(d: Seq<Persist>, u: Set<u64>, l: Seq<GEntry>) -> bool {
+    forall|k: int| 0 <= k < d.len() ==> persist_recorded(u, #[trigger] d[k], l)
+}
+
 } // verus!

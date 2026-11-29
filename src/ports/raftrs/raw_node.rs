@@ -71,6 +71,7 @@ broadcast use crate::ports::raftrs::surface::bindings::lemma_sent_step, crate::p
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::lemma_sent_ok_grow_auto, // [A19] and IOMatch's send half through them
     crate::ports::raftrs::outputs::lemma_delivered_ok_grow, // [A26-1] and the application channel
+    crate::ports::raftrs::outputs::lemma_stored_ok_grow, // [A26-3] and the persistence channel
     crate::ports::raftrs::outputs::group_recvs, // [A19] and its receive half
     crate::ports::raftrs::outputs::lemma_recvd_ok_grow, // [A19] a step handed no message
     crate::ports::raftrs::outputs::lemma_recvd_ok_step, // [A19] `step(m)`
@@ -169,6 +170,7 @@ pub struct Ready {
 impl Default for Ready {
     fn default() -> (out: Ready)
         ensures out.spec_read_states().len() == 0, // [A13 F2]
+            out.spec_hs() is None, // [A26-3] no hard state unless `ready` sets one
     {
         Ready {
             number: 0,
@@ -439,6 +441,8 @@ pub struct RawNode<T: Storage> {
     /// `deliver_snapshot`), and the index this incarnation's application started from.
     pub delivered: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::raftrs::surface::bindings::Delivery>>, // [A26-1] an I/O record: extended by `deliver_entries` and `deliver_snapshot` only (`scripts/io_boundary_lint.py`)
     pub deliver_base: Ghost<int>,
+    /// [A26-3] IOMatch's persistence channel: everything a `Ready` or `LightReady` handed the host to persist.
+    pub stored: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::raftrs::surface::bindings::Persist>>, // [A26-3] an I/O record: extended by `persist_out` only (`scripts/io_boundary_lint.py`)
 }
 
 impl<T: Storage> RawNode<T> {
@@ -457,6 +461,8 @@ impl<T: Storage> RawNode<T> {
         &&& crate::ports::raftrs::surface::bindings::sent_from(self.sent@@, self.raft.universe(), self.raft.c@.my_id)
         // [A26-1] IOMatch's application channel: every delivery reads the replay at its `Expose(Deliver)` mark
         &&& crate::ports::raftrs::surface::bindings::delivered_ok(self.delivered@@, self.deliver_base@, self.commit_since_index as int, self.raft.universe(), self.raft.log@@)
+        // [A26-3] IOMatch's persistence channel: everything handed out to persist reads the replay at its `Ready` mark
+        &&& crate::ports::raftrs::surface::bindings::stored_ok(self.stored@@, self.raft.universe(), self.raft.log@@)
         &&& self.commit_since_index < u64::MAX
         // [0b-0] the apply cursor sits between what is applied and what is committed:
         // `advance_apply` hands it to `commit_apply`, which aborts outside that range;
@@ -643,8 +649,10 @@ impl<T: Storage> RawNode<T> {
             recv_base: Ghost(recv_base0), // [A19]
             delivered: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-1]
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
+            stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
+        proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
         info!(
@@ -781,8 +789,10 @@ impl<T: Storage> RawNode<T> {
             recv_base: Ghost(recv_base0), // [A19]
             delivered: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-1]
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
+            stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
+        proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
         // [0b-1 probe, 2026-09-22] with `c.applied == 0` dropped from the gate, the verifier rejects
@@ -1151,8 +1161,10 @@ impl<T: Storage> RawNode<T> {
             recv_base: Ghost(recv_base0), // [A19]
             delivered: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-1]
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
+            stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
+        proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
         proof { assert(rn.wf()); }
@@ -1440,6 +1452,71 @@ impl<T: Storage> RawNode<T> {
         out
     }
 
+    /// [A26-3] The persistence interface: what the host is told to persist crosses here, at the `Ready` mark just
+    /// recorded (`Expose(Persist)`), at which it reads the replay (`persist_reads`). It joins the I/O record `stored`.
+    fn persist_out(&mut self, Ghost(x): Ghost<crate::ports::raftrs::surface::bindings::Persist>)
+        requires
+            crate::ports::raftrs::surface::bindings::stored_ok(old(self).stored@@, old(self).raft.universe(), old(self).raft.log@@),
+            old(self).raft.log@@.len() > 0,
+            crate::ports::raftrs::surface::bindings::persist_at(old(self).raft.universe(), x, old(self).raft.log@@, old(self).raft.log@@.len() - 1),
+        ensures
+            crate::protocol::ghost_log_io::crossed(old(self).stored@@, self.stored@@, seq![x]),
+            crate::ports::raftrs::surface::bindings::stored_ok(self.stored@@, self.raft.universe(), self.raft.log@@),
+            *self == (RawNode { stored: self.stored, ..*old(self) }),
+    {
+        let ghost d0 = self.stored@@;
+        proof {
+            self.stored.borrow_mut().cross(seq![x]); // [A26-3]
+            crate::ports::raftrs::outputs::lemma_stored_ok_cross(d0, self.raft.universe(), self.raft.log@@, x, self.raft.log@@.len() - 1);
+            assert(self.stored@@ == d0.push(x));
+        }
+    }
+
+    /// [A26-3] What a `Ready` hands out to persist reads the replay: the unstable entries are the log's tail, the
+    /// hard state is the state's, a pending snapshot is the committed prefix up to its index.
+    proof fn lemma_ready_persist_reads(pre: Raft<T>, x: crate::ports::raftrs::surface::bindings::Persist)
+        requires
+            pre.inv(),
+            x.entries == pre.r.raft_log.unstable.entries@,
+            x.hs is Some ==> x.hs.unwrap() == pre.spec_hard_state(),
+            x.snapshot is Some ==> pre.r.raft_log.unstable.snapshot is Some
+                && x.snapshot.unwrap().prefix == pre.r.raft_log.unstable.snapshot.unwrap().prefix
+                && x.snapshot.unwrap().spec_metadata().index == pre.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index,
+            x.commit is None,
+        ensures
+            crate::ports::raftrs::surface::bindings::persist_reads(pre.universe(), x, replay(pre.log@@)),
+    {
+        let rl = pre.r.raft_log;
+        let u = pre.universe();
+        let s = replay(pre.log@@);
+        assert(s == pre.state_view());
+        assert(s.log == pre.log_view());
+        assert(pre.log_view().len() == rl.spec_last_index());
+        let es = x.entries;
+        assert forall|i: int| 0 <= i < es.len() implies {
+            &&& 1 <= (#[trigger] es[i]).index && es[i].index as int <= s.log.len()
+            &&& es[i].index as int == es[0].index + i
+            &&& crate::ports::raftrs::surface::views::entry_view(u, es[i]) == s.log[es[i].index - 1]
+        } by {
+            let idx = rl.unstable.offset + i;
+            assert(es[i].index as int == idx);
+            assert(es[0].index as int == rl.unstable.offset);
+            rl.store.lemma_index_facts();
+            rl.lemma_view_entry(pre.base(), idx);
+        }
+        if es.len() > 0 {
+            assert(es.last() == es[es.len() - 1]);
+        }
+        if x.snapshot is Some {
+            let sn = x.snapshot.unwrap();
+            let n = sn.spec_metadata().index as int;
+            assert forall|k: int| 0 <= k < n implies #[trigger] pre.log_view()[k] == sn.prefix@[k] by {
+                assert(pre.log_view()[k] == rl.entry_view_at(pre.base(), k + 1));
+            }
+            assert(pre.log_view().take(n) =~= sn.prefix@);
+        }
+    }
+
     /// [A26-1] The application interface: what the application is handed crosses here. The delivery's
     /// `Expose(Deliver)` mark is recorded in the log, at which it reads the replay (`delivery_reads`), and the
     /// delivery joins the I/O record `delivered`. Called where raft-rs moves its delivery cursor
@@ -1678,6 +1755,7 @@ impl<T: Storage> RawNode<T> {
             rd.ss = Some(ss);
         }
         let hs = self.raft.hard_state();
+        let ghost hs_g = hs; // [A26-3] the hard state this Ready may carry
         if hs != self.prev_hs {
             if hs.vote != self.prev_hs.vote || hs.term != self.prev_hs.term {
                 rd.must_sync = true;
@@ -1834,6 +1912,30 @@ impl<T: Storage> RawNode<T> {
             crate::protocol::Raft::ghost_log::lemma_log_grows_push(l2, crate::ports::raftrs::certs::ready_mark_of(pre_cert.spec_hard_state(), self.max_number));
             crate::protocol::Raft::ghost_log::lemma_log_grows_trans(l0, l2, self.raft.log@@);
         }
+        // [A26-3] what this Ready hands the host to persist crosses, at the mark just recorded
+        let ghost px = crate::ports::raftrs::surface::bindings::Persist {
+            number: self.max_number, entries: rd.entries@, hs: rd.hs,
+            snapshot: if pre_cert.r.raft_log.unstable.snapshot is Some { Some(rd.snapshot) } else { None },
+            commit: None,
+        };
+        let ghost st_mid = self.stored@@;
+        proof {
+            assert(rd.entries@ == pre_cert.r.raft_log.unstable.entries@);
+            // the node's term, vote and commit index did not move since the hard state was read
+            assert(pre_cert.r.term == old(self).raft.r.term && pre_cert.r.vote == old(self).raft.r.vote
+                && pre_cert.r.raft_log.committed == old(self).raft.r.raft_log.committed);
+            assert(hs_g == old(self).raft.spec_hard_state());
+            assert(rd.hs is Some ==> rd.hs.unwrap() == hs_g);
+            assert(pre_cert.spec_hard_state() == hs_g);
+            Self::lemma_ready_persist_reads(pre_cert, px);
+            let l = self.raft.log@@;
+            assert(l.take(l.len() - 1) =~= pre_cert.log@@);
+            assert(crate::ports::raftrs::surface::bindings::persist_at(self.raft.universe(), px, l, l.len() - 1));
+            crate::ports::raftrs::outputs::lemma_stored_ok_grow(st_mid, self.raft.universe(), pre_cert.log@@, l);
+            crate::protocol::ghost_log_exec::lemma_grows_concat(st_mid, seq![px]);
+        }
+        self.persist_out(Ghost(px));
+        proof { crate::protocol::ghost_log_exec::lemma_grows_trans(old(self).stored@@, st_mid, self.stored@@); }
         proof {
             // [B45, R2' (c)] the earlier records keep their marks: the log only grew
             assert(self.records@ == recs0);
@@ -2174,7 +2276,23 @@ impl<T: Storage> RawNode<T> {
         // the hard state with the new commit index
         let ghost pre_cert = self.raft;
         let ghost k = self.raft.cert_now(self.max_number);
+        let ghost st_mid = self.stored@@; // [A26-3]
         self.raft.ghost_mark_ready(self.max_number);
+        // [A26-3] the LightReady's commit index crosses, at the mark just recorded
+        let ghost px = crate::ports::raftrs::surface::bindings::Persist { number: self.max_number, entries: Seq::<Entry>::empty(), hs: None, snapshot: None, commit: light_rd.commit_index };
+        proof {
+            let l = self.raft.log@@;
+            assert(l.take(l.len() - 1) =~= pre_cert.log@@);
+            assert(replay(pre_cert.log@@) == pre_cert.state_view());
+            assert(crate::ports::raftrs::surface::bindings::persist_reads(self.raft.universe(), px, replay(pre_cert.log@@)));
+            assert(crate::ports::raftrs::surface::bindings::persist_at(self.raft.universe(), px, l, l.len() - 1));
+            crate::protocol::Raft::ghost_log::lemma_log_grows_push(pre_cert.log@@, l.last());
+            assert(l =~= pre_cert.log@@.push(l.last()));
+            crate::ports::raftrs::outputs::lemma_stored_ok_grow(st_mid, self.raft.universe(), pre_cert.log@@, l);
+            crate::protocol::ghost_log_exec::lemma_grows_concat(st_mid, seq![px]);
+        }
+        self.persist_out(Ghost(px));
+        proof { crate::protocol::ghost_log_exec::lemma_grows_trans(old(self).stored@@, st_mid, self.stored@@); }
         proof {
             assert(self.raft.last_cert() == k);
             assert(k.durable == self.prev_hs);

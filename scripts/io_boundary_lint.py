@@ -35,10 +35,10 @@ CASES = {
         'src/ports/raftrs/raw_node.rs': dict(
             # the send wrapper (the queue leaves for the `Ready`) and the receive wrapper (the message handed to `step`)
             # [A26-1] and the application interface (`deliver`: committed entries, a snapshot)
-            wrappers=['hand_out', 'step', 'deliver'],
+            wrappers=['hand_out', 'step', 'deliver', 'persist_out'],   # [A26-3] and what a Ready hands out to persist
             # a fresh node: `new`, `new_gated`, `new_from_store`
             fresh=['new_gated', 'new_from_store', 'new'],
-            fields=['RawNode.sent', 'RawNode.recvd', 'RawNode.delivered'],
+            fields=['RawNode.sent', 'RawNode.recvd', 'RawNode.delivered', 'RawNode.stored'],
         ),
     },
     'smoltcp': {
