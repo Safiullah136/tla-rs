@@ -8,6 +8,10 @@
 # 3. The unstable window's entries need not sit at consecutive indices (clause dropped from `Unstable::wf`): what a
 #    Ready hands out is then not known to be the log's tail, `lemma_ready_persist_reads` must fail.
 # 4. The hard state's commit is read from the applied index (`spec_hard_state`): `lemma_ready_persist_reads` must fail.
+# 5. (A26-3b) The store need not hold the handed-out entries' terms (clause dropped from `store_holds`):
+#    `RawNode::lemma_storage_of_record` must fail.
+# 6. (A26-3b) The pending window need not be the handed-out entries (clause dropped from `handed_window`):
+#    `RawNode::lemma_storage_of_record` must fail.
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -46,4 +50,10 @@ control "the hard state's commit is the applied index" src/ports/raftrs/raft.rs 
     '        HardState { term: self.r.term, vote: self.r.vote, commit: self.r.raft_log.committed }' \
     '        HardState { term: self.r.term, vote: self.r.vote, commit: self.r.raft_log.applied }' \
     "lemma_ready_persist_reads" ports::raftrs::raw_node
+control "the store need not hold the handed-out terms" src/ports/raftrs/surface/bindings.rs \
+    '            &&& store.spec_entry_term(e.index as int) == e.term as int
+' '' "RawNode::lemma_storage_of_record" ports::raftrs::raw_node
+control "the window need not be what was handed out" $R \
+    '        &&& win == d.last().entries
+' '' "RawNode::lemma_storage_of_record" ports::raftrs::raw_node
 exit $rc

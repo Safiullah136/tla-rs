@@ -187,6 +187,20 @@ impl<T: Storage> Node<T> {
         self.inner.store()
     }
 
+    /// [A26-3b] `RawNode::lemma_storage_of_record`: the storage contract from the record. The host shows that its
+    /// store holds what the last element of `stored` handed out (`store_holds`: the store and what crossed); with
+    /// `window_as_handed`, which `ready` ensures, the window and snapshot clauses of `persist_storage_ok` follow.
+    pub proof fn lemma_storage_of_record(&self)
+        requires
+            self@.wf(),
+            self@.window_as_handed(),
+            crate::ports::raftrs::surface::bindings::store_holds(self@.raft.r.raft_log.store, self@.stored@@.last()),
+        ensures
+            self@.persist_records_ok() && self@.raft.r.store_hs_core_ok() ==> self@.persist_storage_ok(),
+    {
+        self.inner.lemma_storage_of_record();
+    }
+
     // ---------------------------------------------------------------
     // Queries: projections of the replayed specification state
     // ---------------------------------------------------------------

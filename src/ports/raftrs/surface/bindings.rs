@@ -450,4 +450,22 @@ pub open spec fn stored_ok(d: Seq<Persist>, u: Set<u64>, l: Seq<GEntry>) -> bool
     forall|k: int| 0 <= k < d.len() ==> persist_recorded(u, #[trigger] d[k], l)
 }
 
+/// [A26-3b] The storage contract over the record: the store holds what the element `x` of `RawNode::stored` handed
+/// out to persist. Every entry of `x` reads back at its index, and a snapshot of `x` is the store's (its position
+/// and the term there). Stated on the store and on what crossed only: nothing of the node's state is named, so a
+/// host can establish it from its own storage code.
+pub open spec fn store_holds<T: crate::ports::raftrs::Storage>(store: T, x: Persist) -> bool {
+    &&& forall|i: int| 0 <= i < x.entries.len() ==> {
+            let e = #[trigger] x.entries[i];
+            &&& store.spec_entry_term(e.index as int) == e.term as int
+            &&& store.spec_entry_data(e.index as int) == e.data@
+            &&& store.spec_entry_type(e.index as int) == e.entry_type
+        }
+    &&& x.snapshot is Some ==> {
+            let m = x.snapshot.unwrap().spec_metadata();
+            &&& store.spec_snapshot_index() == m.index as int
+            &&& store.spec_entry_term(m.index as int) == m.term as int
+        }
+}
+
 } // verus!

@@ -385,6 +385,7 @@ impl<T: Storage> Node<T> {
             rd.spec_messages().len() > 0 ==> self@.raft.log@@.len() > 0
                 && crate::ports::raftrs::certs::is_ready_mark(self@.raft.log@@.last())
                 && replay(self@.raft.log@@.drop_last()).role is Leader,
+            self@.handed_out(rd), self@.window_as_handed(),
     {
         self.inner.ready()
     }
@@ -734,6 +735,20 @@ impl<T: Storage> Node<T> {
     /// The store, read-only. The store is the host's component: what it holds is the storage contract's business.
     pub fn store(&self) -> &T {
         self.inner.store()
+    }
+
+    /// [A26-3b] `RawNode::lemma_storage_of_record`: the storage contract from the record. The host shows that its
+    /// store holds what the last element of `stored` handed out (`store_holds`: the store and what crossed); with
+    /// `window_as_handed`, which `ready` ensures, the window and snapshot clauses of `persist_storage_ok` follow.
+    pub proof fn lemma_storage_of_record(&self)
+        requires
+            self@.wf(),
+            self@.window_as_handed(),
+            crate::ports::raftrs::surface::bindings::store_holds(self@.raft.r.raft_log.store, self@.stored@@.last()),
+        ensures
+            self@.persist_records_ok() && self@.raft.r.store_hs_core_ok() ==> self@.persist_storage_ok(),
+    {
+        self.inner.lemma_storage_of_record();
     }
 
     // ---------------------------------------------------------------

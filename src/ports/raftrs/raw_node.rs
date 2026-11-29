@@ -210,6 +210,9 @@ impl Ready {
     pub closed spec fn spec_light_messages(&self) -> Seq<Message> { self.light.messages@ }
     /// [A13 F2] the read outputs this Ready hands out
     pub closed spec fn spec_read_states(&self) -> Seq<ReadState> { self.read_states@ }
+    /// [A26-3b] what this Ready hands out to persist: the entries and the snapshot
+    pub closed spec fn spec_entries(&self) -> Seq<Entry> { self.entries@ }
+    pub closed spec fn spec_snapshot(&self) -> Snapshot { self.snapshot }
 
     /// The number of current Ready.
     /// It is used for identifying the different Ready and ReadyRecord.
@@ -573,6 +576,83 @@ impl<T: Storage> RawNode<T> {
     pub open spec fn persist_contract(&self) -> bool {
         &&& self.persist_records_ok()
         &&& self.persist_storage_ok()
+    }
+
+    /// [A26-3b] The pending window is what the last element of `stored` handed out: its entries are the unstable
+    /// entries, and a pending snapshot is its snapshot (position and term). `ready` establishes it; it is the node's
+    /// half of the storage contract, about the node's state only. Opaque (`handed_window`): a host carries it from
+    /// `ready` to `advance` and never looks inside.
+    pub open spec fn window_as_handed(&self) -> bool {
+        Self::handed_window(self.raft.r.raft_log.unstable.entries@, self.raft.r.raft_log.unstable.snapshot, self.stored@@)
+    }
+
+    #[verifier::opaque]
+    pub open spec fn handed_window(win: Seq<Entry>, snap: Option<Snapshot>, d: Seq<crate::ports::raftrs::surface::bindings::Persist>) -> bool {
+        &&& d.len() > 0
+        &&& win == d.last().entries
+        &&& snap is Some ==> {
+                &&& d.last().snapshot is Some
+                &&& d.last().snapshot.unwrap().spec_metadata().index == snap.unwrap().spec_metadata().index
+                &&& d.last().snapshot.unwrap().spec_metadata().term == snap.unwrap().spec_metadata().term
+            }
+    }
+
+    /// [A26-3b] What `ready` put on the record is what the `Ready` carries: the host reads the last element of
+    /// `stored` off the `Ready` in its hands.
+    pub open spec fn handed_out(&self, rd: Ready) -> bool {
+        Self::handed_elem(self.stored@@, rd.spec_number(), rd.spec_entries(), rd.spec_hs(), rd.spec_snapshot())
+    }
+
+    #[verifier::opaque]
+    pub open spec fn handed_elem(d: Seq<crate::ports::raftrs::surface::bindings::Persist>, number: u64, entries: Seq<Entry>, hs: Option<HardState>, snapshot: Snapshot) -> bool {
+        &&& d.len() > 0
+        &&& d.last().number == number
+        &&& d.last().entries == entries
+        &&& d.last().hs == hs
+        &&& d.last().snapshot is Some ==> d.last().snapshot.unwrap() == snapshot
+    }
+
+    /// [A26-3b] Both hold of a record that just gained the element built from the window.
+    proof fn lemma_handed_push(d0: Seq<crate::ports::raftrs::surface::bindings::Persist>, x: crate::ports::raftrs::surface::bindings::Persist, snap: Option<Snapshot>, snapshot: Snapshot)
+        requires
+            x.snapshot == (if snap is Some { Some(snapshot) } else { None::<Snapshot> }),
+            snap is Some ==> snapshot.spec_metadata().index == snap.unwrap().spec_metadata().index
+                && snapshot.spec_metadata().term == snap.unwrap().spec_metadata().term,
+        ensures
+            Self::handed_window(x.entries, snap, d0 + seq![x]),
+            Self::handed_elem(d0 + seq![x], x.number, x.entries, x.hs, snapshot),
+    {
+        reveal(RawNode::handed_window);
+        reveal(RawNode::handed_elem);
+        assert((d0 + seq![x]).last() == x);
+    }
+
+    /// [A26-3b] The storage contract from the record. The host's half is `store_holds`: the store holds what the
+    /// last element of `stored` handed out (the store and what crossed, nothing of the node). The node's half is
+    /// `window_as_handed`. Together they give the window and snapshot clauses of `persist_storage_ok`, which were
+    /// the host's to assume about the node's unstable window. The hard-state clause (`store_hs_core_ok`) is not
+    /// restated here.
+    pub proof fn lemma_storage_of_record(&self)
+        requires
+            self.wf(),
+            self.window_as_handed(),
+            crate::ports::raftrs::surface::bindings::store_holds(self.raft.r.raft_log.store, self.stored@@.last()),
+        ensures
+            self.raft.r.raft_log.persisted_window_matches(),
+            self.raft.r.raft_log.persisted_snapshot_matches(),
+            self.persist_records_ok() && self.raft.r.store_hs_core_ok() ==> self.persist_storage_ok(),
+    {
+        reveal(RawNode::handed_window);
+        let rl = self.raft.r.raft_log;
+        let x = self.stored@@.last();
+        assert forall|idx: int| rl.unstable.offset <= idx < rl.unstable.offset + rl.unstable.entries.len() implies
+            #[trigger] rl.store.spec_entry_term(idx) == rl.unstable.entries[idx - rl.unstable.offset].term as int
+            && rl.store.spec_entry_data(idx) == rl.unstable.entries[idx - rl.unstable.offset].data@
+            && rl.store.spec_entry_type(idx) == rl.unstable.entries[idx - rl.unstable.offset].entry_type by {
+            let i = idx - rl.unstable.offset;
+            assert(rl.unstable.entries@[i] == x.entries[i]);
+            assert(x.entries[i].index as int == idx);
+        }
     }
 
     /// [A3] `persist_records_ok` decided in exec, plus the Ready being the last one taken.
@@ -1712,6 +1792,8 @@ impl<T: Storage> RawNode<T> {
             rd.spec_messages().len() > 0 ==> self.raft.log@@.len() > 0
                 && crate::ports::raftrs::certs::is_ready_mark(self.raft.log@@.last())
                 && replay(self.raft.log@@.drop_last()).role is Leader,
+            // [A26-3b] the record's last element is what this Ready carries to persist, and the pending window is it
+            self.handed_out(rd), self.window_as_handed(),
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -1936,6 +2018,11 @@ impl<T: Storage> RawNode<T> {
         }
         self.persist_out(Ghost(px));
         proof { crate::protocol::ghost_log_exec::lemma_grows_trans(old(self).stored@@, st_mid, self.stored@@); }
+        proof {
+            // [A26-3b] the element just recorded is the Ready's, and the window is it
+            Self::lemma_handed_push(st_mid, px, pre_cert.r.raft_log.unstable.snapshot, rd.snapshot);
+            assert(self.raft.r.raft_log == pre_cert.r.raft_log);
+        }
         proof {
             // [B45, R2' (c)] the earlier records keep their marks: the log only grew
             assert(self.records@ == recs0);

@@ -2819,3 +2819,35 @@ storage actions and Kademlia's record store are to be checked.
   a definite failure in the output.
 - *Gate.* `d63e3714`, the six jobs green on a clean pushed tree: 10,687 verified, 0 errors, 0 trigger notes; logs in
   `~/gate-logs/raftrs-io-channels-d63e3714`. Branch pushed, not merged.
+
+**A26-3b, first step, as built (2026-11-29, branch `raftrs-io-channels`).** The storage contract's window and
+snapshot clauses, from the record.
+
+- *What was wrong.* `persist_storage_ok`, a precondition of `advance`, asks the host that the store agrees with
+  the node's unstable window (`persisted_window_matches`) and pending snapshot. Since A26-2 a host cannot see
+  either: the contract was about state behind the interface.
+- *The host's half* (`surface/bindings.rs`). `store_holds(store, x)`: every entry of the element `x` reads back
+  from the store at its index (term, data, type), and a snapshot of `x` is the store's (position, term there). It
+  names the store and what crossed, nothing of the node.
+- *The node's half.* `RawNode::window_as_handed()`: the unstable entries are the last element's, a pending
+  snapshot is its snapshot. Opaque. `ready` ensures it, and `handed_out(rd)`: the record's last element is what
+  the `Ready` carries (number, entries, hard state, snapshot), so the host reads the element off the `Ready`.
+- *The lemma.* `lemma_storage_of_record` (on `RawNode`, and on `Node` for a host): `wf`, `window_as_handed` and
+  `store_holds(store, stored.last())` give `persisted_window_matches`, `persisted_snapshot_matches`, and, with
+  the exec-checked `persist_records_ok` and `store_hs_core_ok`, `persist_storage_ok`.
+- *What stays the host's premise.*
+  - `window_as_handed` between `ready` and `advance`. A host that calls `advance` on the `Ready` it just took has
+    it from `ready`. No function is proved to keep it: a host that steps the node in between (asynchronous
+    persistence) still owes it, as it owed `persisted_window_matches` before. Proving it kept needs either a
+    clause through every step ("no entry joined the window") or the history argument upstream relies on (the
+    last entry's index and term, checked by `stable_entries`, identify the window).
+  - `store_hs_core_ok`, the hard-state clause: it compares the stored commit with the node's window and commit
+    index. Not restated.
+  - `Node::mut_store` is outside the verified region: a verified host knows nothing of the node after it.
+- *Not done.* The restart (`restart_cert_ok` from the record: the store is the fold of the confirmed elements,
+  not the last one), the `Persisted` report tied to the record, `Confirm(Compacted)` (A23-3).
+- *`ready`'s resource limit.* The first form (the two predicates over `self`, revealed in `ready`) put `ready`
+  over its limit. They are now over plain arguments (`handed_window`, `handed_elem`), opaque, established by one
+  lemma (`lemma_handed_push`).
+- *Negative controls* (`scripts/persist_channel_negative_controls.sh`, 5 and 6): `store_holds` without the
+  entries' terms, `handed_window` without the entries; `lemma_storage_of_record` must fail on both.

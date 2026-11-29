@@ -26,7 +26,7 @@ CASES = {
             + [p for p in by if p == 'lib::ports::raftrs_exec_bridge::theorem_exec_raftrs'],  # [A20-4] the run model's theorem
         names=[
             ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$|store_hs_core_ok'),  # store_hs_core_ok: a gate clause's body (B42)
-            ('obligations', r'persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted'),
+            ('obligations', r'persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted|window_as_handed|handed_window|handed_elem|^handed_out$'),
             ('bindings', r'^wire_|comps?_recorded|reads_ok|read_witness|outs_ok|local_out|taken_read|read_outs|read_answer'),
             ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok|^ids_ok$|^indexed$'),  # the wf split around `promotable` is structural; ids_ok, indexed: [fix F9] the pending-context index
             ('coupling', r'^inv|^tie_|replay_fields|served_ids_in|coupl|frozen|append_state|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor|served_ids_ok|^hlog_inv$'),  # served_ids_ok: [fix F9]; hlog_inv: [A21] the log handle bound to the node's constants
