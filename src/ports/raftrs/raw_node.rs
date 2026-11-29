@@ -1242,9 +1242,9 @@ impl<T: Storage> RawNode<T> {
         }
         // [A14 H2] the restart's marks: the previous certificate, covered
         let ghost lp = r.log@@;
-        proof { r.log.borrow_mut().mark(crate::ports::raftrs::certs::ready_mark_of(hs, 0)->Mark_0); } // [A21]
+        proof { r.log.borrow_mut().mark(crate::protocol::ghost_log_core::mark_of(crate::ports::raftrs::certs::ready_mark_of(hs, 0))); } // [A21]
         proof {
-            crate::protocol::Raft::ghost_log::lemma_push_mark(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0)->Mark_0, r.c@);
+            crate::protocol::Raft::ghost_log::lemma_push_mark(lp, crate::protocol::ghost_log_core::mark_of(crate::ports::raftrs::certs::ready_mark_of(hs, 0)), r.c@);
             lemma_routed_push_non_close(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0));
             assert(r.wire_ok());
             Self::lemma_restart_loaded(*config, store, u, prev); // [B45, M5] the restored configuration is loaded
@@ -1252,11 +1252,11 @@ impl<T: Storage> RawNode<T> {
             crate::ports::raftrs::certs::lemma_certs_push_ready(r.c@, u, lp, hs, 0);
         }
         let ghost lq = r.log@@;
-        proof { r.log.borrow_mut().mark(crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0); } // [A21]
+        proof { r.log.borrow_mut().mark(crate::protocol::ghost_log_core::mark_of(crate::ports::raftrs::certs::persisted_mark_of(0))); } // [A21]
         // [fix F10] (B45) the stored term and vote, nothing pending
         r.tv = crate::ports::raftrs::raft::TvTrack { term: hs.term, vote: hs.vote, pending: None };
         proof {
-            crate::protocol::Raft::ghost_log::lemma_push_mark(lq, crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0, r.c@);
+            crate::protocol::Raft::ghost_log::lemma_push_mark(lq, crate::protocol::ghost_log_core::mark_of(crate::ports::raftrs::certs::persisted_mark_of(0)), r.c@);
             lemma_routed_push_non_close(lq, crate::ports::raftrs::certs::persisted_mark_of(0));
             assert(r.wire_ok());
             crate::ports::raftrs::certs::lemma_b45_restart(prev, hs, r.c@.my_id);
@@ -2026,7 +2026,7 @@ impl<T: Storage> RawNode<T> {
         let ghost l_snap = self.raft.log@@; // [A26-1] the log after the snapshot's delivery mark, if any
         let ghost d_snap = self.delivered@@; // [A26-1] and the application's record there
         proof { crate::protocol::ghost_log_exec::lemma_grows_refl(old(self).delivered@@); assert(crate::protocol::ghost_log_exec::grows(old(self).delivered@@, d_snap)); }
-        proof { assert(l_snap == l_rs || (l_snap.len() == l_rs.len() + 1 && l_snap.drop_last() =~= l_rs && l_snap.last() is Mark)); }
+        proof { assert(l_snap == l_rs || (l_snap.len() == l_rs.len() + 1 && l_snap.drop_last() =~= l_rs && crate::protocol::ghost_log_core::is_mark(l_snap.last()))); }
         let ghost rl_e = self.raft.r.raft_log; // [B45, R2' (c)]
         rd.entries = crate::ports::raftrs::shims::slice_to_vec(self.raft.raft_log.unstable_entries()); // [port, T3] `to_vec()`
         if let Some(e) = rd.entries.last() {

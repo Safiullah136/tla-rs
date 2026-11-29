@@ -64,6 +64,7 @@ impl LogProtocol for RelayP {
     /// A node's constants: its index.
     type Consts = int;
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     open spec fn init() -> () { () }
     open spec fn apply(s: (), f: (), v: ()) -> () { () }

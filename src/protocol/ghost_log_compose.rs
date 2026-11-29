@@ -480,7 +480,7 @@ pub trait ComposeProtocolEnv: ComposeProtocol {
 }
 
 pub open spec fn is_env_mark<Q: ComposeProtocolEnv>(e: Entry<Q>) -> bool {
-    e matches Entry::<Q>::Mark(m) && Q::is_env(m)
+    is_mark::<Q>(e) && Q::is_env(crate::protocol::ghost_log_core::mark_of::<Q>(e))
 }
 
 /// An event record: a Close, or an environment mark.
@@ -514,9 +514,9 @@ pub open spec fn segno<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> int
 
 /// The mark of a mark event.
 pub open spec fn ev_mark<Q: ComposeProtocolEnv>(log: Seq<Entry<Q>>, k: int) -> Q::Mark
-    recommends log[ev_pos::<Q>(log, k)] is Mark,
+    recommends is_mark::<Q>(log[ev_pos::<Q>(log, k)]),
 {
-    log[ev_pos::<Q>(log, k)]->Mark_0
+    crate::protocol::ghost_log_core::mark_of::<Q>(log[ev_pos::<Q>(log, k)])
 }
 
 /// The position a node's component is replayed to before event `k`: a Close event's segment start, a

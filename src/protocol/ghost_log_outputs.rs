@@ -371,7 +371,7 @@ pub proof fn lemma_trigger_out_now<P: LogProtocol>(l: Seq<Entry<P>>, w: Witness<
         // the last closed segment's
         let bl = b.last();
         assert forall|k: int| bl <= k < l.len() implies !is_opener::<P>(#[trigger] l[k]) by {
-            if k >= bl { assert(l[k] is Mark); }
+            if k >= bl { assert(crate::protocol::ghost_log_core::is_mark(l[k])); }
         }
         if b.len() == 1 {
             assert(bl == 0);

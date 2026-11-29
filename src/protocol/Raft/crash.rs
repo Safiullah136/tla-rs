@@ -167,6 +167,7 @@ impl LogProtocol for RaftPlusP {
     type Msg = LRaftMessage;
     type Consts = LConstants;
     type Mark = LMark;
+    open spec fn mark_expose(m: LMark) -> bool { <RaftP as LogProtocol>::mark_expose(m) }
 
     open spec fn init() -> LState { init_state() }
     open spec fn apply(s: LState, f: LogField, v: LogValue) -> LState { apply_set(s, f, v) }
@@ -400,7 +401,8 @@ pub open spec fn embed_entry(e: Entry<RaftP>) -> Entry<RaftPlusP> {
         Entry::Set(f, v) => Entry::Set(f, v),
         Entry::Send(dst, m) => Entry::Send(dst, m),
         Entry::Close(l) => Entry::Close(PlusLabel::Raft(l)),
-        Entry::Mark(m) => Entry::Mark(m),
+        Entry::Expose(m) => Entry::Expose(m),
+        Entry::Confirm(m) => Entry::Confirm(m),
     }
 }
 
@@ -411,7 +413,8 @@ pub open spec fn unembed_trigger(t: Option<Entry<RaftPlusP>>) -> Option<Entry<Ra
         Some(Entry::Tick) => Some(Entry::<RaftP>::Tick),
         Some(Entry::Set(f, v)) => Some(Entry::<RaftP>::Set(f, v)),
         Some(Entry::Send(dst, m)) => Some(Entry::<RaftP>::Send(dst, m)),
-        Some(Entry::Mark(m)) => Some(Entry::<RaftP>::Mark(m)),
+        Some(Entry::Expose(m)) => Some(Entry::<RaftP>::Expose(m)),
+        Some(Entry::Confirm(m)) => Some(Entry::<RaftP>::Confirm(m)),
         Some(Entry::Close(PlusLabel::Raft(l))) => Some(Entry::<RaftP>::Close(l)),
         Some(Entry::Close(PlusLabel::Restart { .. })) => None,
         None => None,

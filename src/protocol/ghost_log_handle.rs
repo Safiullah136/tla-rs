@@ -192,12 +192,12 @@ impl<P: LocalInv> GLog<P> {
     /// Records a host-boundary mark on a closed log.
     pub proof fn mark(tracked &mut self, m: P::Mark)
         requires fully_closed::<P>(old(self)@),
-        ensures self@ == old(self)@.push(Entry::<P>::Mark(m)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() is None,
+        ensures self@ == old(self)@.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() is None,
     {
         use_type_invariant(&*self);
         lemma_push_mark_from::<P>(self.s0, self.log, m, self.c);
-        lemma_fully_closed_props::<P>(self.log.push(Entry::<P>::Mark(m)));
-        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Mark(m)), c: self.c, perm: None };
+        lemma_fully_closed_props::<P>(self.log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)));
+        *self = GLog { s0: self.s0, log: self.log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)), c: self.c, perm: None };
     }
 
     /// Certifies the open segment: from its start state, `perm` is its label's action and the label fits its

@@ -90,6 +90,7 @@ impl LogProtocol for QuicP {
     type Msg = Frame;
     type Consts = Config;
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     /// A representative fresh endpoint; the port's log replays from the actual one (`replay`).
     open spec fn init() -> Endpoint {

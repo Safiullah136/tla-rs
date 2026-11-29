@@ -44,6 +44,10 @@ pub trait LogProtocol: Sized {
     type Consts;
     /// What a host-boundary mark records.
     type Mark;
+    /// [A26-6] The direction of a mark: `true` for an `Expose` (the node hands the outside its state as of this
+    /// position of the log), `false` for a `Confirm` (the outside reports that something is done). Declared once
+    /// per protocol; `mark_entry` builds the entry from it.
+    spec fn mark_expose(m: Self::Mark) -> bool;
 
     /// The unique initial state.
     spec fn init() -> Self::State;
@@ -84,8 +88,11 @@ pub enum Entry<P: LogProtocol> {
     Send(int, P::Msg),
     /// Closes the current segment, claiming it is this one action.
     Close(P::Label),
-    /// A host-boundary mark: no state, no action.
-    Mark(P::Mark),
+    /// [A26-6] A host-boundary mark, outwards: the node hands the host, the storage or the application its state
+    /// as of this position. No state, no action; what really crossed is on an I/O record.
+    Expose(P::Mark),
+    /// [A26-6] A host-boundary mark, inwards: the outside reports that something is done. No state, no action.
+    Confirm(P::Mark),
 }
 
 // ---------------------------------------------------------------
@@ -138,7 +145,19 @@ pub open spec fn is_close<P: LogProtocol>(e: Entry<P>) -> bool {
 }
 
 pub open spec fn is_mark<P: LogProtocol>(e: Entry<P>) -> bool {
-    e is Mark
+    e is Expose || e is Confirm
+}
+
+/// [A26-6] What a mark records, of either direction.
+pub open spec fn mark_of<P: LogProtocol>(e: Entry<P>) -> P::Mark
+    recommends is_mark(e),
+{
+    if e is Expose { e->Expose_0 } else { e->Confirm_0 }
+}
+
+/// [A26-6] The entry of a mark, in the direction its protocol declares (`LogProtocol::mark_expose`).
+pub open spec fn mark_entry<P: LogProtocol>(m: P::Mark) -> Entry<P> {
+    if P::mark_expose(m) { Entry::Expose(m) } else { Entry::Confirm(m) }
 }
 
 pub open spec fn close_label<P: LogProtocol>(e: Entry<P>) -> P::Label
@@ -1234,6 +1253,7 @@ impl LogProtocol for Counter {
     type Msg = int;
     type Consts = ();
     type Mark = u64;
+    open spec fn mark_expose(m: u64) -> bool { true }
 
     open spec fn init() -> int { 0 }
     open spec fn apply(s: int, f: (), v: int) -> int { v }
@@ -1258,7 +1278,7 @@ pub proof fn example_counter()
     ensures ({
         let l = Seq::<Entry<Counter>>::empty()
             .push(Entry::Tick).push(Entry::Set((), 3)).push(Entry::Send(1, 3)).push(Entry::Close(3))
-            .push(Entry::Mark(1u64))
+            .push(crate::protocol::ghost_log_core::mark_entry(1u64))
             .push(Entry::Tick).push(Entry::Set((), 5)).push(Entry::Send(1, 2)).push(Entry::Close(2));
         log_inv::<Counter>(l, ()) && fully_closed(l) && replay::<Counter>(l) == 5 && is_behavior::<Counter>(trace_of(l), ())
     }),
@@ -1286,10 +1306,10 @@ pub proof fn example_counter()
     let l4 = l3.push(Entry::Close(3));
     lemma_replay_push_passive::<Counter>(l3, Entry::Close(3));
     // the mark on the closed log: a certificate position, and the closed prefix grows over it
-    let l5 = l4.push(Entry::Mark(1u64));
-    lemma_log_inv_push_non_close::<Counter>(l4, Entry::Mark(1u64), ());
+    let l5 = l4.push(crate::protocol::ghost_log_core::mark_entry(1u64));
+    lemma_log_inv_push_non_close::<Counter>(l4, crate::protocol::ghost_log_core::mark_entry(1u64), ());
     assert(last_boundary(l5) == 5);
-    lemma_replay_push_passive::<Counter>(l4, Entry::Mark(1u64));
+    lemma_replay_push_passive::<Counter>(l4, crate::protocol::ghost_log_core::mark_entry(1u64));
     let l6 = l5.push(Entry::Tick);
     lemma_log_inv_push_non_close::<Counter>(l5, Entry::Tick, ());
     lemma_replay_push_passive::<Counter>(l5, Entry::Tick);

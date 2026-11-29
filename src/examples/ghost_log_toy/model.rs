@@ -77,6 +77,8 @@ impl LogProtocol for ToyP {
     type Msg = Msg;
     type Consts = ();
     type Mark = ToyMark;
+    /// [A26-6] A transmission is handed out; the rest are the host's and the storage's events.
+    open spec fn mark_expose(m: ToyMark) -> bool { m is Transmit }
 
     open spec fn init() -> State { init() }
     open spec fn apply(s: State, f: Field, v: Value) -> State { apply(s, f, v) }

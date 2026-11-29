@@ -186,6 +186,9 @@ impl crate::protocol::ghost_log_core::LogProtocol for RaftP {
     type Msg = LRaftMessage;
     type Consts = LConstants;
     type Mark = LMark;
+    /// [A26-6] `Expose`: a `Ready` (what the host is told to persist and send), a delivery to the application.
+    /// `Confirm`: the host's report "persisted up to n".
+    open spec fn mark_expose(m: LMark) -> bool { !(m is Persisted) }
 
     open spec fn init() -> LState { init_state() }
     open spec fn apply(s: LState, f: LogField, v: LogValue) -> LState { apply_set(s, f, v) }
@@ -767,7 +770,7 @@ pub proof fn lemma_no_close_after_last_boundary(log: Seq<Entry>)
 pub proof fn lemma_log_inv_push_non_close(log: Seq<Entry>, e: Entry, c: LConstants)
     requires
         log_inv(log, c),
-        !is_close(e), !(e is Mark), // [A14 H2] a mark on a closed log moves the boundary: `lemma_push_mark`
+        !is_close(e), !(crate::protocol::ghost_log_core::is_mark(e)), // [A14 H2] a mark on a closed log moves the boundary: `lemma_push_mark`
     ensures
         log_inv(log.push(e), c),
         last_boundary(log.push(e)) == last_boundary(log),
@@ -890,7 +893,7 @@ pub proof fn lemma_group_trigger_push(log: Seq<Entry>, e: Entry, j: int)
 /// Push a Set / Send: keeps log_inv, wf, the closed prefix, and the
 /// current group's trigger.
 pub proof fn lemma_push_plain(log: Seq<Entry>, e: Entry, c: LConstants)
-    requires log_inv(log, c), wf(log), !is_opener(e), !is_close(e), !(e is Mark),
+    requires log_inv(log, c), wf(log), !is_opener(e), !is_close(e), !(crate::protocol::ghost_log_core::is_mark(e)),
     ensures
         log_inv(log.push(e), c),
         wf(log.push(e)),
@@ -904,11 +907,11 @@ pub proof fn lemma_push_plain(log: Seq<Entry>, e: Entry, c: LConstants)
 pub proof fn lemma_push_mark(log: Seq<Entry>, m: LMark, c: LConstants)
     requires log_inv(log, c), wf(log), fully_closed(log),
     ensures
-        log_inv(log.push(Entry::Mark(m)), c),
-        wf(log.push(Entry::Mark(m))),
-        fully_closed(log.push(Entry::Mark(m))),
-        replay(log.push(Entry::Mark(m))) == replay(log),
-        group_trigger(log.push(Entry::Mark(m)), log.push(Entry::Mark(m)).len() as int) == group_trigger(log, log.len() as int),
+        log_inv(log.push(crate::protocol::ghost_log_core::mark_entry(m)), c),
+        wf(log.push(crate::protocol::ghost_log_core::mark_entry(m))),
+        fully_closed(log.push(crate::protocol::ghost_log_core::mark_entry(m))),
+        replay(log.push(crate::protocol::ghost_log_core::mark_entry(m))) == replay(log),
+        group_trigger(log.push(crate::protocol::ghost_log_core::mark_entry(m)), log.push(crate::protocol::ghost_log_core::mark_entry(m)).len() as int) == group_trigger(log, log.len() as int),
 { crate::protocol::ghost_log_local::lemma_push_mark::<RaftP>(log, m, c); }
 
 /// Push a group opener (Recv / Tick). Only legal on a fully closed log:
@@ -1036,7 +1039,7 @@ pub proof fn lemma_boundaries_basic(log: Seq<Entry>)
         boundaries(log).len() >= 1,
         boundaries(log)[0] == 0,
         boundaries(log).last() <= last_boundary(log),
-        forall|k: int| boundaries(log).last() <= k < last_boundary(log) ==> (#[trigger] log[k]) is Mark,
+        forall|k: int| boundaries(log).last() <= k < last_boundary(log) ==> crate::protocol::ghost_log_core::is_mark(#[trigger] log[k]),
         forall|k: int| boundaries(log).last() <= k < log.len() ==> !is_close(#[trigger] log[k]),
         forall|k: int|
             0 <= k < boundaries(log).len() ==> 0 <= #[trigger] boundaries(log)[k] <= log.len(),
@@ -1272,7 +1275,7 @@ pub proof fn lemma_no_send_entries(log: Seq<Entry>, lo: int, hi: int)
 
 /// A non-Close push leaves the frontier of the closed prefix where it was.
 pub proof fn lemma_last_boundary_push_non_close(log: Seq<Entry>, e: Entry)
-    requires !is_close(e), !(e is Mark), // [A14 H2]
+    requires !is_close(e), !(crate::protocol::ghost_log_core::is_mark(e)), // [A14 H2]
     ensures last_boundary(log.push(e)) == last_boundary(log),
 {
     crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<RaftP>(log, e);

@@ -57,6 +57,7 @@ impl LogProtocol for KadNodeP {
     type Msg = Packet;
     type Consts = Config;
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     open spec fn init() -> Node { init_node(0) }
     open spec fn apply(s: Node, f: Field, v: ()) -> Node { apply_set(s, f) }

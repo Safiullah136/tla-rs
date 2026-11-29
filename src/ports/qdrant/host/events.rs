@@ -235,6 +235,7 @@ impl LogProtocol for MP {
     type Msg = ();
     type Consts = ();
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     /// A node's log starts from its own compared part (`EventLog::h0`).
     open spec fn init() -> HView { arbitrary() }
