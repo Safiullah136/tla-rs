@@ -2159,7 +2159,8 @@ for the sequential host. No executable line changed.
 **Not done.**
 - The concurrent host (`CHost`): done in §4.47.
 - The drivers that call `Engine::write` directly (`surface/drivers.rs`) keep no record: they are the earlier,
-  host-less runs.
+  host-less runs. Excluded on purpose (2026-11-29): a record belongs to a host, and they have none; the same holds for
+  their calls of `Engine::applied` and `Engine::lose_mem_locks`.
 - The side holders of state (the transaction status cache, the concurrency manager): §4.49. No restart (§8.8).
 - The engine's reports and the fields' visibility: done in §4.48.
 
