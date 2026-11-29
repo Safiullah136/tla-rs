@@ -90,8 +90,9 @@ impl EngineOutput
     /// [port, OCH-2] The storage interface: `push_command` for a command that goes to the log store or the state
     /// machine. The command must say what the node's state says (`store_cert`), and it joins the storage record
     /// (`gstore`): so no storage command enters the queue unrecorded, or at odds with the state it was computed from.
-    pub(crate) fn hand_store(&mut self, state: &crate::ports::openraft::raft_state::RaftState, cmd: Command)
+    pub(crate) fn hand_store(&mut self, state: &crate::ports::openraft::raft_state::RaftState, cmd: Command, Ghost(pre): Ghost<crate::ports::openraft::raft_state::RaftState>)
         requires crate::ports::openraft::coupling::view::store_cmd(cmd), crate::ports::openraft::coupling::view::store_cert(*state, cmd),
+            cmd matches Command::TruncateLog { after } ==> crate::ports::openraft::coupling::view::trunc_cert(pre, *state, after),   // [OCH-3] `pre`: the state before the cut
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
             crate::protocol::ghost_log_io::crossed(old(self).gstore@@, self.gstore@@, seq![cmd]), // [OCH-1] the command joins the storage record
             crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@), self.gsent == old(self).gsent, self.grecvd == old(self).grecvd,

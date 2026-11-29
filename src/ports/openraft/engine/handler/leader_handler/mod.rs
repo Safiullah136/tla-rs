@@ -199,7 +199,7 @@ impl<'x> LeaderHandler<'x>
             // It is allowed to be different from local vote.
             committed_vote: leader.committed_vote.clone(),
             entries,
-        });
+        }, Ghost(*state));
 
         // Since this entry, the condition to commit has been changed.
         // But we only need to commit in the new membership config.

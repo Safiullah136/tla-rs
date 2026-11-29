@@ -716,14 +716,25 @@ pub open spec fn store_part(c: Command) -> Seq<Command> {
 
 /// [OCH-2] A storage command says what the node's state says when it is queued: the vote to save is the node's
 /// vote; the purge is up to the node's purge target; the entries to append end at the last id of the node's log.
-/// (The node's state is the replay of its log: `coupling.md` §2.16, StateMatch.) The other storage commands
-/// (truncation, the state machine's) carry no certificate yet.
+/// (The node's state is the replay of its log: `coupling.md` §2.16, StateMatch.) A truncation's certificate reads the
+/// state before the cut too (`trunc_cert`); the state machine's commands carry none yet.
 pub open spec fn store_cert(st: RaftState, c: Command) -> bool {
     match c {
         Command::SaveVote { vote } => vote == st.vote.data,
         Command::PurgeLog { upto } => st.purge_upto == Some(upto),
         Command::AppendEntries { entries, .. } => entries@.len() > 0 ==> st.log_ids.last_spec() == Some(entries@[entries@.len() - 1].log_id),
         _ => true,
+    }
+}
+
+/// [OCH-3] A truncation's certificate, over the node's state before the cut (`pre`) and after it (`st`): `after` is an id
+/// the log held (none: the log is cut to nothing), the ids up to it stand and nothing is held past it. Under the
+/// premises the list's own contract has (well formed, the last index below `u64::MAX`).
+pub open spec fn trunc_cert(pre: RaftState, st: RaftState, after: Option<crate::ports::openraft::type_config::alias::LogIdOf>) -> bool {
+    (pre.wf() && pre.log_ids.last_index_view() < u64::MAX) ==> match after {
+        Some(a) => pre.log_ids.at_view(a.index as int) == Some(a)
+            && forall|j: int| #![trigger st.log_ids.at_view(j)] st.log_ids.at_view(j) == (if j <= a.index { pre.log_ids.at_view(j) } else { None }),
+        None => forall|j: int| #![trigger st.log_ids.at_view(j)] st.log_ids.at_view(j) is None,
     }
 }
 

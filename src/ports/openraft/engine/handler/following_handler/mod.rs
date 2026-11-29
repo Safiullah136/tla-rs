@@ -273,7 +273,7 @@ impl FollowingHandler<'_>
             // A follower should always use the node's vote.
             committed_vote: leader_vote.clone(),
             entries,
-        });
+        }, Ghost(*state));
     }
 
     /// Delete log entries since log index `since`, inclusive, when the log at `since` is found
@@ -312,7 +312,7 @@ impl FollowingHandler<'_>
 
         state.log_ids.truncate(since);
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(27, state.wf()); }   // [O3, S row 27] truncating the log keeps the state invariant (the new last id is an earlier key's leader at a lower index; proved with O4's log view)
-        output.hand_store(&*state, Command::TruncateLog { after });   // [port, OCH-2]
+        output.hand_store(&*state, Command::TruncateLog { after }, Ghost(*old(state)));   // [port, OCH-2]
 
         let changed = state.membership_state.truncate(since);
         proof { assert(state.wf()) by { reveal(RaftState::wf); } }   // [O3] the membership is not part of the state's invariant
@@ -511,7 +511,7 @@ impl FollowingHandler<'_>
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(8, last_membership.log_id == (&*state.membership_state.committed).log_id ==> &last_membership.membership == &(&*state.membership_state.committed).membership); }   // [O3, B row 8]
         Self::membership_install_snapshot(leader_vote, config, state, output, last_membership, snap_last_log_id.index());
 
-        output.hand_store(&*state, Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));   // [port, OCH-2]
+        output.hand_store(&*state, Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)), Ghost(*state));   // [port, OCH-2]
 
         state.purge_upto = Some(snap_last_log_id.clone());
         proof {   // [O4-5] the purge's premises: the state's invariant; the target held, or past the last id

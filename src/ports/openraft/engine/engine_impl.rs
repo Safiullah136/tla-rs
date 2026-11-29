@@ -1393,7 +1393,15 @@ impl Engine
     ///
     /// Requirements:
     /// - Commands must update their corresponding progress when executed to prevent duplicates
-    pub(crate) fn next_progress_driven_command(&self) -> Option<Command> {
+    pub(crate) fn next_progress_driven_command(&self) -> (r: Option<Command>)
+        // [OCH-4] a query of the I/O progress: the one command it yields is the apply command, from the submitted apply
+        // point. (Its end, the lesser of the accepted apply point and the submitted log I/O's last id, is not stated:
+        // `Option::and_then` over a closure and `Ord::min` have no specification here.)
+        ensures
+            r matches Some(c) ==> c is SaveCommittedAndApply,
+            r matches Some(Command::SaveCommittedAndApply { already_applied, .. }) ==> already_applied == self.state.io_state.apply_progress.submitted,
+    {
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); }   // [OCH-4]
         let apply_progress = &self.state.io_state.apply_progress;
         let log_progress = &self.state.io_state.log_progress;
 

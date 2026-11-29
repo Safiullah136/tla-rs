@@ -1047,12 +1047,7 @@ said of them (`push_command` stated only that no message was handed out).
   entries it builds (two loop invariant clauses in `leader_append_entries`). No solver budget moved.
 
 **Not done.**
-- `TruncateLog { after }` and the state machine's commands are recorded and carry no certificate (`store_cert` is
-  `true` for them). The truncation's would be "nothing is held past `after`": it goes through `prev_log_id` and the
-  list's conditional postconditions.
-- `SaveCommittedAndApply` never enters the queue: the host draws it from `Engine::next_progress_driven_command(&self)`.
-  With `&self` there is no record to extend; it is a query, and its statement (the range to apply is a projection of
-  the I/O progress) is not written yet.
+- The state machine's commands are recorded and carry no certificate. (`TruncateLog` and the apply command: §2.18.)
 - The record says what was queued, not what the host did with it: the queue is drained by host code outside the port
   (K rows 41, 42, 54). The other direction — the flush report, the apply report, the restart — is unchanged: contracts
   on trusted rows.
@@ -1064,6 +1059,38 @@ wrong claim at each of its four sites (the vote not the state's; the purge not t
 leader's batch ending elsewhere).
 
 **Gate.** `8adcafda`: six jobs pass, 10,632 verified, 0 errors, 0 notes.
+
+### 2.18 The truncation's certificate, the apply command as a query, and the reports (OCH-3, OCH-4, 2026-11-29)
+
+**[OCH-3] `TruncateLog { after }` certified.** Its certificate reads two states, the node's before the cut and after
+it (`view::trunc_cert(pre, st, after)`; `hand_store` takes the earlier state as a ghost argument): `after` is an id the
+log held, the ids up to it stand, and nothing is held past it; with no `after`, nothing is held at all. It holds under
+the premises the id list's own contract has (the state well formed, the last index below `u64::MAX`), which
+`truncate_logs` does not require. No proof was needed at the site beyond the list's postconditions.
+
+**[OCH-4] The apply command is a query.** `SaveCommittedAndApply` never enters the queue: the host draws it from
+`Engine::next_progress_driven_command(&self)`. It now states what it yields: nothing but the apply command, starting
+at the submitted apply point (`io_state.apply_progress.submitted`). The range's end — the lesser of the accepted apply
+point and the last id of the submitted log I/O — is not stated: the function computes it with `Option::and_then` over
+a closure and `Ord::min`, which have no specification here, and a trusted wrapper for one clause was not worth a row.
+
+**The reports from the storage: assessed, not recorded.** The other direction has three crossings.
+- *The flush report* (`CoreProtocol::handle_local_io`): stated already, as IOMatch at the report (O10-13) — after it
+  the sends owed to the flushed I/O are in the raw history (`released`) and no closable ticket stays open (`quiet`); the
+  flush cursor stays or takes the reported I/O (`try_flush`).
+- *The state machine's report* (`handle_state_machine_result`): moves the apply and snapshot cursors, which the
+  invariant does not read (`lemma_inv_io_flush`).
+- *The restart*: trusted rows (K rows 41, 42, 54).
+
+A record of the reports would add the common form and little else: nothing new could be proved of a report (it is an
+input), and a statement at the step that the record moves at the report alone needs a frame clause on every handler
+the two functions reach — the cost the survey named (§8.8). What is missing is a host contract, not a proof: that a
+reported I/O answers a command that was queued. With `gstore` there is now something to state it against; it is not
+stated.
+
+**Verified.** All 159 modules of `ports::openraft`: 1,365 verified, 0 errors. Controls, four wrong claims, each rejected: the
+cut keeping one id past `after`; `after` not an id the log held; the query yielding another command; the apply range
+starting at the accepted point.
 
 ## 3. The invariant
 

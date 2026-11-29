@@ -1114,3 +1114,11 @@ that it say what the node's state says (`coupling.md` §2.17). The edits to port
 
 No executable statement changed but the seven calls' names and their added argument.
 
+OCH-3 and OCH-4 (the same day; `coupling.md` §2.18):
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_output.rs` | `hand_store` takes a ghost argument, the node's state before the step, and requires `trunc_cert` of it for a `TruncateLog` | ghost parameter, spec |
+| the five handler files of the table above | the seven `hand_store` calls pass it (`Ghost(*state)`; `truncate_logs` passes `Ghost(*old(state))`) | ghost argument |
+| `engine/engine_impl.rs` | `next_progress_driven_command` names its result and ensures two clauses; one lemma call in a `proof` block | spec, ghost |
+
