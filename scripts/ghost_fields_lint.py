@@ -53,6 +53,8 @@ TABLE = {
     ('raftrs', 'raw_node.rs', 'RawNode.sent'): ('IO', 'the messages handed to the host'),
     ('raftrs', 'raw_node.rs', 'RawNode.recvd'): ('IO', 'the messages handed to `step`'),
     ('raftrs', 'raw_node.rs', 'RawNode.recv_base'): ('IO', "where this incarnation's log began"),
+    ('raftrs', 'raw_node.rs', 'RawNode.delivered'): ('IO', 'the entries and snapshots handed to the application'),
+    ('raftrs', 'raw_node.rs', 'RawNode.deliver_base'): ('IO', "where this incarnation's application started"),
     # Mako
     ('mako', 'core/src/node.rs', 'RaftCore.g_log_'): ('H', "the core's ghost log; V1-V3 are read from its replay"),
     # OpenRaft: `coupled` is replay(glog) == alpha, and alpha reads the eleven fields the code does not determine from the replay (StateMatch 1b, no mirror left)
