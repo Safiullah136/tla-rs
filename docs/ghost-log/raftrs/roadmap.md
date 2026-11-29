@@ -2753,3 +2753,38 @@ storage actions and Kademlia's record store are to be checked.
 - *Gate.* At `6faddad0` (2026-11-29, main `771d3177` merged in): format, test, lint, rolling, drift, mako pass;
   rolling 10,643 verified / 0 errors, no trigger note; the raft-rs audit index regenerated (bindings +7, views +1).
   Logs `~/gate-logs/raftrs-io-channels-6faddad0`. Branch pushed, not merged. Next: A26-2.
+
+**A26-2 as built (2026-11-29, branch `raftrs-io-channels`).** A host outside the crate cannot reach into the node.
+
+- *Not by making the fields private.* The plan was `pub(crate)` fields with `open(crate)` accessors. Tried on one
+  field (`RawNode::raft`): Verus then treats `RawNode` as an opaque datatype, and no field expression is allowed in
+  the contract of a public function or in a public open spec function. Every one of them reported (43 functions at
+  the first field alone: the step template, `wf`, the run model's `rn_call`, the compaction and application
+  theorems), and each contract would have to be rewritten through accessors. Not done.
+- *By a wrapper.* `RawNode` stays as it is, and it and its module become `pub(crate)` (`mod.rs`; the prelude too):
+  outside the crate the type cannot be named. A host holds `Node<T>` (`node.rs`): one private field, the wrapped
+  node, and the node's functions forwarded one by one. `Node::view` (`self@`) is the wrapped node for specifications
+  only. Each forwarding function carries `RawNode`'s contract restated over `self@` (the step template for the
+  steps), so a `Node`'s calls are the wrapped node's calls and the run theorems read `node@`. The file is
+  generated from `raw_node.rs` (`scripts/raftrs_node_gen.py`; `--check` in the gate's lint job): the contracts are
+  copied by the script, not by hand. No proof of the port changed. Inside the crate (the in-tree harness mounts the
+  port as its own modules, Qdrant's host) `RawNode` is still reachable: the barrier is the crate boundary, which is
+  where an external host (the fork a TiKV build links) sits.
+- *What a host can call.* 33 forwarded functions (the two gated constructors, `step`, `tick`, `propose`, `ready`,
+  the `advance` family, ...), `store` / `mut_store`, and three queries whose results are projections of the
+  replay: `term`, `commit`, `is_leader` (`r == π(replay(log))`, proved from StateMatch; the reviewer reads π).
+  Not forwarded: `new` (ungated), `propose_conf_change` and `apply_conf_change` (outside the verified region in
+  `RawNode`; `apply_conf_change_v2` is forwarded), `status` (it borrows the progress tracker),
+  `with_default_logger` (a feature this crate lacks).
+- *Different from the plan: the store stays reachable.* `store()` and `mut_store()` are kept. The store is the
+  host's own component, and in the port the host has no other handle on it (raft-rs's `MemStorage` shared one
+  through `Arc`, removed at T7); the in-tree harness writes through `mut_store` at 74 sites. What the host may write
+  is the storage contract, which A26-3 restates over a record.
+- *The check.* `scripts/raftrs_surface_lint.py` (lint job): `raw_node` crate-private and `RawNode` not re-exported
+  `pub`; `Node`'s field private; no `Deref`-like impl; no public function of `Node` returning a reference besides
+  the three listed (`store`, `mut_store`, `snap`), none taking a closure.
+- *Left open.* More queries as hosts need them (leader id, applied index, progress: each with its projection; the
+  leader id is not a field of the specification's state). `Raft` and the other re-exports of `mod.rs` are still
+  public: a host can build a `Raft` of its own, which is not a node of the theorem. A host using `unsafe`. The
+  TiKV fork is not rebuilt on `Node`: its roughly 290 direct accesses now fail to compile there until moved to the
+  queries. The port ledger has the change as T10 (`port-audit.md`).
