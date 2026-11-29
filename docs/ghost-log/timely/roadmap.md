@@ -1323,3 +1323,47 @@ audit surface matches the index; step contracts no new gap. Logs: `~/gate-logs/t
 
 **Merge gate.** Green on `350471d9` (origin/main `93d11477`, raft-rs's §8.6, merged in), six jobs: 10,621 verified, 0
 errors, 0 trigger notes; step contracts no new gap. Logs: `~/gate-logs/timely-iostep-350471d9`.
+
+## 15. TM-CH: the scope's report to its parent, recorded (2026-11-29, the user; raft-rs A26's kinds, `theory/contract-framework.md` §8.8)
+
+A worker's subgraph has no storage. Besides progress messages (§13, §14), what crosses its boundary is the shared
+progress cell: it reports to its parent scope (`consumeds`, `produceds`, `internals`) and to its children (their
+frontiers), and reads its children's reports and its own frontiers. The survey of 2026-11-28 found the children's
+frontiers under a contract beside a `Told` mark (`outputs_ok`), and the report to the parent unbound at the write. This
+step records that report. No executable line changed.
+
+**The record.** `Subgraph::gscope` is an I/O record (`IoRec<ScopeIo<TOuter>>`): one entry per write into the parent's
+side of the shared cell, as it crossed (`Consumed`, `Produced` or `Internal`, with the port, the outer time and the
+count). It is extended in `propagate_pointstamps` only, where the cell is written (the lint lists it). The capability
+changes of one output are gathered in a ghost local while the filter holds the capability's borrow, and cross right
+after that loop.
+
+**The statement** (`scope_step`, a postcondition of `propagate_pointstamps`). Over one call the record gains two runs:
+- the reports of a batch, in its order (`scope_reports`): an entry at child 0, the scope's own ports, is reported at
+  its outer time, a source as consumed with the count negated (wrapping, as the code), a target as produced; any
+  other entry reports nothing. With the batch laws and an exact buffer the batch is the final pointstamp batch as a
+  multiset (the compaction reorders and merges it);
+- then entries that are all `Internal`: changes of the output capabilities.
+
+The first run is the other half of D7's accounting: the loop already proved that the tracker gains the *inner part*
+of the batch; now the entries left out of it are proved to be exactly what is reported to the parent. A comment said
+so before.
+
+**Not done.**
+- The `Internal` entries are bound by kind only. Their values are what `filter_through` returned for each output; the
+  relation of the capabilities to the output view is `scope_out_ok`, as before.
+- The statement stays on `propagate_pointstamps`. `step`'s contract does not carry it: every other function that
+  takes `&mut self` would have to state the record unchanged.
+- The children's reports coming in (`extract_progress`) and the parent's frontier (`accept_frontier`) are logged
+  actions on trusted reads (G5, G16); no receive record for the cell.
+- Construction and `Operate::initialize` are outside the verified region (G11, G13 to G15); the record's first value
+  is trusted with the constructor.
+- `SharedProgress`'s fields are `pub`: the cell is shared with the parent and the children by design.
+
+**Verified.** The 63 Timely modules: 1,146 verified, 0 errors; `propagate_pointstamps` at its `rlimit(40)` as before.
+Controls, each rejected: a produced report not crossed; a consumed report crossed without the negation; a capability
+change crossed as `Produced`; `scope_report` reporting an inner entry (child 1's).
+
+**Gate.** Green on `8348b119`, six jobs: 10,627 verified, 0 errors, 0 trigger notes; the audit surfaces match (Timely
+478 items); step contracts no new gap; harness 671 lines identical; tests 2,733/0; Mako and drift pass. Logs:
+`~/gate-logs/timely-channels-8348b119`.

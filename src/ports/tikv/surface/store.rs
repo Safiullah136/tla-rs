@@ -50,6 +50,53 @@ pub open spec fn store_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> b
     &&& store_facts(cfg, i, replay(log))
 }
 
+/// [TCH, A26's kinds] IOMatch of the storage channel over one call of a host: the write record gained nothing and
+/// the engine's applied view stands, or it gained one batch and the view is that batch applied (`view_after`). With
+/// `store_inv` at both ends (the view coupled to the replay of the history), the batch that crossed is the one the
+/// history's new segments account for.
+pub open spec fn wrote(w0: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, w1: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, v0: MvccView, v1: MvccView) -> bool {
+    ||| (w1 == w0 && v1 == v0)
+    ||| exists|b: Seq<crate::ports::tikv::storage::kv::Modify>| #[trigger] crate::protocol::ghost_log_io::crossed(w0, w1, seq![b]) && v1 == view_after(v0, b)
+}
+
+/// [TCH-2] The view after the recorded batches, in their order, from a starting view (the concurrent host's statement:
+/// its write record is the atomic invariant's, so the relation is an invariant over the whole record, not a step's).
+pub open spec fn views_after(v: MvccView, ws: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>) -> MvccView
+    decreases ws.len(),
+{
+    if ws.len() == 0 { v } else { view_after(views_after(v, ws.drop_last()), ws.last()) }
+}
+
+/// [TCH-2] One more batch crossed: the view after is that batch applied.
+pub proof fn lemma_views_push(v: MvccView, ws: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, b: Seq<crate::ports::tikv::storage::kv::Modify>)
+    ensures views_after(v, ws.push(b)) == view_after(views_after(v, ws), b),
+{
+    assert(ws.push(b).drop_last() =~= ws);
+    assert(ws.push(b).last() == b);
+}
+
+/// [TCH-6, A26's kinds] A query is a projection of the replay: a snapshot with view `sv`, taken when the store's history
+/// was `log`, is coupled to the replay of that history (`coupled`: the paper's StateMatch in the one format — the replayed
+/// fields the view determines are the view's reading, with the ties). What a command or a reader computes from the
+/// snapshot it computes from a reading of the history as it stood then.
+pub open spec fn snap_of(cfg: TCfg, i: int, log: Seq<Entry>, sv: MvccView) -> bool {
+    coupled(cfg, i, sv, replay(log))
+}
+
+/// [TCH-5] What a host call may do to the status cache's record: it only grows, and it grows only at a call in which a
+/// batch crossed to the engine (the cache learns the statuses a successful write reports: `WriteResult.known_txn_status`,
+/// which the command's certificate describes).
+pub open spec fn cache_learns(c0: Seq<(TimeStamp, TimeStamp)>, c1: Seq<(TimeStamp, TimeStamp)>,
+    w0: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, w1: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>) -> bool {
+    &&& c0.is_prefix_of(c1)
+    &&& c1 != c0 ==> w1.len() > w0.len()
+}
+
+/// [TCH-5] The statuses a finished write handed to the cache: `known` when the write succeeded, nothing otherwise.
+pub open spec fn cache_gain(ok: bool, known: Seq<(TimeStamp, TimeStamp)>) -> Seq<(TimeStamp, TimeStamp)> {
+    if ok { known } else { Seq::empty() }
+}
+
 /// `Lock::check_ts_conflict` without bypass locks (`lock_lets_through` with an empty set): the lock does not block
 /// a read at `ts`.
 pub open spec fn lets_through_unbypassed(lock: Lock, key: Key, ts: TimeStamp) -> bool {

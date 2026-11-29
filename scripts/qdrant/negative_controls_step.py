@@ -24,7 +24,7 @@ CONTROLS = {
         "STEP", None,
         "the definition without half 2 in the library's form: `rx_step` keeps only the case's own equation"),
     "qd8-step": (EN,
-        "            crate::protocol::ghost_log_io::sent_equal(old(self).responses@@, final(self).responses@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),\n            old(self).rx_inv() ==>",
+        "            crate::protocol::ghost_log_io::sent_equal(old(self).responses_s()@@, final(self).responses_s()@@, super::resp_id(), answers_since(old(self).history(), final(self).history())),\n            old(self).rx_inv() ==>",
         "            old(self).rx_inv() ==>",
         "STEP", None,
         "one step without the statement: `apply_normal_entry` does not state its send half against the history"),

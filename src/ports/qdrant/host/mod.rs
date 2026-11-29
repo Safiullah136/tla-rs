@@ -130,24 +130,36 @@ pub trait CollectionContainer {
 }
 
 pub struct ConsensusManager<C: CollectionContainer> {
-    pub persistent: Persistent, // [port, QT-H1] `RwLock<Persistent>`
-    pub toc: C, // [port, QT-H1] `Arc<C>`; [port, QT-H5] public
-    pub state_machine: CachedStateMachine, // [port, QT-H1] `Mutex<CachedStateMachine>`; [port, QT-H5] public
-    pub wal: ConsensusOpWal, // [QD5c] [port, QT-H1] `Mutex<ConsensusOpWal>`; [port, QT-H5] public
+    pub(crate) persistent: Persistent, // [port, QT-H1] `RwLock<Persistent>`
+    pub(crate) toc: C, // [port, QT-H1] `Arc<C>`; [port, QT-H5] public
+    pub(crate) state_machine: CachedStateMachine, // [port, QT-H1] `Mutex<CachedStateMachine>`; [port, QT-H5] public
+    pub(crate) wal: ConsensusOpWal, // [QD5c] [port, QT-H1] `Mutex<ConsensusOpWal>`; [port, QT-H5] public
     /// [QD5b, port-owned] IOMatch's output record: the results the driver handed the notifier, with their operations
     /// (`notify_operation`). It is the side P4 compares with what storage did, so it is not computed from storage.
-    pub responses: Tracked<crate::protocol::ghost_log_io::IoRec<(ConsensusOperations, StorageResult<bool>)>>, // [A24] an I/O record: extended by `notify_operation` only (`scripts/io_boundary_lint.py`)
+    pub(crate) responses: Tracked<crate::protocol::ghost_log_io::IoRec<(ConsensusOperations, StorageResult<bool>)>>, // [A24] an I/O record: extended by `notify_operation` only (`scripts/io_boundary_lint.py`)
     /// [QD14, port-owned] IOMatch's input record: the committed entries handed to the operation applier, each with the
     /// apply layer's message the peer read it as (`agreement::QIo`, host.md §8).
-    pub recvd: Tracked<crate::protocol::ghost_log_io::IoRec<self::agreement::QIo>>, // [A24] an I/O record: extended by `apply_normal_entry` only
+    pub(crate) recvd: Tracked<crate::protocol::ghost_log_io::IoRec<self::agreement::QIo>>, // [A24] an I/O record: extended by `apply_normal_entry` only
     /// [QD5d, QD11, port-owned] THE NODE'S LOG (paper §4): the consensus thread's writes, the environment's writes,
     /// and the applications' closes, in the order they happened; the compared part where it starts and the peer's
     /// index (constants). It is the node's one log. Its readings: the model-level history (`events::hist`, P2's
     /// StateMatch and LogRefines, `node_inv`), a ticket history of the common library (`events_inv`, LogLegal with
     /// the recoveries interleaved), and the peer's agreement log (`agreement::ard`, P3, `agree_inv`).
-    pub events: Tracked<self::handles::EventLogH>, // [A21] changed only by an extension of its events
+    pub(crate) events: Tracked<self::handles::EventLogH>, // [A21] changed only by an extension of its events
     // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
     // sender, the thread status, the diagnostics) are left out
+}
+
+// [QD15] The manager's fields are the crate's, not the host's: a host in another crate reaches the manager through its
+// entry points only. Their contracts read the fields through these accessors (open inside the crate).
+impl<C: CollectionContainer> ConsensusManager<C> {
+    pub open(crate) spec fn persistent_s(&self) -> Persistent { self.persistent }
+    pub open(crate) spec fn toc_s(&self) -> C { self.toc }
+    pub open(crate) spec fn state_machine_s(&self) -> CachedStateMachine { self.state_machine }
+    pub open(crate) spec fn wal_s(&self) -> ConsensusOpWal { self.wal }
+    pub open(crate) spec fn responses_s(&self) -> Tracked<crate::protocol::ghost_log_io::IoRec<(ConsensusOperations, StorageResult<bool>)>> { self.responses }
+    pub open(crate) spec fn recvd_s(&self) -> Tracked<crate::protocol::ghost_log_io::IoRec<self::agreement::QIo>> { self.recvd }
+    pub open(crate) spec fn events_s(&self) -> Tracked<self::handles::EventLogH> { self.events }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -180,30 +192,30 @@ pub open spec fn crashed(s: ClusterState, op: qm::Op, t: ClusterState) -> bool {
 }
 
 /// The plans' actions are all in the first slice.
-pub open spec fn plans_in_slice(plans: Seq<Plan>) -> bool {
+pub open(crate) spec fn plans_in_slice(plans: Seq<Plan>) -> bool {
     forall|i: int| 0 <= i < plans.len() ==> in_slice_w(#[trigger] plans[i].actions@)
 }
 
 /// The plans' actions, plan after plan, on the compared part.
-pub open spec fn hsteps_plans(h: HView, plans: Seq<Plan>) -> HView
+pub open(crate) spec fn hsteps_plans(h: HView, plans: Seq<Plan>) -> HView
     decreases plans.len(),
 {
     if plans.len() == 0 { h } else { hsteps(hsteps_plans(h, plans.drop_last()), plans.last().actions@) }
 }
 
 impl<C: CollectionContainer> ConsensusManager<C> {
-    pub open spec fn storage(self) -> ClusterState {
+    pub open(crate) spec fn storage(self) -> ClusterState {
         applied(self.toc, self.persistent.rest)
     }
 
-    pub open spec fn cache(self) -> ClusterState {
+    pub open(crate) spec fn cache(self) -> ClusterState {
         self.state_machine.machine.spec_state()
     }
 
     /// The driver's invariant: storage is inside the first slice, and a cache not marked for reloading is coupled with
     /// it and carries this node's context. [StateMatch] The code's own invariant (`code_inv` in the format): it reads
     /// no replay field.
-    pub open spec fn host_inv(self) -> bool {
+    pub open(crate) spec fn host_inv(self) -> bool {
         &&& gate_w(self.storage())
         &&& !self.state_machine.needs_reload ==> coupled(self.cache(), self.storage())
             && self.state_machine.machine.spec_context() == self.toc.spec_node_context()
@@ -216,7 +228,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 /// - on success, storage took the model's step;
 /// - on failure, either the plan was rejected and storage is unchanged, or an action failed: the cache is marked for
 ///   reloading and storage stopped on the trajectory of a plan that refines the step (P1 takes it from there).
-pub open spec fn applied_one<C: CollectionContainer>(
+pub open(crate) spec fn applied_one<C: CollectionContainer>(
     m0: ConsensusManager<C>,
     m1: ConsensusManager<C>,
     o: ConsensusOperations,
@@ -239,7 +251,7 @@ pub open spec fn applied_one<C: CollectionContainer>(
 /// - on failure, either the plan was rejected, storage is unchanged and the cache is not marked; or an action failed,
 ///   the cache is marked for reloading, and storage stopped on the trajectory of the plan's state-changing actions.
 /// A success and a crash keep the aliases and the peers (`p1_kept`).
-pub open spec fn retried_one<C: CollectionContainer>(
+pub open(crate) spec fn retried_one<C: CollectionContainer>(
     m0: ConsensusManager<C>,
     m1: ConsensusManager<C>,
     o: ConsensusOperations,
@@ -282,7 +294,7 @@ pub uninterp spec fn spec_entry_op(data: Seq<u8>) -> Option<ConsensusOperations>
 /// - an error that is not a service error means the plan rejected the operation, and storage is unchanged;
 /// - a service error makes no claim: the entry is applied again after a restart (L6, as Qdrant's own test
 ///   `state_machine_service_error_notifies_and_reloads_for_replay` expects).
-pub open spec fn responded_one<C: CollectionContainer>(
+pub open(crate) spec fn responded_one<C: CollectionContainer>(
     m0: ConsensusManager<C>,
     m1: ConsensusManager<C>,
     data: Seq<u8>,
@@ -353,8 +365,8 @@ pub proof fn lemma_sent_equal_gains(s0: Seq<(ConsensusOperations, StorageResult<
 /// [§8.6] An application that answered nothing and recorded nothing (an entry with no operation, a peer change): the
 /// send half against the history holds, both gains empty.
 pub proof fn lemma_quiet_answer<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>)
-    requires m1.responses@@ == m0.responses@@, m1.history() == m0.history(),
-    ensures crate::protocol::ghost_log_io::sent_equal(m0.responses@@, m1.responses@@, resp_id(), answers_since(m0.history(), m1.history())),
+    requires m1.responses_s()@@ == m0.responses_s()@@, m1.history() == m0.history(),
+    ensures crate::protocol::ghost_log_io::sent_equal(m0.responses_s()@@, m1.responses_s()@@, resp_id(), answers_since(m0.history(), m1.history())),
 {
     let (h0, h1) = (m0.history(), m1.history());
     assert(h1.skip(h0.len() as int) =~= Seq::<Seg>::empty());
@@ -366,8 +378,8 @@ pub proof fn lemma_quiet_answer<C: CollectionContainer>(m0: ConsensusManager<C>,
 /// [§8.6] One application's send half against the history: the answer handed to the notifier is the answer of the
 /// segment the history gained.
 pub proof fn lemma_one_answer<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, s: Seg)
-    requires m1.responses@@ == m0.responses@@.push((s.op, s.r)), m1.history() == m0.history().push(s),
-    ensures crate::protocol::ghost_log_io::sent_equal(m0.responses@@, m1.responses@@, resp_id(), answers_since(m0.history(), m1.history())),
+    requires m1.responses_s()@@ == m0.responses_s()@@.push((s.op, s.r)), m1.history() == m0.history().push(s),
+    ensures crate::protocol::ghost_log_io::sent_equal(m0.responses_s()@@, m1.responses_s()@@, resp_id(), answers_since(m0.history(), m1.history())),
 {
     let (h0, h1) = (m0.history(), m1.history());
     assert(h1.skip(h0.len() as int) =~= seq![s]);
@@ -421,14 +433,14 @@ pub open spec fn known(h: Seq<Seg>) -> bool {
 }
 
 /// LogRefines: every step the history reads, after a known prefix, is a step the model takes there.
-pub open spec fn log_refines(v: m::CState, h: Seq<Seg>) -> bool {
+pub open(crate) spec fn log_refines(v: m::CState, h: Seq<Seg>) -> bool {
     forall|i: int| 0 <= i < h.len() && known(h.take(i)) && (#[trigger] h[i]).label is Step
         ==> qm::step(run(v, h.take(i)), h[i].label->Step_0) is Some
 }
 
 /// What a segment's reading says of the response its operation got: a step was a success; a stutter, a success (an
 /// operation the model does not see) or the plan's rejection; unknown, anything.
-pub open spec fn reads(label: Label, r: StorageResult<bool>) -> bool {
+pub open(crate) spec fn reads(label: Label, r: StorageResult<bool>) -> bool {
     match label {
         Label::Step(_) => r is Ok,
         Label::Stutter => r is Ok || !(r->Err_0 is ServiceError),
@@ -438,17 +450,17 @@ pub open spec fn reads(label: Label, r: StorageResult<bool>) -> bool {
 
 impl<C: CollectionContainer> ConsensusManager<C> {
     /// [QD11] The model-level history: the closes of the node's log, from the model's view of its start.
-    pub open spec fn history(self) -> Seq<Seg> {
+    pub open(crate) spec fn history(self) -> Seq<Seg> {
         self::events::hist(self.events@@.ev)
     }
 
-    pub open spec fn view0(self) -> m::CState {
+    pub open(crate) spec fn view0(self) -> m::CState {
         self.events@@.h0.0
     }
 
     /// IOMatch, the output half, between the log and the host's record: the answers the notifier was handed are
     /// the answers the log's closes name, in order.
-    pub open spec fn io_inv(self) -> bool {
+    pub open(crate) spec fn io_inv(self) -> bool {
         self.responses@@ == resps(self.history())
     }
 
@@ -468,7 +480,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 }
 
 /// The reading of one application of `o` from manager `m0` that returned `r`, as `apply_normal_entry` records it.
-pub open spec fn reading<C: CollectionContainer>(m0: ConsensusManager<C>, o: ConsensusOperations, r: StorageResult<bool>) -> Label {
+pub open(crate) spec fn reading<C: CollectionContainer>(m0: ConsensusManager<C>, o: ConsensusOperations, r: StorageResult<bool>) -> Label {
     let s0 = m0.storage();
     let op = op_view_w(s0, o);
     if m0.host_inv() && qs::inv(view(s0)) && op is Some && premises_w(s0, op.unwrap()) && r is Ok {
@@ -485,7 +497,7 @@ pub open spec fn reading<C: CollectionContainer>(m0: ConsensusManager<C>, o: Con
 /// [QD5c-3] One completed application (a success, or a rejection by the plan) of an operation P3 covers, from a state
 /// where the driver's invariant holds: the invariant holds again, and storage's compared part is `p3_next` of the
 /// state before.
-pub open spec fn p3_one<C: CollectionContainer>(
+pub open(crate) spec fn p3_one<C: CollectionContainer>(
     m0: ConsensusManager<C>,
     m1: ConsensusManager<C>,
     o: ConsensusOperations,
@@ -508,7 +520,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     /// (`ev_ok`): the driver's invariant; StateMatch (storage's compared part is the replay of the log); no open
     /// operation; and LogLegal ([QD10] the log reads as a legal ticket history of the common library: every closed
     /// operation certified at its ticket's place, the recoveries' stutters around it).
-    pub open spec fn events_inv(self) -> bool {
+    pub open(crate) spec fn events_inv(self) -> bool {
         let e = self.events@@;
         self::events::ev_ok(e.ev) ==> {
             &&& self.host_inv()

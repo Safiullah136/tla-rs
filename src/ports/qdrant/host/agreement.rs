@@ -41,7 +41,7 @@ pub struct QIo {
 }
 
 /// [QD14] The message an application read: the agreement log's new operation, if it took one.
-pub open spec fn rx_reading<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>) -> Option<AMsg<QM>> {
+pub open(crate) spec fn rx_reading<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>) -> Option<AMsg<QM>> {
     let (o0, o1) = (m0.aread().node.ops, m1.aread().node.ops);
     if o1.len() > o0.len() { Some(AMsg::Entry { to: m1.events@@.me, idx: o0.len() as int, o: o1[o0.len() as int] }) } else { None }
 }
@@ -216,13 +216,13 @@ pub open spec fn reply_msg(i: int, idx: int, p: (ConsensusOperations, StorageRes
 
 impl<C: CollectionContainer> ConsensusManager<C> {
     /// This node's agreement log, read off its log.
-    pub open spec fn aread(self) -> ARead<QM> {
+    pub open(crate) spec fn aread(self) -> ARead<QM> {
         ard(self.events@@.me, self.toc.spec_node_context(), self.events@@.h0, self.events@@.ev)
     }
 
     /// [QD14] IOMatch's input half over the lifetime, on P3's side: the receive record's readings, without the
     /// `None`s, are the agreement log's entries, in order (host.md §8).
-    pub open spec fn rx_inv(self) -> bool {
+    pub open(crate) spec fn rx_inv(self) -> bool {
         rx_msgs(self.recvd@@) == op_entries(self.events@@.me, self.aread().node.ops)
     }
 

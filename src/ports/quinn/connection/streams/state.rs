@@ -368,6 +368,28 @@ impl StreamsState {
         self.coupled() && self.g().closed is None
     }
 
+    /// [Q10, query] The streams of a direction the peer has opened, in the replay.
+    pub closed spec fn peer_opened(&self, d: Dir) -> nat {
+        if d == Dir::Bi { self.g().rx_rb.len() } else { self.g().rx_ru.len() }
+    }
+
+    /// [Q10, query] The connection-level send credit left, in the replay: the peer's MAX_DATA less the bytes written
+    /// on all streams.
+    pub closed spec fn conn_credit_left(&self) -> int {
+        self.g().peer_max_data - couple::out_total(self.g())
+    }
+
+    /// [Q10] The two projections, read off the code (`couple::lemma_rel_counters`).
+    pub(super) proof fn lemma_queries(s: StreamsState)
+        requires s.coupled_live(),
+        ensures
+            s.peer_opened(Dir::Bi) == s.next_remote[0], s.peer_opened(Dir::Uni) == s.next_remote[1],
+            s.conn_credit_left() == s.max_data - s.data_sent,
+    {
+        Self::lemma_coupled_parts(s);
+        couple::lemma_rel_counters(s, s.g(), s.glog@.consts());
+    }
+
     /// [port, Q3] The connection error the spec closed with, if any.
     pub closed spec fn conn_err(&self) -> Option<qt::Error> {
         self.g().closed
@@ -2890,7 +2912,10 @@ impl StreamsState {
         ensures
             r <= self.spec_max_data() - self.spec_data_sent(),
             r > 0 ==> self.spec_buffered_data() + r <= self.spec_send_window(),
+            // [Q10, query] as a projection of the replay: within the connection-level credit the peer granted
+            self.coupled_live() ==> r <= self.conn_credit_left(),
     {
+        proof { if self.coupled_live() { Self::lemma_queries(*self); } }
         (self.max_data - self.data_sent)
             // `send_window` can be set after construction to something *less* than `buffered_data`
             .min(self.send_window.saturating_sub(self.buffered_data))

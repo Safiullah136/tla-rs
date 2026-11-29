@@ -2137,3 +2137,173 @@ Verified at the default rlimit: `ghost_log_io` + `run_model` 41, `store` 10, `sc
 
 **Gate.** Green on `58f1f7e9` (from origin/main `a30f4af6`), six jobs: 10,610 verified, 0 errors, 0 trigger notes; step
 contracts no new gap; harness 671 lines identical. Logs: `~/gate-logs/tikv-iostep-58f1f7e9`.
+
+### 4.46 [TCH] The storage channel of the sequential host, recorded (2026-11-29, the user; raft-rs A26's kinds, `theory/contract-framework.md` §8.8)
+
+The requests and the replies of a store are recorded I/O (§4.42). The other large crossing is the write batch handed to
+the engine. It was tied to the history only inside the trusted `Engine` trait's precondition (`write_held` requires
+`store_inv` of the new history and of `view_after(view, batch)`); nothing recorded what crossed. This step records it
+for the sequential host. No executable line changed.
+
+- **The record.** `Host::writes` is an I/O record (`IoRec<Seq<Modify>>`): every batch handed to the engine, as it
+  crossed, in order. Made empty by `Host::new`, extended in `Host::effect` only, at the call that hands the batch over
+  (`effect_hook`, which calls `Engine::write_held`). The lints list the field and the wrapper.
+- **The statement.** `store::wrote(w0, w1, v0, v1)`: over one call the write record gained nothing and the engine's
+  applied view stands, or it gained one batch `b` and the view is `view_after(v0, b)`. It is a clause of `host_call`,
+  which each of the host's four steps states. So the engine's view moves by the recorded batches and by nothing else;
+  with `store_inv` at both ends (the view coupled to the replay of the history, §4.45) the batch that crossed is the
+  one the history's new segments account for.
+- **Proof.** The three lemmas that conclude `host_call` take the new fact as a premise (`lemma_call_quiet`,
+  `lemma_call_arrive`: nothing written; `lemma_call_effect`: `wrote`); the four steps meet them with no further proof.
+
+**Not done.**
+- The concurrent host (`CHost`): done in §4.47.
+- The drivers that call `Engine::write` directly (`surface/drivers.rs`) keep no record: they are the earlier,
+  host-less runs. Excluded on purpose (2026-11-29): a record belongs to a host, and they have none; the same holds for
+  their calls of `Engine::applied` and `Engine::lose_mem_locks`.
+- The side holders of state (the transaction status cache, the concurrency manager): §4.49. No restart (§8.8).
+- The engine's reports and the fields' visibility: done in §4.48.
+
+**Verified.** `storage::txn::scheduler`: 133 verified, 0 errors. Controls, each rejected at `lemma_call_effect`'s
+premise in `Host::effect`: the batch written and not crossed; another batch crossed (the empty one); the batch crossed
+twice.
+
+### 4.47 [TCH-2] The storage channel of the concurrent host, recorded (2026-11-29, the user)
+
+§4.46 for `CHost`. Its two write paths (`effect_c`: `Engine::write_held`; `effect_mem_c`: `Engine::try_write_in_memory`,
+the peer's in-memory table) run under the command's latches and the engine's lock, and both end in one ghost step,
+`ghost_ctx_effect`, which opens the atomic invariant. No executable line changed.
+
+- **The record.** `SchedGhost::writes` (`IoRec<Seq<Modify>>`), in the atomic invariant beside `ins` and `outs`: every
+  batch an executing thread handed to the engine, in order. Made empty in `cnew_parts`; extended in `ghost_ctx_effect`
+  only, which now takes the batch (`wb`): `Some(b)` requires the engine's new view to be `view_after` of the old one and
+  `b`; `None` (a refused proposal, `refused_c`) requires the view unchanged. The lint lists the field, the crossing and
+  its three callers.
+- **The statement.** A thread of the concurrent host cannot speak of "before and after its call": other threads
+  write in between. So the statement is a clause of the invariant, over the whole record:
+  `store.view == views_after(k.wbase, writes)` — the engine's applied view is the view the host was made with
+  (`SchedK::wbase`, in the invariant's constant, so it cannot move) with the recorded batches applied in order.
+  `lemma_inv_writes` reads it off a state of the invariant.
+- **Nothing else moves the view.** The four other ghost steps that update the store's value (`ghost_store_env`,
+  `ghost_store_other`, `ghost_store_decide`, `ghost_store_decide_for`) each gained the premise that the view stands;
+  their callers meet it from the `Engine` trait's postconditions with no further proof.
+
+**Not done.** The record says which batches reached the engine and in what order; it does not say which command wrote
+which batch (the history's segments do, through `store_inv`). A crossing of an empty batch at a step that wrote nothing
+would not be caught by the invariant (the view is the same); what excludes it is that the crossing is called at the
+three listed places only. The rest of §4.46's list stands.
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 184 verified, 0 errors.
+Controls, each rejected: `effect_c` passing no batch after `write_held` (the crossing's premise); in
+`ghost_ctx_effect`, the crossing left out, another batch crossed (the empty one), the batch crossed twice (the
+invariant, `g.wf(k)`).
+**Gate.** `c2e6bcbf` (§4.46 and §4.47 together): six jobs pass, 10,630 verified, 0 errors, 0 notes.
+
+### 4.48 [TCH-3, TCH-4] The engine's reports, and the hosts' fields private to their module (2026-11-29, the user)
+
+**[TCH-3] The reports.** Of the reports §4.46 listed, the two hosts call one: `Engine::proposal_refused`, in the
+concurrent host's write step (the engine refuses the proposal: an error and whether the proposal was made first;
+nothing written). `Engine::applied` and `Engine::lose_mem_locks` are called by the host-less drivers alone
+(`surface/drivers.rs`), and `precheck_write_with_ctx` by nobody; they stay trait events with no record. The
+sequential host has no refusal path.
+
+- **The record.** `SchedGhost::refusals` (`IoRec<Refusal>`: the command, the error, whether proposed first), in the
+  atomic invariant: every refusal the engine reported to an executing thread, in order. Extended in
+  `ghost_ctx_effect` only, which now takes what the step did at the engine (`Eff`): `Wrote(batch)` (§4.47) or
+  `Refused(err, proposed)`. `refused_c` passes the engine's answer (two ghost arguments; no executable line changed).
+- **The statement.** At a refused step the store's value is unchanged (the whole value, not the view alone) and the
+  error is a determined one — premises of the crossing; and a clause of the invariant: every recorded refusal is
+  determined. So an undetermined outcome never leaves through this path.
+- **Not caught by the invariant:** a refused step that leaves the crossing out (the record is the engine's answers,
+  with nothing counting them). What excludes it is the lint's list of callers.
+
+**[TCH-4] Visibility.** The sequential host's records (`outs`, `ins`, `writes`, `cached`, the log handle `glog`) and
+its scheduler and snapshots are private to `storage::txn::scheduler` (no `pub`, tighter than `pub(crate)`): that module
+alone can read or write them. The regression harness (`scripts/bench/tikv/harness.rs`, a module of the same crate) is
+the host's client: it reads the engine and the commands in flight (`e`, `inflight`: `pub(crate)`) and calls the five
+steps (`new`, `arrive`, `run_next`, `effect`, `deadline`: `pub(crate)`), whose contracts now read the fields through
+closed accessors (`e_s()`, `sched_s()`, `inflight_s()`, `snaps_s()`, `outs_s()`, `ins_s()`, `writes_s()`,
+`cached_s()`) and closed predicates (`host_inv`, `host_call`, `live`). The module's other functions over `Host` (the
+lemmas, the run theorems) lost their `pub(crate)`: nothing outside used them. `CHost` and `ECell` keep crate
+visibility: they hold no record (the concurrent host's records are `SchedGhost`'s), and the harness and the lock
+predicate read their fields. `SchedGhost`'s fields stay `pub`: its predicates (`wf`, `view`, `FinePred::inv`) are open
+and read by `scheduler.rs`; its records are reached through the ghost steps of `sched_ghost.rs`, which the lint lists.
+(First cut `d35e68e9` made `CHost` and `ECell` private too and broke the harness's build; the gate caught it.)
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 184 verified, 0 errors.
+Controls, six, each rejected: a write passed as a refusal; a refusal with no determinacy premise; a refused step
+allowed to change the store's value; and §4.47's three on the write record (left out, another batch, twice).
+
+### 4.49 [TCH-5] The side holders of state: the status cache's writes recorded; the concurrency manager (2026-11-29, the user)
+
+**The transaction status cache** (`TxnStatusCache`: upstream's LRU, carried verbatim, not verified). Two crossings:
+
+- *Written* at a write's finish (`on_write_finished`, both schedulers): `insert_committed` for each entry of
+  `WriteResult.known_txn_status`, when the write succeeded. The call is under an `assume_specification` with no
+  contract (the cache is opaque).
+- *Read* by the pessimistic prewrite (`status_cache_committed`, `external_body`, no postcondition): a hit sets
+  `ctx.is_retry_request`, which forbids skipping the constraint check. The proof holds for either value of the flag (it
+  is the client's to set), so no property of the answer is used.
+
+This step records the writes. No executable line changed.
+
+- **The record.** Sequential host: `Host::cached` (`IoRec<(TimeStamp, TimeStamp)>`), passed to `on_write_finished`
+  and crossed there at each insert. Concurrent host: `SchedGhost::cached`, crossed by the ghost step
+  `ghost_cache_cross`, called at each insert of the concurrent `on_write_finished`. The lints list both.
+- **The statement, sequential host.** `on_write_finished` ensures the record gained `cache_gain(result is Ok,
+  known_txn_status@)`: exactly the statuses the write reports, in order, when it succeeded; nothing otherwise. What
+  the statuses are is the command's certificate (`csl_known`, `check_known`, `lite_known`, `known_ok`, the commit's
+  and the one-phase commits' own pairs: `effect_ok`). And in `host_call`: `cache_learns` — the record only grows, and
+  grows only at a call in which a batch crossed to the engine.
+- **The statement, concurrent host.** The record alone: the finish runs with no lock held and the invariant says
+  nothing of its content yet.
+
+**Not done (the next step, larger).** The record's meaning against the history: every status handed to the cache is a
+commit the store's history holds (`replay(log).commits`), an invariant stable under the history's growth
+(`theorem_no_reversal`), and with a contract on the cache (it answers only what it was handed) the read becomes a
+projection of the replay. It needs one lemma per kind of command that reports a status (seven kinds), from the
+certificates above; `ResolveLockLite`'s status is the client's claim when it finds no lock, so that kind rests on
+the client contract (`client-model.md` C-2). In the concurrent host the fact must travel from the effect (under the
+engine's lock) to the finish (no lock): a persistent token of the commit, or the crossing moved under the lock.
+
+**The concurrency manager** (`shims/concurrency_manager.rs`: the port's own shim, a working lock table and `max_ts`).
+Not recorded, and on purpose: it is a component with a stated contract, not a channel. Its interface functions
+(`cm_lock_key`, `cm_lock_slot`, `slot_max_ts`, `slot_set`, `cm_unlock_slot`, `cm_peek_key`) carry postconditions over
+the guards' ghost fields (what the slot holds, the `max_ts` read); a read takes a `Fence` token at its key and hands
+it to the store (`Engine::read_snapshot`), and `Engine::fenced` gives back, against the history, that no read above a
+published memory lock's minimum exists (`guards_fenced`, used by the async-commit prewrite). The tie to the history is
+that contract (`host-contract.md` §1; `trusted.txt`); `max_ts` is bumped and never read for a decision outside it.
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 185 verified, 0 errors.
+Controls, four, each rejected: in the sequential `on_write_finished`, the crossing left out, another status crossed
+(the pair swapped), the status crossed twice; a status crossed at the arrival (`lemma_call_arrive`'s premise).
+
+
+**Gate.** `3820c0f2` (§4.48 and §4.49 together): six jobs pass, 10,631 verified, 0 errors, 0 notes; the regression
+harness identical (671 lines). The gate on `d35e68e9` failed at the harness's build (§4.48, visibility).
+
+### 4.50 [TCH-6] The queries: a snapshot is a projection of the replay (2026-11-29, the user)
+
+The host's queries of the engine are its snapshots: the one a command runs on (`Engine::snapshot`) and a reader's
+(`Engine::read_snapshot`). The trait says each is the engine's applied view; the store's invariant couples that view
+to the replay of the history (`coupled`, §4.45). The two were never put together at the place the snapshot is handed
+out. Now they are. No executable line changed, and no proof was needed beyond the statements.
+
+- `store::snap_of(cfg, i, log, sv)`: the snapshot's view `sv` is coupled to `replay(log)` — the replayed fields the
+  view determines are the view's reading, with the ties.
+- **Sequential host.** `Host::run_next`: when the step took a snapshot for the command, `snap_of` of it at the
+  store's history.
+- **Concurrent host.** `CHost::read_snap`: a reader's snapshot is `snap_of` at the history with the read's segment
+  in it (the history after the call).
+
+**Not done.** `CHost::run_next` (a worker taking a command's snapshot): it returns with the engine's lock released
+and names no history, so it has no place to say `snap_of`; what it gives the effect is `exec_ok` at the snapshot's
+view, and the effect re-bases onto the then-current history under the latches (`keys_carried`). `read_get` (the
+getter on the reader's snapshot, off the lock) is stated against the snapshot's view already (`read_out`).
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 185 verified, 0 errors.
+Controls, three wrong claims, none accepted: the reader's snapshot as a projection of the empty history, and of
+another store's (both: postcondition not satisfied); the command's snapshot as a projection of the empty history (not
+proved: the resource limit ran out).
+
+**Gate.** `0b01aa84`: six jobs pass, 10,631 verified, 0 errors, 0 notes; the regression harness identical (671 lines).

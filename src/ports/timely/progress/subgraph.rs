@@ -343,6 +343,9 @@ where
     // closed with the action as its label. The views along it are its replay, the boundaries its
     // `Close` records; the log is the worker's only history (H).
     log: Tracked<crate::protocol::ghost_log_handle::GHist<gl::Entry<TInner>>>, // [A21] a history: appended to, taken back only by a rollback to a checkpoint
+    // [TM-CH, A26's kinds] Ghost: what this scope reported to its parent through the shared cell, as it crossed
+    // (`ScopeIo`): an I/O record, extended in `propagate_pointstamps` only, where the cell is written.
+    gscope: Tracked<crate::protocol::ghost_log_io::IoRec<ScopeIo<TOuter>>>,
     // [D3] Ghost, sticky: every buffer the view read was exact (captured before a buffer is
     // cleared, since a fresh buffer is exact again).
     exact: Ghost<bool>,
@@ -386,6 +389,35 @@ pub proof fn lemma_count_true_update(s: Seq<bool>, i: int, b: bool)
 // [port, D7, T27] this block (the port's own specs, proofs and the trusted constructor) carries
 // `TInner: Refines<TOuter>`, as the original's method block does: the scope's invariant speaks of
 // `to_outer` (its output report).
+/// [TM-CH] One report of a scope to its parent, as it crosses into the shared cell: messages consumed at a scope
+/// input, messages produced at a scope output, or a change of the capabilities held at a scope output.
+pub enum ScopeIo<T> {
+    Consumed { port: usize, time: T, diff: i64 },
+    Produced { port: usize, time: T, diff: i64 },
+    Internal { port: usize, time: T, diff: i64 },
+}
+
+/// [TM-CH] What one entry of the final pointstamp batch reports to the parent: an entry at child 0 (the scope's own
+/// ports) is reported, at its outer time (a source: consumed, negated; a target: produced); any other entry is the
+/// tracker's and reports nothing.
+pub open spec fn scope_report<TOuter: Timestamp, TInner: Timestamp + Refines<TOuter>>(it: ((Location, TInner), i64)) -> Option<ScopeIo<TOuter>> {
+    if it.0.0.node == 0 {
+        match it.0.0.port {
+            Port::Source(i) => Some(ScopeIo::Consumed { port: i, time: it.0.1.spec_to_outer(), diff: neg_wrap(it.1) }),
+            Port::Target(o) => Some(ScopeIo::Produced { port: o, time: it.0.1.spec_to_outer(), diff: it.1 }),
+        }
+    } else { None }
+}
+
+/// [TM-CH] The reports of a batch's entries, in the batch's order.
+pub open spec fn scope_reports<TOuter: Timestamp, TInner: Timestamp + Refines<TOuter>>(s: Seq<((Location, TInner), i64)>) -> Seq<ScopeIo<TOuter>>
+    decreases s.len(),
+{
+    if s.len() == 0 { Seq::empty() } else {
+        scope_reports::<TOuter, TInner>(s.drop_last()) + (match scope_report::<TOuter, TInner>(s.last()) { Some(x) => seq![x], None => Seq::empty() })
+    }
+}
+
 impl<TOuter, TInner> Subgraph<TOuter, TInner>
 where
     TOuter: Timestamp,
@@ -1103,6 +1135,7 @@ where
             progress_mode,
             notify_me,
             log: Tracked::assume_new(),
+            gscope: Tracked::assume_new(), // [TM-CH] trusted with the constructor (G13)
             exact: Ghost::assume_new(),
             records: Ghost::assume_new(),
             tables_ok,
@@ -1841,6 +1874,9 @@ where
             // [R3] the Propagate segment, then the marks of what each input was told
             gl::marks_after(gl::action_seg(old(self).log@@, old(self).me(), LAction::Propagate, self.lview()), self.log@@),
             old(self).logs() ==> self.logs(),
+            // [TM-CH] IOMatch of the report to the parent: what crossed into the shared cell is the batch's child-0
+            // entries, in order, then changes of the output capabilities
+            Self::scope_step(*old(self), *self),
     {
         let ghost shape = self.pointstamp_tracker.shape();
         proof { self.pointstamp_tracker.lemma_shape_len(); }
@@ -1878,6 +1914,8 @@ where
                 lemma_add_empty_right(pending_view(tr0));
             }
         }
+        let ghost mut gitems: Seq<((Location, TInner), i64)> = Seq::empty(); // [TM-CH]
+        proof { assert(self.gscope@@ =~= s0.gscope@@ + scope_reports::<TOuter, TInner>(self.final_pointstamp@.take(0))); }
         {
             let items = self.final_pointstamp.unstable_internal_updates();
             for k in 0..items.len()
@@ -1890,6 +1928,8 @@ where
                     self.log == s0.log, self.exact == s0.exact, self.progcaster == s0.progcaster,
                     self.records == s0.records,
                     self.output_capabilities == s0.output_capabilities,
+                    // [TM-CH] the record gained the reports of the entries processed
+                    self.gscope@@ == s0.gscope@@ + scope_reports::<TOuter, TInner>(items@.take(k as int)),
                     self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
                     Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
                     self.pointstamp_tracker.pending_exact() ==> tr0.pending_exact(),
@@ -1905,6 +1945,8 @@ where
                 let delta = items[k].1;
                 let ghost trk = self.pointstamp_tracker;
                 let ghost x = (loc_index(shape, location), timestamp);
+                let ghost gts = timestamp; // [TM-CH]
+                let ghost gs_k = self.gscope@@; // [TM-CH]
                 proof {
                     assert(items@.take(k + 1) =~= items@.take(k as int).push(items@[k as int]));
                     lemma_zmset_of_push(items@.take(k as int), items@[k as int]);
@@ -1928,6 +1970,7 @@ where
                                 .borrow_mut()
                                 .consumeds[scope_input]
                                 .update(timestamp.to_outer(), crate::ports::timely::shims::num::wrapping_neg_i64(delta));
+                            proof { self.gscope.borrow_mut().cross(seq![ScopeIo::Consumed { port: scope_input, time: gts.spec_to_outer(), diff: neg_wrap(delta) }]); } // [TM-CH] the report crosses
                         },
                         // [YYY] Report child 0's input messages as produced messages.
                         //       Do not negate delta, to make counts positive.
@@ -1936,6 +1979,7 @@ where
                                 .borrow_mut()
                                 .produceds[scope_output]
                                 .update(timestamp.to_outer(), delta);
+                            proof { self.gscope.borrow_mut().cross(seq![ScopeIo::Produced { port: scope_output, time: gts.spec_to_outer(), diff: delta }]); } // [TM-CH] the report crosses
                         },
                     }
                 }
@@ -1946,6 +1990,13 @@ where
                             lemma_add_assoc(pending_view(tr0), inner_part(e, batch_msg(shape, items@.take(k as int))), ZMset::single(x, delta as int));
                         }
                     }
+                }
+                proof { // [TM-CH] the record gained this entry's report
+                    reveal_with_fuel(scope_reports, 2);
+                    let tk = items@.take(k as int);
+                    let tk1 = items@.take(k + 1);
+                    assert(tk1.drop_last() =~= tk && tk1.last() == items@[k as int]);
+                    assert(self.gscope@@ =~= s0.gscope@@ + scope_reports::<TOuter, TInner>(tk1));
                 }
                 proof {
                     if location.node == 0 {
@@ -1959,8 +2010,9 @@ where
                     }
                 }
             }
-            proof { assert(items@.take(items@.len() as int) =~= items@); }
+            proof { assert(items@.take(items@.len() as int) =~= items@); gitems = items@; }
         }
+        let ghost mid = self.gscope@@; // [TM-CH] the record after the batch's reports
         let ghost tr1 = self.pointstamp_tracker;
         // [D3] the post-exchange buffer's exactness is captured before it is cleared
         let ghost e1 = self.exact@ && self.final_pointstamp.exact();
@@ -2055,6 +2107,7 @@ where
             let pushed = self.pointstamp_tracker.pushed_entries();
             for k in 0..pushed.len()
                 invariant self.wf(), shape == self.pointstamp_tracker.shape(), pushed@ == self.pointstamp_tracker.spec_pushed(),
+                    self.gscope@@ == mid, // [TM-CH]
                     forall|i: int| 0 <= i < pushed@.len() ==> Tracker::<TInner>::loc_ok(shape, (#[trigger] pushed@[i]).0.0),
                     self.pointstamp_tracker == tr2c, pushed@ == pv,
                     self.output_capabilities == s_p.output_capabilities, self.outputs == s_p.outputs,
@@ -2191,6 +2244,7 @@ where
         core::mem::swap(&mut self.maybe_shutdown, &mut maybe_shutdown);
         for k in 0..maybe_shutdown.len()
             invariant self.wf(), shape == self.pointstamp_tracker.shape(),
+                self.gscope@@ == mid, // [TM-CH]
                 forall|i: int| 0 <= i < maybe_shutdown@.len() ==> ((#[trigger] maybe_shutdown@[i]) as int) < self.children@.len(),
                 Self::view_frame(s3, *self),
         {
@@ -2220,6 +2274,9 @@ where
         for output in 0..n
             invariant self.wf(), shape == self.pointstamp_tracker.shape(), n == self.outputs,
                 shared.inputs() == self.inputs, shared.outputs() == self.outputs,
+                // [TM-CH] past the batch's reports the record holds capability changes only
+                mid.is_prefix_of(self.gscope@@),
+                forall|j: int| mid.len() <= j < self.gscope@@.len() ==> (#[trigger] self.gscope@@[j]) is Internal,
                 Self::view_frame_noout(s3, *self),
                 // [D7] the outputs drained so far are empty, and the output side is accounted
                 s0.logs() ==> self.out_pending(),
@@ -2230,10 +2287,26 @@ where
             let outer = ToOuter::<TInner, TOuter> { inner: self.pointstamp_tracker.drain_output_at(output), _outer: core::marker::PhantomData };
             let ghost drained = vstd::std_specs::iter::IteratorSpec::remaining(&outer.inner);
             let changes = outer.filter_through(&mut self.output_capabilities[output]);
+            // [TM-CH] `changes` holds the capability's borrow, so the reports are gathered in a ghost local and cross
+            // right after the loop
+            let ghost mut gout: Seq<ScopeIo<TOuter>> = Seq::empty();
             for (time, diff) in changes
                 invariant shared.inputs() == self.inputs, shared.outputs() == self.outputs, output < self.outputs,
+                    forall|j: int| 0 <= j < gout.len() ==> (#[trigger] gout[j]) is Internal,
             {
+                let ghost gt = time; // [TM-CH]
                 shared.internals[output].update(time, diff);
+                proof { gout = gout.push(ScopeIo::Internal { port: output, time: gt, diff }); }
+            }
+            proof { // [TM-CH] the reports cross
+                let g_pre = self.gscope@@;
+                self.gscope.borrow_mut().cross(gout);
+                assert(mid.is_prefix_of(self.gscope@@)) by {
+                    assert forall|x: int| 0 <= x < mid.len() implies mid[x] == #[trigger] self.gscope@@[x] by { assert(g_pre[x] == mid[x]); }
+                }
+                assert forall|x: int| mid.len() <= x < self.gscope@@.len() implies (#[trigger] self.gscope@@[x]) is Internal by {
+                    if x >= g_pre.len() { assert(self.gscope@@[x] == gout[x - g_pre.len()]); } else { assert(self.gscope@@[x] == g_pre[x]); }
+                }
             }
             // [D3] the drain touched the tracker's output batch only: its refinement is as before;
             // [D7] the capability gained the batch's image
@@ -2249,6 +2322,26 @@ where
                 assert(self.scope_out_ok());
             }
         }
+        proof { // [TM-CH] the report to the parent, as a whole
+            let caps = self.gscope@@.skip(mid.len() as int);
+            assert(self.gscope@@ =~= s0.gscope@@ + scope_reports::<TOuter, TInner>(gitems) + caps);
+            assert(Self::scope_gain_ok(s0, *self, gitems, caps));
+        }
+    }
+
+    /// [TM-CH] What the scope reported to its parent over one `propagate_pointstamps`: the record gained the reports of
+    /// a batch `items` (its child-0 entries, in order: consumed and produced counts), then `caps`, changes of the
+    /// output capabilities; with the batch laws and an exact buffer, `items` is the final pointstamp batch as a
+    /// multiset (the compaction reorders and merges it).
+    spec fn scope_gain_ok(a: Self, b: Self, items: Seq<((Location, TInner), i64)>, caps: Seq<ScopeIo<TOuter>>) -> bool {
+        &&& b.gscope@@ == a.gscope@@ + scope_reports::<TOuter, TInner>(items) + caps
+        &&& forall|j: int| 0 <= j < caps.len() ==> (#[trigger] caps[j]) is Internal
+        &&& laws_hold::<TInner>() && a.final_pointstamp.exact() ==> zmset_of(items) == zmset_of(a.final_pointstamp@)
+    }
+
+    /// [TM-CH] IOMatch of the scope's report to its parent, for one `propagate_pointstamps`.
+    spec fn scope_step(a: Self, b: Self) -> bool {
+        exists|items: Seq<((Location, TInner), i64)>, caps: Seq<ScopeIo<TOuter>>| #[trigger] Self::scope_gain_ok(a, b, items, caps)
     }
 
     /// Sends local progress updates to all workers.

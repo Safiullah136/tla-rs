@@ -84,17 +84,19 @@ CASES = {
     'tikv': {
         # the sequential host: the reply interface (send) and the arrival (receive); `Host::new` makes the records.
         # [TIO-4] the concurrent host: its records are the atomic invariant's (`SchedGhost`), made in `cnew_parts`
-        'src/ports/tikv/storage/txn/scheduler.rs': dict(wrappers=['execute_recorded', 'arrive'], fresh=['new', 'cnew_parts'],
-                                                        fields=['Host.outs', 'Host.ins']),
+        'src/ports/tikv/storage/txn/scheduler.rs': dict(wrappers=['execute_recorded', 'arrive', 'effect', 'on_write_finished'], fresh=['new', 'cnew_parts'],   # [TCH] `effect`: the write batch
+                                                        fields=['Host.outs', 'Host.ins', 'Host.writes', 'Host.cached']),
         # [TIO-4] the concurrent host's crossings, inside the invariant: the request delivered (`ghost_store_arrive`, the
         # arrival event) and the reply handed over (`ghost_store_hand_over`, called by `execute_recorded_c` and
         # `read_get` after the hand-over)
-        'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over'],
-                                                         fields=['SchedGhost.outs', 'SchedGhost.ins'],
+        'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over', 'ghost_ctx_effect', 'ghost_cache_cross'],   # [TCH-2] the write batch
+                                                         fields=['SchedGhost.outs', 'SchedGhost.ins', 'SchedGhost.writes', 'SchedGhost.refusals', 'SchedGhost.cached'],   # [TCH-3] the engine's refusals
                                                          # [TIO-4c] the two crossings are proof functions: each may be
                                                          # called only where the message really crosses
                                                          callers={'ghost_store_hand_over': ['execute_recorded_c', 'read_get'],
-                                                                  'ghost_store_arrive': ['env_arrive']}),
+                                                                  'ghost_store_arrive': ['env_arrive'],
+                                                                  'ghost_ctx_effect': ['effect_c', 'effect_mem_c', 'refused_c'],
+                                                                  'ghost_cache_cross': ['on_write_finished']}),   # [TCH-5] the status cache
     },
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),
@@ -108,6 +110,8 @@ CASES = {
     'timely': {
         'src/ports/timely/progress/broadcast.rs': dict(
             wrappers=['send', 'recv'], fields=['Progcaster.gsent', 'Progcaster.grecvd']),
+        # [TM-CH] the scope's reports to its parent: the shared cell is written in `propagate_pointstamps` only
+        'src/ports/timely/progress/subgraph.rs': dict(wrappers=['propagate_pointstamps'], fields=['Subgraph.gscope']),
     },
     # [A24] openraft (openraft/roadmap.md 0.10; the receive record since phase 2). The Engine
     # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them

@@ -68,6 +68,11 @@ impl<'a> Streams<'a> {
         self.state.coupled_live()
     }
 
+    /// [Q10, query] The streams of a direction the peer has opened, in the replay.
+    pub closed spec fn peer_opened(&self, d: Dir) -> nat {
+        self.state.peer_opened(d)
+    }
+
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
         &&& self.state.glog@@ == o.state.glog@@ + ql::rec_entries(couple::app_rec(step, self.state.g()))
         &&& crate::protocol::ghost_log_io::sent_same(o.state.gsent@@, self.state.gsent@@) && crate::protocol::ghost_log_io::recvd_same(o.state.grecvd@@, self.state.grecvd@@) // [A24] no I/O
@@ -160,8 +165,14 @@ impl<'a> Streams<'a> {
             final(self).ok(),
             // [Q3] no step (what the peer opened is already in the spec)
             old(self).coupled_live() ==> final(self).coupled_live() && final(self).gsame(old(self)),
+            // [Q10, query] the id handed to the application is a stream the peer opened, in the replay
+            old(self).coupled_live() ==> (r matches Some(id) ==> id.spec_dir() == dir && (id.spec_index() as nat) < old(self).peer_opened(dir)),
     {
-        proof { if old(self).coupled_live() { StreamsState::lemma_live_same_forall(*self.state); } }
+        proof { if old(self).coupled_live() { StreamsState::lemma_live_same_forall(*self.state); StreamsState::lemma_queries(*self.state); } }
+        proof { // [Q10] whichever side the peer is
+            crate::ports::quinn::lemma_spec_new_fields(crate::ports::quinn::Side::Client, dir, self.state.next_reported_remote[dir as int]);
+            crate::ports::quinn::lemma_spec_new_fields(crate::ports::quinn::Side::Server, dir, self.state.next_reported_remote[dir as int]);
+        }
         if self.state.next_remote[dir as usize] == self.state.next_reported_remote[dir as usize] {
             return None;
         }
@@ -192,10 +203,12 @@ impl<'a> Streams<'a> {
     /// Includes remotely initiated streams, which have not been accepted via [`accept`](Self::accept).
     /// These streams count against the respective concurrency limit reported by
     /// [`Connection::max_concurrent_streams`](super::Connection::max_concurrent_streams).
-    pub fn remote_open_streams(&self, dir: Dir) -> u64
+    pub fn remote_open_streams(&self, dir: Dir) -> (r: u64)
         requires self.ok(),
+        ensures // [Q10, query] at most the streams the peer opened, in the replay
+            self.coupled_live() ==> r as nat <= self.peer_opened(dir),
     {
-        proof { StreamsState::lemma_remote_open(*self.state, dir); }
+        proof { StreamsState::lemma_remote_open(*self.state, dir); if self.coupled_live() { StreamsState::lemma_queries(*self.state); } }
         // total opened - total closed = total opened - ( total permitted - total permitted unclosed )
         self.state.next_remote[dir as usize]
             - (self.state.max_remote[dir as usize]
