@@ -34,6 +34,17 @@ for m in re.finditer(r'^    pub fn (\w+)\s*\((.*?)\)\s*(->\s*([^\n{]*))?', NODE,
     name, params, ret = m.group(1), m.group(2), (m.group(4) or '')
     if '&' in ret and name not in REF_OK: bad.append('node.rs: `%s` returns a reference (%s)' % (name, ret.strip()))
     if re.search(r'\b(Fn|FnMut|FnOnce)\b', params): bad.append('node.rs: `%s` takes a closure' % name)
+# [A26-3b] the `Persisted` mark has one writer, called at one place, right before the report joins its record
+import glob
+calls = []
+for f in sorted(glob.glob(os.path.join(ROOT, 'src/ports/raftrs/**/*.rs'), recursive=True)):
+    for i, line in enumerate(open(f).read().split('\n')):
+        if re.search(r'\.ghost_mark_persisted\(', line): calls.append((os.path.relpath(f, ROOT), i + 1))
+RAW = open(os.path.join(ROOT, 'src/ports/raftrs/raw_node.rs')).read()
+if len(calls) != 1 or not calls[0][0].endswith('raw_node.rs'):
+    bad.append('`ghost_mark_persisted` must be called at one place, in raw_node.rs: found %s' % calls)
+elif not re.search(r'self\.raft\.ghost_mark_persisted\(number\);\n\s*self\.report_in\(number\);', RAW):
+    bad.append('raw_node.rs: `ghost_mark_persisted(number)` must be followed by `report_in(number)`')
 if bad:
     print('raft-rs public surface: %d violation(s)' % len(bad))
     for b in bad: print('  ' + b)

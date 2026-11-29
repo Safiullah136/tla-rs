@@ -33,6 +33,7 @@ TEMPLATE_POST = [
     'crate::protocol::ghost_log_exec::grows(old(self)@.delivered@@, self@.delivered@@)',
     'self@.deliver_base@ == old(self)@.deliver_base@',
     'crate::protocol::ghost_log_exec::grows(old(self)@.stored@@, self@.stored@@)',
+    'crate::protocol::ghost_log_exec::grows(old(self)@.reported@@, self@.reported@@)',
     'self@.recv_base@ == old(self)@.recv_base@',
     'self@.raft.c == old(self)@.raft.c',
     'self@.raft.universe() == old(self)@.raft.universe()',

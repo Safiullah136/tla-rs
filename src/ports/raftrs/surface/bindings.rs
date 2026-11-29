@@ -450,6 +450,25 @@ pub open spec fn stored_ok(d: Seq<Persist>, u: Set<u64>, l: Seq<GEntry>) -> bool
     forall|k: int| 0 <= k < d.len() ==> persist_recorded(u, #[trigger] d[k], l)
 }
 
+/// [A26-3b] IOMatch of the host's reports "persisted up to `n`" (`Confirm(Persisted)`): position `p` of the log
+/// holds the `Persisted` mark with the number handed in.
+pub open spec fn report_at(n: u64, l: Seq<GEntry>, p: int) -> bool {
+    0 <= p < l.len() && l[p] == GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Persisted(n))
+}
+
+pub open spec fn report_recorded(n: u64, l: Seq<GEntry>) -> bool {
+    exists|p: int| #[trigger] report_at(n, l, p)
+}
+
+/// [A26-3b] Over the node's lifetime: every report the host made (`RawNode::reported`, what really crossed) is a
+/// `Persisted` mark of the log with that number. Opaque (used through `outputs.rs`'s lemmas). The converse, that
+/// no `Persisted` mark is written but at a report, is structural: one function writes the mark, called at one
+/// place, beside the record's one extension (`scripts/raftrs_surface_lint.py`).
+#[verifier::opaque]
+pub open spec fn reported_ok(d: Seq<u64>, l: Seq<GEntry>) -> bool {
+    forall|k: int| #![trigger d[k]] 0 <= k < d.len() ==> report_recorded(d[k], l)
+}
+
 /// [A26-3b] The storage contract over the record: the store holds what the element `x` of `RawNode::stored` handed
 /// out to persist. Every entry of `x` reads back at its index, and a snapshot of `x` is the store's (its position
 /// and the term there). Stated on the store and on what crossed only: nothing of the node's state is named, so a

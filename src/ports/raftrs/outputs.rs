@@ -475,4 +475,40 @@ pub proof fn lemma_stored_member(d: Seq<crate::ports::raftrs::surface::bindings:
     reveal(crate::ports::raftrs::surface::bindings::stored_ok);
 }
 
+// ---------------------------------------------------------------
+// [A26-3b] The host's reports (`surface/bindings.rs`: `reported_ok`)
+// ---------------------------------------------------------------
+
+/// [A26-3b] The log's growth keeps every `Persisted` mark where it was.
+pub broadcast proof fn lemma_reported_ok_grow(d: Seq<u64>, l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires crate::ports::raftrs::surface::bindings::reported_ok(d, l), log_grows(l, l2),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::reported_ok(d, l), log_grows(l, l2)] crate::ports::raftrs::surface::bindings::reported_ok(d, l2),
+{
+    reveal(crate::ports::raftrs::surface::bindings::reported_ok);
+    assert forall|k: int| #![trigger d[k]] 0 <= k < d.len() implies crate::ports::raftrs::surface::bindings::report_recorded(d[k], l2) by {
+        let p = choose|p: int| #[trigger] crate::ports::raftrs::surface::bindings::report_at(d[k], l, p);
+        crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(l, l2, p);
+        assert(crate::ports::raftrs::surface::bindings::report_at(d[k], l2, p));
+    }
+}
+
+/// [A26-3b] A fresh node has been reported nothing.
+pub proof fn lemma_reported_ok_fresh(l: Seq<GEntry>)
+    ensures crate::ports::raftrs::surface::bindings::reported_ok(Seq::<u64>::empty(), l),
+{
+    reveal(crate::ports::raftrs::surface::bindings::reported_ok);
+}
+
+/// [A26-3b] A report crosses at its `Persisted` mark.
+pub proof fn lemma_reported_ok_cross(d: Seq<u64>, l: Seq<GEntry>, n: u64, p: int)
+    requires crate::ports::raftrs::surface::bindings::reported_ok(d, l), crate::ports::raftrs::surface::bindings::report_at(n, l, p),
+    ensures crate::ports::raftrs::surface::bindings::reported_ok(d.push(n), l),
+{
+    reveal(crate::ports::raftrs::surface::bindings::reported_ok);
+    let d2 = d.push(n);
+    assert forall|k: int| #![trigger d2[k]] 0 <= k < d2.len() implies crate::ports::raftrs::surface::bindings::report_recorded(d2[k], l) by {
+        if k < d.len() { assert(d2[k] == d[k]); }
+    }
+}
+
 } // verus!

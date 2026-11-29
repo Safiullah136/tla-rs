@@ -52,6 +52,8 @@ macro_rules! step_contract {
                     $this.deliver_base@ == old($this).deliver_base@,
                     // [A26-3] and the persistence record
                     $crate::protocol::ghost_log_exec::grows(old($this).stored@@, $this.stored@@),
+                    // [A26-3b] and the host's reports
+                    $crate::protocol::ghost_log_exec::grows(old($this).reported@@, $this.reported@@),
                     $this.recv_base@ == old($this).recv_base@,
                     $this.raft.c == old($this).raft.c,
                     $this.raft.universe() == old($this).raft.universe(),

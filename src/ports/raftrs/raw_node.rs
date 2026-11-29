@@ -72,6 +72,7 @@ broadcast use crate::ports::raftrs::surface::bindings::lemma_sent_step, crate::p
     crate::ports::raftrs::outputs::lemma_sent_ok_grow_auto, // [A19] and IOMatch's send half through them
     crate::ports::raftrs::outputs::lemma_delivered_ok_grow, // [A26-1] and the application channel
     crate::ports::raftrs::outputs::lemma_stored_ok_grow, // [A26-3] and the persistence channel
+    crate::ports::raftrs::outputs::lemma_reported_ok_grow, // [A26-3b] and the host's reports
     crate::ports::raftrs::outputs::group_recvs, // [A19] and its receive half
     crate::ports::raftrs::outputs::lemma_recvd_ok_grow, // [A19] a step handed no message
     crate::ports::raftrs::outputs::lemma_recvd_ok_step, // [A19] `step(m)`
@@ -446,6 +447,7 @@ pub struct RawNode<T: Storage> {
     pub deliver_base: Ghost<int>,
     /// [A26-3] IOMatch's persistence channel: everything a `Ready` or `LightReady` handed the host to persist.
     pub stored: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::raftrs::surface::bindings::Persist>>, // [A26-3] an I/O record: extended by `persist_out` only (`scripts/io_boundary_lint.py`)
+    pub reported: Tracked<crate::protocol::ghost_log_io::IoRec<u64>>, // [A26-3b] an I/O record: the host's reports "persisted up to n", extended by `report_in` only (`scripts/io_boundary_lint.py`)
 }
 
 impl<T: Storage> RawNode<T> {
@@ -466,6 +468,8 @@ impl<T: Storage> RawNode<T> {
         &&& crate::ports::raftrs::surface::bindings::delivered_ok(self.delivered@@, self.deliver_base@, self.commit_since_index as int, self.raft.universe(), self.raft.log@@)
         // [A26-3] IOMatch's persistence channel: everything handed out to persist reads the replay at its `Ready` mark
         &&& crate::ports::raftrs::surface::bindings::stored_ok(self.stored@@, self.raft.universe(), self.raft.log@@)
+        // [A26-3b] every report the host made is a `Persisted` mark of the log
+        &&& crate::ports::raftrs::surface::bindings::reported_ok(self.reported@@, self.raft.log@@)
         &&& self.commit_since_index < u64::MAX
         // [0b-0] the apply cursor sits between what is applied and what is committed:
         // `advance_apply` hands it to `commit_apply`, which aborts outside that range;
@@ -796,9 +800,11 @@ impl<T: Storage> RawNode<T> {
             delivered: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-1]
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
             stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
+            reported: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3b]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
         proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
+        proof { crate::ports::raftrs::outputs::lemma_reported_ok_fresh(rn.raft.log@@); } // [A26-3b]
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
         info!(
@@ -936,9 +942,11 @@ impl<T: Storage> RawNode<T> {
             delivered: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-1]
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
             stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
+            reported: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3b]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
         proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
+        proof { crate::ports::raftrs::outputs::lemma_reported_ok_fresh(rn.raft.log@@); } // [A26-3b]
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
         // [0b-1 probe, 2026-09-22] with `c.applied == 0` dropped from the gate, the verifier rejects
@@ -1308,9 +1316,11 @@ impl<T: Storage> RawNode<T> {
             delivered: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-1]
             deliver_base: Ghost(config.applied as int), // [A26-1] the application starts where it applied
             stored: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3]
+            reported: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [A26-3b]
         };
         proof { crate::ports::raftrs::outputs::lemma_delivered_ok_fresh(config.applied as int, rn.raft.universe(), rn.raft.log@@); } // [A26-1]
         proof { crate::ports::raftrs::outputs::lemma_stored_ok_fresh(rn.raft.universe(), rn.raft.log@@); } // [A26-3]
+        proof { crate::ports::raftrs::outputs::lemma_reported_ok_fresh(rn.raft.log@@); } // [A26-3b]
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
         proof { assert(rn.wf()); }
@@ -1615,6 +1625,27 @@ impl<T: Storage> RawNode<T> {
             self.stored.borrow_mut().cross(seq![x]); // [A26-3]
             crate::ports::raftrs::outputs::lemma_stored_ok_cross(d0, self.raft.universe(), self.raft.log@@, x, self.raft.log@@.len() - 1);
             assert(self.stored@@ == d0.push(x));
+        }
+    }
+
+    /// [A26-3b] The host's report interface: "persisted up to `n`" crosses here, at the `Persisted` mark just
+    /// recorded with that number (`Confirm(Persisted)`). It joins the I/O record `reported`.
+    fn report_in(&mut self, n: u64)
+        requires
+            crate::ports::raftrs::surface::bindings::reported_ok(old(self).reported@@, old(self).raft.log@@),
+            old(self).raft.log@@.len() > 0,
+            old(self).raft.log@@.last() == crate::ports::raftrs::certs::persisted_mark_of(n),
+        ensures
+            crate::protocol::ghost_log_io::crossed(old(self).reported@@, self.reported@@, seq![n]),
+            crate::ports::raftrs::surface::bindings::reported_ok(self.reported@@, self.raft.log@@),
+            *self == (RawNode { reported: self.reported, ..*old(self) }),
+    {
+        let ghost d0 = self.reported@@;
+        proof {
+            self.reported.borrow_mut().cross(seq![n]); // [A26-3b]
+            assert(crate::ports::raftrs::surface::bindings::report_at(n, self.raft.log@@, self.raft.log@@.len() - 1));
+            crate::ports::raftrs::outputs::lemma_reported_ok_cross(d0, self.raft.log@@, n, self.raft.log@@.len() - 1);
+            assert(self.reported@@ == d0.push(n));
         }
     }
 
@@ -2264,6 +2295,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.log_view() == old(self).raft.log_view(), self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
+            crate::protocol::ghost_log_io::crossed(old(self).reported@@, self.reported@@, seq![number]), // [A26-3b] the report is on the record
     {
         let (mut index, mut term) = (0, 0);
         let mut snap_index = 0;
@@ -2272,7 +2304,7 @@ impl<T: Storage> RawNode<T> {
         loop
             invariant self.wf(), self.snap_records_ok(),
                 // [A11] only the persistence bookkeeping moves in the loop
-                self.raft == old(self).raft,
+                self.raft == old(self).raft, self.reported == old(self).reported,
                 // [A10] a snapshot record popped names a position `on_persist_snap` accepts
                 snap_index != 0 ==> snap_index <= self.raft.r.raft_log.committed && snap_index < self.raft.r.raft_log.unstable.offset,
                 // [B45, R2' (P3)] the entry to persist is a popped record's, reported, with its mark in the log
@@ -2309,7 +2341,10 @@ impl<T: Storage> RawNode<T> {
         // covered, and the durable certificate is the last of them (a Ready's, or its
         // LightReady's: `durable_cert`)
         let ghost l0 = self.raft.log@@;
+        let ghost rp0 = self.reported@@;
         self.raft.ghost_mark_persisted(number);
+        self.report_in(number); // [A26-3b] the report crosses, at its mark
+        proof { crate::protocol::ghost_log_exec::lemma_grows_concat(rp0, seq![number]); }
         proof {
             // [B45, R2' (P3)] the popped record's mark is covered now
             if index != 0 {

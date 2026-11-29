@@ -16,6 +16,9 @@
 #    `RawNode::lemma_restart_of_record` must fail.
 # 8. (A26-3b) The store may end anywhere (the premise on its last index dropped from `lemma_restart_of_record`):
 #    `RawNode::lemma_restart_of_record` must fail.
+# 9. (A26-3b) A report may join the record with no `Persisted` mark of its number (premise dropped from
+#    `report_in`): `RawNode::report_in` must fail.
+# 10. (A26-3b) `on_persist_ready` does not record the report: `RawNode::on_persist_ready` must fail.
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -69,4 +72,10 @@ control "the store may end anywhere" $R \
         ensures
             Self::store_log_agrees' '        ensures
             Self::store_log_agrees' "RawNode::lemma_restart_of_record" ports::raftrs::raw_node
+control "a report joins the record without its mark" $R \
+    '            old(self).raft.log@@.last() == crate::ports::raftrs::certs::persisted_mark_of(n),
+' '' "RawNode::report_in" ports::raftrs::raw_node
+control "on_persist_ready does not record the report" $R \
+    '        self.report_in(number); // [A26-3b] the report crosses, at its mark
+' '' "RawNode::on_persist_ready" ports::raftrs::raw_node
 exit $rc

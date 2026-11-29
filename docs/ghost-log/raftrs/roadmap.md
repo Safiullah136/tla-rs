@@ -2883,3 +2883,24 @@ record. The asynchronous case of the first step stays the host's premise (user's
   Eight of eight rejected.
 - *Gate.* `b4271bc5`, the six jobs green on a clean pushed tree: 10,693 verified, 0 errors, 0 trigger notes; logs in
   `~/gate-logs/raftrs-io-channels-b4271bc5`. Branch pushed, not merged.
+
+**A26-3b, third step, as built (2026-11-29, branch `raftrs-io-channels`).** The host's reports as recorded I/O.
+
+- *Event.* The existing `Persisted(n)` mark is the `Confirm(Persisted(n))`: `on_persist_ready(number)` pushes one
+  (`advance` and `advance_append` report through it). No new mark.
+- *Record.* `RawNode::reported: IoRec<u64>`, the numbers the host reported. Extended only by `RawNode::report_in`
+  (`scripts/io_boundary_lint.py`), called right after the mark.
+- *IOMatch* (`surface/bindings.rs`). `reported_ok` (in `RawNode::wf`, opaque): every element of the record is a
+  `Persisted` mark of the log with that number. `on_persist_ready` states that the record gained exactly its
+  argument; the step template that the record only grows.
+- *The converse is structural, not proved.* That the log holds no `Persisted` mark but at a report: the mark has
+  one writer (`Raft::ghost_mark_persisted`), called at one place, followed by `report_in`
+  (`scripts/raftrs_surface_lint.py` fails otherwise). A proof would put "no `Persisted` mark written" through
+  every step, as `no_recvs` is for `Recv`. The restart's `Persisted(0)` is written by the constructor before the
+  incarnation's first step and is no report.
+- *What a report does not carry.* `on_persist_ready` asks nothing of the store: the report is the host's word
+  that the Readies up to `n` are persisted, and the crash run takes the durable certificate from it. The store
+  is tied to a certificate only at the restart (`restart_cert_ok`, and from the record at the point the second
+  step covers).
+- *Negative controls* (9 and 10): `report_in` without its premise on the mark (`report_in` must fail);
+  `on_persist_ready` without the call (`on_persist_ready` must fail).
