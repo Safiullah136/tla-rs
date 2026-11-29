@@ -106,6 +106,8 @@ CASES = {
     'timely': {
         'src/ports/timely/progress/broadcast.rs': dict(
             wrappers=['send', 'recv'], fields=['Progcaster.gsent', 'Progcaster.grecvd']),
+        # [TM-CH] the scope's reports to its parent: the shared cell is written in `propagate_pointstamps` only
+        'src/ports/timely/progress/subgraph.rs': dict(wrappers=['propagate_pointstamps'], fields=['Subgraph.gscope']),
     },
     # [A24] openraft (openraft/roadmap.md 0.10; the receive record since phase 2). The Engine
     # hands its messages to the host through `EngineOutput::hand_out` (a queued command) or returns them

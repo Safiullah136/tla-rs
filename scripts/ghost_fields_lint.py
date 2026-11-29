@@ -119,6 +119,7 @@ TABLE = {
     ('kad', 'record/store/memory.rs', 'MemoryStore.gpv'): ('LOCAL', "the store's providers by class (wf_parts)"),
     # Timely
     ('timely', 'progress/subgraph.rs', 'Subgraph.log'): ('H', "the worker's log"),
+    ('timely', 'progress/subgraph.rs', 'Subgraph.gscope'): ('IO', "the scope's reports to its parent through the shared cell (TM-CH)"),
     ('timely', 'progress/broadcast.rs', 'Progcaster.gsent'): ('IO', 'the batches handed to the transport (A24)'),
     ('timely', 'progress/broadcast.rs', 'Progcaster.grecvd'): ('IO', 'the messages the transport delivered (A24)'),
     ('timely', 'progress/subgraph.rs', 'Subgraph.records'): ('K', 'the initial records: where the replay starts (G15)'),
