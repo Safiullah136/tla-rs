@@ -26,7 +26,9 @@ PY
     git checkout -q "$f"
     if [ $st -eq 124 ]; then
         echo "NO VERDICT (timeout): $name"; rc=1
-    elif echo "$out" | grep -q "verification results:: 0 verified, 1 errors"; then
+    elif echo "$out" | grep -q "verification results::.* [1-9][0-9]* errors" \
+        && echo "$out" | grep -qE "^error: (assertion failed|precondition not satisfied|postcondition not satisfied)"; then
+        # a definite failure in the named function (a resource limit alone would be no verdict)
         echo "rejected: $name ($want fails)"
     else
         echo "ACCEPTED: $name"; echo "$out" | grep "verification results\|^error" | head; rc=1

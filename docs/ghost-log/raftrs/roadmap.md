@@ -2791,3 +2791,29 @@ storage actions and Kademlia's record store are to be checked.
 - *Gate.* At `aa8f5453` (2026-11-29): format, test, lint (with the two new checks), rolling, drift, mako pass;
   rolling 10,680 verified / 0 errors, no trigger note; audit indexes match. Logs
   `~/gate-logs/raftrs-io-channels-aa8f5453`. Branch pushed, not merged. Next: A26-3.
+
+**A26-3a as built (2026-11-29, branch `raftrs-io-channels`).** What the host is told to persist is recorded I/O.
+
+- *Event.* The existing `Ready` mark is the `Expose(Persist)`: `ready` pushes one, and so does `advance_append` for
+  the `LightReady`. No new mark.
+- *Record.* `RawNode::stored: IoRec<Persist>`, `Persist` holding what one `Ready` or `LightReady` hands out to
+  persist: the entries (`Ready.entries`), the hard state if it changed (`Ready.hs`), a pending snapshot
+  (`Ready.snapshot`), a `LightReady`'s commit index. Extended only by `RawNode::persist_out`
+  (`scripts/io_boundary_lint.py`), called right after the mark in `ready` and in `advance_append`.
+- *IOMatch* (`surface/bindings.rs`). `persist_reads(u, x, s)`: the entries are `s`'s log, one after another,
+  through its end; the hard state is `s`'s term, vote and commit index (`hs_reads`, what the certificate already
+  said of the mark's hard state); a snapshot's prefix is `s`'s committed prefix up to its index; a commit index is
+  `s`'s. `persist_at`: a `Ready` mark with the element's number, at a boundary, at which it reads the replay.
+  `stored_ok` (in `RawNode::wf`, opaque). The step template states the record only grows.
+- *The code's side.* `lemma_ready_persist_reads`: the unstable window is the log's tail (the view reads it), the
+  hard state is the state's, a pending snapshot is the prefix. `Ready::default` now states it carries no hard state
+  (it stated its read states only), so the element's hard state is the one `ready` set or none.
+- *What it does not say yet (A26-3b).* Nothing consumes the record: the storage contract (`persist_contract`, the
+  restart's `restart_cert_ok`) is still stated on the store against the node's state, and the host's reports
+  (`Persisted`) and compactions are not tied to it.
+- *Negative controls* (`scripts/persist_channel_negative_controls.sh`): four, all rejected. `ready` handing out the
+  previous hard state (`RawNode::ready` fails), `advance_append` the previous commit index
+  (`RawNode::advance_append` fails), the unstable entries not consecutive, the hard state's commit read from the
+  applied index (`lemma_ready_persist_reads` fails twice). The first run labelled the first control "accepted":
+  the script matched "0 verified, 1 errors" and `ready`'s line is "1 verified, 1 errors"; the verdict now asks for
+  a definite failure in the output.
