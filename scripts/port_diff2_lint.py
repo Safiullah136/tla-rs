@@ -46,7 +46,8 @@ PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs"
             "views.rs", "scope.rs", "couple.rs", "bindings.rs", "scope_gen.rs", "views_gen.rs",  # [A16] surface/
             "step.rs",  # [A19] surface/step.rs, the step template
             "crash_run.rs", "crash_fold.rs", "crash_induct.rs",  # [B45, M5] the crash composition (verification only)
-            "exec_bridge.rs"}  # [A20-3] the run model's bridge
+            "exec_bridge.rs",  # [A20-3] the run model's bridge
+            "app_bridge.rs"}  # [A26-1] the application channel's theorems (proof only)
 # Hand-written replacement modules (diff-1 ledger §4: the proto shell is T2, the error shell is
 # T8/T9): edits there are diff-1 work, registered as a whole.
 WHOLE_FILE_T = {"eraftpb.rs": "T2", "errors.rs": "T8"}
