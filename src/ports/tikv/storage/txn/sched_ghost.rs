@@ -58,6 +58,21 @@ pub ghost struct SchedK {
     pub wbase: crate::ports::tikv::surface::views::MvccView,
 }
 
+/// [TCH-3] What an executing command's step did at the engine: wrote its batch (`write_held`, or the peer's in-memory
+/// table took it), or the engine refused the proposal (`Engine::proposal_refused`: its error, and whether the proposal
+/// was made first) and nothing was written.
+pub ghost enum Eff {
+    Wrote(Seq<crate::ports::tikv::storage::kv::Modify>),
+    Refused(crate::ports::tikv::storage::kv::Error, bool),
+}
+
+/// [TCH-3] A refusal the engine reported: the command, the error, whether the proposal was made first.
+pub ghost struct Refusal {
+    pub cid: u64,
+    pub err: crate::ports::tikv::storage::kv::Error,
+    pub proposed: bool,
+}
+
 /// The authorities: the invariant's content — and the deposited tokens of the parked commands (nobody acts on a
 /// parked command until the release that makes it the front of its pending hash takes its token out).
 pub tracked struct SchedGhost {
@@ -99,6 +114,9 @@ pub tracked struct SchedGhost {
     /// [TCH-2, A26] The write record: every batch an executing thread handed to the engine (`write_held`, or the peer's
     /// in-memory table when it took the batch), as it crossed, in order; crossed at the effect (`ghost_ctx_effect`) only.
     pub writes: crate::protocol::ghost_log_io::IoRec<Seq<crate::ports::tikv::storage::kv::Modify>>,
+    /// [TCH-3, A26] The refusal record: every refusal of a proposal the engine reported to an executing thread
+    /// (`Engine::proposal_refused`), as it came in, in order; crossed at the refused step (`ghost_ctx_effect`) only.
+    pub refusals: crate::protocol::ghost_log_io::IoRec<Refusal>,
 }
 
 impl SchedGhost {
@@ -124,6 +142,7 @@ impl SchedGhost {
         &&& self.srv.id() == k.srv_id && srv_ok(self.ins@, self.srv@) // [TIO-6]
         &&& forall|a: nat| #[trigger] self.srv@.dom().contains(a) ==> a < self.srv_next
         &&& self.store@.view == crate::ports::tikv::surface::store::views_after(k.wbase, self.writes@) // [TCH-2] the view is the recorded batches applied
+        &&& forall|i: int| 0 <= i < self.refusals@.len() ==> !crate::ports::tikv::surface::host_types::undetermined((#[trigger] self.refusals@[i]).err) // [TCH-3] every refusal is determined
     }
 
     /// [T2-4c] The store's side of the invariant's value.
@@ -1299,10 +1318,13 @@ pub proof fn ghost_ctx_reply(tracked inv: &SchedInv, tracked slot_half: &mut Gho
 /// The history grew by the command's segments (`log_frame`: at its own transactions' timestamps), so every other
 /// live command and every pending arrival stays ready.
 pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut GhostVar<Map<u64, CtxView>>,
-    tracked tok: &mut CmdTok, tracked st_half: &mut GhostVar<StoreSt>, cid: u64, c1: CtxView, st1: StoreSt, wb: Option<Seq<crate::ports::tikv::storage::kv::Modify>>, tracked cred: OpenInvariantCredit)
+    tracked tok: &mut CmdTok, tracked st_half: &mut GhostVar<StoreSt>, cid: u64, c1: CtxView, st1: StoreSt, eff: Eff, tracked cred: OpenInvariantCredit)
     requires
-        // [TCH-2] the batch handed to the engine (none: a refused proposal, nothing written)
-        match wb { Some(b) => st1.view == crate::ports::tikv::surface::couple::view_after(old(st_half)@.view, b), None => st1.view == old(st_half)@.view },
+        // [TCH-2] the batch handed to the engine; [TCH-3] or the refusal the engine reported: determined, nothing changed
+        match eff {
+            Eff::Wrote(b) => st1.view == crate::ports::tikv::surface::couple::view_after(old(st_half)@.view, b),
+            Eff::Refused(err, _) => st1 == old(st_half)@ && !crate::ports::tikv::surface::host_types::undetermined(err),
+        },
         inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
         old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
         old(tok).id() == inv.constant().cmd_id, old(tok).key() == cid,
@@ -1355,10 +1377,17 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         let ghost u = choose|u: int| 0 <= u < g.ins@.len() && g.ins@[u] == t.spec_cmd();
         let ghost sl = crate::ports::tikv::surface::run_model::slice_eff(g.store@.env, t.spec_cmd());
         glog_record(&mut g.glog, g.store@, st1); // [TG-1] the command's segments, recorded through the handle
-        if let Some(b) = wb { // [TCH-2] the batch crosses to the engine
-            crate::ports::tikv::surface::store::lemma_views_push(k.wbase, g.writes@, b);
-            g.writes.cross(seq![b]);
-            assert(g.writes@ =~= old_writes.push(b));
+        let ghost old_refusals = g.refusals@;
+        match eff {
+            Eff::Wrote(b) => { // [TCH-2] the batch crosses to the engine
+                crate::ports::tikv::surface::store::lemma_views_push(k.wbase, g.writes@, b);
+                g.writes.cross(seq![b]);
+                assert(g.writes@ =~= old_writes.push(b));
+            },
+            Eff::Refused(err, proposed) => { // [TCH-3] the refusal comes in from the engine
+                g.refusals.cross(seq![Refusal { cid, err, proposed }]);
+                assert(g.refusals@ =~= old_refusals.push(Refusal { cid, err, proposed }));
+            },
         }
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3] the replies keep their records

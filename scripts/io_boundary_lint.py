@@ -88,7 +88,7 @@ CASES = {
         # arrival event) and the reply handed over (`ghost_store_hand_over`, called by `execute_recorded_c` and
         # `read_get` after the hand-over)
         'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over', 'ghost_ctx_effect'],   # [TCH-2] the write batch
-                                                         fields=['SchedGhost.outs', 'SchedGhost.ins', 'SchedGhost.writes'],
+                                                         fields=['SchedGhost.outs', 'SchedGhost.ins', 'SchedGhost.writes', 'SchedGhost.refusals'],   # [TCH-3] the engine's refusals
                                                          # [TIO-4c] the two crossings are proof functions: each may be
                                                          # called only where the message really crosses
                                                          callers={'ghost_store_hand_over': ['execute_recorded_c', 'read_get'],

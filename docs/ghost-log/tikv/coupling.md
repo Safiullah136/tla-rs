@@ -2162,7 +2162,7 @@ for the sequential host. No executable line changed.
   host-less runs.
 - The side holders of state (the transaction status cache, the concurrency manager) stay trusted components; the
   host's reports (`proposal_refused`, `applied`, `lose_mem_locks`) stay trait events; no restart (§8.8).
-- `Host`'s fields stay `pub`; the port is a module of the one crate.
+- The engine's reports and the fields' visibility: done in §4.48.
 
 **Verified.** `storage::txn::scheduler`: 133 verified, 0 errors. Controls, each rejected at `lemma_call_effect`'s
 premise in `Host::effect`: the batch written and not crossed; another batch crossed (the empty one); the batch crossed
@@ -2197,6 +2197,35 @@ three listed places only. The rest of §4.46's list stands.
 Controls, each rejected: `effect_c` passing no batch after `write_held` (the crossing's premise); in
 `ghost_ctx_effect`, the crossing left out, another batch crossed (the empty one), the batch crossed twice (the
 invariant, `g.wf(k)`).
-
-
 **Gate.** `c2e6bcbf` (§4.46 and §4.47 together): six jobs pass, 10,630 verified, 0 errors, 0 notes.
+
+### 4.48 [TCH-3, TCH-4] The engine's reports, and the hosts' fields private to their module (2026-11-29, the user)
+
+**[TCH-3] The reports.** Of the reports §4.46 listed, the two hosts call one: `Engine::proposal_refused`, in the
+concurrent host's write step (the engine refuses the proposal: an error and whether the proposal was made first;
+nothing written). `Engine::applied` and `Engine::lose_mem_locks` are called by the host-less drivers alone
+(`surface/drivers.rs`), and `precheck_write_with_ctx` by nobody; they stay trait events with no record. The
+sequential host has no refusal path.
+
+- **The record.** `SchedGhost::refusals` (`IoRec<Refusal>`: the command, the error, whether proposed first), in the
+  atomic invariant: every refusal the engine reported to an executing thread, in order. Extended in
+  `ghost_ctx_effect` only, which now takes what the step did at the engine (`Eff`): `Wrote(batch)` (§4.47) or
+  `Refused(err, proposed)`. `refused_c` passes the engine's answer (two ghost arguments; no executable line changed).
+- **The statement.** At a refused step the store's value is unchanged (the whole value, not the view alone) and the
+  error is a determined one — premises of the crossing; and a clause of the invariant: every recorded refusal is
+  determined. So an undetermined outcome never leaves through this path.
+- **Not caught by the invariant:** a refused step that leaves the crossing out (the record is the engine's answers,
+  with nothing counting them). What excludes it is the lint's list of callers.
+
+**[TCH-4] Visibility.** `Host`, `CHost` and `ECell` had `pub` fields; they are now private to
+`storage::txn::scheduler` (no `pub`, tighter than `pub(crate)`): the engine, the scheduler, the commands in flight,
+and the four records of the sequential host can be read or written by that module alone. Nothing outside the module
+named them. What followed: 49 functions of the module that read the fields lost their `pub(crate)` (none was used
+outside), and the engine cell's lock predicate (`EPred::inv`) is `closed`. `SchedGhost`'s fields stay `pub`: its
+predicates (`wf`, `view`, `FinePred::inv`) are open and read by `scheduler.rs`; its records are reached through the
+ghost steps of `sched_ghost.rs`, which the lint lists.
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 184 verified, 0 errors.
+Controls, six, each rejected: a write passed as a refusal; a refusal with no determinacy premise; a refused step
+allowed to change the store's value; and §4.47's three on the write record (left out, another batch, twice).
+
