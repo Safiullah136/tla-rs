@@ -2965,3 +2965,31 @@ record. The asynchronous case of the first step stays the host's premise (user's
 - *Negative controls* (`scripts/request_channel_negative_controls.sh`): `prop_label` reading the entry's context
   (`Raft::append_entry` must fail); `propose` without the record (`RawNode::propose` must fail); `read_index`
   recording an empty context (`RawNode::read_index` must fail).
+  Three of three rejected.
+
+**A26-5 as built (2026-11-29, branch `raftrs-io-channels`).** The channel table and its lint.
+
+- *The table* (`scripts/raftrs_channel_lint.py`; `--table` prints it). Every position at which something crosses
+  between the node and the outside, with one kind each: every parameter and the return value of every public
+  function of `Node`; every public accessor of `Ready` and `LightReady`; every executable method of the `Storage`
+  trait. Kinds: `record:<field>` (on an I/O record, bound to the log by that record's IOMatch), `contract` (bound
+  by a pre- or postcondition), `query` (a projection of the replay), `config` (a constructor's argument, gated),
+  `status` (an error code or flag), `ready` (the object whose fields are classified at their accessors), `proof`,
+  and `open` (crosses, nothing binds it, the reason beside it).
+- *The lint* (lint job of `scripts/ci_local.sh`, CI). Fails when a public function, an accessor or a trait method
+  is not in the table, when one's positions differ from the table's, or when a `record:` names a field `RawNode`
+  does not have. A change of the API reaches the table before the gate.
+- *The count today.* 85 positions: record 21, contract 23, query 3, config 5, status 9, ready 4, proof 4, open 16.
+- *The open ones.* The logger (two); `propose`'s context (carried in the entry, the views read the payload only);
+  `transfer_leader`'s target (a host command, any target is the specification's); the progress hints
+  (`report_unreachable`, `report_snapshot`: three); `on_entries_fetched`'s context (asynchronous fetching, not
+  scheduled); the local knobs (`set_priority`, `skip_bcast_commit`, `set_batch_append`); `mut_store` (the host's
+  store, outside the verified region); `apply_conf_change_v2`'s returned `ConfState` (its `Ok` is bound, its
+  content is not); `snap` (the pending snapshot, no contract at this function); `Ready::ss` (the soft state: no
+  contract binds leader id and role to the replay); `Ready::must_sync` (advisory).
+- *What the table is and is not.* The lint checks that the table is complete against the code's signatures; it
+  does not check that a kind is right. The kinds were assigned by reading each function's contract; three were
+  wrong at first and corrected against the contracts (`apply_conf_change_v2`'s result, `snap`, `transfer_leader`'s
+  target). A `contract` row says a clause exists, not how much it says: the `Storage` rows and `advance`'s `rd`
+  are as strong as the contracts the earlier steps describe. Not in the table: `Status` (not forwarded by
+  `Node`), anything a host does with `unsafe`.
