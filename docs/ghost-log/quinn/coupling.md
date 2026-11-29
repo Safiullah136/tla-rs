@@ -911,3 +911,41 @@ format to it. A weakened tie is still implied by `rel`, so only the direction ba
 **Gate (2026-11-22).** On `77951c33` (this branch with `origin/main` `f35f157a` merged in), clean and pushed:
 format, lint, test, rolling, mako, drift all pass; rolling 10,436 verified, 0 errors; 0 trigger notes. Logs in
 `~/gate-logs/quinn-statematch-77951c33`. Not merged into `main`.
+
+## 10. Q10: the channels other than frames (2026-11-29, the user; raft-rs A26's kinds, `theory/contract-framework.md` §8.8)
+
+The stream layer has no storage. Besides frames, what crosses its boundary is the application (bytes written and
+read, the calls that open, finish, reset and stop a stream), the host's reports and configuration, and the queries.
+The survey of 2026-11-28 found the application's calls already steps of the log with their bytes stated
+(`logged_app`, `logged_read`, `read_matches`). This step adds the queries that have a reading in the replay. No
+executable line changed.
+
+**Queries, as projections of the replay** (each under `coupled_live`, stated as the clause's premise):
+
+| Query | Its result, in the replay's terms |
+|---|---|
+| `Streams::accept` | the id handed to the application has the direction asked for and an index below `peer_opened(dir)`: a stream the peer opened (`rx_rb` / `rx_ru` of the replay) |
+| `Streams::remote_open_streams` | at most `peer_opened(dir)` |
+| `StreamsState::write_limit` | at most `conn_credit_left()`: the peer's MAX_DATA less the bytes written on all streams (`peer_max_data - out_total`) |
+
+`peer_opened` and `conn_credit_left` are two small spec functions over `g()`, the replay; `lemma_queries` reads them
+off the code through the relation's counters (`couple::lemma_rel_counters`).
+
+**Excluded, with the reason.**
+- Stream events (`poll`): the `opened` flags, the event queue and the blocked list are not in the view (§2.4), and no
+  invariant ties them to the log; `Readable` and `Writable` are hints with no meaning in the specification. Tying
+  `Opened`, `Finished` and `Stopped` needs new invariant clauses over the queue: left for a later step.
+- `SendStream::stopped`, `priority`, `received_reset`'s code: a handle's id is the host's (finding Q6), so nothing says
+  the stream is one the replay has opened; the error codes are not quantities of the specification.
+- The host's reports of acknowledgement and loss (`received_ack_of`, `retransmit`, `reset_acked`): trusted premises
+  (`ack_ok`, `lost_ok`, roadmap §2). Stating them over the send record needs the history of ranges sent and
+  acknowledged, which the view leaves out.
+- Configuration (`set_params`, the window setters), the transmit hints, `Retransmits`, the frame statistics:
+  scheduling and configuration, no state of the specification.
+- Direct access: `StreamsState` has no `pub` field; the reference into it (`Streams::state`) is compiled for fuzzing
+  only.
+
+**Verified.** The 29 quinn and QUIC modules: 482 verified, 0 errors. Controls, each a stronger claim in place of a
+statement, the function re-verified alone, each rejected at that postcondition: `accept` with the index one further
+below; `remote_open_streams` strictly below; `write_limit` strictly below the credit left.
+
