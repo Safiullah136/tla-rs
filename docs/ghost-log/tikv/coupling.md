@@ -2304,3 +2304,5 @@ getter on the reader's snapshot, off the lock) is stated against the snapshot's 
 Controls, three wrong claims, none accepted: the reader's snapshot as a projection of the empty history, and of
 another store's (both: postcondition not satisfied); the command's snapshot as a projection of the empty history (not
 proved: the resource limit ran out).
+
+**Gate.** `0b01aa84`: six jobs pass, 10,631 verified, 0 errors, 0 notes; the regression harness identical (671 lines).
