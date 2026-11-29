@@ -949,3 +949,6 @@ off the code through the relation's counters (`couple::lemma_rel_counters`).
 statement, the function re-verified alone, each rejected at that postcondition: `accept` with the index one further
 below; `remote_open_streams` strictly below; `write_limit` strictly below the credit left.
 
+**Gate.** Green on `8b7f91ec`, six jobs: 10,626 verified, 0 errors, 0 trigger notes; the audit surfaces match; step
+contracts no new gap; harness 671 lines identical; tests 2,733/0; Mako and drift pass. Logs:
+`~/gate-logs/quinn-channels-8b7f91ec`.
