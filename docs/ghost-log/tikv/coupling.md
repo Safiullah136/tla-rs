@@ -2198,3 +2198,5 @@ Controls, each rejected: `effect_c` passing no batch after `write_held` (the cro
 `ghost_ctx_effect`, the crossing left out, another batch crossed (the empty one), the batch crossed twice (the
 invariant, `g.wf(k)`).
 
+
+**Gate.** `c2e6bcbf` (§4.46 and §4.47 together): six jobs pass, 10,630 verified, 0 errors, 0 notes.
