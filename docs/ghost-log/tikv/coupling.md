@@ -2277,3 +2277,6 @@ that contract (`host-contract.md` §1; `trusted.txt`); `max_ts` is bumped and ne
 Controls, four, each rejected: in the sequential `on_write_finished`, the crossing left out, another status crossed
 (the pair swapped), the status crossed twice; a status crossed at the arrival (`lemma_call_arrive`'s premise).
 
+
+**Gate.** `3820c0f2` (§4.48 and §4.49 together): six jobs pass, 10,631 verified, 0 errors, 0 notes; the regression
+harness identical (671 lines). The gate on `d35e68e9` failed at the harness's build (§4.48, visibility).
