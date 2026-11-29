@@ -2157,9 +2157,7 @@ for the sequential host. No executable line changed.
   `lemma_call_arrive`: nothing written; `lemma_call_effect`: `wrote`); the four steps meet them with no further proof.
 
 **Not done.**
-- The concurrent host (`CHost`): its two write paths (`write_held` and `try_write_in_memory`) run inside critical
-  sections, and the record would live in the atomic invariant (`SchedGhost`), as `outs` and `ins` do. Left for a
-  later step; it is the larger half.
+- The concurrent host (`CHost`): done in §4.47.
 - The drivers that call `Engine::write` directly (`surface/drivers.rs`) keep no record: they are the earlier,
   host-less runs.
 - The side holders of state (the transaction status cache, the concurrency manager) stay trusted components; the
@@ -2169,4 +2167,34 @@ for the sequential host. No executable line changed.
 **Verified.** `storage::txn::scheduler`: 133 verified, 0 errors. Controls, each rejected at `lemma_call_effect`'s
 premise in `Host::effect`: the batch written and not crossed; another batch crossed (the empty one); the batch crossed
 twice.
+
+### 4.47 [TCH-2] The storage channel of the concurrent host, recorded (2026-11-29, the user)
+
+§4.46 for `CHost`. Its two write paths (`effect_c`: `Engine::write_held`; `effect_mem_c`: `Engine::try_write_in_memory`,
+the peer's in-memory table) run under the command's latches and the engine's lock, and both end in one ghost step,
+`ghost_ctx_effect`, which opens the atomic invariant. No executable line changed.
+
+- **The record.** `SchedGhost::writes` (`IoRec<Seq<Modify>>`), in the atomic invariant beside `ins` and `outs`: every
+  batch an executing thread handed to the engine, in order. Made empty in `cnew_parts`; extended in `ghost_ctx_effect`
+  only, which now takes the batch (`wb`): `Some(b)` requires the engine's new view to be `view_after` of the old one and
+  `b`; `None` (a refused proposal, `refused_c`) requires the view unchanged. The lint lists the field, the crossing and
+  its three callers.
+- **The statement.** A thread of the concurrent host cannot speak of "before and after its call": other threads
+  write in between. So the statement is a clause of the invariant, over the whole record:
+  `store.view == views_after(k.wbase, writes)` — the engine's applied view is the view the host was made with
+  (`SchedK::wbase`, in the invariant's constant, so it cannot move) with the recorded batches applied in order.
+  `lemma_inv_writes` reads it off a state of the invariant.
+- **Nothing else moves the view.** The four other ghost steps that update the store's value (`ghost_store_env`,
+  `ghost_store_other`, `ghost_store_decide`, `ghost_store_decide_for`) each gained the premise that the view stands;
+  their callers meet it from the `Engine` trait's postconditions with no further proof.
+
+**Not done.** The record says which batches reached the engine and in what order; it does not say which command wrote
+which batch (the history's segments do, through `store_inv`). A crossing of an empty batch at a step that wrote nothing
+would not be caught by the invariant (the view is the same); what excludes it is that the crossing is called at the
+three listed places only. The rest of §4.46's list stands.
+
+**Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 184 verified, 0 errors.
+Controls, each rejected: `effect_c` passing no batch after `write_held` (the crossing's premise); in
+`ghost_ctx_effect`, the crossing left out, another batch crossed (the empty one), the batch crossed twice (the
+invariant, `g.wf(k)`).
 

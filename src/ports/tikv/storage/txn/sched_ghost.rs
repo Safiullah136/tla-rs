@@ -54,6 +54,8 @@ pub ghost struct SchedK {
     pub pend_id: Loc,
     /// [TIO-6] the tickets of the requests an executing command was handed (for the history updates after its effect)
     pub srv_id: Loc,
+    /// [TCH-2] the engine's applied view when the host was made (what the write record starts from)
+    pub wbase: crate::ports::tikv::surface::views::MvccView,
 }
 
 /// The authorities: the invariant's content — and the deposited tokens of the parked commands (nobody acts on a
@@ -94,6 +96,9 @@ pub tracked struct SchedGhost {
     /// names the request it serves by the ticket.
     pub srv: GhostIMapAuth<nat, (nat, Command)>,
     pub ghost srv_next: nat,
+    /// [TCH-2, A26] The write record: every batch an executing thread handed to the engine (`write_held`, or the peer's
+    /// in-memory table when it took the batch), as it crossed, in order; crossed at the effect (`ghost_ctx_effect`) only.
+    pub writes: crate::protocol::ghost_log_io::IoRec<Seq<crate::ports::tikv::storage::kv::Modify>>,
 }
 
 impl SchedGhost {
@@ -118,6 +123,7 @@ impl SchedGhost {
         &&& super::sched_store::run_inv(self.store@.cfg, self.store@.log, self.ins@, self.outs@, self.hist) // [TIO-6]
         &&& self.srv.id() == k.srv_id && srv_ok(self.ins@, self.srv@) // [TIO-6]
         &&& forall|a: nat| #[trigger] self.srv@.dom().contains(a) ==> a < self.srv_next
+        &&& self.store@.view == crate::ports::tikv::surface::store::views_after(k.wbase, self.writes@) // [TCH-2] the view is the recorded batches applied
     }
 
     /// [T2-4c] The store's side of the invariant's value.
@@ -1293,8 +1299,10 @@ pub proof fn ghost_ctx_reply(tracked inv: &SchedInv, tracked slot_half: &mut Gho
 /// The history grew by the command's segments (`log_frame`: at its own transactions' timestamps), so every other
 /// live command and every pending arrival stays ready.
 pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut GhostVar<Map<u64, CtxView>>,
-    tracked tok: &mut CmdTok, tracked st_half: &mut GhostVar<StoreSt>, cid: u64, c1: CtxView, st1: StoreSt, tracked cred: OpenInvariantCredit)
+    tracked tok: &mut CmdTok, tracked st_half: &mut GhostVar<StoreSt>, cid: u64, c1: CtxView, st1: StoreSt, wb: Option<Seq<crate::ports::tikv::storage::kv::Modify>>, tracked cred: OpenInvariantCredit)
     requires
+        // [TCH-2] the batch handed to the engine (none: a refused proposal, nothing written)
+        match wb { Some(b) => st1.view == crate::ports::tikv::surface::couple::view_after(old(st_half)@.view, b), None => st1.view == old(st_half)@.view },
         inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
         old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
         old(tok).id() == inv.constant().cmd_id, old(tok).key() == cid,
@@ -1340,12 +1348,18 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
         tok.update(&mut g.cmd, CmdState::Done(t, false));
         let ghost log0 = g.store@.log;
+        let ghost old_writes = g.writes@;
         // [TIO-6] the command is live: it was handed in (`store_ok`), at some index of the receive record
         assert(live_cmd(v0, cid) == Some(t.spec_cmd()));
         assert(sv0.ins.contains(t.spec_cmd()));
         let ghost u = choose|u: int| 0 <= u < g.ins@.len() && g.ins@[u] == t.spec_cmd();
         let ghost sl = crate::ports::tikv::surface::run_model::slice_eff(g.store@.env, t.spec_cmd());
         glog_record(&mut g.glog, g.store@, st1); // [TG-1] the command's segments, recorded through the handle
+        if let Some(b) = wb { // [TCH-2] the batch crosses to the engine
+            crate::ports::tikv::surface::store::lemma_views_push(k.wbase, g.writes@, b);
+            g.writes.cross(seq![b]);
+            assert(g.writes@ =~= old_writes.push(b));
+        }
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3] the replies keep their records
         lemma_pend_extends(log0, st1.log, g.pend@); // [TIO-4]
@@ -1478,6 +1492,7 @@ pub proof fn ghost_store_env(tracked inv: &SchedInv, tracked st_half: &mut Ghost
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.log == old(st_half)@.log, st1.toks_id == old(st_half)@.toks_id,
         st1.others == old(st_half)@.others, st1.id == old(st_half)@.id, // [MS-1c]
         env_grows(old(st_half)@.env, st1.env),
+        st1.view == old(st_half)@.view, // [TCH-2] the view moves at the effect alone
     ensures st_half.id() == old(st_half).id(), st_half@ == st1,
     opens_invariants [ inv.namespace() ]
 {
@@ -1501,6 +1516,7 @@ pub proof fn ghost_store_other(tracked inv: &SchedInv, tracked st_half: &mut Gho
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.log == old(st_half)@.log, st1.env == old(st_half)@.env,
         st1.toks_id == old(st_half)@.toks_id, st1.id == old(st_half)@.id,
         crate::ports::tikv::surface::compose_bridge::others_grow(old(st_half)@.cfg, old(st_half)@.id, old(st_half)@.others, st1.others),
+        st1.view == old(st_half)@.view, // [TCH-2] the view moves at the effect alone
     ensures st_half.id() == old(st_half).id(), st_half@ == st1,
     opens_invariants [ inv.namespace() ]
 {
@@ -1528,6 +1544,7 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(old(st_half)@.log, t, c) ==> crate::ports::tikv::surface::compose_bridge::authorized(st1.log, t, c),
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),
         replay(st1.log).fence == replay(old(st_half)@.log).fence, replay(st1.log).mins == replay(old(st_half)@.log).mins, replay(st1.log).locks == replay(old(st_half)@.log).locks, // [T3b-4 step 2b-3]
+        st1.view == old(st_half)@.view, // [TCH-2] the view moves at the effect alone
     ensures st_half.id() == old(st_half).id(), st_half@ == st1,
     opens_invariants [ inv.namespace() ]
 {
@@ -1681,6 +1698,7 @@ pub proof fn ghost_store_decide_for(tracked inv: &SchedInv, tracked st_half: &mu
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(old(st_half)@.log, t, c) ==> crate::ports::tikv::surface::compose_bridge::authorized(st1.log, t, c),
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),
         replay(st1.log).fence == replay(old(st_half)@.log).fence, replay(st1.log).mins == replay(old(st_half)@.log).mins, replay(st1.log).locks == replay(old(st_half)@.log).locks,
+        st1.view == old(st_half)@.view, // [TCH-2] the view moves at the effect alone
         srv.id() == inv.constant().srv_id,
         crate::ports::tikv::surface::run_model::slice_eff(old(st_half)@.env, srv.value().1) ==>
             crate::ports::tikv::surface::run_model::segs_claim(old(st_half)@.cfg, old(st_half)@.log, st1.log, srv.value().1),
@@ -1719,6 +1737,14 @@ pub proof fn lemma_inv_run(k: SchedK, g: SchedGhost)
     ensures
         super::sched_store::st_run_ok(g.store@),
         super::sched_store::run_inv(g.store@.cfg, g.store@.log, g.ins@, g.outs@, g.hist),
+{
+}
+
+/// [TCH-2] What a state of the atomic invariant says of the engine's applied view: it is the view the host was made
+/// with, with the recorded batches applied in order — nothing else moved it.
+pub proof fn lemma_inv_writes(k: SchedK, g: SchedGhost)
+    requires FinePred::inv(k, g),
+    ensures g.store@.view == crate::ports::tikv::surface::store::views_after(k.wbase, g.writes@),
 {
 }
 

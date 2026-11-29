@@ -87,12 +87,13 @@ CASES = {
         # [TIO-4] the concurrent host's crossings, inside the invariant: the request delivered (`ghost_store_arrive`, the
         # arrival event) and the reply handed over (`ghost_store_hand_over`, called by `execute_recorded_c` and
         # `read_get` after the hand-over)
-        'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over'],
-                                                         fields=['SchedGhost.outs', 'SchedGhost.ins'],
+        'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over', 'ghost_ctx_effect'],   # [TCH-2] the write batch
+                                                         fields=['SchedGhost.outs', 'SchedGhost.ins', 'SchedGhost.writes'],
                                                          # [TIO-4c] the two crossings are proof functions: each may be
                                                          # called only where the message really crosses
                                                          callers={'ghost_store_hand_over': ['execute_recorded_c', 'read_get'],
-                                                                  'ghost_store_arrive': ['env_arrive']}),
+                                                                  'ghost_store_arrive': ['env_arrive'],
+                                                                  'ghost_ctx_effect': ['effect_c', 'effect_mem_c', 'refused_c']}),
     },
     'qdrant': {
         'src/ports/qdrant/host/state_machine.rs': dict(wrappers=['notify_operation']),

@@ -3970,7 +3970,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let ghost k = SchedK {
         size: latches.size, tok_id: latches.tok_id@, lat_ids: latches.var_ids@, slot_ids,
         alloc_id, pool_id, cmd_id: cmd.id(),
-        st_id: st_var.id(), arr_id: arr.id(), pend_id: pend.id(), srv_id: srv.id(),
+        st_id: st_var.id(), arr_id: arr.id(), pend_id: pend.id(), srv_id: srv.id(), wbase: st0.view, // [TCH-2]
     };
     let ghost ppred = PoolPred { pool_id, cmd_id: k.cmd_id };
     let pool = SchedPool::new_for_port();
@@ -3987,7 +3987,7 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
     // [TG-1] the store's history so far, taken behind the library's handle (it is a legal closed log: `st_run_ok`)
     let tracked glog = super::sched_store::glog_start(st0);
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0, served: None, sl: false }], srv, srv_next: 0nat }; // [TIO-4] fresh records; [TIO-6] the run starts
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0, served: None, sl: false }], srv, srv_next: 0nat, writes: crate::protocol::ghost_log_io::IoRec::new() }; // [TIO-4] fresh records; [TIO-6] the run starts
     proof {
         lemma_slots_num();
         super::sched_store::lemma_run_start(st0.cfg, st0.log); // [TIO-6]
@@ -5433,11 +5433,12 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         // [port, T2-3c, T3] `get_mut(&cid)` as remove / insert on the slot
         let mut tctx = slot.remove(&cid).unwrap();
         proof { assert(ctx_view(tctx) == h0[cid]); }
+        let ghost gbatch = batch.modifies@; // [TCH-2]
         let r = e.write_held(batch, Ghost(log1), Ghost(sch1), Tracked(tctx.toks.borrow_mut()));
         let ghost c1 = ctx_view(tctx);
         proof {
             assert(c1 == (CtxView { toks: c1.toks, ..h0[cid] }));
-            ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, c1, st_of(e), cred);
+            ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, c1, st_of(e), Some(gbatch), cred); // [TCH-2] the batch crosses
         }
         slot.insert(cid, tctx);
         proof {
@@ -5497,12 +5498,13 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         let mut tctx = slot.remove(&cid).unwrap();
         proof { assert(ctx_view(tctx) == h0[cid]); }
         // [PL-8] the table's write (`try_write_in_memory`): the effect when it takes the batch, nothing otherwise
+        let ghost gbatch = batch.modifies@; // [TCH-2]
         let r = e.try_write_in_memory(batch, Ghost(log1), Ghost(sch1), Tracked(tctx.toks.borrow_mut()));
         let ghost c1 = ctx_view(tctx);
         proof {
             if r {
                 assert(c1 == (CtxView { toks: c1.toks, ..h0[cid] }));
-                ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, c1, st_of(e), cred);
+                ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, c1, st_of(e), Some(gbatch), cred); // [TCH-2] the batch crosses
             } else {
                 assert(c1 == h0[cid]);
             }
@@ -5553,7 +5555,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 implies crate::ports::tikv::surface::ready::txn_kept(s0, s0, t) by {}
             assert(log_frame(s0, s0, tok.value()->Taken_0.spec_cmd()));
             crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(st0.cfg, st0.log, tok.value()->Taken_0.spec_cmd()); // [TIO-6] no segment
-            ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, h0[cid], st0, cred);
+            ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, h0[cid], st0, None, cred); // [TCH-2] nothing written
             assert(half@ =~= h0);
             lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
         }

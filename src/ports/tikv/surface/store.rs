@@ -59,6 +59,22 @@ pub open spec fn wrote(w0: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, w1
     ||| exists|b: Seq<crate::ports::tikv::storage::kv::Modify>| #[trigger] crate::protocol::ghost_log_io::crossed(w0, w1, seq![b]) && v1 == view_after(v0, b)
 }
 
+/// [TCH-2] The view after the recorded batches, in their order, from a starting view (the concurrent host's statement:
+/// its write record is the atomic invariant's, so the relation is an invariant over the whole record, not a step's).
+pub open spec fn views_after(v: MvccView, ws: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>) -> MvccView
+    decreases ws.len(),
+{
+    if ws.len() == 0 { v } else { view_after(views_after(v, ws.drop_last()), ws.last()) }
+}
+
+/// [TCH-2] One more batch crossed: the view after is that batch applied.
+pub proof fn lemma_views_push(v: MvccView, ws: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, b: Seq<crate::ports::tikv::storage::kv::Modify>)
+    ensures views_after(v, ws.push(b)) == view_after(views_after(v, ws), b),
+{
+    assert(ws.push(b).drop_last() =~= ws);
+    assert(ws.push(b).last() == b);
+}
+
 /// `Lock::check_ts_conflict` without bypass locks (`lock_lets_through` with an empty set): the lock does not block
 /// a read at `ts`.
 pub open spec fn lets_through_unbypassed(lock: Lock, key: Key, ts: TimeStamp) -> bool {
