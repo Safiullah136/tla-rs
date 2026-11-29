@@ -2851,3 +2851,6 @@ snapshot clauses, from the record.
   lemma (`lemma_handed_push`).
 - *Negative controls* (`scripts/persist_channel_negative_controls.sh`, 5 and 6): `store_holds` without the
   entries' terms, `handed_window` without the entries; `lemma_storage_of_record` must fail on both.
+  Six of six rejected.
+- *Gate.* `4656a7c8`, the six jobs green on a clean pushed tree: 10,690 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-4656a7c8`. Branch pushed, not merged.
