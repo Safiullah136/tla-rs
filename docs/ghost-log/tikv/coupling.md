@@ -2216,13 +2216,18 @@ sequential host has no refusal path.
 - **Not caught by the invariant:** a refused step that leaves the crossing out (the record is the engine's answers,
   with nothing counting them). What excludes it is the lint's list of callers.
 
-**[TCH-4] Visibility.** `Host`, `CHost` and `ECell` had `pub` fields; they are now private to
-`storage::txn::scheduler` (no `pub`, tighter than `pub(crate)`): the engine, the scheduler, the commands in flight,
-and the four records of the sequential host can be read or written by that module alone. Nothing outside the module
-named them. What followed: 49 functions of the module that read the fields lost their `pub(crate)` (none was used
-outside), and the engine cell's lock predicate (`EPred::inv`) is `closed`. `SchedGhost`'s fields stay `pub`: its
-predicates (`wf`, `view`, `FinePred::inv`) are open and read by `scheduler.rs`; its records are reached through the
-ghost steps of `sched_ghost.rs`, which the lint lists.
+**[TCH-4] Visibility.** The sequential host's records (`outs`, `ins`, `writes`, `cached`, the log handle `glog`) and
+its scheduler and snapshots are private to `storage::txn::scheduler` (no `pub`, tighter than `pub(crate)`): that module
+alone can read or write them. The regression harness (`scripts/bench/tikv/harness.rs`, a module of the same crate) is
+the host's client: it reads the engine and the commands in flight (`e`, `inflight`: `pub(crate)`) and calls the five
+steps (`new`, `arrive`, `run_next`, `effect`, `deadline`: `pub(crate)`), whose contracts now read the fields through
+closed accessors (`e_s()`, `sched_s()`, `inflight_s()`, `snaps_s()`, `outs_s()`, `ins_s()`, `writes_s()`,
+`cached_s()`) and closed predicates (`host_inv`, `host_call`, `live`). The module's other functions over `Host` (the
+lemmas, the run theorems) lost their `pub(crate)`: nothing outside used them. `CHost` and `ECell` keep crate
+visibility: they hold no record (the concurrent host's records are `SchedGhost`'s), and the harness and the lock
+predicate read their fields. `SchedGhost`'s fields stay `pub`: its predicates (`wf`, `view`, `FinePred::inv`) are open
+and read by `scheduler.rs`; its records are reached through the ghost steps of `sched_ghost.rs`, which the lint lists.
+(First cut `d35e68e9` made `CHost` and `ECell` private too and broke the harness's build; the gate caught it.)
 
 **Verified.** `storage::txn::scheduler`, `storage::txn::sched_ghost`, `surface::store`: 184 verified, 0 errors.
 Controls, six, each rejected: a write passed as a refusal; a refusal with no determinacy premise; a refused step

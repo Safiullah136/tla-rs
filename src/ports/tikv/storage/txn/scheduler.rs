@@ -3022,9 +3022,9 @@ pub struct InFlights {
 #[verifier::reject_recursive_types(E)]
 #[verifier::reject_recursive_types(L)]
 pub struct Host<E: Engine, L: LockManager> {
-    e: E,
+    pub(crate) e: E,
     sched: TxnScheduler<E, L>,
-    inflight: InFlights,
+    pub(crate) inflight: InFlights,
     snaps: Vec<E::Snap>,
     /// [TIO-1, A24] The send record: every reply handed to a client, with its reading (`Some`: one the spec observes),
     /// crossed by the reply interface (`SchedulerTaskCallback::execute_recorded`) only.
@@ -3044,6 +3044,16 @@ pub struct Host<E: Engine, L: LockManager> {
 }
 
 impl<E: Engine, L: LockManager> Host<E, L> {
+    // [TCH-4] The fields as the crate reads them in contracts: the records and the scheduler are the module's.
+    pub(crate) closed spec fn e_s(&self) -> E { self.e }
+    pub(crate) closed spec fn sched_s(&self) -> TxnScheduler<E, L> { self.sched }
+    pub(crate) closed spec fn inflight_s(&self) -> InFlights { self.inflight }
+    pub(crate) closed spec fn snaps_s(&self) -> Vec<E::Snap> { self.snaps }
+    pub(crate) closed spec fn outs_s(&self) -> Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::tikv::surface::store::Out>> { self.outs }
+    pub(crate) closed spec fn ins_s(&self) -> Tracked<crate::protocol::ghost_log_io::IoRec<Command>> { self.ins }
+    pub(crate) closed spec fn writes_s(&self) -> Tracked<crate::protocol::ghost_log_io::IoRec<Seq<crate::ports::tikv::storage::kv::Modify>>> { self.writes }
+    pub(crate) closed spec fn cached_s(&self) -> Tracked<crate::protocol::ghost_log_io::IoRec<(TimeStamp, TimeStamp)>> { self.cached }
+
     /// `c` is in flight.
     spec fn executing(&self, c: u64) -> bool {
         exists|i: int| 0 <= i < self.inflight.entries@.len() && (#[trigger] self.inflight.entries@[i]).cid == c
@@ -3052,7 +3062,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         choose|i: int| 0 <= i < self.inflight.entries@.len() && (#[trigger] self.inflight.entries@[i]).cid == c
     }
     /// The live command of a cid: in flight (the host holds it) or the scheduler's (queued, parked or pooled).
-    spec fn live(&self, c: u64) -> Option<Command> {
+    pub(crate) closed spec fn live(&self, c: u64) -> Option<Command> {
         if self.executing(c) { Some(self.inflight.entries@[self.inflight_idx(c)].cmd) }
         else { self.sched.inner.cmd_of(c) }
     }
@@ -3075,7 +3085,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
 
     /// The host's invariant. [TIO-2] The facts on the scheduler, the store and the replies (`host_inv_core`), and that
     /// every live command was handed in (`rx_ok`).
-    spec fn host_inv(&self) -> bool {
+    pub(crate) closed spec fn host_inv(&self) -> bool {
         self.host_inv_core() && self.rx_ok()
     }
 
@@ -3131,10 +3141,10 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
-    fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Host<E, L>)
+    pub(crate) fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Host<E, L>)
         requires run_ok(&e), latch_size > 0,
             crate::ports::tikv::surface::onepc::onepc_prims_ok(e.cfg(), replay(e.log())), // [1PC-4c]
-        ensures r.host_inv(), r.e.cfg() == e.cfg(), r.e.log() == e.log(), r.e.env() == e.env(), r.e.view() == e.view(),
+        ensures r.host_inv(), r.e_s().cfg() == e.cfg(), r.e_s().log() == e.log(), r.e_s().env() == e.env(), r.e_s().view() == e.view(),
     {
         let mut e1 = e;
         let toks = e1.fresh_tokens();
@@ -3157,15 +3167,15 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// transactions no live command acts for. It is scheduled: its latches acquired and the task pooled, or the
     /// command parked.
     #[verifier::rlimit(60)] // [T2-3d] the live-command clauses over every kind
-    fn arrive(&mut self, c: Command, cb: StorageCallback)
+    pub(crate) fn arrive(&mut self, c: Command, cb: StorageCallback)
         requires
             old(self).host_inv(),
-            cmd_ready(old(self).e.cfg(), old(self).e.id(), old(self).e.log(), old(self).e.env(), old(self).e.others(), c), cmd_ticketed(old(self).e.env(), c), // [T3b-4 step 2b]
+            cmd_ready(old(self).e_s().cfg(), old(self).e_s().id(), old(self).e_s().log(), old(self).e_s().env(), old(self).e_s().others(), c), cmd_ticketed(old(self).e_s().env(), c), // [T3b-4 step 2b]
             forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> txns_disjoint(c, old(self).live(c2).unwrap()),
-            old(self).sched.inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
-        ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
-            crate::protocol::ghost_log_io::recvd_gains(old(self).ins@@, self.ins@@, seq![c]), // [TIO-2] the request crossed
-            crate::protocol::ghost_log_io::sent_same(old(self).outs@@, self.outs@@), // [TIO-2] no reply
+            old(self).sched_s().inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
+        ensures self.host_inv(), self.e_s() == old(self).e_s(), self.inflight_s().entries@ == old(self).inflight_s().entries@, self.snaps_s()@ == old(self).snaps_s()@,
+            crate::protocol::ghost_log_io::recvd_gains(old(self).ins_s()@@, self.ins_s()@@, seq![c]), // [TIO-2] the request crossed
+            crate::protocol::ghost_log_io::sent_same(old(self).outs_s()@@, self.outs_s()@@), // [TIO-2] no reply
             host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         let ghost h0 = *self;
@@ -3249,16 +3259,16 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// The host runs the next ready task: the deadline check, the snapshot, the ownership of the context; the
     /// command is in flight from then on (or finished with `DeadlineExceeded`).
     #[verifier::rlimit(80)] // [T2-3c] the host's invariant is wide (the four facts per in-flight entry)
-    fn run_next(&mut self)
+    pub(crate) fn run_next(&mut self)
         requires
             old(self).host_inv(),
             // [T2-3d] the host contract: the request about to run fits the byte counter at the view it snapshots (a check's
             // pushed record)
-            old(self).sched.inner.sched_worker_pool.ready@.len() > 0 ==>
-                cmd_view_ok(old(self).sched.inner.sched_worker_pool.ready@[0].spec_cmd(), old(self).e.view()),
-        ensures self.host_inv(), self.e == old(self).e,
+            old(self).sched_s().inner.sched_worker_pool.ready@.len() > 0 ==>
+                cmd_view_ok(old(self).sched_s().inner.sched_worker_pool.ready@[0].spec_cmd(), old(self).e_s().view()),
+        ensures self.host_inv(), self.e_s() == old(self).e_s(),
             // [TIO-3] IOMatch at the step: a deadline error at most (and the woken commands'), no request taken
-            crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
+            crate::ports::tikv::surface::store::replied(old(self).outs_s()@@, self.outs_s()@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins_s()@@, self.ins_s()@@),
             host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]
@@ -3462,22 +3472,22 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// history and composed, the write under its latches (`effect_hook`), the finish with its wake-ups
     /// (`on_write_finished`); or, the certificate failing, the error reply and the release (`finish_with_err`).
     #[verifier::rlimit(80)] // [T2-3c] the host's invariant is wide (the four facts per in-flight entry)
-    fn effect(&mut self, idx: usize, ctx: WriteContext<'_, L>)
+    pub(crate) fn effect(&mut self, idx: usize, ctx: WriteContext<'_, L>)
         requires
             ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g] the prewrite's gate reads it
-            old(self).host_inv(), idx < old(self).inflight.entries@.len(),
+            old(self).host_inv(), idx < old(self).inflight_s().entries@.len(),
         ensures
             self.host_inv(),
-            self.e.cfg() == old(self).e.cfg(), self.e.env() == old(self).e.env(), extends(old(self).e.log(), self.e.log()),
-            self.e.toks_id() == old(self).e.toks_id(),
+            self.e_s().cfg() == old(self).e_s().cfg(), self.e_s().env() == old(self).e_s().env(), extends(old(self).e_s().log(), self.e_s().log()),
+            self.e_s().toks_id() == old(self).e_s().toks_id(),
             // [TIO-3] IOMatch at the step: the command's reply (its status, when the spec observes it) or its error, then
             // the woken commands' errors; no request taken
-            exists|rep: Option<crate::ports::tikv::surface::store::Reply>| #[trigger] crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, rep),
-            crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
+            exists|rep: Option<crate::ports::tikv::surface::store::Reply>| #[trigger] crate::ports::tikv::surface::store::replied(old(self).outs_s()@@, self.outs_s()@@, rep),
+            crate::protocol::ghost_log_io::recvd_same(old(self).ins_s()@@, self.ins_s()@@),
             // [TIO-5c] the receive half per segment: a first-slice effect's segments claim only the facts its command carries
-            self.e.id() == old(self).e.id(),
-            crate::ports::tikv::surface::run_model::slice_eff(old(self).e.env(), old(self).inflight.entries@[idx as int].cmd) ==>
-                crate::ports::tikv::surface::run_model::segs_claim(old(self).e.cfg(), old(self).e.log(), self.e.log(), old(self).inflight.entries@[idx as int].cmd),
+            self.e_s().id() == old(self).e_s().id(),
+            crate::ports::tikv::surface::run_model::slice_eff(old(self).e_s().env(), old(self).inflight_s().entries@[idx as int].cmd) ==>
+                crate::ports::tikv::surface::run_model::segs_claim(old(self).e_s().cfg(), old(self).e_s().log(), self.e_s().log(), old(self).inflight_s().entries@[idx as int].cmd),
             host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         proof { crate::ports::tikv::surface::store::lemma_replied_refl(self.outs@@, None); } // [TIO-3]
@@ -3623,6 +3633,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 }
             }
         }
+        proof { assert(self.outs_s() == self.outs && h0.outs_s() == h0.outs); } // [TCH-4] the accessors' terms, for the reply's witness
     }
 
     /// After a command's effect or error (`cid` gone from the scheduler and the host's hands), with the other live
@@ -3712,11 +3723,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     }
 
     /// The deadline event of a command fires: its callback is taken and answered (if not owned already).
-    fn deadline(&mut self, cid: u64)
+    pub(crate) fn deadline(&mut self, cid: u64)
         requires old(self).host_inv(),
-        ensures self.host_inv(), self.e == old(self).e,
+        ensures self.host_inv(), self.e_s() == old(self).e_s(),
             // [TIO-3] IOMatch at the step: the deadline error, if the event owned the context; no request taken
-            crate::ports::tikv::surface::store::replied(old(self).outs@@, self.outs@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins@@, self.ins@@),
+            crate::ports::tikv::surface::store::replied(old(self).outs_s()@@, self.outs_s()@@, None), crate::protocol::ghost_log_io::recvd_same(old(self).ins_s()@@, self.ins_s()@@),
             host_call(*old(self), *self), // [TIO-5c] one call of a store, as the run model reads it
     {
         let ghost h0 = *self;
@@ -5599,8 +5610,8 @@ verus! {
 /// The engine's cell: the engine, the store's half (reading the engine), the transactions-in-use half.
 #[verifier::reject_recursive_types(E)]
 pub struct ECell<E: Engine> {
-    e: E,
-    st_half: Tracked<GhostVar<StoreSt>>,
+    pub e: E,
+    pub st_half: Tracked<GhostVar<StoreSt>>,
     // [TIO-4] the replies' half is gone: the send record is the atomic invariant's (`SchedGhost::outs`), crossed at the
     // hand-over, with no lock held
 }
@@ -5609,7 +5620,7 @@ pub struct ECell<E: Engine> {
 pub struct EPred { pub st_id: Loc }
 
 impl<E: Engine> RwLockPredicate<ECell<E>> for EPred {
-    closed spec fn inv(self, c: ECell<E>) -> bool { // [TCH-4] the cell's fields are the module's
+    open spec fn inv(self, c: ECell<E>) -> bool {
         &&& c.st_half@.id() == self.st_id && c.st_half@@ == st_of(&c.e)
     }
 }
@@ -5618,8 +5629,8 @@ impl<E: Engine> RwLockPredicate<ECell<E>> for EPred {
 #[verifier::reject_recursive_types(E)]
 #[verifier::reject_recursive_types(L)]
 pub struct CHost<E: Engine, L: LockManager> {
-    e: RwLock<ECell<E>, EPred>,
-    sched: CTxnSchedulerInner<L>,
+    pub(crate) e: RwLock<ECell<E>, EPred>,
+    pub(crate) sched: CTxnSchedulerInner<L>,
 }
 
 /// What the executing thread holds of its command between `run_next` and `effect`: its `Taken`, owned token
@@ -5639,16 +5650,16 @@ pub open spec fn exec_ok(k: SchedK, f: InFlight, vsnap: MvccView, tok: CmdTok) -
 }
 
 impl<E: Engine, L: LockManager> CHost<E, L> {
-    spec fn k(&self) -> SchedK { self.sched.k() }
+    pub(crate) open spec fn k(&self) -> SchedK { self.sched.k() }
 
-    spec fn wf(&self) -> bool {
+    pub(crate) open spec fn wf(&self) -> bool {
         &&& self.sched.wf()
         &&& self.e.pred() == (EPred { st_id: self.k().st_id })
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; the store's value
     /// is the engine's; nothing is live, nothing pending, no transaction in use.
-    fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Self)
+    pub(crate) fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Self)
         requires run_ok(&e), latch_size > 0,
             crate::ports::tikv::surface::onepc::onepc_prims_ok(e.cfg(), replay(e.log())), // [1PC-4c]
         ensures r.wf(),
@@ -5670,7 +5681,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// evidence; the freshness is the effect's to check). Its arrival token out. [T2-4e] No premise about the other
     /// commands' transactions: two commands of one transaction may be in flight together. [T4c-H3j] No acquire (its P-1
     /// is not kept here: `fine_stable`).
-    fn env_arrive(&self, cell: &mut ECell<E>, Ghost(cmd): Ghost<Command>) -> (r: Tracked<GhostIPointsTo<nat, Command>>)
+    pub(crate) fn env_arrive(&self, cell: &mut ECell<E>, Ghost(cmd): Ghost<Command>) -> (r: Tracked<GhostIPointsTo<nat, Command>>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
             super::sched_store::fine_stable(old(cell).e.cfg(), old(cell).e.id(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), cmd), // [T4c-H3j]
@@ -5684,7 +5695,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     }
 
     /// The TSO begins transaction `t` (`Engine::begin` under the lock; the store's half follows).
-    fn env_begin(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>)
+    pub(crate) fn env_begin(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
             old(cell).e.cfg().c.dom().contains(t), t > replay(old(cell).e.env()).clock, t > replay(old(cell).e.env()).safe_point, // [GC]
@@ -5708,7 +5719,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     }
 
     /// The TSO issues a read timestamp.
-    fn env_snapshot_ts(&self, cell: &mut ECell<E>, Ghost(ts): Ghost<int>)
+    pub(crate) fn env_snapshot_ts(&self, cell: &mut ECell<E>, Ghost(ts): Ghost<int>)
         requires self.wf(), self.e.pred().inv(*old(cell)), ts > replay(old(cell).e.env()).clock, ts > replay(old(cell).e.env()).safe_point, // [GC] P-GC2
         ensures
             self.e.pred().inv(*cell),
@@ -5729,7 +5740,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     }
 
     /// The TSO issues `t`'s commit timestamp (`Engine::issue_commit`'s premises on the locked engine).
-    fn env_issue_commit(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>, Ghost(ts): Ghost<int>)
+    pub(crate) fn env_issue_commit(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>, Ghost(ts): Ghost<int>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
             old(cell).e.cfg().c.dom().contains(t), ts > replay(old(cell).e.env()).clock,
@@ -5847,7 +5858,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// segment on the history, which keeps every live command's stable facts (the store's half follows: a read touches
     /// the recorded reads alone). The getter runs off the lock (`read_get`). The read's timestamp is the TSO's
     /// (`snapshotted`) and its key hosted: the caller's premises (the environment's).
-    fn read_snap(&self, cell: &mut ECell<E>, cm: &ConcurrencyManager, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp,
+    pub(crate) fn read_snap(&self, cell: &mut ECell<E>, cm: &ConcurrencyManager, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp,
         Tracked(tk_out): Tracked<&mut super::sched_ghost::ReplyTicket>) // [TIO-4] the read reply's ticket
         -> (r: crate::ports::tikv::storage::txn::Result<E::Snap>)
         requires
@@ -5988,7 +5999,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 
     /// A request arrives at the scheduler with its arrival token: scheduled (its latches acquired and the task
     /// pooled, or the command parked).
-    fn arrive(&self, c: Command, cb: StorageCallback, Tracked(arr): Tracked<GhostIPointsTo<nat, Command>>)
+    pub(crate) fn arrive(&self, c: Command, cb: StorageCallback, Tracked(arr): Tracked<GhostIPointsTo<nat, Command>>)
         requires self.wf(), arr.id() == self.k().arr_id, arr.value() == c,
     {
         let (cid, Tracked(itok)) = self.sched.gen_id();
@@ -5999,7 +6010,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// The next ready task is run by this thread: the deadline check, the snapshot (under the engine's read lock,
     /// with the store's agreement), the ownership; the command is in flight from then on, in this thread's hands
     /// (or finished with `DeadlineExceeded`).
-    fn run_next(&self) -> (r: Option<(InFlight, E::Snap, Tracked<CmdTok>)>)
+    pub(crate) fn run_next(&self) -> (r: Option<(InFlight, E::Snap, Tracked<CmdTok>)>)
         requires self.wf(),
         ensures r is Some ==> exec_ok(self.k(), r.unwrap().0, r.unwrap().1.mvcc_view(), r.unwrap().2@) && cmd_view_ok(r.unwrap().0.cmd, r.unwrap().1.mvcc_view()),
     {
@@ -6067,7 +6078,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// the history (`run_effect`), the write under its latches (`effect_c`); then the finish with its wake-ups
     /// (`on_write_finished`). Or, the certificate failing, the error reply and the release (`finish_with_err`).
     #[verifier::rlimit(60)]
-    fn effect(&self, f: InFlight, snap: E::Snap, Tracked(tok): Tracked<CmdTok>, ctx: WriteContext<'_, L>)
+    pub(crate) fn effect(&self, f: InFlight, snap: E::Snap, Tracked(tok): Tracked<CmdTok>, ctx: WriteContext<'_, L>)
         requires self.wf(), exec_ok(self.k(), f, snap.mvcc_view(), tok), ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
     {
         let InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v0) } = f;
@@ -6234,7 +6245,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     }
 
     /// The deadline event of a command fires: its callback is taken and answered (if not owned already).
-    fn deadline(&self, cid: u64)
+    pub(crate) fn deadline(&self, cid: u64)
         requires self.wf(),
     {
         self.sched.host_deadline_exceeded(cid);
@@ -6246,7 +6257,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 
     /// One round of a worker: the next ready task run to its effect, if there is one (the write context from the
     /// scheduler's lock manager, concurrency manager and status cache; the statistics the worker's own).
-    fn work_once(&self, stats: &mut Statistics) -> (r: bool)
+    pub(crate) fn work_once(&self, stats: &mut Statistics) -> (r: bool)
         requires self.wf(),
     {
         // [fix 2026-11-03] a deferred error finish first (upstream: the spawned finish task, run by a pool thread)
@@ -6294,7 +6305,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 /// A worker thread over a shared host (`vstd::thread::spawn`): the closure's precondition is the host's
 /// well-formedness, which every thread sharing the `Arc` has; the steps' contracts are the theorem over any
 /// interleaving (the invariant is the atomic invariant's, held at every instant).
-fn spawn_worker<E: Engine + Sync, L: LockManager>(host: Arc<CHost<E, L>>, n: usize) -> (h: vstd::thread::JoinHandle<()>)
+pub(crate) fn spawn_worker<E: Engine + Sync, L: LockManager>(host: Arc<CHost<E, L>>, n: usize) -> (h: vstd::thread::JoinHandle<()>)
     requires (*host).wf(),
 {
     vstd::thread::spawn(move ||
@@ -6364,7 +6375,7 @@ verus! {
 /// the configuration, the store's index and the environment's log as they were; the history, the receive record and
 /// the send record only grown; and the segments the call added, if any, serve a request already handed in, a
 /// TSO-ticketed one, claiming only the facts it carries when it is one of the first slice's effects.
-spec fn host_call<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>) -> bool {
+pub(crate) closed spec fn host_call<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>) -> bool {
     &&& h0.host_inv() && h1.host_inv()
     &&& h1.e.cfg() == h0.e.cfg() && h1.e.id() == h0.e.id() && h1.e.env() == h0.e.env()
     &&& extends(h0.e.log(), h1.e.log())
