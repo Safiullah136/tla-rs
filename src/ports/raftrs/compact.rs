@@ -15,6 +15,13 @@ use crate::ports::raftrs::raft::{Raft, RaftCore};
 use crate::ports::raftrs::raft_log::RaftLog;
 use crate::ports::raftrs::raw_node::RawNode;
 use crate::ports::raftrs::storage::{Storage, store_compacted};
+use crate::ports::raftrs_exec_bridge::{rn_call, rn_fresh, rn_run, rn_runs, rs_cfg, RaftRsWire, theorem_exec_raftrs};
+use crate::ports::raftrs::coupling::rank;
+use crate::ports::raftrs::surface::views::idx_view;
+use crate::protocol::ghost_log_exec as gx;
+use crate::protocol::Raft::ghost_log::RaftP;
+use crate::protocol::Raft::ghost_log_compose::{cfg0_ok, certs_ok, sched_ok, causal, ds_at, count, nsegs};
+use crate::protocol::Raft::refinement_proof::invariants::RaftSafetyInvariant;
 
 verus! {
 
@@ -135,6 +142,94 @@ pub proof fn theorem_step_keeps_compacted<T: Storage>(a: RawNode<T>, b: RawNode<
         }
         assert forall|k: int| 0 <= k < f implies #[trigger] sb.log[k] == sa.log[k] by {}
     }
+}
+
+// ---------------------------------------------------------------
+// [A23-3, A26-3] Compaction in the run theorem
+// ---------------------------------------------------------------
+
+/// [A23-3] What the host may do to a node between two calls: nothing, or compact its store within the bounds
+/// (`compact_host_ok`). A compaction is the host's write to its own store: the node is not called, so no event of
+/// the ghost log records it; its condition is a premise of the run.
+pub open spec fn rn_host<T: Storage>(a: RawNode<T>, b: RawNode<T>) -> bool {
+    b == a || (node_compacted(a, b) && compact_host_ok(a.raft, b.raft))
+}
+
+/// [A23-3] One call of a node, the host having compacted (or not) since the call before.
+pub open spec fn rn_call_h<T: Storage>(a: RawNode<T>, b: RawNode<T>) -> bool {
+    exists|m: RawNode<T>| #[trigger] rn_host(a, m) && rn_call(m, b)
+}
+
+/// [A23-3] `rn_run_ok` for a host that compacts between calls: `st[c + 1]` is the node after a call that began
+/// from `st[c]` or from `st[c]` with its store compacted.
+pub open spec fn rn_run_ok_h<T: Storage>(u: Set<u64>, i: int, st: Seq<RawNode<T>>, ts: Seq<int>, te: Seq<int>) -> bool {
+    &&& st.len() == ts.len() + 1
+    &&& te.len() == ts.len()
+    &&& rn_fresh(st[0])
+    &&& st[0].raft.universe() == u
+    &&& rank(u, st[0].raft.r.id) == i
+    &&& forall|c: int| 0 <= c < ts.len() ==> #[trigger] rn_call_h(st[c], st[c + 1])
+    &&& gx::timing_ok(rn_run(st, ts, te))
+}
+
+/// [A23-3] A compaction before a call is absorbed by the call: the compacted node has the same ghost log, records
+/// and constants, and the invariant (`theorem_compact_keeps_wf`).
+pub proof fn lemma_host_then_call<T: Storage>(a: RawNode<T>, b: RawNode<T>)
+    requires a.wf(), rn_call_h(a, b),
+    ensures rn_call(a, b),
+{
+    let m = choose|m: RawNode<T>| #[trigger] rn_host(a, m) && rn_call(m, b);
+    if m != a {
+        theorem_compact_keeps_wf(a, m);
+    }
+}
+
+proof fn lemma_run_h_wf<T: Storage>(u: Set<u64>, i: int, st: Seq<RawNode<T>>, ts: Seq<int>, te: Seq<int>, c: int)
+    requires rn_run_ok_h(u, i, st, ts, te), 0 <= c < st.len(),
+    ensures st[c].wf(),
+    decreases c,
+{
+    if c > 0 {
+        lemma_run_h_wf(u, i, st, ts, te, c - 1);
+        assert(rn_call_h(st[c - 1], st[c - 1 + 1]));
+        lemma_host_then_call(st[c - 1], st[c]);
+    }
+}
+
+/// [A23-3] A run with compactions between the calls is a run the run theorem covers.
+pub proof fn lemma_run_h<T: Storage>(u: Set<u64>, i: int, st: Seq<RawNode<T>>, ts: Seq<int>, te: Seq<int>)
+    requires rn_run_ok_h(u, i, st, ts, te),
+    ensures crate::ports::raftrs_exec_bridge::rn_run_ok(u, i, st, ts, te),
+{
+    assert forall|c: int| 0 <= c < ts.len() implies #[trigger] rn_call(st[c], st[c + 1]) by {
+        lemma_run_h_wf(u, i, st, ts, te, c);
+        assert(rn_call_h(st[c], st[c + 1]));
+        lemma_host_then_call(st[c], st[c + 1]);
+    }
+}
+
+/// [A23-3] `theorem_exec_raftrs` for hosts that compact: in every run of fresh nodes of one universe in which each
+/// call is a wrapped step and, between calls, each host leaves its node alone or compacts its store within the
+/// bounds (`rn_host`), under P1-P3, the schedule exists and the safety invariant holds after every step of it.
+pub proof fn theorem_exec_raftrs_compact<T: Storage>(u: Set<u64>, sts: Seq<Seq<RawNode<T>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        0 < u.len() <= u64::MAX,
+        cfg0_ok(u.len() as int, idx_view(u, u)),
+        sts.len() == u.len(), ts.len() == u.len(), te.len() == u.len(),
+        forall|i: int| 0 <= i < u.len() ==> rn_run_ok_h(u, i, #[trigger] sts[i], ts[i], te[i]),
+        gx::net_ok::<RaftP, RaftRsWire>(RaftRsWire { u: u }, rs_cfg(u), rn_runs(sts, ts, te)),
+    ensures
+        certs_ok(gx::finals(rn_runs(sts, ts, te)), u.len() as int, idx_view(u, u)),
+        sched_ok(gx::finals(rn_runs(sts, ts, te)), u.len() as int, idx_view(u, u), sched),
+        causal(gx::finals(rn_runs(sts, ts, te)), u.len() as int, idx_view(u, u), sched),
+        forall|i: int| 0 <= i < u.len() ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(gx::finals(rn_runs(sts, ts, te))[i]),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            RaftSafetyInvariant(#[trigger] ds_at(gx::finals(rn_runs(sts, ts, te)), u.len() as int, idx_view(u, u), sched, k)),
+{
+    assert forall|i: int| 0 <= i < u.len() implies crate::ports::raftrs_exec_bridge::rn_run_ok(u, i, #[trigger] sts[i], ts[i], te[i]) by {
+        lemma_run_h(u, i, sts[i], ts[i], te[i]);
+    }
+    theorem_exec_raftrs(u, sts, ts, te)
 }
 
 } // verus!

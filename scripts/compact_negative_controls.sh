@@ -17,6 +17,9 @@
 #    be committed: the theorem must fail.
 # 6. The follower's append may truncate below the commit index: `truncate_ok` made `true`. The action lemma
 #    must fail (this is the local guard the whole of F3 rests on).
+# A23-3, compaction in the run theorem (`lemma_host_then_call`, `theorem_exec_raftrs_compact`):
+# 7. Between calls the host may compact with no bounds (`compact_host_ok` dropped from `rn_host`): the call after
+#    it does not start from a node with the invariant, `lemma_host_then_call` must fail.
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -68,4 +71,8 @@ control "the follower may truncate below the commit index" src/protocol/Raft/raf
         ==> ae_prev_index >= s.commit_index' \
     '        true' \
     "lemma_action_keeps_committed" protocol::Raft::committed_prefix
+control "the host may compact with no bounds between calls" src/ports/raftrs/compact.rs \
+    '    b == a || (node_compacted(a, b) && compact_host_ok(a.raft, b.raft))' \
+    '    b == a || node_compacted(a, b)' \
+    "lemma_host_then_call" ports::raftrs::compact
 exit $rc

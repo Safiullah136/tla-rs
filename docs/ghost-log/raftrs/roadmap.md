@@ -2904,3 +2904,29 @@ record. The asynchronous case of the first step stays the host's premise (user's
   step covers).
 - *Negative controls* (9 and 10): `report_in` without its premise on the mark (`report_in` must fail);
   `on_persist_ready` without the call (`on_persist_ready` must fail).
+  Ten of ten rejected.
+- *Gate.* `19cddc87`, the six jobs green on a clean pushed tree: 10,697 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-19cddc87`. Branch pushed, not merged.
+
+**A26-3b, fourth step = A23-3, as built (2026-11-29, branch `raftrs-io-channels`).** Compaction in the run theorem.
+
+- *No event.* The plan gave compaction an event, `Confirm(Compacted(i))`. A compaction is the host's write to its
+  own store (`MemStorageCore::compact` through `mut_store`): no function of the node is called, so nothing writes
+  the ghost log at that moment, and raft-rs has no call a mark could ride on. Adding one would add an entry point
+  upstream does not have. The compaction is therefore a host step of the run, and its condition a premise of the
+  run, not an event of the log.
+- *The run* (`compact.rs`). `rn_host(a, b)`: the host left the node alone, or compacted its store within the
+  bounds (`node_compacted` and `compact_host_ok`). `rn_call_h(a, b)`: a call that began from `a` or from `a`
+  compacted. `rn_run_ok_h`: `rn_run_ok` with `rn_call_h` between consecutive boundary states.
+- *The theorem.* `lemma_host_then_call`: a compaction before a call is absorbed by the call (same ghost log,
+  records and constants, and the invariant, by `theorem_compact_keeps_wf`). `lemma_run_h`: a run with compactions
+  is a run `theorem_exec_raftrs` covers. `theorem_exec_raftrs_compact`: `theorem_exec_raftrs` with `rn_run_ok_h`
+  in the premise, the conclusion unchanged. `theorem_exec_raftrs` and the run model are untouched.
+- *What it says and does not.* The host's bounds (`compact_host_ok`: the new first index is an applied position,
+  at or below the persisted commit index) are now in the statement of a run theorem. The host's other store
+  writes between calls (a Ready's entries, a snapshot, the hard state) are still not named by the run: their
+  result is `advance`'s precondition, and from the record at the point the first and second steps cover. The
+  crash run (`theorem_crash_run`) and the application theorem (`theorem_exec_raftrs_app`) are not restated with
+  compactions; the same lemma (`lemma_run_h`) would carry the second.
+- *Negative control* (`scripts/compact_negative_controls.sh`, 7): `rn_host` without `compact_host_ok`;
+  `lemma_host_then_call` must fail.
