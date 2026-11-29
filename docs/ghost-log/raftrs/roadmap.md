@@ -2930,3 +2930,6 @@ record. The asynchronous case of the first step stays the host's premise (user's
   compactions; the same lemma (`lemma_run_h`) would carry the second.
 - *Negative control* (`scripts/compact_negative_controls.sh`, 7): `rn_host` without `compact_host_ok`;
   `lemma_host_then_call` must fail.
+  Seven of seven rejected.
+- *Gate (A26-3 closed).* `1edaf6f1`, the six jobs green on a clean pushed tree: 10,701 verified, 0 errors, 0 trigger
+  notes; logs in `~/gate-logs/raftrs-io-channels-1edaf6f1`. Branch pushed, not merged.
