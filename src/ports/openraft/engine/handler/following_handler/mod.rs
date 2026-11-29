@@ -264,10 +264,12 @@ impl FollowingHandler<'_>
         }
         proof { assert(state.log_ids.wf()) by { reveal(RaftState::wf); } }   // [O3] the list part of the state's invariant
         proof { assert(ref_log_ids@.map_values(|x: crate::ports::openraft::type_config::alias::RefLogIdOf<'_>| crate::ports::openraft::log_id::log_id_of(x)) =~= entries@.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)) by { assert forall|j: int| 0 <= j < ref_log_ids.len() implies #[trigger] crate::ports::openraft::log_id::log_id_of(ref_log_ids@[j]) == entries@[j].log_id by {} } }   // [O4-4]
+        let ghost last_ref = if ref_log_ids.len() > 0 { Some(crate::ports::openraft::log_id::log_id_of(ref_log_ids[ref_log_ids.len() - 1])) } else { None };   // [OCH-2]
         state.extend_log_ids(ref_log_ids);
         Self::append_membership(leader_vote, config, state, output, &entries);
+        proof { if entries@.len() > 0 { assert(last_ref == Some(entries@[entries@.len() - 1].log_id)); assert(state.log_ids.last_spec() == last_ref); } }   // [OCH-2] the batch ends at the log's last id
 
-        output.push_command(Command::AppendEntries {
+        output.hand_store(&*state, Command::AppendEntries {   // [port, OCH-2]
             // A follower should always use the node's vote.
             committed_vote: leader_vote.clone(),
             entries,
@@ -310,7 +312,7 @@ impl FollowingHandler<'_>
 
         state.log_ids.truncate(since);
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(27, state.wf()); }   // [O3, S row 27] truncating the log keeps the state invariant (the new last id is an earlier key's leader at a lower index; proved with O4's log view)
-        output.push_command(Command::TruncateLog { after });
+        output.hand_store(&*state, Command::TruncateLog { after });   // [port, OCH-2]
 
         let changed = state.membership_state.truncate(since);
         proof { assert(state.wf()) by { reveal(RaftState::wf); } }   // [O3] the membership is not part of the state's invariant
@@ -509,7 +511,7 @@ impl FollowingHandler<'_>
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(8, last_membership.log_id == (&*state.membership_state.committed).log_id ==> &last_membership.membership == &(&*state.membership_state.committed).membership); }   // [O3, B row 8]
         Self::membership_install_snapshot(leader_vote, config, state, output, last_membership, snap_last_log_id.index());
 
-        output.push_command(Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));
+        output.hand_store(&*state, Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));   // [port, OCH-2]
 
         state.purge_upto = Some(snap_last_log_id.clone());
         proof {   // [O4-5] the purge's premises: the state's invariant; the target held, or past the last id

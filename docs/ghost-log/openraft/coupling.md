@@ -1022,6 +1022,47 @@ unstated host assumptions found, listed at the end.
 unported executor and storage: the order of commands (`FailPendingReads`, `SaveVote` before the send) and what a
 flush report means. A port of the executor's command loop would turn assumptions 1 and 2 into proofs.
 
+### 2.17 The storage channel: the commands recorded and certified at the queue (OCH-1, OCH-2, 2026-11-29)
+
+The kinds of raft-rs's A26 for this case (`theory/contract-framework.md` §8.8). The messages had a record and an
+interface (`hand_out`, §0.7 of the roadmap); the commands for the node's storage left by the same queue with nothing
+said of them (`push_command` stated only that no message was handed out).
+
+- **The storage commands** (`view::store_cmd`): the log store's (`AppendEntries`, `SaveVote`, `TruncateLog`,
+  `PurgeLog`) and the state machine's (`StateMachine`: build or install a snapshot; `SaveCommittedAndApply`).
+- **The record** (`EngineOutput::gstore`, `IoRec<Command>`): every storage command the Engine handed its runtime, as
+  queued, in order. Extended by `EngineOutput::hand_store` only (the lint lists the field and the wrapper).
+- **The interface.** `hand_store(state, cmd)` is `push_command` for a storage command. `push_command` and
+  `prepend_command` now refuse one (`!store_cmd`), as they refuse a message (`!net_cmd`): so every command that
+  enters the queue is a message through `hand_out`, a storage command through `hand_store`, or neither.
+- **The certificate** (`view::store_cert(state, cmd)`, `hand_store`'s precondition): the command says what the
+  node's state says at the moment it is queued —
+  - `SaveVote { vote }`: `vote` is the node's vote (`state.vote.data`);
+  - `PurgeLog { upto }`: `upto` is the node's purge target (`state.purge_upto`);
+  - `AppendEntries { entries }`: the batch ends at the last id of the node's log (`state.log_ids.last_spec()`), for a
+    follower's batch and a leader's.
+  The node's state is the replay of its log (§2.15, §2.16), so these are statements against the log.
+- **Proof.** Seven call sites. The vote and the purge needed nothing. The follower's append needed the list's last
+  id from `extend_log_ids` (one postcondition, already true below). The leader's append needed the ids of the
+  entries it builds (two loop invariant clauses in `leader_append_entries`). No solver budget moved.
+
+**Not done.**
+- `TruncateLog { after }` and the state machine's commands are recorded and carry no certificate (`store_cert` is
+  `true` for them). The truncation's would be "nothing is held past `after`": it goes through `prev_log_id` and the
+  list's conditional postconditions.
+- `SaveCommittedAndApply` never enters the queue: the host draws it from `Engine::next_progress_driven_command(&self)`.
+  With `&self` there is no record to extend; it is a query, and its statement (the range to apply is a projection of
+  the I/O progress) is not written yet.
+- The record says what was queued, not what the host did with it: the queue is drained by host code outside the port
+  (K rows 41, 42, 54). The other direction — the flush report, the apply report, the restart — is unchanged: contracts
+  on trusted rows.
+- The replies to clients (the responder queue) and the fields' visibility: not touched.
+
+**Verified.** All 159 modules of `ports::openraft`: 1,365 verified, 0 errors. Controls, seven, each rejected: a
+storage command through `push_command`; `hand_store` not recording, recording twice; and the certificate turned into a
+wrong claim at each of its four sites (the vote not the state's; the purge not the target; a follower's and a
+leader's batch ending elsewhere).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

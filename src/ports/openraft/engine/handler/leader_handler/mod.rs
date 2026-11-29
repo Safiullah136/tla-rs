@@ -155,6 +155,7 @@ impl<'x> LeaderHandler<'x>
         for payload in it: payloads.into_iter()
             invariant state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), // [O8-3d] the membership entry, if any, is the batch's membership payload's, at its position
                 it.history@.len() <= ps.len(),
+                entries@.len() == it.history@.len(), forall|k: int| 0 <= k < entries@.len() ==> (#[trigger] entries@[k]).log_id == (crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: (log_ids.first + k) as u64 }),   // [OCH-2] the entries' ids are the assigned ones, in order
                 forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == ps[k],
                 log_id_it.committed_leader_id == log_ids.committed_leader_id, log_id_it.end == crate::ports::openraft::shims::verus_glue::succ_spec(log_ids.last),
                 log_id_it.start as int == log_ids.first as int + it.history@.len(),
@@ -187,8 +188,13 @@ impl<'x> LeaderHandler<'x>
             leader.committed_vote.clone(),
             leader.last_log_id().cloned(),
         ));
+        proof {   // [OCH-2] the batch ends at the log's last id
+            assert(entries@.len() == ps.len());
+            assert(state.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: log_ids.last }));
+            assert(log_ids.last as int == log_ids.first as int + ps.len() - 1);
+        }
 
-        output.push_command(Command::AppendEntries {
+        output.hand_store(&*state, Command::AppendEntries {   // [port, OCH-2]
             // A leader should always use the leader's vote.
             // It is allowed to be different from local vote.
             committed_vote: leader.committed_vote.clone(),

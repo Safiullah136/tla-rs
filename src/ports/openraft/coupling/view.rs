@@ -702,6 +702,31 @@ pub open spec fn net_cmd(c: Command) -> bool {
     c is SendVote || c is SendPreVote || c is Respond
 }
 
+/// [OCH-1, A26's kinds] The commands that go to the node's storage: the log store's (append, save the vote, truncate,
+/// purge) and the state machine's (apply, build or install a snapshot). They enter the queue through
+/// `EngineOutput::push_command`, which records them (`EngineOutput::gstore`).
+pub open spec fn store_cmd(c: Command) -> bool {
+    c is AppendEntries || c is SaveVote || c is TruncateLog || c is PurgeLog || c is SaveCommittedAndApply || c is StateMachine
+}
+
+/// [OCH-1] What a queued command adds to the storage record: itself when it is a storage command.
+pub open spec fn store_part(c: Command) -> Seq<Command> {
+    if store_cmd(c) { seq![c] } else { Seq::empty() }
+}
+
+/// [OCH-2] A storage command says what the node's state says when it is queued: the vote to save is the node's
+/// vote; the purge is up to the node's purge target; the entries to append end at the last id of the node's log.
+/// (The node's state is the replay of its log: `coupling.md` §2.16, StateMatch.) The other storage commands
+/// (truncation, the state machine's) carry no certificate yet.
+pub open spec fn store_cert(st: RaftState, c: Command) -> bool {
+    match c {
+        Command::SaveVote { vote } => vote == st.vote.data,
+        Command::PurgeLog { upto } => st.purge_upto == Some(upto),
+        Command::AppendEntries { entries, .. } => entries@.len() > 0 ==> st.log_ids.last_spec() == Some(entries@[entries@.len() - 1].log_id),
+        _ => true,
+    }
+}
+
 /// [A24] The message `m` to each of the destinations `ds`: what one command hands the runtime, as the run model's
 /// components.
 pub open spec fn to_each(ds: Seq<int>, m: LRaftMessage) -> Seq<(int, LRaftMessage)> {

@@ -1096,3 +1096,21 @@ changed.
 | `engine/handler/vote_handler/mod.rs` | `accept_vote`'s refusal gain is tagged with the reply's command and states its closure | spec |
 | `core/protocol.rs` | the heartbeats are tagged per event (`hb_twires`); the notifications' readings are tagged (a payload reading, or a row's) | ghost, spec |
 | `exec_bridge.rs` (port-own) | the streams' sends are tagged; `theorem_exec_openraft_pnet`; `lemma_orc_kept` hides `Engine::coupled` | proof |
+
+## 21. OCH (2026-11-29): the storage record and the storage interface
+
+A command for the log store or the state machine enters the queue through one interface, which records it and asks
+that it say what the node's state says (`coupling.md` §2.17). The edits to ported files:
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_output.rs` | field `gstore: Tracked<IoRec<Command>>` (erased), initialised in `default` and `new`; new `hand_store(&mut self, state, cmd)`, the same body as `push_command`, requiring `store_cmd(cmd)` and `store_cert(*state, cmd)` and extending the record in a `proof` block; `push_command` and `prepend_command` require `!store_cmd(cmd)`; the queue's other methods state the record unchanged | ghost field, spec; one added function with `push_command`'s body |
+| `engine/handler/vote_handler/mod.rs` | `update_vote`: `output.push_command(SaveVote)` is `output.hand_store(&*state, ..)` | call renamed, one argument (the state, read only) |
+| `engine/handler/following_handler/mod.rs` | `do_append_entries`, `truncate_logs`, `install_full_snapshot`: the same for `AppendEntries`, `TruncateLog`, the state machine's install; `do_append_entries` names the batch's last id (`let ghost`) and asserts it is the log's | call renamed; ghost |
+| `engine/handler/leader_handler/mod.rs` | `leader_append_entries`: the same for `AppendEntries`; the loop that builds the entries states their ids (two invariant clauses); three assertions after it | call renamed; spec, ghost |
+| `engine/handler/log_handler/mod.rs` | `purge_log`: the same for `PurgeLog` | call renamed |
+| `engine/handler/snapshot_handler/mod.rs` | `trigger_snapshot`: the same for the state machine's build | call renamed |
+| `raft_state/mod.rs` | `extend_log_ids` states the list's last id after a non-empty batch (`LogIdList::extend` ensured it already) | spec |
+
+No executable statement changed but the seven calls' names and their added argument.
+
