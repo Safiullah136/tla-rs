@@ -1317,3 +1317,45 @@ No executable line changed.
 
 **Gate.** Green on `55e30e01` (from `origin/iomatch-step` `84ca86d4`), six jobs: 10,596 verified, 0 errors, 0 trigger
 notes; step contracts no new gap. Logs: `~/gate-logs/smoltcp-iostep-55e30e01`.
+
+## 15. N11: the channels other than the wire (2026-11-29, the user; raft-rs A26's kinds, `theory/contract-framework.md` §8.8)
+
+A socket has no storage. What crosses its boundary besides segments is the application: bytes read and written,
+the calls that open and close a connection, and the queries. The survey of 2026-11-28 found the reads and writes
+already steps of the log with their bytes stated (`recv_slice`, `send_slice`), and three things open. No executable
+line changed; the statements are postconditions.
+
+**Queries, as projections of the replay.** `Socket::ep()` is the replay of the ghost log, so a postcondition over
+`ep()` is a statement about the log. Each holds under `node_inv` (stated as a premise of the clause, so the queries'
+preconditions are as they were):
+
+| Query | Its result, in the replay's terms |
+|---|---|
+| `peek`, `peek_slice` | the bytes shown are `range(rcvd, consumed, n)`: the received bytes from the application's read position |
+| `recv_queue` | none before the peer's SYN; after it `consumed + r <= rcv_nxt`, with equality while the socket is not CLOSED (a reset discards the buffer) |
+| `send_queue` | while the connection is open, the length of `unacked`: the bytes written and not acknowledged |
+| `can_recv` | true only if the peer's SYN is in and `consumed < rcv_nxt` |
+| `state` | `open_of(r) == ep().open`. The specification's endpoint keeps `open` only, so the state's eleven values are tied to the log by whether the connection is open, not one by one |
+
+`is_open` and `may_send` state their result against the code's state as before; `may_recv`, `can_send`, the
+capacities, endpoints and timeouts are left without a statement (they read `state()`, a buffer's capacity, or
+configuration).
+
+**The opening and closing calls name their step.** Each already kept `node_inv` and stated `app_recs`. Now `abort`
+states that the log gains its `Abort` record; `close` that it gains a `Close`, or an `Abort` (LISTEN, SYN-SENT), or
+nothing; `listen` that it gains the records of a `Listen` (`open_recs`) or nothing, and nothing on an error;
+`connect` the records of a `Connect` on success and nothing on an error.
+
+**Excluded, with the reason.**
+- `send(f)` and `recv(f)`: the application's closure is lent the buffer's slice; the call is not a step and keeps
+  `wf` only (NG-app, `port-audit.md`). A host that uses them goes past the log; `send_slice` and `recv_slice` are the
+  recorded entries.
+- The wakers: a notification with no data (N2 R1).
+- `Socket::new`, the setters, `Context`: configuration and environment (NG-app, NG-config, NG-clock, NG-host, NG-rand).
+- Direct access: `Socket` has no `pub` field; the ghost state is reachable through the private `gh` only.
+
+**Verified.** The 28 smoltcp and TCP modules: 554 verified, 0 errors (553 at `771d3177`; the one more is
+`lemma_rx_window`). Controls, each a wrong claim put in place of a statement, the function re-verified alone, each
+rejected at that postcondition: `recv_queue` off by one; `peek_slice` from one past the read position; `abort`
+claiming a `Close`; `connect` claiming a `Listen`; `state` claiming the replay always open.
+

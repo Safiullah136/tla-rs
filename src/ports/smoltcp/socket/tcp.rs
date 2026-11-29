@@ -4245,7 +4245,12 @@ impl<'a> Socket<'a> {
 
     /// Return the connection state, in terms of the TCP state machine.
     #[inline]
-    pub fn state(&self) -> State {
+    pub fn state(&self) -> (r: State)
+        ensures r == self.spec_state(),
+            // [N11, query] as a projection of the replay: the spec's endpoint keeps `open` only, so the state is tied to
+            // the log by whether the connection is open, not by its eleven values
+            self.node_inv() ==> open_of(r) == self.ep().open,
+    {
         self.state
     }
 
@@ -4298,13 +4303,18 @@ impl<'a> Socket<'a> {
     /// This function returns `Err(Error::InvalidState)` if the socket was already open
     /// (see [is_open](#method.is_open)), and `Err(Error::Unaddressable)`
     /// if the port in the given endpoint is zero.
-    pub fn listen<T>(&mut self, local_endpoint: T) -> Result<(), ListenError>
+    pub fn listen<T>(&mut self, local_endpoint: T) -> (r: Result<(), ListenError>)
     where
         T: Into<IpListenEndpoint>,
         requires old(self).wf(), call_requires(T::into, (local_endpoint,)), old(self).node_inv(), // [N2], [N3]
         ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
             sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
+            // [N11] the application's request, named: the log gains the records of a `Listen` (an `Abort` of a finished
+            // connection first, `open_recs`), or nothing (a refusal, or the socket listens there already)
+            grows_by(old(self).ghost_log(), self.ghost_log(), old(self).open_recs(Step::Listen, Open::Listen))
+                || self.ghost_log() == old(self).ghost_log(),
+            r is Err ==> self.ghost_log() == old(self).ghost_log(),
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4383,7 +4393,7 @@ impl<'a> Socket<'a> {
         cx: &mut Context,
         remote_endpoint: T,
         local_endpoint: U,
-    ) -> Result<(), ConnectError>
+    ) -> (r: Result<(), ConnectError>)
     where
         T: Into<IpEndpoint>,
         U: Into<IpListenEndpoint>,
@@ -4392,6 +4402,10 @@ impl<'a> Socket<'a> {
         ensures self.wf(), ctx_ok(cx), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
             sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
+            // [N11] the application's request, named: on success the log gains the records of a `Connect`
+            // (`open_recs`), on a refusal nothing
+            r is Ok ==> grows_by(old(self).ghost_log(), self.ghost_log(), old(self).open_recs(Step::Connect, Open::Active)),
+            r is Err ==> self.ghost_log() == old(self).ghost_log(),
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4470,6 +4484,11 @@ impl<'a> Socket<'a> {
         ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
             sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
+            // [N11] the application's request, named: the log gains a `Close`, or an `Abort` (LISTEN, SYN-SENT), or
+            // nothing (the transmit half is closed already)
+            grows_by(old(self).ghost_log(), self.ghost_log(), seq![old(self).close_rec()])
+                || grows_by(old(self).ghost_log(), self.ghost_log(), seq![old(self).abort_rec()])
+                || self.ghost_log() == old(self).ghost_log(),
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4510,6 +4529,8 @@ impl<'a> Socket<'a> {
         ensures self.wf(), self.node_inv(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
             sent_same(old(self).sent_io(), self.sent_io()), recvd_same(old(self).recvd_io(), self.recvd_io()), // [A24] IOMatch at the step: nothing crossed
+            // [N11] the application's request, named: the log gains the `Abort`
+            grows_by(old(self).ghost_log(), self.ghost_log(), seq![old(self).abort_rec()]),
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -4642,7 +4663,10 @@ impl<'a> Socket<'a> {
 
     /// Check whether the receive buffer is not empty.
     #[inline]
-    pub fn can_recv(&self) -> bool {
+    pub fn can_recv(&self) -> (r: bool)
+        ensures // [N11, query] something to read means the replay has received bytes past the read position
+            self.node_inv() && r ==> self.ep().peer_syn && self.ep().consumed < self.ep().rcv_nxt,
+    {
         !self.rx_buffer.is_empty()
     }
 
@@ -4901,10 +4925,13 @@ impl<'a> Socket<'a> {
     /// the receive buffer, and return a pointer to it.
     ///
     /// This function otherwise behaves identically to [recv](#method.recv).
-    pub fn peek(&mut self, size: usize) -> Result<&[u8], RecvError>
+    pub fn peek(&mut self, size: usize) -> (r: Result<&[u8], RecvError>)
         requires old(self).wf(), // [N2]
         ensures *self == *old(self), // [N3] a stutter
+            // [N11, query] what is shown is the replay's: the received bytes from the application's read position
+            old(self).node_inv() ==> (r matches Ok(b) ==> b@ == range(old(self).ep().rcvd, old(self).ep().consumed, b@.len())),
     {
+        proof { if self.node_inv() { self.lemma_rx_window(); } }
         self.recv_error_check()?;
 
         let buffer = self.rx_buffer.get_allocated(0, size);
@@ -4912,6 +4939,7 @@ impl<'a> Socket<'a> {
             #[cfg(any(test, feature = "verbose"))]
             tcp_trace!("rx buffer: peeking at {} octets", buffer.len());
         }
+        proof { if old(self).node_inv() { assert(buffer@ =~= range(old(self).ep().rcvd, old(self).ep().consumed, buffer@.len())); } }
         Ok(buffer)
     }
 
@@ -4919,17 +4947,34 @@ impl<'a> Socket<'a> {
     /// the receive buffer, and fill a slice from it.
     ///
     /// This function otherwise behaves identically to [recv_slice](#method.recv_slice).
-    pub fn peek_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError>
+    pub fn peek_slice(&mut self, data: &mut [u8]) -> (r: Result<usize, RecvError>)
         requires old(self).wf(), // [contract audit, 2026-10-31] was `old(data)@.len() <= isize::MAX`: `read_allocated` needs only its offset bounded
         ensures self.wf(), *self == *old(self), // [N3] a stutter
+            // [N11, query] what is copied out is the replay's: the received bytes from the application's read position
+            old(self).node_inv() ==> (r matches Ok(n) ==> data@.subrange(0, n as int) == range(old(self).ep().rcvd, old(self).ep().consumed, n as nat)),
     {
-        Ok(self.rx_buffer.read_allocated(0, data))
+        proof { if self.node_inv() { self.lemma_rx_window(); } }
+        let n = self.rx_buffer.read_allocated(0, data);
+        proof { if old(self).node_inv() { assert(data@.subrange(0, n as int) =~= range(old(self).ep().rcvd, old(self).ep().consumed, n as nat)); } }
+        Ok(n)
+    }
+
+    /// [N11] The receive buffer is the replay's received bytes from the read position, as many as it holds (`tie_rcvd`;
+    /// before the peer's SYN it is empty, `tie_peer_syn`).
+    proof fn lemma_rx_window(&self)
+        requires self.node_inv(),
+        ensures self.rx_buffer.spec_content() =~= range(self.ep().rcvd, self.ep().consumed, self.rx_buffer.spec_len()),
+            self.rx_buffer.spec_content().len() == self.rx_buffer.spec_len(),
+    {
     }
 
     /// Return the amount of octets queued in the transmit buffer.
     ///
     /// Note that the Berkeley sockets interface does not have an equivalent of this API.
-    pub fn send_queue(&self) -> usize {
+    pub fn send_queue(&self) -> (r: usize)
+        ensures // [N11, query] while the connection is open: the bytes written and not yet acknowledged, in the replay
+            self.node_inv() && open_of(self.spec_state()) == Open::Active ==> r == unacked(self.ep()).len(),
+    {
         self.tx_buffer.len()
     }
 
@@ -4955,7 +5000,12 @@ impl<'a> Socket<'a> {
     /// and not only the octets that may be returned as a contiguous slice.
     ///
     /// Note that the Berkeley sockets interface does not have an equivalent of this API.
-    pub fn recv_queue(&self) -> usize {
+    pub fn recv_queue(&self) -> (r: usize)
+        ensures // [N11, query] the received bytes the application has not read: all of them while the socket is not
+            // CLOSED, at most that after (a reset discards the buffer); none before the peer's SYN
+            self.node_inv() ==> (if self.ep().peer_syn { self.ep().consumed + r <= self.ep().rcv_nxt
+                && (self.spec_state() != State::Closed ==> self.ep().consumed + r == self.ep().rcv_nxt) } else { r == 0 }),
+    {
         self.rx_buffer.len()
     }
 
