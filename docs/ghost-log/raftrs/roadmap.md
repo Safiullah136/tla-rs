@@ -2995,3 +2995,7 @@ record. The asynchronous case of the first step stays the host's premise (user's
   `Node`), anything a host does with `unsafe`.
 - *Gate (A26-4 and A26-5).* `36c5d3f9`, the six jobs green on a clean pushed tree: 10,702 verified, 0 errors, 0
   trigger notes; logs in `~/gate-logs/raftrs-io-channels-36c5d3f9`.
+- *Merge gate (A26-1 to A26-5).* `b92b0954`, the branch with `origin/main` (`1ebc8264`) merged in, no conflict:
+  the six jobs green on a clean pushed tree, 10,709 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-b92b0954`. Merged into `main` on the user's request (2026-11-29). A26-6 follows on
+  its own branch.
