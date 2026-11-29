@@ -2137,3 +2137,36 @@ Verified at the default rlimit: `ghost_log_io` + `run_model` 41, `store` 10, `sc
 
 **Gate.** Green on `58f1f7e9` (from origin/main `a30f4af6`), six jobs: 10,610 verified, 0 errors, 0 trigger notes; step
 contracts no new gap; harness 671 lines identical. Logs: `~/gate-logs/tikv-iostep-58f1f7e9`.
+
+### 4.46 [TCH] The storage channel of the sequential host, recorded (2026-11-29, the user; raft-rs A26's kinds, `theory/contract-framework.md` §8.8)
+
+The requests and the replies of a store are recorded I/O (§4.42). The other large crossing is the write batch handed to
+the engine. It was tied to the history only inside the trusted `Engine` trait's precondition (`write_held` requires
+`store_inv` of the new history and of `view_after(view, batch)`); nothing recorded what crossed. This step records it
+for the sequential host. No executable line changed.
+
+- **The record.** `Host::writes` is an I/O record (`IoRec<Seq<Modify>>`): every batch handed to the engine, as it
+  crossed, in order. Made empty by `Host::new`, extended in `Host::effect` only, at the call that hands the batch over
+  (`effect_hook`, which calls `Engine::write_held`). The lints list the field and the wrapper.
+- **The statement.** `store::wrote(w0, w1, v0, v1)`: over one call the write record gained nothing and the engine's
+  applied view stands, or it gained one batch `b` and the view is `view_after(v0, b)`. It is a clause of `host_call`,
+  which each of the host's four steps states. So the engine's view moves by the recorded batches and by nothing else;
+  with `store_inv` at both ends (the view coupled to the replay of the history, §4.45) the batch that crossed is the
+  one the history's new segments account for.
+- **Proof.** The three lemmas that conclude `host_call` take the new fact as a premise (`lemma_call_quiet`,
+  `lemma_call_arrive`: nothing written; `lemma_call_effect`: `wrote`); the four steps meet them with no further proof.
+
+**Not done.**
+- The concurrent host (`CHost`): its two write paths (`write_held` and `try_write_in_memory`) run inside critical
+  sections, and the record would live in the atomic invariant (`SchedGhost`), as `outs` and `ins` do. Left for a
+  later step; it is the larger half.
+- The drivers that call `Engine::write` directly (`surface/drivers.rs`) keep no record: they are the earlier,
+  host-less runs.
+- The side holders of state (the transaction status cache, the concurrency manager) stay trusted components; the
+  host's reports (`proposal_refused`, `applied`, `lose_mem_locks`) stay trait events; no restart (§8.8).
+- `Host`'s fields stay `pub`; the port is a module of the one crate.
+
+**Verified.** `storage::txn::scheduler`: 133 verified, 0 errors. Controls, each rejected at `lemma_call_effect`'s
+premise in `Host::effect`: the batch written and not crossed; another batch crossed (the empty one); the batch crossed
+twice.
+

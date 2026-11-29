@@ -3020,6 +3020,10 @@ pub struct Host<E: Engine, L: LockManager> {
     /// [TIO-2, A24] The receive record: every request handed to the host, as it came in, crossed at the arrival
     /// (`arrive`) only.
     pub ins: Tracked<crate::protocol::ghost_log_io::IoRec<Command>>,
+    /// [TCH, A26's kinds] The write record: every batch handed to the engine, as it crossed, in order; crossed at the
+    /// write effect (`effect`) only. The engine's applied view moves by these batches and by nothing else
+    /// (`store::wrote`, in `host_call`).
+    pub writes: Tracked<crate::protocol::ghost_log_io::IoRec<Seq<crate::ports::tikv::storage::kv::Modify>>>,
 }
 
 impl<E: Engine, L: LockManager> Host<E, L> {
@@ -3120,7 +3124,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let latches = Latches::new(latch_size, toks);
         let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
         let tracked glog = super::sched_store::glog_start(super::sched_store::st_of(&e1)); // [TG-1]
-        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_io::IoRec::new()), glog: Tracked(glog), ins: Tracked(crate::protocol::ghost_log_io::IoRec::new()) }; // [TIO-1], [TIO-2] fresh records
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_io::IoRec::new()), glog: Tracked(glog), ins: Tracked(crate::protocol::ghost_log_io::IoRec::new()), writes: Tracked(crate::protocol::ghost_log_io::IoRec::new()) }; // [TIO-1], [TIO-2], [TCH] fresh records
         proof {
             h.sched.lemma_new_inv();
             assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
@@ -3541,7 +3545,9 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     }
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
+                let ghost gbatch = batch.modifies@; // [TCH]
                 let _receipt = self.sched.effect_hook(&mut self.e, cid, batch, Ghost(log1), Ghost(sch1));
+                proof { self.writes.borrow_mut().cross(seq![gbatch]); } // [TCH] the batch crosses to the engine
                 proof { crate::ports::tikv::surface::store::lemma_io_out_extends(h, log1, self.outs@@); }
                 // [CS-3] the commit's status reply, before the reply leaves (`on_write_finished`): at the transaction's
                 // primary's store the `ObserveStatus` record joins the history and the reply the replies sent, matched;
@@ -6349,6 +6355,9 @@ pub(crate) open spec fn host_call<E: Engine, L: LockManager>(h0: Host<E, L>, h1:
     &&& crate::protocol::ghost_log_io::recvd_within(h0.ins@@, h1.ins@@, h0.e.log().len() as int, h1.e.log(), rm::seg_reads(h0.e.cfg(), h0.e.env()))
     &&& (h1.e.log() == h0.e.log() || exists|cmd: Command| #[trigger] h0.ins@@.contains(cmd) && cmd_ticketed(h0.e.env(), cmd)
             && (rm::slice_eff(h0.e.env(), cmd) ==> rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd)))
+    // [TCH] IOMatch of the storage channel: the engine's applied view moved by exactly the batches the write record
+    // gained (one at most), and stands otherwise
+    &&& crate::ports::tikv::surface::store::wrote(h0.writes@@, h1.writes@@, h0.e.view(), h1.e.view())
 }
 
 pub(crate) proof fn lemma_prefix_refl<A>(a: Seq<A>)
@@ -6382,6 +6391,7 @@ pub(crate) proof fn lemma_replied_prefix(o0: Seq<crate::ports::tikv::surface::st
 pub(crate) proof fn lemma_call_quiet<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>, rep: Option<crate::ports::tikv::surface::store::Reply>)
     requires
         h0.host_inv(), h1.host_inv(), h1.e == h0.e, h1.ins@@ == h0.ins@@,
+        h1.writes@@ == h0.writes@@, // [TCH] nothing written
         crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, rep),
     ensures host_call(h0, h1),
 {
@@ -6396,6 +6406,7 @@ pub(crate) proof fn lemma_call_quiet<E: Engine, L: LockManager>(h0: Host<E, L>, 
 pub(crate) proof fn lemma_call_arrive<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E, L>, c: Command)
     requires
         h0.host_inv(), h1.host_inv(), h1.e == h0.e,
+        h1.writes@@ == h0.writes@@, // [TCH] nothing written
         crate::protocol::ghost_log_io::recvd_gains(h0.ins@@, h1.ins@@, seq![c]),
         crate::protocol::ghost_log_io::sent_same(h0.outs@@, h1.outs@@),
     ensures host_call(h0, h1),
@@ -6415,6 +6426,7 @@ pub(crate) proof fn lemma_call_effect<E: Engine, L: LockManager>(h0: Host<E, L>,
         h1.e.cfg() == h0.e.cfg(), h1.e.id() == h0.e.id(), h1.e.env() == h0.e.env(),
         extends(h0.e.log(), h1.e.log()),
         h1.ins@@ == h0.ins@@,
+        crate::ports::tikv::surface::store::wrote(h0.writes@@, h1.writes@@, h0.e.view(), h1.e.view()), // [TCH]
         crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, rep),
         rm::slice_eff(h0.e.env(), h0.inflight.entries@[idx].cmd) ==>
             rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), h0.inflight.entries@[idx].cmd),

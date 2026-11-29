@@ -50,6 +50,15 @@ pub open spec fn store_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> b
     &&& store_facts(cfg, i, replay(log))
 }
 
+/// [TCH, A26's kinds] IOMatch of the storage channel over one call of a host: the write record gained nothing and
+/// the engine's applied view stands, or it gained one batch and the view is that batch applied (`view_after`). With
+/// `store_inv` at both ends (the view coupled to the replay of the history), the batch that crossed is the one the
+/// history's new segments account for.
+pub open spec fn wrote(w0: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, w1: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>, v0: MvccView, v1: MvccView) -> bool {
+    ||| (w1 == w0 && v1 == v0)
+    ||| exists|b: Seq<crate::ports::tikv::storage::kv::Modify>| #[trigger] crate::protocol::ghost_log_io::crossed(w0, w1, seq![b]) && v1 == view_after(v0, b)
+}
+
 /// `Lock::check_ts_conflict` without bypass locks (`lock_lets_through` with an empty set): the lock does not block
 /// a read at `ts`.
 pub open spec fn lets_through_unbypassed(lock: Lock, key: Key, ts: TimeStamp) -> bool {

@@ -82,8 +82,8 @@ CASES = {
     'tikv': {
         # the sequential host: the reply interface (send) and the arrival (receive); `Host::new` makes the records.
         # [TIO-4] the concurrent host: its records are the atomic invariant's (`SchedGhost`), made in `cnew_parts`
-        'src/ports/tikv/storage/txn/scheduler.rs': dict(wrappers=['execute_recorded', 'arrive'], fresh=['new', 'cnew_parts'],
-                                                        fields=['Host.outs', 'Host.ins']),
+        'src/ports/tikv/storage/txn/scheduler.rs': dict(wrappers=['execute_recorded', 'arrive', 'effect'], fresh=['new', 'cnew_parts'],   # [TCH] `effect`: the write batch
+                                                        fields=['Host.outs', 'Host.ins', 'Host.writes']),
         # [TIO-4] the concurrent host's crossings, inside the invariant: the request delivered (`ghost_store_arrive`, the
         # arrival event) and the reply handed over (`ghost_store_hand_over`, called by `execute_recorded_c` and
         # `read_get` after the hand-over)
