@@ -69,11 +69,13 @@ CASES = {
     # snapshot at the real entry; the writer's view of the store is made by `StoreView::new` (delta-rs/roadmap.md §10)
     'deltars': {
         'src/ports/deltars/shims/object_store.rs': dict(wrappers=['put_opts']),
-        'src/ports/deltars/logstore/mod.rs': dict(wrappers=['read_commit_entry']),
+        'src/ports/deltars/logstore/mod.rs': dict(wrappers=['read_commit_entry', 'get_latest_version']),
         'src/ports/deltars/kernel/snapshot.rs': dict(wrappers=['try_new', 'update']),
         # [DL8-3] the real entry: the history the commit was prepared against crosses as the store's first answer
         'src/ports/deltars/kernel/transaction/mod.rs': dict(wrappers=['into_future_entry']),
         'src/ports/deltars/coupling/store.rs': dict(fresh=['new'], fields=['StoreView.puts', 'StoreView.recvd']),
+        # [A26] the application channel: the outcome the commit returns crosses at `wl_finish` (the return)
+        'src/ports/deltars/coupling/writer.rs': dict(wrappers=['wl_finish'], fresh=['new'], fields=['WLog.told']),
     },
     # [A24, TIO-1..4] TiKV (tikv/coupling.md §4.42): every reply to a client leaves through a reply interface
     # (`execute_recorded`, `execute_recorded_c`, `read_get`, each forwarding to the client), every request comes in at

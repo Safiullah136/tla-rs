@@ -466,3 +466,46 @@ theorem are as they were.
   the merge (`730149f4`'s tree), `dl9-step` on `2fa71102`: 4 of 4 rejected. Logs in
   `~/gate-logs/deltars-iomatch-step-2fa71102`.
 
+## 12. DL10: the channels other than the store's requests and answers (2026-11-28, the user; raft-rs A26's kinds)
+
+raft-rs's A26 asks that every crossing of the node's boundary be a recorded I/O tied to the log, a query that is a
+stated projection of the replay, or an exclusion with its reason. delta-rs's storage was already recorded I/O (§10,
+§11). This section closes what the survey of 2026-11-28 found open for the writer.
+
+**The application channel, out.** What the commit returns to its caller was a fact of the log (`told`, written by
+`wl_finish`) with no record of what really crossed. Now:
+- `WLog::told` is an I/O record (`IoRec<Outcome>`), made empty by `WLog::new` and extended by `wl_finish` only, where
+  the log records the telling (the lint lists both).
+- `told_step(wl)`: the record is exactly what the log says the writer told (one outcome at the return, none before).
+  It is a clause of `wl_done`; `wl_coupled` (while the loop runs) says the record is empty.
+- The entry states the crossing in the result's terms: `out.2@.told@@ == seq![report_of(out.0)]`.
+- `report_of` reads a result as its version, a conflict, or nothing. `PostCommit`'s other fields (`data`, the metrics)
+  are not read: the specification's outcome has no such part. Excluded for that reason.
+
+**The listing.** `get_latest_version` was a trusted call whose answer entered no record. It is now a receive wrapper as
+`read_commit_entry`: it forwards to `host_get_latest_version` (trusted, the same contract) and the receive record
+gains `SAnswer::List { from, got }` with the history the writer knows, which the listing does not change (`h`, `me`
+and `puts` are as they were). The loop passes its view (one ghost argument, diff-2). The reading of an answer as the
+specification's message does not depend on its kind (`ans_msg`), so the run model's premise is unchanged.
+
+**Excluded, with the reason.**
+- `Snapshot::conflict_read_set`: trusted, and its contract says its result is a reading of the snapshot it is called
+  on (`crs_h(c) == snapshot_h(self)`), which crossed when the snapshot was read (`try_new`, `update`). No new answer.
+- `write_commit_entry`, `abort_commit_entry`, `committer.abort` on a temporary commit: not reachable under the gate
+  (`LogBytes` with a conditional put; `port-audit.md` §5).
+- The post-commit hooks (checkpoint, log cleanup): not in the port (§2).
+- The application channel, in: the prepared commit is the entry's one host contract (`entry_ok`); its snapshot half
+  already crosses as the store's first answer (§10). Recording the rest needs the preparation step, which is not in
+  the port.
+- Queries (`commit_or_bytes`, `strategy`, `payload_kind`): the commit's own constants. `object_store()` hands out the
+  raw store: a host that uses it goes past the wrappers (a host contract, as before).
+
+**Verified.** The 44 delta-rs modules: 263 verified, 0 errors (261 before). Controls `dl10-told-nocross` (the outcome
+told and returned without crossing), `dl10-told-wrong` (another outcome crosses), `dl10-list-nocross` (the listing's
+answer returned without crossing): each rejected, the first two at `wl_finish`, the third at the wrapper. Control `d2`
+follows the listing's new signature.
+
+**Gate.** On `50692ed5`: format, test, rolling (10,624 verified, 0 errors, 0 trigger notes; the audit surfaces match,
+step contracts no new gap, harness 671 lines identical), Mako and drift pass; lint failed on one thing, the new ghost
+field `WLog.told` not yet in the ghost-field table. `dd1bb0c5` adds that row (no other change), and the lint job passes
+on it. Logs: `~/gate-logs/deltars-channels-dd1bb0c5`.
