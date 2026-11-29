@@ -1359,3 +1359,6 @@ nothing; `listen` that it gains the records of a `Listen` (`open_recs`) or nothi
 rejected at that postcondition: `recv_queue` off by one; `peek_slice` from one past the read position; `abort`
 claiming a `Close`; `connect` claiming a `Listen`; `state` claiming the replay always open.
 
+**Gate.** Green on `f8b311ee`, six jobs: 10,625 verified, 0 errors, 0 trigger notes; the audit surfaces match; step
+contracts no new gap; harness 671 lines identical; tests 2,733/0; Mako and drift pass. Logs:
+`~/gate-logs/smoltcp-channels-f8b311ee`.
