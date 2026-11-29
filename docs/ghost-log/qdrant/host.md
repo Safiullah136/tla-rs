@@ -702,3 +702,6 @@ node's log.
 is rejected; an entry's contract reading `wal` directly is rejected by the type check. The three existing controls
 that patch a contract's text (`qd14-sentsame`, `qd14-recvdsame`, `qd8-step`) follow the accessor form.
 
+**Gate.** Green on `b356338a`, six jobs: 10,626 verified, 0 errors, 0 trigger notes; the audit surfaces match; step
+contracts no new gap; harness 671 lines identical; tests 2,733/0; Mako and drift pass. `qd14-sentsame` and
+`qd14-recvdsame` re-run in their new form: rejected as before. Logs: `~/gate-logs/qdrant-channels-b356338a`.
