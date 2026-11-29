@@ -2993,3 +2993,5 @@ record. The asynchronous case of the first step stays the host's premise (user's
   target). A `contract` row says a clause exists, not how much it says: the `Storage` rows and `advance`'s `rd`
   are as strong as the contracts the earlier steps describe. Not in the table: `Status` (not forwarded by
   `Node`), anything a host does with `unsafe`.
+- *Gate (A26-4 and A26-5).* `36c5d3f9`, the six jobs green on a clean pushed tree: 10,702 verified, 0 errors, 0
+  trigger notes; logs in `~/gate-logs/raftrs-io-channels-36c5d3f9`.
