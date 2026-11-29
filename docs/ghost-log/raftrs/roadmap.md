@@ -2788,3 +2788,6 @@ storage actions and Kademlia's record store are to be checked.
   public: a host can build a `Raft` of its own, which is not a node of the theorem. A host using `unsafe`. The
   TiKV fork is not rebuilt on `Node`: its roughly 290 direct accesses now fail to compile there until moved to the
   queries. The port ledger has the change as T10 (`port-audit.md`).
+- *Gate.* At `aa8f5453` (2026-11-29): format, test, lint (with the two new checks), rolling, drift, mako pass;
+  rolling 10,680 verified / 0 errors, no trigger note; audit indexes match. Logs
+  `~/gate-logs/raftrs-io-channels-aa8f5453`. Branch pushed, not merged. Next: A26-3.
