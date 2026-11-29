@@ -2880,3 +2880,6 @@ record. The asynchronous case of the first step stays the host's premise (user's
   element of `stored`), `Confirm(Compacted)` (A23-3).
 - *Negative controls* (7 and 8): `handed_cert` without the state clause; `lemma_restart_of_record` without the
   premise on the store's last index. `lemma_restart_of_record` must fail on both.
+  Eight of eight rejected.
+- *Gate.* `b4271bc5`, the six jobs green on a clean pushed tree: 10,693 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-b4271bc5`. Branch pushed, not merged.
