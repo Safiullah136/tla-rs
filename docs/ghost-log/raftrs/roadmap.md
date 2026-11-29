@@ -2817,3 +2817,5 @@ storage actions and Kademlia's record store are to be checked.
   applied index (`lemma_ready_persist_reads` fails twice). The first run labelled the first control "accepted":
   the script matched "0 verified, 1 errors" and `ready`'s line is "1 verified, 1 errors"; the verdict now asks for
   a definite failure in the output.
+- *Gate.* `d63e3714`, the six jobs green on a clean pushed tree: 10,687 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-d63e3714`. Branch pushed, not merged.
