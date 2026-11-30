@@ -1022,6 +1022,113 @@ unstated host assumptions found, listed at the end.
 unported executor and storage: the order of commands (`FailPendingReads`, `SaveVote` before the send) and what a
 flush report means. A port of the executor's command loop would turn assumptions 1 and 2 into proofs.
 
+### 2.17 The storage channel: the commands recorded and certified at the queue (OCH-1, OCH-2, 2026-11-29)
+
+The kinds of raft-rs's A26 for this case (`theory/contract-framework.md` §8.8). The messages had a record and an
+interface (`hand_out`, §0.7 of the roadmap); the commands for the node's storage left by the same queue with nothing
+said of them (`push_command` stated only that no message was handed out).
+
+- **The storage commands** (`view::store_cmd`): the log store's (`AppendEntries`, `SaveVote`, `TruncateLog`,
+  `PurgeLog`) and the state machine's (`StateMachine`: build or install a snapshot; `SaveCommittedAndApply`).
+- **The record** (`EngineOutput::gstore`, `IoRec<Command>`): every storage command the Engine handed its runtime, as
+  queued, in order. Extended by `EngineOutput::hand_store` only (the lint lists the field and the wrapper).
+- **The interface.** `hand_store(state, cmd)` is `push_command` for a storage command. `push_command` and
+  `prepend_command` now refuse one (`!store_cmd`), as they refuse a message (`!net_cmd`): so every command that
+  enters the queue is a message through `hand_out`, a storage command through `hand_store`, or neither.
+- **The certificate** (`view::store_cert(state, cmd)`, `hand_store`'s precondition): the command says what the
+  node's state says at the moment it is queued —
+  - `SaveVote { vote }`: `vote` is the node's vote (`state.vote.data`);
+  - `PurgeLog { upto }`: `upto` is the node's purge target (`state.purge_upto`);
+  - `AppendEntries { entries }`: the batch ends at the last id of the node's log (`state.log_ids.last_spec()`), for a
+    follower's batch and a leader's.
+  The node's state is the replay of its log (§2.15, §2.16), so these are statements against the log.
+- **Proof.** Seven call sites. The vote and the purge needed nothing. The follower's append needed the list's last
+  id from `extend_log_ids` (one postcondition, already true below). The leader's append needed the ids of the
+  entries it builds (two loop invariant clauses in `leader_append_entries`). No solver budget moved.
+
+**Not done.**
+- The state machine's commands are recorded and carry no certificate (§2.19). (`TruncateLog` and the apply command:
+  §2.18.)
+- The record says what was queued, not what the host did with it: the queue is drained by host code outside the port
+  (K rows 41, 42, 54). The other direction — the flush report, the apply report, the restart — is unchanged: contracts
+  on trusted rows.
+- The replies to clients (the responder queue) and the fields' visibility: §2.19.
+
+**Verified.** All 159 modules of `ports::openraft`: 1,365 verified, 0 errors. Controls, seven, each rejected: a
+storage command through `push_command`; `hand_store` not recording, recording twice; and the certificate turned into a
+wrong claim at each of its four sites (the vote not the state's; the purge not the target; a follower's and a
+leader's batch ending elsewhere).
+
+**Gate.** `8adcafda`: six jobs pass, 10,632 verified, 0 errors, 0 notes.
+
+### 2.18 The truncation's certificate, the apply command as a query, and the reports (OCH-3, OCH-4, 2026-11-29)
+
+**[OCH-3] `TruncateLog { after }` certified.** Its certificate reads two states, the node's before the cut and after
+it (`view::trunc_cert(pre, st, after)`; `hand_store` takes the earlier state as a ghost argument): `after` is an id the
+log held, the ids up to it stand, and nothing is held past it; with no `after`, nothing is held at all. It holds under
+the premises the id list's own contract has (the state well formed, the last index below `u64::MAX`), which
+`truncate_logs` does not require. No proof was needed at the site beyond the list's postconditions.
+
+**[OCH-4] The apply command is a query.** `SaveCommittedAndApply` never enters the queue: the host draws it from
+`Engine::next_progress_driven_command(&self)`. It now states what it yields: nothing but the apply command, starting
+at the submitted apply point (`io_state.apply_progress.submitted`). The range's end — the lesser of the accepted apply
+point and the last id of the submitted log I/O — is not stated: the function computes it with `Option::and_then` over
+a closure and `Ord::min`, which have no specification here, and a trusted wrapper for one clause was not worth a row.
+
+**The reports from the storage: assessed, not recorded.** The other direction has three crossings.
+- *The flush report* (`CoreProtocol::handle_local_io`): stated already, as IOMatch at the report (O10-13) — after it
+  the sends owed to the flushed I/O are in the raw history (`released`) and no closable ticket stays open (`quiet`); the
+  flush cursor stays or takes the reported I/O (`try_flush`).
+- *The state machine's report* (`handle_state_machine_result`): moves the apply and snapshot cursors, which the
+  invariant does not read (`lemma_inv_io_flush`).
+- *The restart*: trusted rows (K rows 41, 42, 54).
+
+A record of the reports would add the common form and little else: nothing new could be proved of a report (it is an
+input), and a statement at the step that the record moves at the report alone needs a frame clause on every handler
+the two functions reach — the cost the survey named (§8.8). What is missing is a host contract, not a proof: that a
+reported I/O answers a command that was queued. With `gstore` there is now something to state it against; it is not
+stated.
+
+**Verified.** All 159 modules of `ports::openraft`: 1,365 verified, 0 errors. Controls, four wrong claims, each rejected: the
+cut keeping one id past `after`; `after` not an id the log held; the query yielding another command; the apply range
+starting at the accepted point.
+
+**Gate.** `2dbc6740`: six jobs pass, 10,632 verified, 0 errors, 0 notes (on the branch; `main` has moved since, so
+the merge needs a gate on the merged tree).
+
+**Merge gate.** `b4e83bd2` (`main` at `d61386e0` merged in, no conflict): six jobs pass, 10,710 verified, 0 errors,
+0 notes.
+
+### 2.19 What is left of the channels, and why it is left (2026-11-30)
+
+Three items of §2.17's list were tried or read through and are not done. Each is an exclusion with its reason, not
+an open step.
+
+- **The state machine's commands carry no certificate.** Tried for the install (`InstallFullSnapshot`: its I/O ends at
+  the snapshot id the node accepted). The state machine's command type (`core/sm/command.rs`) is outside the verified
+  region: its constructors are under `assume_specification` with no contract (`shims/verus_glue.rs`), so the
+  verifier does not know which command `install_full_snapshot(..)` builds. A certificate would have to be written into
+  those trusted specifications: a wider trusted row for one clause. The commands are recorded (`gstore`).
+- **The replies to clients cross outside the port.** A write's reply is sent by host code: the carrier registers the
+  client's responder at the entry's index (`write_entries`: `client_responders.push(index, tx)`, a queue under
+  `assume_specification` with no contract), and the host drains the queue up to the applied index when the state
+  machine reports (`drain_upto`, in the host: `scripts/bench/openraft/diff/port_prelude.rs` is one). A refused write is
+  answered through `verus_glue::respond`, trusted. So no reply leaves through verified code, and there is no place in
+  the port for a send record of them. A read's reply is the same (`PendingReadQueue`, trusted). What the port could
+  state is the registration (the responder of payload `j` at the id of entry `j`); it reads the trusted queue's
+  contract, which does not exist.
+- **The fields stay `pub`.** `Engine`, `RaftState`, `EngineOutput`, `CoreProtocol`: every field, the three records
+  among them. Unlike TiKV's sequential host (`tikv/coupling.md` §4.48), the records here are read by contracts in most
+  modules of the port (the handlers, `engine_impl.rs`, `core/protocol.rs`, `coupling/*`, `exec_bridge.rs`), several
+  through struct updates that name the field (`EngineOutput { gsent: .., ..pre.output }`, `lemma_inv_gsent`); behind
+  closed accessors those lemmas lose their statement. The host code outside the port builds `CoreProtocol` by a
+  literal and reads its fields (`port_prelude.rs`). What keeps the records is the lint: each is extended in its listed
+  wrappers only (`scripts/io_boundary_lint.py`).
+
+One thing would unlock more than any of the three: a frame for the records on every handler ("this step extends
+`gstore` by these commands and nothing else"). With it the storage record could be stated at the step, as the send
+record is (`sent_step`), and the reports could be recorded. It is the cost §8.8 named, and it is not paid here.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

@@ -54,7 +54,7 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
 
         state.io_state.set_building_snapshot(true);
 
-        output.push_command(Command::from(sm::Command::build_snapshot()));
+        output.hand_store(&*state, Command::from(sm::Command::build_snapshot()), Ghost(*state));   // [port, OCH-2]
         true
     }
 

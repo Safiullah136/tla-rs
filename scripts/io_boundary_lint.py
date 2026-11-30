@@ -119,7 +119,8 @@ CASES = {
     # a replication stream builds its request in `next_request`, on its own record.
     'openraft': {
         'src/ports/openraft/engine/engine_output.rs': dict(
-            wrappers=['hand_out'], fresh=['default', 'new'], fields=['EngineOutput.gsent', 'EngineOutput.grecvd']),
+            wrappers=['hand_out', 'hand_store'], fresh=['default', 'new'],   # [OCH-1/2] `hand_store`: the storage commands
+            fields=['EngineOutput.gsent', 'EngineOutput.grecvd', 'EngineOutput.gstore']),
         # send: the two returned replies; receive (phase 2): the handlers that are handed a message
         'src/ports/openraft/engine/engine_impl.rs': dict(wrappers=['handle_vote_req', 'handle_pre_vote_req', 'handle_vote_resp',
                                                                    'handle_pre_vote_resp', 'handle_install_full_snapshot', 'append_entries']),

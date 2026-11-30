@@ -201,7 +201,7 @@ impl VoteHandler<'_>
             }
             proof { if crate::ports::openraft::shims::verus_glue::io_demoted(old(state).io_state.log_progress.accepted, old(state).vote.data) { crate::ports::openraft::shims::verus_glue::lemma_io_demoted_accept(old(state).io_state.log_progress.accepted, old(state).vote.data, *vote); } else if let Some(acc) = state.io_state.log_progress.accepted { assert(crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(old(state).vote.data))) by { reveal(RaftState::wf); } crate::ports::openraft::shims::verus_glue::lemma_ref_vote_gt_trans(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed, acc.io_vote_parts().0, acc.io_vote_parts().1); } }   // [O4-4] the new vote's io is the greater
             state.accept_log_io(IOId::new(vote));
-            output.push_command(Command::SaveVote { vote: vote.clone() });
+            output.hand_store(&*state, Command::SaveVote { vote: vote.clone() }, Ghost(*state));   // [port, OCH-2]
         } else {
             let now = crate::ports::openraft::shims::verus_glue::now();
             state.vote.touch(now, leader_lease);

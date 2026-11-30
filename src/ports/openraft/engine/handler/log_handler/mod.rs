@@ -89,7 +89,7 @@ impl<'x> LogHandler<'x>
                 if let Some(p) = st0.log_ids.purged { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(p, upto); if upto.index == p.index { assert(st0.log_ids.at_view(p.index as int) == Some(p)); } }
             }
         }
-        output.push_command(Command::PurgeLog { upto });
+        output.hand_store(&*st, Command::PurgeLog { upto }, Ghost(*st));   // [port, OCH-2]
     }
 
     /// Update the next log id to purge up to, if more logs can be purged, according to the
