@@ -106,8 +106,8 @@ Method declarations whose contracts every implementation the host supplies is as
 | bindings | 39 | 186 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 69 | 171 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 16 | 153 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
-| instance | 51 | 516 | the protocol-side log instance (labels, `action_holds`, the composition step) |
-| library | 98 | 438 | the common library's visible definitions (shared by the four cases, read once) |
+| instance | 52 | 517 | the protocol-side log instance (labels, `action_holds`, the composition step) |
+| library | 102 | 483 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 185 | 2149 | the protocol specification (hand-written) |
 | spec-generated | 20 | 740 | generated accessors of the specification (from the schema) |
 | **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1412** | |
@@ -510,22 +510,22 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `promotable_ok` | `src/ports/raftrs/raft.rs:554` | 3 | A promotable node is a voter of its configuration (either half) and so has a progress of its own (raft-rs sets `promotable` from the applied configuration: a... |
 | `wf` | `src/ports/raftrs/storage.rs:127` | 1 | [port, A2] Storage well-formedness: the precondition of every accessor. The contracts below are what `RaftLog` relies on to be free of exec obligations (`unw... |
 
-## instance (51 items, 516 lines)
+## instance (52 items, 517 lines)
 
 the protocol-side log instance (labels, `action_holds`, the composition step).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `label_compatible` | `src/protocol/Raft/ghost_log.rs:403` | 183 | Contract ① binding: which action labels a given trigger can justify, and how the label's parameters must match the trigger's payload. This is what makes labe... |
+| `label_compatible` | `src/protocol/Raft/ghost_log.rs:406` | 183 | Contract ① binding: which action labels a given trigger can justify, and how the label's parameters must match the trigger's payload. This is what makes labe... |
 | `hist_step` | `src/protocol/Raft/ghost_log_compose.rs:274` | 82 | The history variables after one step (the `ghost_step` equations, solved for the post-state). |
-| `dst_ok` | `src/protocol/Raft/ghost_log.rs:1228` | 28 | The destinations the action `label`, triggered by `trigger`, admits. |
+| `dst_ok` | `src/protocol/Raft/ghost_log.rs:1231` | 28 | The destinations the action `label`, triggered by `trigger`, admits. |
 | `ds_init_c` | `src/protocol/Raft/ghost_log_compose.rs:241` | 27 | The distributed model's initial state for an `n`-server cluster. |
 | `apply_set` | `src/protocol/Raft/ghost_log_fields.rs:74` | 19 | Apply one `Set` to the abstract state. A type-mismatched (field, value) pair is a no-op; well-formedness rules those out, and treating them as stutter keeps ... |
 | `init_state` | `src/protocol/Raft/ghost_log_fields.rs:52` | 18 | The unique initial state. |
 | `spontaneous` | `src/protocol/Raft/ghost_log_compose.rs:116` | 15 | The actions the distributed model takes without a received packet. |
 | `dir_pkts` | `src/protocol/Raft/ghost_log_compose.rs:167` | 13 | The sends in positions `[lo, hi)` of server `i`'s log, each to its recorded destination. |
 | `bcast_pkts` | `src/protocol/Raft/ghost_log_compose.rs:190` | 11 | A broadcast: every message to every server (a Timeout's RequestVote). |
-| `msg_term` | `src/protocol/Raft/ghost_log.rs:375` | 11 | Every Raft message carries a term. |
+| `msg_term` | `src/protocol/Raft/ghost_log.rs:378` | 11 | Every Raft message carries a term. |
 | `ds_step_log` | `src/protocol/Raft/ghost_log_compose.rs:358` | 10 | Server `i` runs segment `k` of its log `log`. |
 | `seg_recv` | `src/protocol/Raft/ghost_log_compose.rs:133` | 10 | `received_from` of the segment's distributed step. |
 | `seg_pkts` | `src/protocol/Raft/ghost_log_compose.rs:202` | 7 |  |
@@ -543,65 +543,68 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `emits` | `src/protocol/Raft/ghost_log_compose.rs:993` | 3 |  |
 | `pkt_dst` | `src/protocol/Raft/ghost_log_compose.rs:185` | 3 | [A8] Where a recorded send goes: to the recorded destination, except that a read answer goes to the follower the message names as the read's origin (its dest... |
 | `raft_cfg` | `src/protocol/Raft/ghost_log_compose.rs:94` | 3 |  |
-| `read_answer_trigger` | `src/protocol/Raft/ghost_log.rs:394` | 3 | [A13] The receipt of a read answer (raft-rs `MsgReadIndexResp`): the one trigger a spontaneous action may not close, so that a received answer's segment is a... |
-| `replay` | `src/protocol/Raft/ghost_log.rs:219` | 3 | Fold the log into the abstract state. Only `Set` entries change state. [A14 T1] The core's `replay` at Raft. |
+| `read_answer_trigger` | `src/protocol/Raft/ghost_log.rs:397` | 3 | [A13] The receipt of a read answer (raft-rs `MsgReadIndexResp`): the one trigger a spontaneous action may not close, so that a received answer's segment is a... |
+| `replay` | `src/protocol/Raft/ghost_log.rs:222` | 3 | Fold the log into the abstract state. Only `Set` entries change state. [A14 T1] The core's `replay` at Raft. |
 | `sched_ok` | `src/protocol/Raft/ghost_log_compose.rs:236` | 3 | Every step names a server that still has a segment to run. |
-| `apply` | `src/protocol/Raft/ghost_log.rs:191` | 1 |  |
+| `apply` | `src/protocol/Raft/ghost_log.rs:194` | 1 |  |
 | `dinit` | `src/protocol/Raft/ghost_log_compose.rs:837` | 1 |  |
-| `dst_ok` | `src/protocol/Raft/ghost_log.rs:210` | 1 |  |
-| `fully_closed` | `src/protocol/Raft/ghost_log.rs:365` | 1 | Everything is closed: no open segment at all. The handler-boundary discipline of contract ①: a top-level handler receives a fully closed log and returns a fu... |
-| `init` | `src/protocol/Raft/ghost_log.rs:190` | 1 |  |
-| `label_compatible` | `src/protocol/Raft/ghost_log.rs:209` | 1 |  |
-| `log_grows` | `src/protocol/Raft/ghost_log.rs:1368` | 1 | The log only grows: `post` extends `pre`. [A14 T1] The core's. |
-| `log_inv` | `src/protocol/Raft/ghost_log.rs:343` | 1 | The log-side half of the implementation invariant: only the closed prefix is required to refine; the open segment is unconstrained. (The other half, coupling... |
+| `dst_ok` | `src/protocol/Raft/ghost_log.rs:213` | 1 |  |
+| `fully_closed` | `src/protocol/Raft/ghost_log.rs:368` | 1 | Everything is closed: no open segment at all. The handler-boundary discipline of contract ①: a top-level handler receives a fully closed log and returns a fu... |
+| `init` | `src/protocol/Raft/ghost_log.rs:193` | 1 |  |
+| `label_compatible` | `src/protocol/Raft/ghost_log.rs:212` | 1 |  |
+| `log_grows` | `src/protocol/Raft/ghost_log.rs:1371` | 1 | The log only grows: `post` extends `pre`. [A14 T1] The core's. |
+| `log_inv` | `src/protocol/Raft/ghost_log.rs:346` | 1 | The log-side half of the implementation invariant: only the closed prefix is required to refine; the open segment is unconstrained. (The other half, coupling... |
+| `mark_expose` | `src/protocol/Raft/ghost_log.rs:191` | 1 | [A26-6] `Expose`: a `Ready` (what the host is told to persist and send), a delivery to the application. `Confirm`: the host's report "persisted up to n". |
 | `n` | `src/protocol/Raft/ghost_log_compose.rs:832` | 1 |  |
 | `node_scope` | `src/protocol/Raft/ghost_log_compose.rs:999` | 1 |  |
 | `nsegs` | `src/protocol/Raft/ghost_log_compose.rs:99` | 1 | The number of closed segments. |
-| `routed` | `src/protocol/Raft/ghost_log.rs:1261` | 1 | Every closed segment is routed. |
+| `routed` | `src/protocol/Raft/ghost_log.rs:1264` | 1 | Every closed segment is routed. |
 | `seg_hi` | `src/protocol/Raft/ghost_log_compose.rs:103` | 1 |  |
 | `seg_label` | `src/protocol/Raft/ghost_log_compose.rs:105` | 1 |  |
 | `seg_lo` | `src/protocol/Raft/ghost_log_compose.rs:101` | 1 |  |
 | `seg_post` | `src/protocol/Raft/ghost_log_compose.rs:109` | 1 |  |
 | `seg_pre` | `src/protocol/Raft/ghost_log_compose.rs:107` | 1 |  |
 | `seg_sent` | `src/protocol/Raft/ghost_log_compose.rs:111` | 1 |  |
-| `seg_state` | `src/protocol/Raft/ghost_log.rs:951` | 1 | The frozen state at the open segment's start. |
+| `seg_state` | `src/protocol/Raft/ghost_log.rs:954` | 1 | The frozen state at the open segment's start. |
 | `seg_trig` | `src/protocol/Raft/ghost_log_compose.rs:113` | 1 |  |
-| `wf` | `src/protocol/Raft/ghost_log.rs:593` | 1 | Contract ① as a log predicate: W1 -- openers appear only at segment boundaries (a trigger cannot fire in the middle of an action); W2 -- every Close is justi... |
+| `wf` | `src/protocol/Raft/ghost_log.rs:596` | 1 | Contract ① as a log predicate: W1 -- openers appear only at segment boundaries (a trigger cannot fire in the middle of an action); W2 -- every Close is justi... |
 
-## library (98 items, 438 lines)
+## library (102 items, 483 lines)
 
 the common library's visible definitions (shared by the four cases, read once).
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `arrow_Close_0` | `src/protocol/ghost_log_core.rs:75` | 15 |  |
-| `arrow_Mark_0` | `src/protocol/ghost_log_core.rs:75` | 15 |  |
-| `arrow_Recv_0` | `src/protocol/ghost_log_core.rs:75` | 15 |  |
-| `arrow_Recv_1` | `src/protocol/ghost_log_core.rs:75` | 15 |  |
-| `arrow_Send_0` | `src/protocol/ghost_log_core.rs:75` | 15 |  |
-| `arrow_Send_1` | `src/protocol/ghost_log_core.rs:75` | 15 |  |
+| `arrow_Close_0` | `src/protocol/ghost_log_core.rs:83` | 18 |  |
+| `arrow_Confirm_0` | `src/protocol/ghost_log_core.rs:83` | 18 |  |
+| `arrow_Expose_0` | `src/protocol/ghost_log_core.rs:83` | 18 |  |
+| `arrow_Recv_0` | `src/protocol/ghost_log_core.rs:83` | 18 |  |
+| `arrow_Recv_1` | `src/protocol/ghost_log_core.rs:83` | 18 |  |
+| `arrow_Send_0` | `src/protocol/ghost_log_core.rs:83` | 18 |  |
+| `arrow_Send_1` | `src/protocol/ghost_log_core.rs:83` | 18 |  |
 | `run_ok` | `src/protocol/ghost_log_run.rs:81` | 14 | A run as the trusted contracts describe it: `stamp[i][k]` is the real time at which the call that opened segment `k` of node `i` began. |
-| `last_boundary` | `src/protocol/ghost_log_core.rs:171` | 13 | The end of the closed prefix: the position after the last Close and the marks that follow it (0 if none). The open segment starts there. |
-| `replay_from` | `src/protocol/ghost_log_core.rs:1042` | 13 | Replay from a given state (the framework's `Replay(x, H)`). |
-| `sends_between` | `src/protocol/ghost_log_core.rs:186` | 13 | The messages sent in positions `[lo, hi)`, in order. |
-| `group_trigger` | `src/protocol/ghost_log_core.rs:664` | 12 | The opener of the group that position `upto` belongs to: the nearest opener before it, walking back over everything else. |
-| `boundaries` | `src/protocol/ghost_log_core.rs:693` | 11 | The segment boundaries of a log, in order: position 0, plus the position after each Close. Marks after the last Close are not counted: the closed prefix may ... |
+| `last_boundary` | `src/protocol/ghost_log_core.rs:194` | 13 | The end of the closed prefix: the position after the last Close and the marks that follow it (0 if none). The open segment starts there. |
+| `replay_from` | `src/protocol/ghost_log_core.rs:1065` | 13 | Replay from a given state (the framework's `Replay(x, H)`). |
+| `sends_between` | `src/protocol/ghost_log_core.rs:209` | 13 | The messages sent in positions `[lo, hi)`, in order. |
+| `group_trigger` | `src/protocol/ghost_log_core.rs:687` | 12 | The opener of the group that position `upto` belongs to: the nearest opener before it, walking back over everything else. |
+| `boundaries` | `src/protocol/ghost_log_core.rs:716` | 11 | The segment boundaries of a log, in order: position 0, plus the position after each Close. Marks after the last Close are not counted: the closed prefix may ... |
 | `seg_trigger_at` | `src/protocol/ghost_log_outputs.rs:47` | 10 | Segment `k0` of `l` has the trigger of `w`. For a closed segment this is a fact about a prefix; for the open segment (the last one, with an entry: an opener)... |
 | `count` | `src/protocol/ghost_log_compose.rs:182` | 9 | How many of the first `k` schedule steps belong to node `i`: the index of the segment node `i` runs at its next step. |
 | `ds_at` | `src/protocol/ghost_log_compose.rs:288` | 9 | The distributed state after the first `k` schedule steps. |
 | `net_ok` | `src/protocol/ghost_log_exec.rs:448` | 7 | P2 and P3: every message handed to a call of node `i` is addressed to `i`, and a call of some node had handed it out and returned before the receiving call b... |
-| `adjacent_boundaries` | `src/protocol/ghost_log_core.rs:162` | 6 | `[i, j)` is one closed segment: `i` a boundary, `j - 1` a Close, nothing closed in between. The marks at a boundary give a segment several starts; `lemma_log... |
-| `is_boundary` | `src/protocol/ghost_log_core.rs:152` | 6 | Position `k` is a segment boundary: the start, right after a Close, or right after a mark that sits at a boundary. |
-| `close_label` | `src/protocol/ghost_log_core.rs:144` | 5 |  |
+| `adjacent_boundaries` | `src/protocol/ghost_log_core.rs:185` | 6 | `[i, j)` is one closed segment: `i` a boundary, `j - 1` a Close, nothing closed in between. The marks at a boundary give a segment several starts; `lemma_log... |
+| `is_boundary` | `src/protocol/ghost_log_core.rs:175` | 6 | Position `k` is a segment boundary: the start, right after a Close, or right after a mark that sits at a boundary. |
+| `close_label` | `src/protocol/ghost_log_core.rs:167` | 5 |  |
 | `durable_pos_upto` | `src/protocol/ghost_log_certs.rs:111` | 5 | The last covered `Ready` mark below `n`, -1 if none. |
 | `last_ready_pos` | `src/protocol/ghost_log_certs.rs:89` | 5 | The position of the last `Ready` mark, -1 if none. |
 | `mark_number` | `src/protocol/ghost_log_certs.rs:73` | 5 |  |
+| `mark_of` | `src/protocol/ghost_log_core.rs:156` | 5 | [A26-6] What a mark records, of either direction. |
 | `recvd_among` | `src/protocol/ghost_log_io.rs:150` | 5 | [IOMatch at a step, receive half, among] The receive record only grew, and every receipt the log gained (the entries of `l1` from `lo` on that `reads` relate... |
 | `seg_states_at` | `src/protocol/ghost_log_outputs.rs:31` | 5 | Segment `k0` of `l` (closed) has the states of `w`. Stated with `boundaries` (segment `k0` runs from `boundaries[k0]` to `boundaries[k0 + 1]`). |
 | `wf` | `src/protocol/ghost_log_local.rs:40` | 5 | W1: openers appear only at segment boundaries (a trigger cannot fire in the middle of an action); W2: every Close is justified by its group's trigger. |
 | `causal` | `src/protocol/ghost_log_compose.rs:303` | 4 | The environment assumption: every scheduled segment is admitted by the state it runs from. |
 | `covered` | `src/protocol/ghost_log_certs.rs:105` | 4 | A `Ready` mark a later `Persisted` mark covers. |
-| `log_grows` | `src/protocol/ghost_log_core.rs:908` | 4 | The log only grows: `post` extends `pre`. |
+| `log_grows` | `src/protocol/ghost_log_core.rs:931` | 4 | The log only grows: `post` extends `pre`. |
 | `marks_kept` | `src/protocol/ghost_log_certs.rs:221` | 4 | What every ghost operation but a `Ready` mark keeps: the last certificate handed out (the frame a host-boundary contract needs). |
 | `out_at` | `src/protocol/ghost_log_outputs.rs:59` | 4 | Segment `q` of `l` witnesses the output. |
 | `sched_ok` | `src/protocol/ghost_log_compose.rs:282` | 4 | Every step names a node that still has a segment to run. |
@@ -617,29 +620,30 @@ the common library's visible definitions (shared by the four cases, read once).
 | `empty` | `src/protocol/ghost_log_certs.rs:56` | 3 | The certificate of a fresh node: the empty log, the initial state, the initial summary. |
 | `final_log` | `src/protocol/ghost_log_exec.rs:340` | 3 | The log after the last call: the one the composition reads. |
 | `finals` | `src/protocol/ghost_log_exec.rs:344` | 3 |  |
-| `fully_closed` | `src/protocol/ghost_log_core.rs:233` | 3 | No segment is open. |
+| `fully_closed` | `src/protocol/ghost_log_core.rs:256` | 3 | No segment is open. |
 | `gain` | `src/protocol/ghost_log_io.rs:136` | 3 | What a record gained from `r0` to `r1`. |
 | `grows` | `src/protocol/ghost_log_exec.rs:349` | 3 | `a` is a prefix of `b`. |
 | `handed_in` | `src/protocol/ghost_log_exec.rs:442` | 3 | Message `t` of the handed-in record was handed to call `c`. |
 | `handed_out` | `src/protocol/ghost_log_exec.rs:437` | 3 | Message `u` of the handed-out record was handed out by call `c`. |
 | `has_ready` | `src/protocol/ghost_log_certs.rs:95` | 3 |  |
 | `io_same` | `src/protocol/ghost_log_io.rs:82` | 3 | A step that does no I/O in a direction: the record is as it was. |
-| `is_close` | `src/protocol/ghost_log_core.rs:136` | 3 |  |
-| `is_mark` | `src/protocol/ghost_log_core.rs:140` | 3 |  |
-| `is_opener` | `src/protocol/ghost_log_core.rs:958` | 3 | A group opener: a receipt or a spontaneous trigger. |
+| `is_close` | `src/protocol/ghost_log_core.rs:147` | 3 |  |
+| `is_mark` | `src/protocol/ghost_log_core.rs:151` | 3 |  |
+| `is_opener` | `src/protocol/ghost_log_core.rs:981` | 3 | A group opener: a receipt or a spontaneous trigger. |
 | `is_persisted_mark` | `src/protocol/ghost_log_certs.rs:69` | 3 |  |
 | `is_ready_mark` | `src/protocol/ghost_log_certs.rs:65` | 3 |  |
 | `last_cert` | `src/protocol/ghost_log_certs.rs:100` | 3 | The last certificate handed out. |
-| `log_inv` | `src/protocol/ghost_log_core.rs:228` | 3 | The log-side invariant from `P::init()`. |
-| `log_inv_from` | `src/protocol/ghost_log_core.rs:223` | 3 | The log-side invariant: the closed prefix refines; the open segment is free. |
+| `log_inv` | `src/protocol/ghost_log_core.rs:251` | 3 | The log-side invariant from `P::init()`. |
+| `log_inv_from` | `src/protocol/ghost_log_core.rs:246` | 3 | The log-side invariant: the closed prefix refines; the open segment is free. |
 | `mark_durable` | `src/protocol/ghost_log_certs.rs:79` | 3 |  |
+| `mark_entry` | `src/protocol/ghost_log_core.rs:163` | 3 | [A26-6] The entry of a mark, in the direction its protocol declares (`LogProtocol::mark_expose`). |
 | `ncalls` | `src/protocol/ghost_log_exec.rs:335` | 3 |  |
 | `nsegs` | `src/protocol/ghost_log_compose.rs:53` | 3 | The number of closed segments. |
 | `outs_ok` | `src/protocol/ghost_log_outputs.rs:71` | 3 | Every output is witnessed in the log (opaque: it rides along every ghost helper through the push lemma). |
 | `recvd_gains` | `src/protocol/ghost_log_io.rs:77` | 3 | IOMatch at a step that is handed messages: its receive record gained exactly `inp`, what the step was given. |
 | `recvd_same` | `src/protocol/ghost_log_io.rs:92` | 3 | IOMatch at a step that is handed nothing: its receive record is as it was. |
-| `refines_from` | `src/protocol/ghost_log_core.rs:213` | 3 | Every closed segment is one action. Opaque: what it means is the business of the lemmas below, never of an implementation's proof. |
-| `replay` | `src/protocol/ghost_log_core.rs:98` | 3 | Fold the log into the state from the protocol's initial state. Only `Set` entries change it. (`replay_from` folds from any state: the theory below is stated ... |
+| `refines_from` | `src/protocol/ghost_log_core.rs:236` | 3 | Every closed segment is one action. Opaque: what it means is the business of the lemmas below, never of an implementation's proof. |
+| `replay` | `src/protocol/ghost_log_core.rs:109` | 3 | Fold the log into the state from the protocol's initial state. Only `Set` entries change it. (`replay_from` folds from any state: the theory below is stated ... |
 | `routed` | `src/protocol/ghost_log_local.rs:86` | 3 | Every closed segment is routed. |
 | `seg_hi` | `src/protocol/ghost_log_compose.rs:61` | 3 |  |
 | `seg_label` | `src/protocol/ghost_log_compose.rs:65` | 3 |  |
@@ -647,14 +651,14 @@ the common library's visible definitions (shared by the four cases, read once).
 | `seg_post_from` | `src/protocol/ghost_log_compose.rs:73` | 3 |  |
 | `seg_pre_from` | `src/protocol/ghost_log_compose.rs:69` | 3 |  |
 | `seg_sent` | `src/protocol/ghost_log_compose.rs:77` | 3 |  |
-| `seg_state` | `src/protocol/ghost_log_local.rs:392` | 3 | The frozen state at the open segment's start. |
-| `seg_state_from` | `src/protocol/ghost_log_local.rs:387` | 3 | The frozen state at the open segment's start. |
+| `seg_state` | `src/protocol/ghost_log_local.rs:405` | 3 | The frozen state at the open segment's start. |
+| `seg_state_from` | `src/protocol/ghost_log_local.rs:400` | 3 | The frozen state at the open segment's start. |
 | `seg_trig` | `src/protocol/ghost_log_compose.rs:81` | 3 |  |
 | `sent_gains` | `src/protocol/ghost_log_io.rs:72` | 3 | IOMatch at a step that hands messages out: its send record gained exactly `out`, what the step returned to its host (or put on the network). |
 | `sent_same` | `src/protocol/ghost_log_io.rs:87` | 3 | IOMatch at a step that hands nothing out: its send record is as it was. |
 | `timing_ok` | `src/protocol/ghost_log_exec.rs:432` | 3 | P1: node's calls do not overlap. |
 | `admits` | `src/protocol/ghost_log_compose.rs:245` | 1 | What the environment guarantees before node `i` runs segment `k` from `ds`: the packet the segment consumes is in the network (in time, if the model is timed). |
-| `apply` | `src/protocol/ghost_log_core.rs:51` | 1 | The effect of one field write on the state. |
+| `apply` | `src/protocol/ghost_log_core.rs:59` | 1 | The effect of one field write on the state. |
 | `consts` | `src/protocol/ghost_log_handle.rs:90` | 1 | The constants the log is bound to; no operation changes them. |
 | `consumed` | `src/protocol/ghost_log_run.rs:43` | 1 | The packet segment `k` of node `i`'s log consumes, if any. |
 | `dinit` | `src/protocol/ghost_log_compose.rs:235` | 1 | The distributed model's initial state. |
@@ -662,9 +666,10 @@ the common library's visible definitions (shared by the four cases, read once).
 | `dst_ok` | `src/protocol/ghost_log_local.rs:31` | 1 | The destinations the action `label`, triggered by `trigger`, admits. |
 | `dstep` | `src/protocol/ghost_log_compose.rs:238` | 1 | Node `i` runs segment `k` of its log: the node's new state, the packets it put on the network, the history variables. |
 | `emits` | `src/protocol/ghost_log_run.rs:45` | 1 | Segment `k` of node `j`'s log emits `p`. |
-| `init` | `src/protocol/ghost_log_core.rs:49` | 1 | The unique initial state. |
+| `init` | `src/protocol/ghost_log_core.rs:57` | 1 | The unique initial state. |
 | `init_durable` | `src/protocol/ghost_log_certs.rs:35` | 1 | The durable summary of a node that never handed out a `Ready`. |
 | `label_compatible` | `src/protocol/ghost_log_local.rs:29` | 1 | Which action labels the group's trigger can justify, and how the label's parameters must match the trigger's payload. |
+| `mark_expose` | `src/protocol/ghost_log_core.rs:54` | 1 | [A26-6] The direction of a mark: `true` for an `Expose` (the node hands the outside its state as of this position of the log), `false` for a `Confirm` (the o... |
 | `n` | `src/protocol/ghost_log_compose.rs:225` | 1 |  |
 | `node_scope` | `src/protocol/ghost_log_run.rs:49` | 1 | What `admits` needs of node `i`'s own log besides the packet: the case's scope. |
 | `persisted_mark` | `src/protocol/ghost_log_certs.rs:33` | 1 | A `Persisted` mark: the number the host reports persisted. |
