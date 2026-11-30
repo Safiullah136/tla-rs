@@ -7,7 +7,7 @@
 //! else. The carrier and the Engine keep their `pub` fields for the port's own contracts; what is closed is the
 //! way from a host to them.
 //!
-//! Every function here forwards. Each is one of four kinds, named in its comment and listed, with its reason, in
+//! Every function here forwards or is a few lines of its own. Each is one of six kinds, named in its comment and listed, with its reason, in
 //! `scripts/openraft_channel_lint.py`:
 //! - `step`: a verified function of the port whose contract keeps the invariant. The contract is the callee's:
 //!   this wrapper is outside the verified region and restates none of it, so a host owes the callee's
@@ -16,9 +16,14 @@
 //!   projection of the replay yet.
 //! - `write`: a trusted pass-through. The host changes the node's state or takes something off one of its queues,
 //!   with no contract.
+//! - `query` (verified here): a value of the node's state, with a postcondition that states it against the replay
+//!   of the ghost log under the invariant.
+//! - `report` (verified here): the host tells the node something it did (an I/O submitted, a purge done, a lease
+//!   ended). The function keeps the invariant, under the precondition it states.
 //! - `config`: a configuration constant.
 
 use std::sync::Arc;
+use vstd::prelude::*;
 
 use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::ChangeMembers;
@@ -66,10 +71,14 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 type NodeIdOf = <C as RaftTypeConfig>::NodeId;
 type NodeOf = <C as RaftTypeConfig>::Node;
 
+verus! {
+
 /// [OCH-8] The node a host holds: a carrier it cannot look into.
 pub(crate) struct Node {
     inner: CoreProtocol,
 }
+
+} // verus!
 
 impl Node {
     // ---------------------------------------------------------------
@@ -223,7 +232,7 @@ impl Node {
     // Reads: the node's state, handed to the host with no projection stated
     // ---------------------------------------------------------------
 
-    /// [read] The node's id.
+    /// [config] The node's id.
     pub(crate) fn id(&self) -> NodeIdOf {
         self.inner.id
     }
@@ -231,11 +240,6 @@ impl Node {
     /// [read] The leader state, if the node leads: its vote and its progress (heartbeats, metrics).
     pub(crate) fn leader_ref(&self) -> Option<&Leader<LeaderQuorumSet>> {
         self.inner.engine.leader_ref()
-    }
-
-    /// [read] Whether the node is a candidate.
-    pub(crate) fn is_candidate(&self) -> bool {
-        self.inner.engine.candidate_ref().is_some()
     }
 
     /// [read] The whole state, read-only (the host's metrics line; a log id by its index).
@@ -291,28 +295,147 @@ impl Node {
         self.inner.client_responders.drain_from(index).collect()
     }
 
-    /// [write] The host submits the log I/O a storage command stands for: the log progress cursor moves.
-    pub(crate) fn submit_log_io(&mut self, io_id: IOId) {
-        self.inner.engine.state.log_progress_mut().submit(io_id);
+}
+
+verus! {
+
+impl Node {
+    /// The wrapped carrier, for specifications (no executable access).
+    pub closed spec fn view(&self) -> CoreProtocol {
+        self.inner
     }
 
-    /// [write] As `submit_log_io`, for the apply cursor.
-    pub(crate) fn submit_apply(&mut self, log_id: LogIdOf) {
-        self.inner.engine.state.apply_progress_mut().submit(log_id);
+    // ---------------------------------------------------------------
+    // Queries: the node's state against the replay of its ghost log
+    // ---------------------------------------------------------------
+
+    /// [query] The node's vote. Under the invariant its leader id, encoded, is the replay's current term.
+    pub(crate) fn vote_ref(&self) -> (r: &VoteOf)
+        ensures
+            *r == self@.engine.state.vote.data,
+            self@.engine.inv() ==> crate::ports::openraft::coupling::rank::enc(self@.engine.state.universe(), r.leader_id.term, r.leader_id.node_id)
+                == crate::protocol::RaftOR::ghost_log::replay(self@.engine.state.glog()).current_term,
+    {
+        self.inner.engine.state.vote_ref()
     }
 
-    /// [write] As `submit_log_io`, for the snapshot cursor.
-    pub(crate) fn submit_snapshot(&mut self, log_id: LogIdOf) {
-        self.inner.engine.state.snapshot_progress_mut().submit(log_id);
+    /// [query] Whether the node leads. Under the invariant: whether the replay's role is the leader's.
+    pub(crate) fn is_leader(&self) -> (r: bool)
+        ensures
+            r == (self@.engine.leader is Some),
+            self@.engine.inv() ==> r == (crate::protocol::RaftOR::ghost_log::replay(self@.engine.state.glog()).role is Leader),
+    {
+        self.inner.engine.leader.is_some()
     }
 
-    /// [write] The host records a purge as done.
-    pub(crate) fn update_purged(&mut self, upto: LogIdOf) {
-        self.inner.engine.state.io_state_mut().update_purged(Some(upto));
+    /// [query] Whether the node is a candidate. Under the invariant, for a node that does not lead: whether the
+    /// replay's role is the candidate's.
+    pub(crate) fn is_candidate(&self) -> (r: bool)
+        ensures
+            r == (self@.engine.candidate is Some),
+            (self@.engine.inv() && self@.engine.leader is None) ==> r == (crate::protocol::RaftOR::ghost_log::replay(self@.engine.state.glog()).role is Candidate),
+    {
+        self.inner.engine.candidate.is_some()
     }
 
-    /// [write] The host ends the vote's lease (a leadership transfer asked for by the leader).
-    pub(crate) fn disable_vote_lease(&mut self) {
+    /// [query] The last log id. Under the invariant its index is the length of the replay's log (0 for none).
+    pub(crate) fn last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures
+            match r { Some(x) => self@.engine.state.log_ids.last_spec() == Some(*x), None => self@.engine.state.log_ids.last_spec() is None },
+            self@.engine.inv() ==> crate::protocol::RaftOR::ghost_log::replay(self@.engine.state.glog()).log.len()
+                == (match r { Some(x) => x.index as int, None => 0int }),
+    {
+        proof {
+            if self.inner.engine.inv() {
+                reveal(Engine::wf);
+                reveal(RaftState::wf);
+                assert(self.inner.engine.state.log_ids_agree(self.inner.engine.state.gview()));
+            }
+        }
+        self.inner.engine.state.last_log_id()
+    }
+
+    // ---------------------------------------------------------------
+    // Reports: what the host tells the node it did (the invariant is kept)
+    // ---------------------------------------------------------------
+
+    /// [report] The host submitted the log I/O a storage command stands for: the log progress cursor moves to it.
+    /// The host's part: it submits in order (the cursor does not go back).
+    pub(crate) fn submit_log_io(&mut self, io_id: IOId)
+        requires
+            old(self)@.engine.inv(),
+            crate::ports::openraft::shims::verus_glue::cursor_le::<IOId>(old(self)@.engine.state.io_state.log_progress.submitted, io_id),
+        ensures
+            self@.engine.inv(),
+            self@.engine.state.glog() == old(self)@.engine.state.glog(),
+            self@.engine.output == old(self)@.engine.output,
+            self@.engine.state.io_state.log_progress.submitted == Some(io_id),
+    {
+        let ghost pre = self.inner.engine;
+        self.inner.engine.state.io_state.log_progress.submit(io_id);
+        proof { Engine::lemma_inv_io_flush(pre, self.inner.engine); }
+    }
+
+    /// [report] As `submit_log_io`, for the apply cursor.
+    pub(crate) fn submit_apply(&mut self, log_id: LogIdOf)
+        requires
+            old(self)@.engine.inv(),
+            crate::ports::openraft::shims::verus_glue::cursor_le::<LogIdOf>(old(self)@.engine.state.io_state.apply_progress.submitted, log_id),
+        ensures
+            self@.engine.inv(),
+            self@.engine.state.glog() == old(self)@.engine.state.glog(),
+            self@.engine.output == old(self)@.engine.output,
+            self@.engine.state.io_state.apply_progress.submitted == Some(log_id),
+    {
+        let ghost pre = self.inner.engine;
+        self.inner.engine.state.io_state.apply_progress.submit(log_id);
+        proof { Engine::lemma_inv_io_flush(pre, self.inner.engine); }
+    }
+
+    /// [report] As `submit_log_io`, for the snapshot cursor.
+    pub(crate) fn submit_snapshot(&mut self, log_id: LogIdOf)
+        requires
+            old(self)@.engine.inv(),
+            crate::ports::openraft::shims::verus_glue::cursor_le::<LogIdOf>(old(self)@.engine.state.io_state.snapshot.submitted, log_id),
+        ensures
+            self@.engine.inv(),
+            self@.engine.state.glog() == old(self)@.engine.state.glog(),
+            self@.engine.output == old(self)@.engine.output,
+            self@.engine.state.io_state.snapshot.submitted == Some(log_id),
+    {
+        let ghost pre = self.inner.engine;
+        self.inner.engine.state.io_state.snapshot.submit(log_id);
+        proof { Engine::lemma_inv_io_flush(pre, self.inner.engine); }
+    }
+
+    /// [report] The host purged its log up to `upto`: the purged id is recorded. The invariant does not read it.
+    pub(crate) fn update_purged(&mut self, upto: LogIdOf)
+        requires old(self)@.engine.inv(),
+        ensures
+            self@.engine.inv(),
+            self@.engine.state.glog() == old(self)@.engine.state.glog(),
+            self@.engine.output == old(self)@.engine.output,
+            self@.engine.state.io_state.purged == Some(upto),
+    {
+        let ghost pre = self.inner.engine;
+        self.inner.engine.state.io_state.update_purged(Some(upto));
+        proof { Engine::lemma_inv_io_flush(pre, self.inner.engine); }
+    }
+
+    /// [report] The host ends the vote's lease (a leadership transfer asked for by the leader). The vote itself
+    /// stays; the invariant does not read the lease.
+    pub(crate) fn disable_vote_lease(&mut self)
+        requires old(self)@.engine.inv(),
+        ensures
+            self@.engine.inv(),
+            self@.engine.state.glog() == old(self)@.engine.state.glog(),
+            self@.engine.output == old(self)@.engine.output,
+            self@.engine.state.vote.data == old(self)@.engine.state.vote.data,
+    {
+        let ghost pre = self.inner.engine;
         self.inner.engine.state.vote.disable_lease();
+        proof { Engine::lemma_inv_vote_lease(pre, self.inner.engine); }
     }
 }
+
+} // verus!

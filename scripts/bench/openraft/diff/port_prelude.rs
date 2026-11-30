@@ -132,7 +132,7 @@ pub(crate) fn core_vote_req(core: &mut Core, req: VReq, tx: Tx<VResp>, pre: bool
     } else {
         let resp = core.handle_vote_req(req);
         let condition = Some(Condition::IOFlushed {
-            io_id: IOId::new(core.state().vote_ref()),
+            io_id: IOId::new(core.vote_ref()),
         });
         core.queue_vote_reply(Command::Respond {
             when: condition,
@@ -309,7 +309,7 @@ pub(crate) fn config_line(c: &Config) -> String {
 }
 
 pub(crate) fn is_leader(core: &Core) -> bool {
-    core.leader_ref().is_some()
+    core.is_leader()
 }
 
 /// `StorageHelper::get_initial_state` after a restart (no snapshot, nothing purged): the stored vote, the
@@ -382,7 +382,7 @@ pub(crate) fn core_external(core: &mut Core, which: u64, arg: u64) -> String {
     match which {
         0 | 1 => {
             let pre_vote = which == 1;
-            if core.leader_ref().is_some() {
+            if core.is_leader() {
                 String::from("elect: already a leader")
             } else if core.state().membership_state.is_voter_in_effective_or_committed(&core.id()) {
                 if pre_vote {
@@ -411,10 +411,10 @@ pub(crate) type TransferReq = crate::ports::openraft::raft::message::TransferLea
 /// `RaftMsg::HandleTransferLeader` (host text).
 pub(crate) fn core_handle_transfer_leader(core: &mut Core, req: &TransferReq) -> String {
     use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-    if core.state().vote_ref() == &req.from_leader {
+    if core.vote_ref() == &req.from_leader {
         core.disable_vote_lease();
         if core.id() == req.to_node_id {
-            if req.last_log_id.as_ref() > core.state().last_log_id() {
+            if req.last_log_id.as_ref() > core.last_log_id() {
                 return String::from("ignore transfer: local log not up to date");
             }
             core.elect_by_leadership_transfer();
@@ -559,7 +559,7 @@ pub(crate) fn write_ok(e: &Entry) -> WriteRes {
 
 /// `RaftCore::current_leader`: the committed vote's leader.
 pub(crate) fn current_leader(core: &Core) -> Option<u64> {
-    let v = core.state().vote_ref();
+    let v = core.vote_ref();
     if !v.is_committed() {
         return None;
     }

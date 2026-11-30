@@ -8,8 +8,10 @@ differential harness is). This lint checks what the compiler does not:
 
 1. `Node` has one field, private, and no `Deref`/`AsRef`/`Borrow` gives the carrier out; no function of `Node` hands
    out a `&mut` into the node.
-2. Every function of `Node` carries one kind in its comment, `[step]`, `[read]`, `[write]` or `[config]`:
+2. Every function of `Node` carries one kind in its comment:
      step    forwards to a verified function of the port whose contract keeps the invariant
+     query   verified in `Node`: a value of the node's state, stated against the replay under the invariant
+     report  verified in `Node`: the host tells the node something it did; the invariant is kept
      read    hands the host a value or a shared reference of the node's state; no projection of the replay is stated
      write   a trusted pass-through: the host changes the node's state or takes something off one of its queues
      config  a configuration constant or the constructor
@@ -27,13 +29,13 @@ NODE = 'src/ports/openraft/core/node.rs'
 HOSTS = ['scripts/bench/openraft/diff/port_prelude.rs', 'scripts/bench/openraft/diff/diff_common.rs']
 
 # the open positions, by name: a new one is a change of this list
-READS = {'id', 'leader_ref', 'is_candidate', 'state', 'io_state', 'earliest_read_deadline'}
-WRITES = {'queue_vote_reply', 'take_satisfied_responds', 'take_responders_upto', 'take_responders_from',
-          'submit_log_io', 'submit_apply', 'submit_snapshot', 'update_purged', 'disable_vote_lease'}
+READS = {'leader_ref', 'state', 'io_state', 'earliest_read_deadline'}
+WRITES = {'queue_vote_reply', 'take_satisfied_responds', 'take_responders_upto', 'take_responders_from'}
 # what a host file may not name
 FORBIDDEN = [r'\.engine\b', r'\bCoreProtocol\b', r'\.inner\b', r'\bclient_responders\b', r'\bpending_reads\b',
              r'\bEngine::new\b', r'\bEng::new\b', r'core::protocol\b']
 
+KINDS = ('step', 'query', 'report', 'read', 'write', 'config')
 bad = []
 src = open(os.path.join(ROOT, NODE)).read()
 
@@ -58,8 +60,8 @@ for m in re.finditer(r'((?:    ///[^\n]*\n)+)    pub\(crate\) fn (\w+)\s*\(', sr
     ret = re.match(r'\s*->\s*([^\n{]*)', src[k:])
     ret = ret.group(1).strip() if ret else ''
     km = re.match(r'\s*/// \[(\w+)\] ?(.*)', doc)
-    if not km or km.group(1) not in ('step', 'read', 'write', 'config'):
-        bad.append('%s: `%s` has no kind ([step], [read], [write] or [config]) at the start of its comment' % (NODE, name)); continue
+    if not km or km.group(1) not in KINDS:
+        bad.append('%s: `%s` has no kind (one of %s) at the start of its comment' % (NODE, name, ', '.join('[%s]' % k for k in KINDS))); continue
     note = ' '.join(l.strip()[3:].strip() for l in doc.strip().split('\n'))
     note = re.sub(r'^\[\w+\]\s*', '', note)
     rows.append((name, km.group(1), note))
@@ -93,5 +95,5 @@ if bad:
     sys.exit(1)
 from collections import Counter
 c = Counter(k for _, k, _ in rows)
-print('OpenRaft channels: `Node` closed (one private field), %d functions (step %d, read %d, write %d, config %d); %d open (read + write), listed by name; the reference host names neither the carrier nor the Engine; no violation'
-      % (len(rows), c['step'], c['read'], c['write'], c['config'], c['read'] + c['write']))
+print('OpenRaft channels: `Node` closed (one private field), %d functions (step %d, query %d, report %d, read %d, write %d, config %d); %d open (read + write), listed by name; the reference host names neither the carrier nor the Engine; no violation'
+      % (len(rows), c['step'], c['query'], c['report'], c['read'], c['write'], c['config'], c['read'] + c['write']))

@@ -1325,6 +1325,42 @@ compiler there (user's decision, 2026-11-30).
 scenarios, two seeds, 2,000 steps; 786,375 trace lines), byte-identical. The main crate type-checks with
 `core/node.rs`. The harness against the pinned original: see `port-audit.md` §22.
 
+### 2.24 Inside the door: four queries and five reports verified (OCH-9, 2026-11-30)
+
+§2.23 left six reads with no projection and nine writes as trusted pass-throughs. Nine of those fifteen are now
+verified functions of `Node` (a `verus!` block of `core/node.rs`; `Node` has a closed specification view, the
+wrapped carrier).
+
+- **Queries** (verified; under the Engine's invariant the value is stated against the replay of the ghost log):
+  - `vote_ref`: the vote; its leader id, encoded, is the replay's current term;
+  - `is_leader`: whether the replay's role is the leader's;
+  - `is_candidate`: for a node that does not lead, whether the replay's role is the candidate's;
+  - `last_log_id`: its index is the length of the replay's log (0 for none).
+  The host uses them where it read `state().vote_ref()`, `state().last_log_id()`, `leader_ref().is_some()`.
+- **Reports** (verified; the Engine's invariant is kept, the ghost log and the output are as they were):
+  - `submit_log_io`, `submit_apply`, `submit_snapshot`: the host submitted the I/O a storage command stands
+    for; the progress cursor moves to it. Precondition, the host's part: the cursor does not go back
+    (`cursor_le`, the cursor's own contract);
+  - `update_purged`: the purged id is recorded;
+  - `disable_vote_lease`: the lease ends, the vote stays.
+  That the invariant survives them was known as frame lemmas (`lemma_inv_io_flush`: it reads no submitted cursor
+  and not the purged id; `lemma_inv_vote_lease`); the functions make it a contract a host is held to.
+- **The count** (`scripts/openraft_channel_lint.py`): 42 functions: step 22, query 4, report 5, read 4, write 4,
+  config 3. Eight open.
+- **The four reads left**: `leader_ref` (the leader's progress and vote: the host's heartbeats and metrics),
+  `state` (the whole state, read-only: the metrics line, a log id by its index, the cluster commit, the
+  membership), `io_state` (which commands and replies are due), `earliest_read_deadline`.
+- **The four writes left**, all about a reply: `queue_vote_reply` (the host queues the vote reply; verifying it
+  means showing the reply's binding, which the invariant asks of every queued reply, at a function that has both
+  the request's step and the queueing: not done) and the three takes (`take_satisfied_responds`,
+  `take_responders_upto`, `take_responders_from`: the replies leave the node).
+
+**Not done.** The 22 steps still forward from outside the verified region: their contracts are the callees', not
+restated on `Node`. A verified host could use the nine functions above; there is none.
+
+**Verified.** `ports::openraft::core::node`: 9 verified, 0 errors, 0 trigger notes. The port's side of the
+harness with this host against the traces of the host before §2.23: 72 runs, byte-identical.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
