@@ -1361,6 +1361,10 @@ restated on `Node`. A verified host could use the nine functions above; there is
 **Verified.** `ports::openraft::core::node`: 9 verified, 0 errors, 0 trigger notes. The port's side of the
 harness with this host against the traces of the host before §2.23: 72 runs, byte-identical.
 
+**Gates.** `e06400bc` (§2.23): six jobs pass, 10,722 verified, 0 errors, 0 notes
+(`~/gate-logs/openraft-append-cert-e06400bc`). `c64dcc7b` (this section): six jobs pass, 10,731 verified, 0 errors,
+0 notes (`~/gate-logs/openraft-append-cert-c64dcc7b`).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
