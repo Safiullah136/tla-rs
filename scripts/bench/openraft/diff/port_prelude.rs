@@ -123,21 +123,12 @@ pub(crate) fn core_ae(core: &mut Core, req: AeReq, tx: Tx<AeRes>) {
 
 /// `RaftCore::handle_vote_request` / `handle_pre_vote_request` (host, not lifted: their text, verbatim).
 pub(crate) fn core_vote_req(core: &mut Core, req: VReq, tx: Tx<VResp>, pre: bool) {
+    // [OCH-11] the Engine's step and the queueing of its reply are one function of `Node` each (upstream's text was
+    // here: `engine.handle_vote_req(req)`, then `output.push_command(Command::Respond { .. })` under the vote's flush)
     if pre {
-        let resp = core.handle_pre_vote_req(req);
-        core.queue_vote_reply(Command::Respond {
-            when: None,
-            resp: Respond::new(resp, tx),
-        });
+        core.pre_vote_request(req, tx);
     } else {
-        let resp = core.handle_vote_req(req);
-        let condition = Some(Condition::IOFlushed {
-            io_id: IOId::new(core.vote_ref()),
-        });
-        core.queue_vote_reply(Command::Respond {
-            when: condition,
-            resp: Respond::new(resp, tx),
-        });
+        core.vote_request(req, tx);
     }
 }
 

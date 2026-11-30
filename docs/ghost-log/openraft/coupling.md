@@ -1365,6 +1365,60 @@ harness with this host against the traces of the host before §2.23: 72 runs, by
 (`~/gate-logs/openraft-append-cert-e06400bc`). `c64dcc7b` (this section): six jobs pass, 10,731 verified, 0 errors,
 0 notes (`~/gate-logs/openraft-append-cert-c64dcc7b`).
 
+### 2.25 The replies' exits: the deferred replies and the vote reply (OCH-10, OCH-11, 2026-11-30)
+
+Of §2.24's four writes, the two that concern a reply to another node are verified functions of `Node` now. None of
+them writes the ghost log: a reply's `Send` is recorded when the Engine decides it (or released into the raw history
+when its io's flush is reported). What was unverified is that what the host takes is what was decided, and no
+earlier than its condition allows: IOMatch at the exit.
+
+**The deferred replies** (`Node::take_satisfied_responds`, kind `release`).
+- `engine/pending_responds.rs`, port-own `take_satisfied`: one phase of upstream's drain as a verified loop
+  (`pop_if_satisfied` until it yields none). What left is a front part of the queue, each reply with a condition
+  at or below the cursor; the rest stays.
+- `Node::take_satisfied_responds` runs the four phases in upstream's order and returns the four lists. It ensures:
+  the Engine's invariant (`lemma_inv_pend_taken`: the replies that stay were bound, nothing else reads the queues);
+  and `taken_ok` of the log-io queue, the one the invariant binds (the replies to AppendEntries and vote requests):
+  each reply that left has its io at or below the flushed cursor (`releasable`), and, *the state being quiet*, its
+  message is in the raw history (`theorem_respond_release`, which was a theorem about a call the host made and is
+  now the postcondition of that call).
+- *Quiet is a premise, not an invariant.* `quiet` (no ticket left open that the flushed io closes) is what the
+  flush report's step ensures of a node that does not lead (`handle_local_io`). The reference host drains after
+  every notification, not only that one. So "no reply leaves before its condition" is proved of every drain;
+  "its `Send` is in the log when it leaves" is proved at the drains that follow a flush report. That every step
+  boundary is quiet is likely and not proved.
+- Nothing is said of what leaves the other three queues (log flush, apply, snapshot): the invariant does not bind
+  them.
+
+**The vote reply** (`Node::vote_request`, `Node::pre_vote_request`, kind `step`).
+- Upstream's `RaftCore` handles a vote request in two moves: the Engine's step, which returns the reply, and a
+  `Command::Respond` it builds and queues. The host did both, the second through `push_command`, whose
+  precondition refuses a reply (§2.22). Each is one verified function of `Node` now, with the queueing through
+  `EngineOutput::push_returned_reply` (port-own; the reply's message was recorded when the step returned it, so
+  nothing joins a record). The function ensures the Engine's invariant after the queueing, which asks that the
+  queued reply be bound (`last_resp_bound`): for a vote reply, held for the vote's flush, what `handle_vote_req`
+  ensures of the reply it returns.
+- **What this found.** `pre_vote_request`, written the same way, failed at the binding. The invariant's clause for
+  a queued reply (`resp_bound_at`) reads a `Respond::Vote` as the specification's `VoteResponse`. A Pre-Vote reply
+  is the same Rust value, read as another message (`prevote_resp_view`: the share at 0/0), and its request's step
+  records that one. So with a Pre-Vote reply in the queue the invariant's clause was false. Nothing noticed: the
+  reply was queued by the host, outside the verified region, and the host pops it before the next step, so the
+  invariant held again by then. During that window every step's precondition was assumed, not true. The clause now
+  has the case: a reply with no condition may be a recorded Pre-Vote reply. One lemma had an assertion written for
+  the old clause; nothing else moved (whole crate after the change: 10,738 verified, 1 error, that assertion).
+
+**The count** (`scripts/openraft_channel_lint.py`): 41 functions: step 22, query 4, report 5, release 1, read 4,
+write 2, config 3. Six open: the four reads of §2.24, and the two takes of the client responders
+(`take_responders_upto`, `take_responders_from`), whose replies say what the application's state machine
+computed.
+
+**Verified.** `take_satisfied`, `Engine::lemma_inv_pend_taken`, `Engine::lemma_taken_ok`,
+`Engine::lemma_resp_bound_same_tl`; `ports::openraft::core::node`: 12 verified, 0 errors, 0 trigger notes. The
+port's side of the harness with this host against the traces of the host before §2.23: 72 runs (the Pre-Vote
+scenarios among them), byte-identical. Controls (`scripts/openraft_exits_negative_controls.sh`), four: the binding
+without the Pre-Vote case; the vote reply queued with no condition; a taken reply said released in any state;
+taking said to keep the whole queue.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

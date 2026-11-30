@@ -31,7 +31,7 @@ HOSTS = ['scripts/bench/openraft/diff/port_prelude.rs', 'scripts/bench/openraft/
 
 # the open positions, by name: a new one is a change of this list
 READS = {'leader_ref', 'state', 'io_state', 'earliest_read_deadline'}
-WRITES = {'queue_vote_reply', 'take_responders_upto', 'take_responders_from'}
+WRITES = {'take_responders_upto', 'take_responders_from'}
 # what a host file may not name
 FORBIDDEN = [r'\.engine\b', r'\bCoreProtocol\b', r'\.inner\b', r'\bclient_responders\b', r'\bpending_reads\b',
              r'\bEngine::new\b', r'\bEng::new\b', r'core::protocol\b']

@@ -1163,3 +1163,15 @@ directly makes "every crossing goes through an interface" unfalsifiable.
   that has the fixes, or with the fixes switched off in the port. Neither was done.
 - *What was used instead for this step:* the port against itself, host before and host after (§2.23).
 
+**OCH-10, OCH-11 (2026-11-30), further edits to ported files** (`coupling.md` §2.25).
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/pending_responds.rs` | `take_satisfied`, a verified loop over `pop_if_satisfied` | port-own function |
+| `engine/engine_output.rs` | `push_returned_reply`, the body of `push_command` for a reply the Engine returned | port-own function |
+| `coupling/view.rs` | `resp_bound_at`: a case for a Pre-Vote reply; `released_msg`, `taken_ok`, two lemmas; one assertion of `lemma_resp_bound_same_tl` dropped | spec, proof |
+
+The reference host no longer runs `engine.handle_vote_req` and `output.push_command(Respond)` itself, nor
+upstream's `drain_satisfied` iterator: it calls `Node::vote_request` / `pre_vote_request` and
+`Node::take_satisfied_responds`, which return the four phases' replies as four lists in the iterator's order.
+

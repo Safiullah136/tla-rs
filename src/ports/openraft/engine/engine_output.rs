@@ -95,6 +95,18 @@ impl EngineOutput
         self.commands.push_back(cmd)
     }
 
+    /// [port-own, OCH-11] The queueing of a reply the Engine returned (the reply to a vote or pre-vote request: upstream's
+    /// `RaftCore` builds the command and queues it). Its message was recorded, and joined the send record, when the
+    /// request's step returned it; nothing joins a record here. The same body as `push_command`, which refuses a reply.
+    pub(crate) fn push_returned_reply(&mut self, cmd: Command)
+        requires cmd is Respond,
+        ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
+            self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, self.gstore == old(self).gstore, self.greq == old(self).greq,
+    {
+        crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
+        self.commands.push_back(cmd)
+    }
+
     /// [port, OCH-6] The request interface: the payloads of a client's write cross here and join the request record.
     /// Nothing else of the output moves.
     pub(crate) fn take_requests(&mut self, Ghost(ps): Ghost<Seq<crate::ports::openraft::type_config::alias::PayloadOf>>)

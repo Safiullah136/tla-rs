@@ -154,16 +154,6 @@ impl Node {
         self.inner.fail_pending_reads()
     }
 
-    /// [step] `Engine::handle_vote_req`: the reply it returns is on the send record.
-    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
-        self.inner.engine.handle_vote_req(req)
-    }
-
-    /// [step] `Engine::handle_pre_vote_req`.
-    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
-        self.inner.engine.handle_pre_vote_req(req)
-    }
-
     /// [step] `Engine::handle_install_full_snapshot`.
     pub(crate) fn handle_install_full_snapshot(&mut self, vote: VoteOf, snapshot: SmSnapshotOf, tx: OneshotSenderOf<SnapshotResponse>) {
         self.inner.engine.handle_install_full_snapshot(vote, snapshot, tx)
@@ -272,13 +262,6 @@ impl Node {
     // Writes: trusted pass-throughs (no contract)
     // ---------------------------------------------------------------
 
-    /// [write] The host queues the reply to a vote or pre-vote request (`Command::Respond`). Upstream's `RaftCore`
-    /// does it through `push_command`, whose precondition in the port refuses a command that carries a message
-    /// (coupling.md 2.22); the reply's components are on the send record since the request's step returned it.
-    pub(crate) fn queue_vote_reply(&mut self, cmd: Command) {
-        self.inner.engine.output.push_command(cmd)
-    }
-
     /// [write] The client responders up to the applied index leave the node, for the host to answer (the replies to
     /// clients cross outside the port, coupling.md 2.19).
     pub(crate) fn take_responders_upto(&mut self, index: u64) -> Vec<(u64, CoreResponder)> {
@@ -348,6 +331,57 @@ impl Node {
             }
         }
         self.inner.engine.state.last_log_id()
+    }
+
+    // ---------------------------------------------------------------
+    // The vote request: the Engine's step and the queueing of its reply, as one verified step
+    // ---------------------------------------------------------------
+
+    /// [step] A vote request, and its reply queued under the condition "the vote is flushed" (upstream's
+    /// `RaftCore::handle_vote_request`: the Engine's step, then the reply's command). Verified here: the Engine's
+    /// invariant holds after the queueing, which asks that the queued reply be bound (its message in the raw
+    /// history, or owed by a ticket on the vote's io): what the Engine's step ensures of the reply it returns.
+    pub(crate) fn vote_request(&mut self, req: VoteRequest, tx: OneshotSenderOf<VoteResponse>)
+        requires
+            old(self)@.engine.inv(), old(self)@.engine.state.has_room(), old(self)@.engine.vote_req_ok(req),
+        ensures
+            self@.engine.inv(), self@.engine.state.has_room(),
+            self@.engine.last_resp_bound(),
+    {
+        let resp = self.inner.engine.handle_vote_req(req);
+        let ghost e1 = self.inner.engine;
+        let condition = Some(crate::ports::openraft::engine::Condition::IOFlushed {
+            io_id: IOId::new(self.inner.engine.state.vote_ref()),
+        });
+        self.inner.engine.output.push_returned_reply(Command::Respond {
+            when: condition,
+            resp: Respond::new(resp, tx),
+        });
+        proof {
+            assert(self.inner.engine.last_resp_bound());
+            Engine::lemma_inv_out_resp(e1, self.inner.engine);
+        }
+    }
+
+    /// [step] A pre-vote request, and its reply queued with no condition (upstream's
+    /// `RaftCore::handle_pre_vote_request`). Verified as `vote_request`.
+    pub(crate) fn pre_vote_request(&mut self, req: VoteRequest, tx: OneshotSenderOf<VoteResponse>)
+        requires
+            old(self)@.engine.inv(), old(self)@.engine.state.has_room(),
+        ensures
+            self@.engine.inv(), self@.engine.state.has_room(),
+            self@.engine.last_resp_bound(),
+    {
+        let resp = self.inner.engine.handle_pre_vote_req(req);
+        let ghost e1 = self.inner.engine;
+        self.inner.engine.output.push_returned_reply(Command::Respond {
+            when: None,
+            resp: Respond::new(resp, tx),
+        });
+        proof {
+            assert(self.inner.engine.last_resp_bound());
+            Engine::lemma_inv_out_resp(e1, self.inner.engine);
+        }
     }
 
     // ---------------------------------------------------------------

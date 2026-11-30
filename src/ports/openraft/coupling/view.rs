@@ -1223,7 +1223,10 @@ impl Engine {
     pub(crate) open spec fn resp_bound_at(tl: crate::ports::openraft::coupling::tickets::TLog, u: Set<u64>, c: LConstants, when: Option<Condition>, resp: Respond) -> bool {
         match resp {
             Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] Engine::reply_bound_when_at(tl, when, ae_reply_view(u, c.my_id, v, vs.value)),
-            Respond::Vote(vs) => Engine::reply_bound_when_at(tl, when, vote_resp_view(u, vs.value, c.my_id)),
+            // [OCH-11] a vote reply; or a Pre-Vote reply, which is the same Rust value read as the spec's share message
+            // (`prevote_resp_view`), queued with no condition and recorded in the log by its request's step
+            Respond::Vote(vs) => Engine::reply_bound_when_at(tl, when, vote_resp_view(u, vs.value, c.my_id))
+                || (when is None && recorded(crate::ports::openraft::coupling::tickets::view(tl), prevote_resp_view(u, vs.value))),
             _ => true,
         }
     }
@@ -1265,7 +1268,7 @@ impl Engine {
                 let v = choose|v: VoteOf| #![auto] a.reply_bound_when(when, ae_reply_view(u, me, v, vs.value));
                 assert(b.reply_bound_when(when, ae_reply_view(u, me, v, vs.value)));
             }
-            Respond::Vote(vs) => { assert(b.reply_bound_when(when, vote_resp_view(u, vs.value, me))); }
+            Respond::Vote(vs) => {}   // [OCH-11] either disjunct reads the ticket history only
             _ => {}
         }
     }
@@ -1368,7 +1371,14 @@ impl Engine {
                 let v = choose|v: VoteOf| #![auto] pre.reply_bound_when(when, ae_reply_view(u, me, v, vs.value));
                 Engine::lemma_reply_bound_when_kept(pre, post, when, ae_reply_view(u, me, v, vs.value));
             }
-            Respond::Vote(vs) => { Engine::lemma_reply_bound_when_kept(pre, post, when, vote_resp_view(u, vs.value, me)); }
+            Respond::Vote(vs) => {
+                if pre.reply_bound_when(when, vote_resp_view(u, vs.value, me)) {
+                    Engine::lemma_reply_bound_when_kept(pre, post, when, vote_resp_view(u, vs.value, me));
+                } else {
+                    // [OCH-11] a Pre-Vote reply: recorded in the log, which only grew
+                    crate::ports::openraft::coupling::gstate::lemma_recorded_prefix(pre.state.glog(), post.state.glog(), prevote_resp_view(u, vs.value));
+                }
+            }
             _ => {}
         }
     }
