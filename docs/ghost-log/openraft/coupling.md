@@ -1129,6 +1129,60 @@ One thing would unlock more than any of the three: a frame for the records on ev
 `gstore` by these commands and nothing else"). With it the storage record could be stated at the step, as the send
 record is (`sent_step`), and the reports could be recorded. It is the cost §8.8 named, and it is not paid here.
 
+### 2.20 The entries handed to the log store, against the log: the leader's side (OCH-5, 2026-11-30)
+
+**What was weak.** §2.17's certificate for `AppendEntries` says one thing of the batch: its last id is the last id
+of the node's log. A handler that queued entries with other payloads, or other ids before the last, passed it. A
+review of the channel work against raft-rs's A26 named this first (raft-rs states every entry handed out against
+the replay).
+
+**Why the certificate could not be made stronger where it stands.** Three facts of this port:
+- the ghost log is recorded after the command is queued: `leader_append_entries` hands the command to `hand_store`,
+  and its caller records the batch (`record_batch`) when it returns. At `hand_store` the replay does not hold the
+  entries yet;
+- the node's state holds the entries' ids only (`log_ids`), not their payloads: there is nothing in the code's state
+  to compare a payload with;
+- `Entry::new(log_id, payload)` stated the id and the membership of the entry it builds, not that it carries the
+  payload.
+
+So the statement belongs at the step that queued the command, after it has recorded the batch.
+
+**What was built.**
+- *The frame.* `out_frame` now says the storage record stays or grows (it said nothing of `gstore`; §2.19 named
+  this frame as the cost not paid). `hand_store` states the growth. Thirteen files use the frame; four functions
+  failed on the new clause, all callers of `hand_store`, and pass with its new postcondition. No solver budget
+  moved.
+- *The constructor.* `RaftEntry::payload_spec`, and `new` ensures the entry carries the payload it was built with.
+- *The handler.* `leader_append_entries` ensures `batch_stored`: at the position the record had at the call, an
+  `AppendEntries` whose entries are one per payload, with the ids the leader assigned (its committed leader id, the
+  indices from `first` on) and the payloads handed in.
+- *The step.* `CoreProtocol::write_entries` ensures `stored_held(state, gstore, j)`: the command queued here is an
+  append whose every entry the log's replay holds at its index (`held_entry`, the predicate the stream requests
+  already use: the entry's view at `index - 1`). From `lemma_stored_held`: the log grew by the batch's spec
+  entries, the batch starts right past the log, at the leader's term.
+
+**A view that did not agree with the record.** `ent_view` read a membership entry's value as
+`payload_value(payload)`, an uninterpreted function; the leader records a membership entry with value 0
+(`payload_entry`). The two agree only if `payload_value` of a membership payload is 0, which nothing stated. K row
+57 (a stream request's entries are held by the log) assumed it without saying so for a membership entry. `ent_view`
+now reads 0 for a membership payload. Not a wrong theorem: an unstated assumption, found by proving `held_entry`
+instead of assuming it. The whole crate verifies with the changed view (10,713 verified, 0 errors).
+
+**Not done.**
+- *The follower's side.* `FollowingHandler::do_append_entries` queues the request's entries from the first conflict
+  on, after a `TruncateLog` when it cuts; the step (`Engine::append_entries`, resource limit 160, the replay hidden)
+  records them afterwards (`ghost_ae_accept`). The same statement is owed there and is not made.
+- *The new leader's blank entry* (`Engine::establish_leader`'s path): `leader_append_entries` states `batch_stored`
+  for it; the step does not state `stored_held`.
+- *The index and the position.* `stored_held` says the entry at index `i` is the replay's at `i - 1`; that the
+  log store keeps it there is the storage contract.
+
+**Verified.** `lemma_stored_held`, `LeaderHandler::leader_append_entries` (its module, 9 verified),
+`CoreProtocol::write_entries`; the whole crate after the frame, the constructor, the handler and the view:
+10,713 verified, 0 errors. Controls (`scripts/openraft_store_entries_negative_controls.sh`), four: the old view of
+a membership entry; the handler not keeping the payloads; the batch not starting past the log; the step's lemma
+told another batch.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
