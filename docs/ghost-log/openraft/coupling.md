@@ -1093,6 +1093,9 @@ stated.
 cut keeping one id past `after`; `after` not an id the log held; the query yielding another command; the apply range
 starting at the accepted point.
 
+**Gate.** `2dbc6740`: six jobs pass, 10,632 verified, 0 errors, 0 notes (on the branch; `main` has moved since, so
+the merge needs a gate on the merged tree).
+
 ### 2.19 What is left of the channels, and why it is left (2026-11-30)
 
 Three items of §2.17's list were tried or read through and are not done. Each is an exclusion with its reason, not
