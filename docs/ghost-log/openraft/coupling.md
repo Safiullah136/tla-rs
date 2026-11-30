@@ -1241,6 +1241,44 @@ Two of two rejected.
 **Gate.** `193d6e8d`: six jobs pass, 10,722 verified, 0 errors, 0 notes; logs in
 `~/gate-logs/openraft-append-cert-193d6e8d`. Branch `openraft-append-cert` pushed, not merged.
 
+### 2.22 The channel table: how the host reaches the node (OCH-7, 2026-11-30)
+
+raft-rs's A26-5 classifies every position of a sealed public API (`scripts/raftrs_channel_lint.py`). This port has
+no sealed surface: the carrier's and the Engine's fields are `pub` (§2.19), and the host is upstream's `RaftCore`
+text outside the verified region (`scripts/bench/openraft/diff/port_prelude.rs`). So the positions here are the
+accesses that host makes: every distinct `core.<path>` it writes, a call or a field.
+
+- **The table** (`scripts/openraft_channel_lint.py`; `--table` prints it). Four kinds: `step` (a verified function
+  of the port whose contract keeps the invariant; the note says which records its contract speaks of), `read` (the
+  host reads the node's state directly; nothing states the value as a projection of the replay), `write` (the host
+  writes the node's state or drains one of its queues directly), `config`.
+- **The lint** (lint job of `scripts/ci_local.sh`, CI). Fails when the host makes an access the table does not
+  list, when the table lists one the host no longer makes, or when a `step` names a function the port does not
+  have.
+- **The count.** 40 accesses: step 17, read 11, write 10, config 2. The 21 reads and writes are the open
+  positions.
+- **The writes**, the ten ways the host changes the node outside the verified region:
+  - it queues the reply to a vote or pre-vote request itself (`output.push_command(Command::Respond { .. })`);
+  - it takes the deferred replies that are due (`pending_responds.drain_satisfied`) and the client responders up to
+    the applied index (`client_responders.drain_upto`, `drain_from`) and sends them;
+  - it moves the three I/O progress cursors when it runs a storage command (`log_progress_mut`,
+    `apply_progress_mut`, `snapshot_progress_mut`, each `.submit(..)`), records a purge as done
+    (`io_state_mut().update_purged`), ends a vote's lease (`vote.disable_lease`);
+  - it calls a handler on the state and the output directly (`SnapshotHandler::trigger_snapshot`).
+- **One mismatch the table brought out.** `push_command` refuses a command that carries a message (`!net_cmd`,
+  O14: "a command that carries a message goes through `hand_out`"), and `Command::Respond` is one. The host queues
+  the vote reply through `push_command` all the same; it is outside the verified region, so nothing checks the
+  precondition. No record is wrong by it: the reply's components joined `gsent` when `handle_vote_req` returned
+  it. But the port's rule "no message enters the queue but through `hand_out`" is a rule the verified code keeps
+  and the reference host does not. Either the vote reply should have its own queueing function (stating that the
+  reply is the one just returned), or the precondition should say what it means. Not changed here.
+- **What the table is and is not.** It is complete against the `core.` accesses of that one file, by the lint.
+  It does not see an access through another name (an alias of `core.engine`, a field copied out), another host,
+  or what a `read` is then used for. The kinds were assigned by reading each function's contract; the records
+  named in the `step` rows were checked against the contracts' text (three notes were wrong at first: the pre-vote
+  request is not on `grecvd`; `send_heartbeat` hands nothing out; the carrier's AppendEntries step does not itself
+  state the stored entries).
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
