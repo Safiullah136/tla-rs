@@ -209,6 +209,7 @@ impl LogProtocol for DeltaD {
     type Msg = DMsg;
     type Consts = DConsts;
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     open spec fn init() -> DNode { init_node() }
     open spec fn apply(s: DNode, f: DField, v: ()) -> DNode { match f { DField::Node(n) => n } }

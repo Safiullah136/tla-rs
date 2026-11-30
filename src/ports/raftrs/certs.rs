@@ -76,11 +76,11 @@ pub type Cert = core::Cert<RaftP>;
 // ---------------------------------------------------------------
 
 pub open spec fn ready_mark_of(hs: HardState, number: u64) -> GEntry {
-    GEntry::Mark(LMark::Ready { number, term: hs.term, vote: hs.vote, commit: hs.commit })
+    crate::protocol::ghost_log_core::mark_entry(LMark::Ready { number, term: hs.term, vote: hs.vote, commit: hs.commit })
 }
 
 pub open spec fn persisted_mark_of(number: u64) -> GEntry {
-    GEntry::Mark(LMark::Persisted(number))
+    crate::protocol::ghost_log_core::mark_entry(LMark::Persisted(number))
 }
 
 pub open spec fn is_ready_mark(e: GEntry) -> bool { core::is_ready_mark::<RaftP>(e) }

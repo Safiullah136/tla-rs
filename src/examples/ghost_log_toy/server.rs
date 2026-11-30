@@ -122,12 +122,12 @@ impl Server {
         requires valid::<ToyP>(old(self).log@), log_inv::<ToyP>(old(self).log@, ()), fully_closed::<ToyP>(old(self).log@),
         ensures
             *self == (Server { log: self.log, ..*old(self) }),
-            self.log@ == old(self).log@.push(Entry::Mark(m)),
+            self.log@ == old(self).log@.push(crate::protocol::ghost_log_core::mark_entry(m)),
             valid::<ToyP>(self.log@), log_inv::<ToyP>(self.log@, ()), fully_closed::<ToyP>(self.log@),
             replay::<ToyP>(self.log@) == replay::<ToyP>(old(self).log@),
     {
         let ghost l = self.log@;
-        let ghost e: E = Entry::Mark(m);
+        let ghost e: E = crate::protocol::ghost_log_core::mark_entry(m);
         self.log = Ghost(l.push(e));
         proof {
             lemma_valid_push::<ToyP>(l, e);
@@ -160,7 +160,7 @@ impl Server {
 
     /// Two writes after a closed log send nothing: the open segment's sends are empty.
     proof fn lemma_two_sets_no_sends(l0: Seq<E>, e1: E, e2: E)
-        requires fully_closed::<ToyP>(l0), !(e1 is Send), !(e2 is Send), !(e1 is Close), !(e2 is Close), !(e1 is Mark), !(e2 is Mark),
+        requires fully_closed::<ToyP>(l0), !(e1 is Send), !(e2 is Send), !(e1 is Close), !(e2 is Close), !(crate::protocol::ghost_log_core::is_mark(e1)), !(crate::protocol::ghost_log_core::is_mark(e2)),
         ensures ({
             let l2 = l0.push(e1).push(e2);
             &&& last_boundary::<ToyP>(l2) == l0.len()

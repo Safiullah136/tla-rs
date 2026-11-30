@@ -2999,3 +2999,40 @@ record. The asynchronous case of the first step stays the host's premise (user's
   the six jobs green on a clean pushed tree, 10,709 verified, 0 errors, 0 trigger notes; logs in
   `~/gate-logs/raftrs-io-channels-b92b0954`. Merged into `main` on the user's request (2026-11-29). A26-6 follows on
   its own branch.
+
+**A26-6 as built (2026-11-30, branch `mark-split`).** The core's mark, in two directions.
+
+- *The core* (`ghost_log_core.rs`). `Entry::Mark(P::Mark)` is replaced by `Entry::Expose(P::Mark)` and
+  `Entry::Confirm(P::Mark)`. Both are passive, as the mark was: no state, no action, seen through by
+  `is_boundary`. `is_mark(e)` is "either"; `mark_of(e)` is what a mark of either kind records.
+- *The direction is declared once per protocol.* `LogProtocol::mark_expose(m)` says which marks are exposures;
+  `mark_entry(m)` builds the entry in that direction. The places that record a mark, and the lemmas about a
+  pushed mark, keep taking the mark and go through `mark_entry`, so a mark's direction is read in one place, not
+  at every push. Where a proof meets an arbitrary mark entry of a log, it takes the entry
+  (`lemma_push_mark_entry_from`, Timely's `lemma_push_mark_entry`).
+- *The directions.*
+
+  | Case | `Expose` | `Confirm` |
+  |---|---|---|
+  | raft-rs | `Ready`, `Deliver` | `Persisted` |
+  | OpenRaft | `Ready` (an io accepted, with what it persists) | `Persisted` (an io reported flushed) |
+  | TiKV | `Replied` | `Evidence`, `SnapshotTaken`, `Applied` |
+  | Timely | `Told` (the scope to its parent) | `RecvCap`, `Deliver` (the environment's events) |
+  | the toy example | `Transmit` | the host's and the storage's events |
+  | the others | the mark type is `()`: no mark is recorded | |
+
+  TiKV's and Timely's rows were assigned from the mark types' comments, not from a contract: nothing proves a
+  direction. A direction is a reading aid for the reviewer of the log, as the plan said of both events.
+- *Nothing says a log is well-directed.* An `Expose` entry whose mark the protocol declares a `Confirm` is a
+  well-formed log entry; only `mark_entry` avoids building one. No invariant rules it out, and no theorem reads
+  the direction.
+- *One proof restructured.* `lemma_first_segment` (`ghost_log_tickets_bridge.rs`) ran over its resource limit
+  with six entry kinds, and did not finish at twice the limit. Its shape half is now a lemma of its own
+  (`lemma_first_segment_shape`); the limit is unchanged.
+- *First full verification of the split, before that fix*: 10,710 verified, 1 error (that lemma), 0 trigger notes.
+- *Gate.* `f1b71940`, the six jobs green on a clean pushed tree: 10,712 verified, 0 errors, 0 trigger notes; logs
+  in `~/gate-logs/mark-split-f1b71940`. Branch `mark-split` pushed, not merged. With this A26 is done.
+- *Merge gate.* `bc81c3c4`, the branch with `origin/main` (`1507f14e`, OpenRaft's channels) merged in, no conflict
+  and no use of the old `Mark` in what came in: the six jobs green on a clean pushed tree, 10,713 verified, 0
+  errors, 0 trigger notes; logs in `~/gate-logs/mark-split-bc81c3c4`. Merged into `main` on the user's request
+  (2026-11-30).

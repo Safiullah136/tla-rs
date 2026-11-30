@@ -2148,7 +2148,7 @@ where
                         .frontiers[port]
                         .update(time, diff);
                     // [D4, R3] the frontier told to that input gains the change: a mark of the log
-                    proof { self.log.borrow_mut().push(gl::Entry::<TInner>::Mark(gl::LMark::Told { loc: idx, time, diff: diff as int })); } // [A21]
+                    proof { self.log.borrow_mut().push(crate::protocol::ghost_log_core::mark_entry(gl::LMark::Told { loc: idx, time, diff: diff as int })); } // [A21]
                     proof {
                         assert(log_k =~= self.log@@.subrange(0, log_k.len() as int));
                         assert(s2.log@@ =~= self.log@@.subrange(0, s2.log@@.len() as int));

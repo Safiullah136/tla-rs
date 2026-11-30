@@ -1313,7 +1313,7 @@ proof fn lemma_next_group(tl: TLog, c: LConstants, l2: Seq<Entry>) -> (r: (Entry
     let m = es.len() as int;
     // the segment is canonical: no close inside, so no write after a send
     assert forall|k: int| 1 <= k < es.len() implies (#[trigger] es[k]) is Set || es[k] is Send by {
-        match es[k] { Entry::Recv(..) => {}, Entry::Tick => {}, Entry::Set(..) => {}, Entry::Send(..) => {}, Entry::Close(_) => {}, Entry::Mark(_) => {} }
+        match es[k] { Entry::Recv(..) => {}, Entry::Tick => {}, Entry::Set(..) => {}, Entry::Send(..) => {}, Entry::Close(_) => {}, Entry::Expose(_) => {}, Entry::Confirm(_) => {} }
     }
     assert forall|i: int, j: int| 0 <= i < j < es.len() && (#[trigger] es[i]) is Send implies !((#[trigger] es[j]) is Set) by {
         if es[j] is Set {

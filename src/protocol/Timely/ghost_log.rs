@@ -74,6 +74,9 @@ impl<T, S> LogProtocol for TimelyP<T, S> {
     type Msg = ZMset<(int, T)>;
     type Consts = LConsts<T, S>;
     type Mark = LMark<T>;
+    /// [A26-6] `Expose`: what the scope tells its parent. `Confirm`: the environment's events (a capability
+    /// received with a data message, a record the parent delivers).
+    open spec fn mark_expose(m: LMark<T>) -> bool { m is Told }
 
     /// Runs start from `init_view(g, records)`, given explicitly to the `_from` forms; `init()` is
     /// only the trait's anchor.
@@ -267,7 +270,7 @@ pub open spec fn told_at<T, S>(log: Seq<Entry<T, S>>, i: int) -> ZMset<T>
     } else {
         let rest = told_at(log.drop_last(), i);
         match log.last() {
-            CEntry::<TimelyP<T, S>>::Mark(LMark::Told { loc, time, diff }) => if loc == i { rest.add(ZMset::<T>::single(time, diff)) } else { rest },
+            CEntry::<TimelyP<T, S>>::Expose(LMark::Told { loc, time, diff }) => if loc == i { rest.add(ZMset::<T>::single(time, diff)) } else { rest },
             _ => rest,
         }
     }
@@ -287,7 +290,7 @@ pub proof fn lemma_told_at_wf<T, S>(log: Seq<Entry<T, S>>, i: int)
         lemma_empty_wf::<T>();
     } else {
         lemma_told_at_wf(log.drop_last(), i);
-        if let CEntry::<TimelyP<T, S>>::Mark(LMark::Told { loc, time, diff }) = log.last() {
+        if let CEntry::<TimelyP<T, S>>::Expose(LMark::Told { loc, time, diff }) = log.last() {
             if loc == i {
                 lemma_single_wf::<T>(time, diff);
                 lemma_add_wf(told_at(log.drop_last(), i), ZMset::<T>::single(time, diff));
@@ -299,7 +302,7 @@ pub proof fn lemma_told_at_wf<T, S>(log: Seq<Entry<T, S>>, i: int)
 /// One record appended: a `Told` mark at `i` adds its change, anything else changes nothing.
 pub broadcast proof fn lemma_told_at_push<T, S>(log: Seq<Entry<T, S>>, e: Entry<T, S>, i: int)
     ensures #[trigger] told_at(log.push(e), i) == match e {
-        CEntry::<TimelyP<T, S>>::Mark(LMark::Told { loc, time, diff }) => if loc == i { told_at(log, i).add(ZMset::<T>::single(time, diff)) } else { told_at(log, i) },
+        CEntry::<TimelyP<T, S>>::Expose(LMark::Told { loc, time, diff }) => if loc == i { told_at(log, i).add(ZMset::<T>::single(time, diff)) } else { told_at(log, i) },
         _ => told_at(log, i),
     },
 {
@@ -321,28 +324,47 @@ pub broadcast proof fn lemma_told_action_seg<T, S>(log: Seq<Entry<T, S>>, me: in
     lemma_told_at_push(l4, CEntry::<TimelyP<T, S>>::Close(a), i);
 }
 
+/// [A26-6] A mark of either direction on a closed, certified log keeps it certified and closed, and the replay as
+/// it was.
+pub proof fn lemma_push_mark_entry<T, S>(c: LConsts<T, S>, v0: LView<T>, log: Seq<Entry<T, S>>, e: Entry<T, S>)
+    requires log_inv(c, v0, log), fully_closed(log), crate::protocol::ghost_log_core::is_mark(e),
+    ensures
+        log_inv(c, v0, log.push(e)),
+        fully_closed(log.push(e)),
+        replay(v0, log.push(e)) == replay(v0, log),
+        sends_of(log.push(e)) == sends_of(log),
+        recv_msgs_of(log.push(e)) == recv_msgs_of(log),
+        log.is_prefix_of(log.push(e)),
+{
+    crate::protocol::ghost_log_local::lemma_push_mark_entry_from::<TimelyP<T, S>>(v0, log, e, c);
+    lemma_sends_of_push(log, e);
+    lemma_recv_msgs_of_push(log, e);
+    lemma_routed_push_non_close::<TimelyP<T, S>>(log, e);
+    assert(log =~= log.push(e).subrange(0, log.len() as int));
+}
+
 /// A mark on a closed, certified log keeps it certified and closed, and the replay as it was.
 pub proof fn lemma_push_mark<T, S>(c: LConsts<T, S>, v0: LView<T>, log: Seq<Entry<T, S>>, m: LMark<T>)
     requires log_inv(c, v0, log), fully_closed(log),
     ensures
-        log_inv(c, v0, log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
-        fully_closed(log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
-        replay(v0, log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == replay(v0, log),
-        sends_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == sends_of(log),
-        recv_msgs_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == recv_msgs_of(log), // [IOMatch-in]
-        log.is_prefix_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
+        log_inv(c, v0, log.push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m))),
+        fully_closed(log.push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m))),
+        replay(v0, log.push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m))) == replay(v0, log),
+        sends_of(log.push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m))) == sends_of(log),
+        recv_msgs_of(log.push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m))) == recv_msgs_of(log), // [IOMatch-in]
+        log.is_prefix_of(log.push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m))),
 {
     lemma_push_mark_from::<TimelyP<T, S>>(v0, log, m, c);
-    lemma_sends_of_push(log, CEntry::<TimelyP<T, S>>::Mark(m));
-    lemma_recv_msgs_of_push(log, CEntry::<TimelyP<T, S>>::Mark(m));
-    lemma_routed_push_non_close::<TimelyP<T, S>>(log, CEntry::<TimelyP<T, S>>::Mark(m));
-    assert(log =~= log.push(CEntry::<TimelyP<T, S>>::Mark(m)).subrange(0, log.len() as int));
+    lemma_sends_of_push(log, crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m));
+    lemma_recv_msgs_of_push(log, crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m));
+    lemma_routed_push_non_close::<TimelyP<T, S>>(log, crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m));
+    assert(log =~= log.push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m)).subrange(0, log.len() as int));
 }
 
 /// `l1` is `l0` followed by marks only.
 pub open spec fn marks_after<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>) -> bool {
     &&& l0.is_prefix_of(l1)
-    &&& forall|k: int| l0.len() <= k < l1.len() ==> (#[trigger] l1[k]) is Mark
+    &&& forall|k: int| l0.len() <= k < l1.len() ==> crate::protocol::ghost_log_core::is_mark(#[trigger] l1[k])
 }
 
 /// Marks after a closed, certified log keep it certified and closed, with the same replay.
@@ -358,9 +380,9 @@ pub proof fn lemma_marks_keep<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<Entr
         let l1p = l1.drop_last();
         assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
         lemma_marks_keep(c, v0, l0, l1p);
-        if let CEntry::<TimelyP<T, S>>::Mark(m) = l1.last() {
-            lemma_push_mark(c, v0, l1p, m);
-            assert(l1 =~= l1p.push(CEntry::<TimelyP<T, S>>::Mark(m)));
+        if crate::protocol::ghost_log_core::is_mark(l1.last()) {
+            lemma_push_mark_entry(c, v0, l1p, l1.last());
+            assert(l1 =~= l1p.push(l1.last()));
         }
     } else {
         assert(l1 =~= l0);
@@ -459,7 +481,7 @@ pub proof fn lemma_env_ok_marks<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>
 pub open spec fn rep_mark<T, S>(m: LMark<T>, n: int) -> Seq<Entry<T, S>>
     decreases n,
 {
-    if n <= 0 { Seq::<Entry<T, S>>::empty() } else { rep_mark(m, n - 1).push(CEntry::<TimelyP<T, S>>::Mark(m)) }
+    if n <= 0 { Seq::<Entry<T, S>>::empty() } else { rep_mark(m, n - 1).push(crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m)) }
 }
 
 /// `l1` is `l0` followed by environment marks only.
@@ -496,7 +518,7 @@ pub proof fn lemma_rep_mark_env<T, S>(l0: Seq<Entry<T, S>>, m: LMark<T>, n: int)
     } else {
         lemma_rep_mark_env(l0, m, n - 1);
         let l1 = l0 + rep_mark(m, n - 1);
-        let e = CEntry::<TimelyP<T, S>>::Mark(m);
+        let e = crate::protocol::ghost_log_core::mark_entry::<TimelyP<T, S>>(m);
         assert(l0 + rep_mark(m, n) =~= l1.push(e));
         assert(env_marks_after(l1, l1.push(e))) by { assert(l1 =~= l1.push(e).subrange(0, l1.len() as int)); }
         lemma_env_marks_trans(l0, l1, l1.push(e));
@@ -678,11 +700,11 @@ pub proof fn lemma_recv_msgs_of_marks<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<
         let l1p = l1.drop_last();
         assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
         assert(marks_after(l0, l1p)) by {
-            assert forall|k: int| l0.len() <= k < l1p.len() implies (#[trigger] l1p[k]) is Mark by { assert(l1p[k] == l1[k]); }
+            assert forall|k: int| l0.len() <= k < l1p.len() implies crate::protocol::ghost_log_core::is_mark(#[trigger] l1p[k]) by { assert(l1p[k] == l1[k]); }
         }
         lemma_recv_msgs_of_marks(l0, l1p);
         assert(l1 =~= l1p.push(l1.last()));
-        assert(l1.last() is Mark);
+        assert(crate::protocol::ghost_log_core::is_mark(l1.last()));
         lemma_recv_msgs_of_push(l1p, l1.last());
     } else {
         assert(l0.is_prefix_of(l1));

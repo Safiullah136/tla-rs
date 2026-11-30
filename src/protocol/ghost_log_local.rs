@@ -194,7 +194,7 @@ pub proof fn lemma_routed_push_close<P: LocalInv>(log: Seq<Entry<P>>, label: P::
 
 /// Push a Set / Send: keeps `log_inv`, `wf`, the closed prefix, and the current group's trigger.
 pub proof fn lemma_push_plain_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
-    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), !is_opener::<P>(e), !is_close::<P>(e), !(e is Mark),
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), !is_opener::<P>(e), !is_close::<P>(e), !(crate::protocol::ghost_log_core::is_mark(e)),
     ensures
         log_inv_from::<P>(s0, log.push(e), c),
         wf::<P>(log.push(e)),
@@ -225,7 +225,7 @@ pub proof fn lemma_push_plain_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>
 
 /// Push a Set / Send: keeps `log_inv`, `wf`, the closed prefix, and the current group's trigger.
 pub proof fn lemma_push_plain<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
-    requires log_inv::<P>(log, c), wf::<P>(log), !is_opener::<P>(e), !is_close::<P>(e), !(e is Mark),
+    requires log_inv::<P>(log, c), wf::<P>(log), !is_opener::<P>(e), !is_close::<P>(e), !(crate::protocol::ghost_log_core::is_mark(e)),
     ensures
         log_inv::<P>(log.push(e), c),
         wf::<P>(log.push(e)),
@@ -234,19 +234,17 @@ pub proof fn lemma_push_plain<P: LocalInv>(log: Seq<Entry<P>>, e: Entry<P>, c: P
         group_trigger::<P>(log.push(e), log.push(e).len() as int) == group_trigger::<P>(log, log.len() as int),
 { lemma_push_plain_from::<P>(P::init(), log, e, c); }
 
-/// Push a host-boundary mark. Only on a fully closed log: a Ready or a persistence
+/// [A26-6] Push a host-boundary mark of either direction. Only on a fully closed log: a Ready or a persistence
 /// report comes between actions. The closed prefix grows over it.
-pub proof fn lemma_push_mark_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, m: P::Mark, c: P::Consts)
-    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), fully_closed::<P>(log),
+pub proof fn lemma_push_mark_entry_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, e: Entry<P>, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), fully_closed::<P>(log), crate::protocol::ghost_log_core::is_mark::<P>(e),
     ensures
-        log_inv_from::<P>(s0, log.push(Entry::<P>::Mark(m)), c),
-        wf::<P>(log.push(Entry::<P>::Mark(m))),
-        fully_closed::<P>(log.push(Entry::<P>::Mark(m))),
-        replay_from::<P>(s0, log.push(Entry::<P>::Mark(m))) == replay_from::<P>(s0, log),
-        group_trigger::<P>(log.push(Entry::<P>::Mark(m)), log.push(Entry::<P>::Mark(m)).len() as int)
-            == group_trigger::<P>(log, log.len() as int),
+        log_inv_from::<P>(s0, log.push(e), c),
+        wf::<P>(log.push(e)),
+        fully_closed::<P>(log.push(e)),
+        replay_from::<P>(s0, log.push(e)) == replay_from::<P>(s0, log),
+        group_trigger::<P>(log.push(e), log.push(e).len() as int) == group_trigger::<P>(log, log.len() as int),
 {
-    let e = Entry::<P>::Mark(m);
     let pushed = log.push(e);
     lemma_log_inv_push_non_close_from::<P>(s0, log, e, c);
     lemma_replay_from_push_passive::<P>(s0, log, e);
@@ -267,14 +265,29 @@ pub proof fn lemma_push_mark_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>,
 
 /// Push a host-boundary mark. Only on a fully closed log: a Ready or a persistence
 /// report comes between actions. The closed prefix grows over it.
+pub proof fn lemma_push_mark_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, m: P::Mark, c: P::Consts)
+    requires log_inv_from::<P>(s0, log, c), wf::<P>(log), fully_closed::<P>(log),
+    ensures
+        log_inv_from::<P>(s0, log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)), c),
+        wf::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m))),
+        fully_closed::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m))),
+        replay_from::<P>(s0, log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m))) == replay_from::<P>(s0, log),
+        group_trigger::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)), log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)).len() as int)
+            == group_trigger::<P>(log, log.len() as int),
+{
+    lemma_push_mark_entry_from::<P>(s0, log, crate::protocol::ghost_log_core::mark_entry::<P>(m), c);
+}
+
+/// Push a host-boundary mark. Only on a fully closed log: a Ready or a persistence
+/// report comes between actions. The closed prefix grows over it.
 pub proof fn lemma_push_mark<P: LocalInv>(log: Seq<Entry<P>>, m: P::Mark, c: P::Consts)
     requires log_inv::<P>(log, c), wf::<P>(log), fully_closed::<P>(log),
     ensures
-        log_inv::<P>(log.push(Entry::<P>::Mark(m)), c),
-        wf::<P>(log.push(Entry::<P>::Mark(m))),
-        fully_closed::<P>(log.push(Entry::<P>::Mark(m))),
-        replay::<P>(log.push(Entry::<P>::Mark(m))) == replay::<P>(log),
-        group_trigger::<P>(log.push(Entry::<P>::Mark(m)), log.push(Entry::<P>::Mark(m)).len() as int)
+        log_inv::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)), c),
+        wf::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m))),
+        fully_closed::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m))),
+        replay::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m))) == replay::<P>(log),
+        group_trigger::<P>(log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)), log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)).len() as int)
             == group_trigger::<P>(log, log.len() as int),
 { lemma_push_mark_from::<P>(P::init(), log, m, c); }
 

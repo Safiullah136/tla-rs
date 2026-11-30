@@ -127,6 +127,7 @@ impl<M: Machine> LogProtocol for Apply<M> {
     type Msg = AMsg<M>;
     type Consts = AConsts<M>;
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     /// A node's start state is its own (the handle's `new_from`, `ComposeProtocol::init_of`): every peer starts from the
     /// configuration's state.

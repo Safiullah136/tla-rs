@@ -886,6 +886,9 @@ impl LogProtocol for TikvP {
     type Msg = ();
     type Consts = (TCfg, int);
     type Mark = TMark;
+    /// [A26-6] `Expose`: a reply handed to the client. `Confirm`: what arrives from the outside or is reported by it
+    /// (a request's evidence, a snapshot taken from the engine, a batch applied by it).
+    open spec fn mark_expose(m: TMark) -> bool { m is Replied }
 
     open spec fn init() -> Proj { proj_init() }
     open spec fn apply(s: Proj, f: Field, v: Value) -> Proj { apply_set(s, f, v) }
@@ -1261,12 +1264,12 @@ pub proof fn lemma_action_seg_decided(cfg: TCfg, i: int, log: Seq<Entry>, label:
 pub proof fn lemma_mark(cfg: TCfg, i: int, log: Seq<Entry>, m: TMark)
     requires log_inv(cfg, i, log), fully_closed(log),
     ensures
-        log_inv(cfg, i, log.push(Entry::Mark(m))),
-        fully_closed(log.push(Entry::Mark(m))),
-        replay(log.push(Entry::Mark(m))) == replay(log),
+        log_inv(cfg, i, log.push(crate::protocol::ghost_log_core::mark_entry(m))),
+        fully_closed(log.push(crate::protocol::ghost_log_core::mark_entry(m))),
+        replay(log.push(crate::protocol::ghost_log_core::mark_entry(m))) == replay(log),
 {
     crate::protocol::ghost_log_local::lemma_push_mark_from::<TikvP>(proj_init(), log, m, (cfg, i));
-    crate::protocol::ghost_log_local::lemma_routed_push_non_close::<TikvP>(log, Entry::Mark(m));
+    crate::protocol::ghost_log_local::lemma_routed_push_non_close::<TikvP>(log, crate::protocol::ghost_log_core::mark_entry(m));
 }
 
 } // verus!

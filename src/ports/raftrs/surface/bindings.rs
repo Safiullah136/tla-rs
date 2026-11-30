@@ -321,7 +321,7 @@ pub enum Delivery {
 
 /// [A26-1] The `Expose(Deliver)` mark recording a delivery up to index `to`.
 pub open spec fn deliver_mark_of(to: u64) -> GEntry {
-    GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Deliver(to))
+    crate::protocol::ghost_log_core::mark_entry(crate::protocol::Raft::ghost_log::LMark::Deliver(to))
 }
 
 /// [A26-1] The index a delivery brings the application to.
@@ -432,7 +432,7 @@ pub open spec fn persist_reads(u: Set<u64>, x: Persist, s: LState) -> bool {
 pub open spec fn persist_at(u: Set<u64>, x: Persist, l: Seq<GEntry>, p: int) -> bool {
     &&& 0 <= p < l.len()
     &&& (match l[p] {
-            GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Ready { number, term, vote, commit }) => number == x.number,
+            GEntry::Expose(crate::protocol::Raft::ghost_log::LMark::Ready { number, term, vote, commit }) => number == x.number,
             _ => false,
         })
     &&& fully_closed(l.take(p))
@@ -482,7 +482,7 @@ pub open spec fn prop_closed(l: Seq<GEntry>, u: Set<u64>, e: Entry) -> bool {
 /// [A26-3b] IOMatch of the host's reports "persisted up to `n`" (`Confirm(Persisted)`): position `p` of the log
 /// holds the `Persisted` mark with the number handed in.
 pub open spec fn report_at(n: u64, l: Seq<GEntry>, p: int) -> bool {
-    0 <= p < l.len() && l[p] == GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Persisted(n))
+    0 <= p < l.len() && l[p] == crate::protocol::ghost_log_core::mark_entry(crate::protocol::Raft::ghost_log::LMark::Persisted(n))
 }
 
 pub open spec fn report_recorded(n: u64, l: Seq<GEntry>) -> bool {

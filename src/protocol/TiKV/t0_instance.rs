@@ -51,8 +51,8 @@ pub open spec fn env_log() -> Seq<Entry> { action_seg(cfg0(), env_log1(), begin(
 /// The store's log: the evidence of 20 arrives before the evidence of 10 (passive marks), then the
 /// store prewrites `a` for 10.
 pub open spec fn store_marks() -> Seq<Entry> {
-    Seq::empty().push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 20 })))
-        .push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 10 })))
+    Seq::empty().push(crate::protocol::ghost_log_core::mark_entry(TMark::Evidence(Action::Begin { txn: 20 })))
+        .push(crate::protocol::ghost_log_core::mark_entry(TMark::Evidence(Action::Begin { txn: 10 })))
 }
 pub open spec fn store_log() -> Seq<Entry> { action_seg(cfg0(), store_marks(), prewrite(10, key_a())) }
 
@@ -148,9 +148,9 @@ proof fn lemma_push_sets_prefix(log: Seq<Entry>, fs: Seq<(Field, Value)>)
 }
 
 proof fn lemma_mark_boundaries(log: Seq<Entry>, m: TMark)
-    ensures boundaries::<TikvP>(log.push(Entry::Mark(m))) == boundaries::<TikvP>(log),
+    ensures boundaries::<TikvP>(log.push(crate::protocol::ghost_log_core::mark_entry(m))) == boundaries::<TikvP>(log),
 {
-    let l1 = log.push(Entry::Mark(m));
+    let l1 = log.push(crate::protocol::ghost_log_core::mark_entry(m));
     assert(l1.drop_last() =~= log);
     assert(!is_close::<TikvP>(l1.last()));
 }
@@ -181,10 +181,10 @@ proof fn lemma_store_boundaries()
 {
     let e0 = Seq::<Entry>::empty();
     assert(boundaries::<TikvP>(e0) == seq![0int]);
-    let m1 = e0.push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 20 })));
+    let m1 = e0.push(crate::protocol::ghost_log_core::mark_entry(TMark::Evidence(Action::Begin { txn: 20 })));
     lemma_mark_boundaries(e0, TMark::Evidence(Action::Begin { txn: 20 }));
     lemma_mark_boundaries(m1, TMark::Evidence(Action::Begin { txn: 10 }));
-    assert(store_marks() == m1.push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 10 }))));
+    assert(store_marks() == m1.push(crate::protocol::ghost_log_core::mark_entry(TMark::Evidence(Action::Begin { txn: 10 }))));
     assert(boundaries::<TikvP>(store_marks()) == seq![0int]);
     lemma_action_seg_boundaries(cfg0(), store_marks(), prewrite(10, key_a()));
     let b = boundaries::<TikvP>(store_log());
@@ -231,10 +231,10 @@ proof fn lemma_store_cert()
     let cfg = cfg0();
     lemma_empty_log(cfg, 0);
     let e0 = Seq::<Entry>::empty();
-    let m1 = e0.push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 20 })));
+    let m1 = e0.push(crate::protocol::ghost_log_core::mark_entry(TMark::Evidence(Action::Begin { txn: 20 })));
     lemma_mark(cfg, 0, e0, TMark::Evidence(Action::Begin { txn: 20 }));
     lemma_mark(cfg, 0, m1, TMark::Evidence(Action::Begin { txn: 10 }));
-    assert(store_marks() == m1.push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 10 }))));
+    assert(store_marks() == m1.push(crate::protocol::ghost_log_core::mark_entry(TMark::Evidence(Action::Begin { txn: 10 }))));
     assert(replay(store_marks()) == proj_init());
     assert(local_guard(cfg, 0, proj_init(), Ev { begun: true, above_sp: true, ..no_ev() }, Action::Prewrite { txn: 10, key: key_a() }));
     lemma_action_seg(cfg, 0, store_marks(), prewrite(10, key_a()));

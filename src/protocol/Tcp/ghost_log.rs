@@ -93,6 +93,7 @@ impl LogProtocol for TcpP {
     type Msg = Segment;
     type Consts = Config;
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     open spec fn init() -> Endpoint { init_endpoint() }
     open spec fn apply(s: Endpoint, f: Field, v: ()) -> Endpoint { match f { Field::Ep(e) => e } }

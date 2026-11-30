@@ -2132,7 +2132,7 @@ impl<T: Storage> Raft<T> {
         } else {
             self.tv = TvTrack { term: self.r.term, vote: self.r.vote, pending: self.tv.pending };
         }
-        proof { self.log.borrow_mut().mark(e->Mark_0); crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@); if routed(l) { lemma_routed_push_non_close(l, e); } } // [A21]
+        proof { self.log.borrow_mut().mark(crate::protocol::ghost_log_core::mark_of(e)); crate::protocol::Raft::ghost_log::lemma_push_mark(l, crate::protocol::ghost_log_core::mark_of(e), self.c@); if routed(l) { lemma_routed_push_non_close(l, e); } } // [A21]
         proof {
             self.lemma_wire_ok_push(l, e);
             crate::ports::raftrs::certs::lemma_certs_push_ready(self.c@, self.universe(), l, old(self).spec_hard_state(), n);
@@ -2161,7 +2161,7 @@ impl<T: Storage> Raft<T> {
         if cleared {
             self.tv = TvTrack { term: self.tv.term, vote: self.tv.vote, pending: None };
         }
-        proof { self.log.borrow_mut().mark(e->Mark_0); crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@); if routed(l) { lemma_routed_push_non_close(l, e); } } // [A21]
+        proof { self.log.borrow_mut().mark(crate::protocol::ghost_log_core::mark_of(e)); crate::protocol::Raft::ghost_log::lemma_push_mark(l, crate::protocol::ghost_log_core::mark_of(e), self.c@); if routed(l) { lemma_routed_push_non_close(l, e); } } // [A21]
         proof {
             self.lemma_wire_ok_push(l, e);
             crate::ports::raftrs::certs::lemma_last_ready_push(l, e);
@@ -2184,7 +2184,7 @@ impl<T: Storage> Raft<T> {
     {
         let ghost l = self.log@@;
         let ghost e = crate::ports::raftrs::surface::bindings::deliver_mark_of(to);
-        proof { self.log.borrow_mut().mark(e->Mark_0); crate::protocol::Raft::ghost_log::lemma_push_mark(l, e->Mark_0, self.c@); if routed(l) { lemma_routed_push_non_close(l, e); } } // [A21]
+        proof { self.log.borrow_mut().mark(crate::protocol::ghost_log_core::mark_of(e)); crate::protocol::Raft::ghost_log::lemma_push_mark(l, crate::protocol::ghost_log_core::mark_of(e), self.c@); if routed(l) { lemma_routed_push_non_close(l, e); } } // [A21]
         proof {
             self.lemma_wire_ok_push(l, e);
             crate::ports::raftrs::certs::lemma_last_ready_push(l, e);

@@ -49,6 +49,7 @@ impl LogProtocol for DeltaP {
     type Msg = ();
     type Consts = ();
     type Mark = ();
+    open spec fn mark_expose(m: ()) -> bool { true }
 
     open spec fn init() -> State {
         init_state()

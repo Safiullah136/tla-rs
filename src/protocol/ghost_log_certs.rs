@@ -63,21 +63,21 @@ impl<P: CertProtocol> Cert<P> {
 // ---------------------------------------------------------------
 
 pub open spec fn is_ready_mark<P: CertProtocol>(e: Entry<P>) -> bool {
-    e is Mark && P::ready_mark(e->Mark_0) is Some
+    crate::protocol::ghost_log_core::is_mark(e) && P::ready_mark(crate::protocol::ghost_log_core::mark_of(e)) is Some
 }
 
 pub open spec fn is_persisted_mark<P: CertProtocol>(e: Entry<P>) -> bool {
-    e is Mark && P::persisted_mark(e->Mark_0) is Some
+    crate::protocol::ghost_log_core::is_mark(e) && P::persisted_mark(crate::protocol::ghost_log_core::mark_of(e)) is Some
 }
 
 pub open spec fn mark_number<P: CertProtocol>(e: Entry<P>) -> u64 {
-    if is_ready_mark::<P>(e) { P::ready_mark(e->Mark_0).unwrap().0 }
-    else if is_persisted_mark::<P>(e) { P::persisted_mark(e->Mark_0).unwrap() }
+    if is_ready_mark::<P>(e) { P::ready_mark(crate::protocol::ghost_log_core::mark_of(e)).unwrap().0 }
+    else if is_persisted_mark::<P>(e) { P::persisted_mark(crate::protocol::ghost_log_core::mark_of(e)).unwrap() }
     else { 0 }
 }
 
 pub open spec fn mark_durable<P: CertProtocol>(e: Entry<P>) -> P::Durable {
-    if is_ready_mark::<P>(e) { P::ready_mark(e->Mark_0).unwrap().1 } else { P::init_durable() }
+    if is_ready_mark::<P>(e) { P::ready_mark(crate::protocol::ghost_log_core::mark_of(e)).unwrap().1 } else { P::init_durable() }
 }
 
 /// The certificate at position `p` (a `Ready` mark): the log before it.
@@ -174,7 +174,7 @@ pub broadcast proof fn lemma_certs_push_auto<P: CertProtocol>(c: P::Consts, ctx:
 /// certificate of the log as it stands.
 pub proof fn lemma_certs_push_ready<P: CertProtocol>(c: P::Consts, ctx: P::Ctx, l: Seq<Entry<P>>, e: Entry<P>, n: u64, d: P::Durable)
     requires
-        e is Mark, P::ready_mark(e->Mark_0) == Some((n, d)),
+        crate::protocol::ghost_log_core::is_mark(e), P::ready_mark(crate::protocol::ghost_log_core::mark_of(e)) == Some((n, d)),
         certs_ok::<P>(c, ctx, l), cert_ok::<P>(Cert { log: l, view: replay::<P>(l), durable: d, number: n }, c, ctx),
     ensures
         certs_ok::<P>(c, ctx, l.push(e)),
