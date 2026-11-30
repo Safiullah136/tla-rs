@@ -466,9 +466,17 @@ impl CoreProtocol
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
+            // [OCH-6] IOMatch of the application's requests at the step: the payloads handed in are on the request record, and an
+            // accepted write grew the log by exactly their spec entries, in order, at the leader's term
+            crate::protocol::ghost_log_io::crossed(old(self).engine.output.greq@@, self.engine.output.greq@@, payloads@),
+            r is Some ==> crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).log == crate::protocol::RaftOR::ghost_log::replay(old(self).engine.state.glog()).log
+                + crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(old(self).engine.state.glog()).current_term, old(self).engine.state.universe(), payloads@),
             // [OCH-5] IOMatch of the storage channel at the step: the append queued here holds, entry by entry, what the log now has
             r is Some ==> crate::ports::openraft::coupling::stream::stored_held(self.engine.state, self.engine.output.gstore@@, old(self).engine.output.gstore@@.len() as int),
     {
+        let ghost e_rq = self.engine;   // [OCH-6]
+        self.engine.output.take_requests(Ghost(payloads@));   // [port, OCH-6] the request wrapper: the write's payloads join the request record
+        proof { Engine::lemma_inv_greq(e_rq, self.engine); }
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); if self.engine.leader is Some { Engine::lemma_leader_append_ok(*self.engine.leader.unwrap(), self.engine.state); } }
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
             payloads.len(),

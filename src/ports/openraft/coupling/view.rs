@@ -805,6 +805,7 @@ pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
     &&& post.gsent == pre.gsent && crate::protocol::ghost_log_io::sent_same(pre.gsent@@, post.gsent@@)   // [A24] nothing handed out
     &&& post.grecvd == pre.grecvd && crate::protocol::ghost_log_io::recvd_same(pre.grecvd@@, post.grecvd@@)   // [A24] nothing handed in
     &&& (post.gstore == pre.gstore || crate::protocol::ghost_log_exec::grows(pre.gstore@@, post.gstore@@))   // [OCH-5] the storage record stays or grows
+    &&& post.greq == pre.greq   // [OCH-6] no request handed in
 }
 
 /// [O10-13] A step that queued one reply, last: everything else as `out_frame`.
@@ -2023,6 +2024,21 @@ impl Engine {
         requires
             pre.inv(),
             post == (Engine { output: EngineOutput { grecvd: post.output.grecvd, ..pre.output }, ..pre }),
+        ensures
+            post.inv(),
+    {
+        assert(out_frame0(pre.output, post.output)) by {
+            assert forall|i: int| #![trigger post.output.commands@[i]] 0 <= i < post.output.commands@.len() implies
+                0 <= i < pre.output.commands@.len() && pre.output.commands@[i] == post.output.commands@[i] by {}
+        }
+        Engine::lemma_inv_out(pre, post);
+    }
+
+    /// [OCH-6] A change of the request record alone keeps the invariant.
+    pub(crate) proof fn lemma_inv_greq(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: EngineOutput { greq: post.output.greq, ..pre.output }, ..pre }),
         ensures
             post.inv(),
     {

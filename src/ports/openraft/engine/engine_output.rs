@@ -43,6 +43,11 @@ pub struct EngineOutput
     /// handed its runtime (`coupling/view.rs` `store_cmd`), as queued, in order. Ghost; extended by `push_command` only
     /// (`scripts/io_boundary_lint.py`). The host's draining of `commands` leaves it.
     pub gstore: Tracked<crate::protocol::ghost_log_io::IoRec<Command>>,
+
+    /// [port, OCH-6, A26's kinds] The request record: every payload a client's write handed the node
+    /// (`CoreProtocol::write_entries`), in order. Ghost; extended by `take_requests` only
+    /// (`scripts/io_boundary_lint.py`).
+    pub greq: Tracked<crate::protocol::ghost_log_io::IoRec<crate::ports::openraft::type_config::alias::PayloadOf>>,
 }
 
 impl Default for EngineOutput
@@ -54,6 +59,7 @@ impl Default for EngineOutput
             gsent: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, A24]
             grecvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, A24]
             gstore: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, OCH-1]
+            greq: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, OCH-6]
         }
     }
 }
@@ -68,6 +74,7 @@ impl EngineOutput
             gsent: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, A24]
             grecvd: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, A24]
             gstore: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, OCH-1]
+            greq: Tracked(crate::protocol::ghost_log_io::IoRec::new()), // [port, OCH-6]
         }
     }
 
@@ -81,10 +88,20 @@ impl EngineOutput
             !crate::ports::openraft::coupling::view::store_cmd(cmd),   // [OCH-2] a storage command goes through `hand_store`
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
             self.gstore == old(self).gstore, // [OCH-1] nothing for the storage
+            self.greq == old(self).greq, // [OCH-6] nor a request
             crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@), self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] nothing handed out
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
         self.commands.push_back(cmd)
+    }
+
+    /// [port, OCH-6] The request interface: the payloads of a client's write cross here and join the request record.
+    /// Nothing else of the output moves.
+    pub(crate) fn take_requests(&mut self, Ghost(ps): Ghost<Seq<crate::ports::openraft::type_config::alias::PayloadOf>>)
+        ensures crate::protocol::ghost_log_io::crossed(old(self).greq@@, self.greq@@, ps),
+            *self == (EngineOutput { greq: self.greq, ..*old(self) }),
+    {
+        proof { self.greq.borrow_mut().cross(ps); } // [OCH-6]
     }
 
     /// [port, OCH-2] The storage interface: `push_command` for a command that goes to the log store or the state
@@ -96,6 +113,7 @@ impl EngineOutput
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
             crate::protocol::ghost_log_io::crossed(old(self).gstore@@, self.gstore@@, seq![cmd]), // [OCH-1] the command joins the storage record
             crate::protocol::ghost_log_exec::grows(old(self).gstore@@, self.gstore@@), // [OCH-5] the form the output frame carries
+            self.greq == old(self).greq, // [OCH-6]
             crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@), self.gsent == old(self).gsent, self.grecvd == old(self).grecvd,
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
@@ -123,7 +141,7 @@ impl EngineOutput
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
             crate::protocol::ghost_log_io::sent_gains(old(self).gsent@@, self.gsent@@, crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::view::to_each(ds, m), crate::ports::openraft::coupling::wire::cmd_pmsg(cmd))), // [A24] the wrapper's contract
             crate::ports::openraft::coupling::wire::closed(state.universe(), state.gc().my_id, crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::view::to_each(ds, m), crate::ports::openraft::coupling::wire::cmd_pmsg(cmd))),   // [A24, phase 2] every payload reading of the message, to each destination
-            self.grecvd == old(self).grecvd, self.gstore == old(self).gstore,
+            self.grecvd == old(self).grecvd, self.gstore == old(self).gstore, self.greq == old(self).greq,
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
         proof { self.gsent.borrow_mut().cross(crate::ports::openraft::coupling::wire::tg(crate::ports::openraft::coupling::view::to_each(ds, m), crate::ports::openraft::coupling::wire::cmd_pmsg(cmd))); crate::ports::openraft::coupling::wire::lemma_cmd_closed(*state, cmd, m, ds); } // [A24]
@@ -133,7 +151,7 @@ impl EngineOutput
     pub(crate) fn prepend_command(&mut self, cmd: Command)
         requires !crate::ports::openraft::coupling::view::net_cmd(cmd),   // [O14]
             !crate::ports::openraft::coupling::view::store_cmd(cmd),   // [OCH-1] a storage command goes through `push_command`
-        ensures self.commands@ == seq![cmd] + old(self).commands@, self.pending_responds == old(self).pending_responds, self.gstore == old(self).gstore,
+        ensures self.commands@ == seq![cmd] + old(self).commands@, self.pending_responds == old(self).pending_responds, self.gstore == old(self).gstore, self.greq == old(self).greq,
             crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@), self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] nothing handed out
     {
         crate::ports::openraft::shims::tracing::debug!("push front command: {:?}", cmd);
@@ -152,6 +170,7 @@ impl EngineOutput
         // is untouched; any other command goes back to the front
         ensures crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@), self.gsent == old(self).gsent, self.grecvd == old(self).grecvd, // [A24] nothing handed out
             self.gstore == old(self).gstore, // [OCH-1] a command put back was recorded when it was queued
+            self.greq == old(self).greq, // [OCH-6]
             match cmd {
             Command::Respond { when: Some(Condition::IOFlushed { io_id }), resp } =>
                 self.pending_responds.on_log_io@ == old(self).pending_responds.on_log_io@.push(PendingRespond { wait_for: io_id, respond: resp }) && self.commands@ == old(self).commands@,
