@@ -65,8 +65,7 @@ control "the follower's step does not use the handler's append" src/ports/openra
     '                crate::ports::openraft::coupling::stream::lemma_follower_held(self.state, g, es, fc);
 ' '' "Engine::append_entries" ports::openraft::engine::engine_impl
 control "write_entries does not record the request" src/ports/openraft/core/protocol.rs \
-    '        self.engine.output.take_requests(Ghost(payloads@));   // [port, OCH-6] the request wrapper: the write\'s payloads join the request record
-' '' "CoreProtocol::write_entries" ports::openraft::core::protocol
+    '        self.engine.output.take_requests(Ghost(payloads@));' '' "CoreProtocol::write_entries" ports::openraft::core::protocol
 control "the log grew by the payloads at another term" src/ports/openraft/core/protocol.rs \
     '+ crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(old(self).engine.state.glog()).current_term, old(self).engine.state.universe(), payloads@),' \
     '+ crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(old(self).engine.state.glog()).current_term + 1, old(self).engine.state.universe(), payloads@),' \
