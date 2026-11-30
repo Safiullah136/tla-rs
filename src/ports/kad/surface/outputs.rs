@@ -10,7 +10,7 @@
 use vstd::prelude::*;
 use crate::protocol::Kademlia::{types as spec, ghost_log as gl};
 use crate::protocol::ghost_log_bind as bind;
-use crate::ports::kad::behaviour::{Event, QueryResult, GetRecordOk, GetProvidersOk, GetClosestPeersOk, PutRecordOk, PutRecordError, PeerInfo};
+use crate::ports::kad::behaviour::{Event, InboundRequest, QueryResult, GetRecordOk, GetProvidersOk, GetClosestPeersOk, PutRecordOk, PutRecordError, PeerInfo};
 use crate::ports::kad::protocol::KadPeer;
 use crate::ports::kad::record::Record;
 use crate::ports::kad::shims::libp2p_identity::PeerId;
@@ -38,9 +38,32 @@ pub open spec fn out_need(p: spec_fn(spec::Output) -> bool) -> spec_fn(gl::Entry
 
 /// What event `e` needs of the log, as the library's `bound` takes it: nothing, or a record of an output that says the same.
 pub open spec fn event_need(e: Event) -> Option<spec_fn(gl::Entry) -> bool> {
-    match event_pred(e) {
-        None => None,
-        Some(p) => Some(out_need(p)),
+    match e {
+        Event::InboundRequest { request } => Some(inbound_need(request)), // [KCH] a peer's request served
+        _ => match event_pred(e) {
+            None => None,
+            Some(p) => Some(out_need(p)),
+        },
+    }
+}
+
+/// [KCH, A26's kinds] What an `InboundRequest` event needs of the log: the record of the request it reports, served.
+/// A lookup's or a retrieval's report names the reply the node sent: a `Send` of the reply's kind whose closer peers
+/// are as many as the event says. A stored record's report names the echo sent to the peer the event names. A
+/// provider announcement has no reply: its report names the segment that received it (`RecvAddProvider`, closed over
+/// an `AddProvider` packet).
+pub open spec fn inbound_need(r: InboundRequest) -> spec_fn(gl::Entry) -> bool {
+    |e: gl::Entry| match r {
+        InboundRequest::FindNode { num_closer_peers } =>
+            e matches gl::Entry::Send(_, pkt) && pkt.body matches spec::Body::FindNodeResp { closer } && closer.len() == num_closer_peers,
+        InboundRequest::GetProvider { num_closer_peers, .. } =>
+            e matches gl::Entry::Send(_, pkt) && pkt.body matches spec::Body::GetProvidersResp { closer, .. } && closer.len() == num_closer_peers,
+        InboundRequest::GetRecord { num_closer_peers, .. } =>
+            e matches gl::Entry::Send(_, pkt) && pkt.body matches spec::Body::GetValueResp { closer, .. } && closer.len() == num_closer_peers,
+        InboundRequest::PutRecord { source, .. } =>
+            e matches gl::Entry::Send(_, pkt) && pkt.dst == peer_rank(source) && pkt.body is PutValueResp,
+        InboundRequest::AddProvider { .. } =>
+            match e { gl::Entry::Close(l) => l.step is RecvAddProvider && (match l.recv { Some(p) => p.body is AddProvider, None => false }), _ => false },
     }
 }
 
@@ -116,10 +139,27 @@ pub open spec fn output_recorded(log: Seq<gl::Entry>, k: int, p: spec_fn(spec::O
 /// Event `e` is bound: the spec reports nothing for it, or the log records an output that says what it says (the
 /// library's `out_ok` with `event_need`).
 pub open spec fn event_ok(e: Event, log: Seq<gl::Entry>) -> bool {
-    match event_pred(e) {
+    match event_need(e) {
         None => true,
-        Some(p) => bind::witnessed(log, out_need(p)),
+        Some(n) => bind::witnessed(log, n),
     }
+}
+
+/// [KCH] A reply recorded in the log that is what an `InboundRequest` event reports binds the event.
+pub proof fn lemma_inbound_ok_reply(e: Event, log: Seq<gl::Entry>, p: spec::Packet)
+    requires e matches Event::InboundRequest { request } && inbound_need(request)(gl::Entry::Send(p.dst as int, p)), gl::recorded(log, p),
+    ensures event_ok(e, log),
+{
+    let k = choose|k: int| 0 <= k < log.len() && #[trigger] log[k] == gl::Entry::Send(p.dst as int, p);
+    bind::lemma_witnessed_at(log, k, inbound_need(e->InboundRequest_request));
+}
+
+/// [KCH] A segment just closed that is what an `InboundRequest` event reports binds the event.
+pub proof fn lemma_inbound_ok_last(e: Event, log: Seq<gl::Entry>)
+    requires e matches Event::InboundRequest { request } && log.len() > 0 && inbound_need(request)(log[log.len() - 1]),
+    ensures event_ok(e, log),
+{
+    bind::lemma_witnessed_at(log, log.len() - 1, inbound_need(e->InboundRequest_request));
 }
 
 /// The binding stays as the log grows.
@@ -127,7 +167,7 @@ pub proof fn lemma_event_ok_grows(e: Event, l0: Seq<gl::Entry>, l1: Seq<gl::Entr
     requires event_ok(e, l0), gl::log_grows(l0, l1),
     ensures event_ok(e, l1),
 {
-    if let Some(p) = event_pred(e) { bind::lemma_witnessed_grows(l0, l1, out_need(p)); }
+    if let Some(n) = event_need(e) { bind::lemma_witnessed_grows(l0, l1, n); }
 }
 
 /// The output recorded at `k` says what event `e` says: the event is bound.

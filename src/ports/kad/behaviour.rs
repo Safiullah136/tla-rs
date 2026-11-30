@@ -2187,6 +2187,32 @@ pub(crate) proof fn lemma_queue_extend(q0: Seq<ToSwarm<Event, HandlerIn>>, q1: S
     crate::protocol::ghost_log_bind::lemma_bound_extend(q0, q1, l1, crate::ports::kad::surface::transport::entry_need(id));
 }
 
+/// [KCH] A queue entry that is the report of a record stored for `source`.
+pub(crate) open spec fn put_report(x: ToSwarm<Event, HandlerIn>, source: PeerId) -> bool {
+    x matches ToSwarm::GenerateEvent(Event::InboundRequest { request: InboundRequest::PutRecord { source: s, .. } }) && s == source
+}
+
+/// [KCH] The report of a stored record is certified by the echo recorded to its peer.
+pub(crate) proof fn lemma_put_report_ok(x: ToSwarm<Event, HandlerIn>, id: spec::PeerId, log: Seq<gl::Entry>, p: spec::Packet, source: PeerId)
+    requires put_report(x, source), gl::recorded(log, p), p.dst == peer_rank(source), p.body is PutValueResp,
+    ensures entry_ok(x, id, log),
+{
+    crate::ports::kad::surface::outputs::lemma_inbound_ok_reply(x->GenerateEvent_0, log, p);
+}
+
+/// [KCH] A queue entry that is the report of a provider announcement.
+pub(crate) open spec fn add_report(x: ToSwarm<Event, HandlerIn>) -> bool {
+    x matches ToSwarm::GenerateEvent(Event::InboundRequest { request: InboundRequest::AddProvider { .. } })
+}
+
+/// [KCH] The report of a provider announcement is certified by the segment that received it, just closed.
+pub(crate) proof fn lemma_add_report_ok(x: ToSwarm<Event, HandlerIn>, id: spec::PeerId, log: Seq<gl::Entry>)
+    requires add_report(x), log.len() > 0, crate::ports::kad::surface::outputs::inbound_need(InboundRequest::AddProvider { record: None })(log[log.len() - 1]),
+    ensures entry_ok(x, id, log),
+{
+    crate::ports::kad::surface::outputs::lemma_inbound_ok_last(x->GenerateEvent_0, log);
+}
+
 /// The queue after its head is taken stays certified, and the head was recorded.
 pub(crate) proof fn lemma_queue_pop(q0: Seq<ToSwarm<Event, HandlerIn>>, q1: Seq<ToSwarm<Event, HandlerIn>>, id: spec::PeerId, log: Seq<gl::Entry>)
     requires
@@ -7710,6 +7736,14 @@ where
         proof { // [outputs] the echo queued is the segment's send
             gl::lemma_full_seg_recorded(log0, tnow, Some(pkt), fs, ps, step);
             crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@, ps[0], source, ev);
+            // [KCH] a stored record's report names the echo recorded
+            assert forall|i: int| old(self).queued_events@.len() <= i < self.queued_events@.len()
+                implies entry_ok(#[trigger] self.queued_events@[i], self.gid(), self.glog@@) by {
+                if i < self.queued_events@.len() - 1 {
+                    assert(put_report(self.queued_events@[i], source));
+                    lemma_put_report_ok(self.queued_events@[i], self.gid(), self.glog@@, ps[0], source);
+                }
+            }
             lemma_queue_extend(old(self).queued_events@, self.queued_events@, self.gid(), log0, self.glog@@);
         }
     }
@@ -7825,6 +7859,15 @@ where
                 gl::lemma_full_seg(self.gcfg@, self.gid(), log0, tnow, Some(pkt), fs, no_ps, step);
             }
             proof { let gl_to = gl::full_seg(log0, tnow, Some(pkt), fs, no_ps, step); let gl_c = self.gcfg@; let gl_id = self.gid(); glog_to(self.glog.borrow_mut(), gl_c, gl_id, gl_to); } // [A21]
+            proof { // [KCH] the announcement's report names the segment that received it
+                assert(self.glog@@[self.glog@@.len() - 1] == gl::Entry::Close(gl::KadLabel { step, now: tnow, recv: Some(pkt) }));
+                assert forall|i: int| old(self).queued_events@.len() <= i < self.queued_events@.len()
+                    implies entry_ok(#[trigger] self.queued_events@[i], self.gid(), self.glog@@) by {
+                    assert(add_report(self.queued_events@[i]));
+                    lemma_add_report_ok(self.queued_events@[i], self.gid(), self.glog@@);
+                }
+                lemma_queue_extend(old(self).queued_events@, self.queued_events@, self.gid(), log0, self.glog@@);
+            }
         } else {
             // [port, K3, I] one segment: RecvAddProvider, not accepted (the record names this node)
             let ghost step = snode::Step::RecvAddProvider { accept: false, expires: None };
@@ -8900,6 +8943,7 @@ where
                 self.log_serve(Ghost(tok), Ghost(pkt), Ghost(spec::Body::FindNodeResp { closer }), Ghost(self.gnow@),
                     Ghost(snode::Step::ServeFindNode { closer }));
 
+                let ghost gin = Event::InboundRequest { request: InboundRequest::FindNode { num_closer_peers: closer_peers.len() } }; // [KCH] the event, named for its binding
                 self.queued_events
                     .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
                         request: InboundRequest::FindNode {
@@ -8925,6 +8969,8 @@ where
                 proof { // [outputs] the reply queued is the segment's send
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::FindNodeResp { closer }, self.gnow@), source, ev);
+                    crate::ports::kad::surface::outputs::lemma_inbound_ok_reply(gin, self.glog@@, snode::reply(vs, pkt, spec::Body::FindNodeResp { closer }, self.gnow@)); // [KCH] the event reports the reply recorded
+                    assert(self.queued_events@[self.queued_events@.len() - 2] == ToSwarm::<Event, HandlerIn>::GenerateEvent(gin));
                     lemma_queue_extend(old(self).queued_events@, self.queued_events@, self.gid(), old(self).glog@@, self.glog@@);
                 }
             }
@@ -9000,6 +9046,7 @@ where
                 self.log_serve(Ghost(tok), Ghost(pkt), Ghost(spec::Body::GetProvidersResp { providers: provs, closer }), Ghost(t),
                     Ghost(snode::Step::ServeGetProviders { providers: provs, closer }));
 
+                let ghost gin = Event::InboundRequest { request: InboundRequest::GetProvider { num_closer_peers: closer_peers.len(), num_provider_peers: provider_peers.len() } }; // [KCH] the event, named for its binding
                 self.queued_events
                     .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
                         request: InboundRequest::GetProvider {
@@ -9027,6 +9074,8 @@ where
                 proof { // [outputs] the reply queued is the segment's send
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t), source, ev);
+                    crate::ports::kad::surface::outputs::lemma_inbound_ok_reply(gin, self.glog@@, snode::reply(vs, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t)); // [KCH] the event reports the reply recorded
+                    assert(self.queued_events@[self.queued_events@.len() - 2] == ToSwarm::<Event, HandlerIn>::GenerateEvent(gin));
                     lemma_queue_extend(old(self).queued_events@, self.queued_events@, self.gid(), old(self).glog@@, self.glog@@);
                 }
             }
@@ -9221,6 +9270,7 @@ where
                 self.log_serve(Ghost(tok), Ghost(pkt), Ghost(spec::Body::GetValueResp { record: wrec, closer }), Ghost(tnow),
                     Ghost(snode::Step::ServeGet { ttl, closer }));
 
+                let ghost gin = Event::InboundRequest { request: InboundRequest::GetRecord { num_closer_peers: closer_peers.len(), present_locally: record is Some } }; // [KCH] the event, named for its binding
                 self.queued_events
                     .push_back(ToSwarm::GenerateEvent(Event::InboundRequest {
                         request: InboundRequest::GetRecord {
@@ -9262,6 +9312,8 @@ where
                     }
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@@,
                         snode::reply(vs, pkt, spec::Body::GetValueResp { record: wrec, closer }, tnow), source, ev);
+                    crate::ports::kad::surface::outputs::lemma_inbound_ok_reply(gin, self.glog@@, snode::reply(vs, pkt, spec::Body::GetValueResp { record: wrec, closer }, tnow)); // [KCH] the event reports the reply recorded
+                    assert(self.queued_events@[self.queued_events@.len() - 2] == ToSwarm::<Event, HandlerIn>::GenerateEvent(gin));
                     lemma_queue_extend(old(self).queued_events@, self.queued_events@, self.gid(), old(self).glog@@, self.glog@@);
                 }
             }
