@@ -729,6 +729,17 @@ pub open spec fn store_cert(st: RaftState, c: Command) -> bool {
     }
 }
 
+/// [OCH-5] What a leader's append put on the storage record: at the position the record had before the call, an
+/// `AppendEntries` whose entries are the batch's, one per payload, with the ids the leader assigned (its committed
+/// leader id, the indices from `first` on) and the payloads handed in.
+pub open spec fn batch_stored(pre: EngineOutput, post: EngineOutput, lid: crate::ports::openraft::type_config::alias::CommittedLeaderIdOf, first: u64, ps: Seq<crate::ports::openraft::type_config::alias::PayloadOf>) -> bool {
+    let j = pre.gstore@@.len() as int;
+    &&& j < post.gstore@@.len()
+    &&& post.gstore@@[j] matches Command::AppendEntries { entries, .. } && entries@.len() == ps.len()
+        && forall|k: int| #![trigger entries@[k]] 0 <= k < ps.len() ==>
+            entries@[k].log_id == (crate::ports::openraft::log_id::LogId { leader_id: lid, index: (first + k) as u64 }) && entries@[k].payload == ps[k]
+}
+
 /// [OCH-3] A truncation's certificate, over the node's state before the cut (`pre`) and after it (`st`): `after` is an id
 /// the log held (none: the log is cut to nothing), the ids up to it stand and nothing is held past it. Under the
 /// premises the list's own contract has (well formed, the last index below `u64::MAX`).

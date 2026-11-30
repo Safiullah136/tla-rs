@@ -95,8 +95,11 @@ where
 
     open spec fn log_id_spec(&self) -> LogId<CLID> { self.log_id }
 
+    open spec fn payload_spec(&self) -> P { self.payload }
+
     fn new(log_id: LogId<CLID>, payload: P) -> (r: Self)
         ensures r.log_id_spec() == log_id,
+            r.payload_spec() == payload,   // [OCH-5]
             r.has_membership_spec() == payload.has_membership_spec(), r.membership_spec() == payload.membership_spec(),   // [O8-3]
     {
         Self { log_id, payload }

@@ -28,7 +28,7 @@ pub type EntryT = <crate::ports::openraft::type_config_impl::C as crate::ports::
 /// An entry as the spec reads it: its leader's encoded term, its payload's value, and [O8-3] a membership payload's
 /// configuration (`SetConfig`, S9).
 pub open spec fn ent_view(u: Set<u64>, e: EntryT) -> LLogEntry {
-    LLogEntry { term: enc(u, e.log_id.leader_id.term, e.log_id.leader_id.node_id), value: payload_value(e.payload), change: crate::ports::openraft::coupling::member::pay_change(u, e.payload) }
+    LLogEntry { term: enc(u, e.log_id.leader_id.term, e.log_id.leader_id.node_id), value: if e.payload is Membership { 0int } else { payload_value(e.payload) } /* [OCH-5] a membership entry's value is 0, as the leader records it (`payload_entry`) */, change: crate::ports::openraft::coupling::member::pay_change(u, e.payload) }
 }
 
 /// A component of a request at vote `v`: prev `p`, and the entry `e` if any; commit 0 (§2.8).

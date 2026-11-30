@@ -29,8 +29,12 @@ where Self: OptionalFeatures + Debug + Display
     type Payload: RaftPayload;
 
     /// Create a new log entry with a log ID and configured payload.
+    /// [OCH-5] The payload an entry carries.
+    spec fn payload_spec(&self) -> Self::Payload;
+
     fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> (r: Self) where Self: Sized
         ensures <Self as RaftEntry>::log_id_spec(&r) == log_id,
+            <Self as RaftEntry>::payload_spec(&r) == payload,   // [OCH-5] the entry carries the payload it was built with
             r.has_membership_spec() == payload.has_membership_spec(), r.membership_spec() == payload.membership_spec();   // [O8-3]
 
     /// Returns references to the components of this entry's log ID: the committed leader ID and

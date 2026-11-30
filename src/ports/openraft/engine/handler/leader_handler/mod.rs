@@ -111,6 +111,7 @@ impl<'x> LeaderHandler<'x>
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,
+            r is Some ==> crate::ports::openraft::coupling::view::batch_stored(*old(output), *output, r.unwrap().committed_leader_id, r.unwrap().first, payloads@),   // [OCH-5] what went on the storage record
             r is Some ==> r.unwrap().first == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(leader).last_log_id),   // [O8-3d] the batch starts past the leader's last log id (`assign_log_ids`)
             r is Some ==> r.unwrap().committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&old(leader).committed_vote.leader_id),   // [contract audit] at the leader's own id (`assign_log_ids`)
             forall|k1: int, k2: int| #![trigger payloads@[k1], payloads@[k2]] 0 <= k1 < k2 < payloads@.len() && payloads@[k1] is Membership ==> !(payloads@[k2] is Membership),   // [O8-3d] one membership entry per batch (B row 17)
@@ -157,6 +158,8 @@ impl<'x> LeaderHandler<'x>
                 it.history@.len() <= ps.len(),
                 entries@.len() == it.history@.len(), forall|k: int| 0 <= k < entries@.len() ==> (#[trigger] entries@[k]).log_id == (crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: (log_ids.first + k) as u64 }),   // [OCH-2] the entries' ids are the assigned ones, in order
                 forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == ps[k],
+                forall|k: int| 0 <= k < entries@.len() ==> (#[trigger] entries@[k]).payload == ps[k],   // [OCH-5] the entries carry the payloads
+                output.gstore == old(output).gstore,   // [OCH-5] nothing stored yet
                 log_id_it.committed_leader_id == log_ids.committed_leader_id, log_id_it.end == crate::ports::openraft::shims::verus_glue::succ_spec(log_ids.last),
                 log_id_it.start as int == log_ids.first as int + it.history@.len(),
                 forall|k1: int, k2: int| #![trigger ps[k1], ps[k2]] 0 <= k1 < k2 < it.history@.len() && ps[k1] is Membership ==> !(ps[k2] is Membership),   // one membership entry per batch (B row 17)
@@ -194,12 +197,19 @@ impl<'x> LeaderHandler<'x>
             assert(log_ids.last as int == log_ids.first as int + ps.len() - 1);
         }
 
+        let ghost g0 = output.gstore@@;   // [OCH-5]
+        let ghost ents = entries@;   // [OCH-5]
         output.hand_store(&*state, Command::AppendEntries {   // [port, OCH-2]
             // A leader should always use the leader's vote.
             // It is allowed to be different from local vote.
             committed_vote: leader.committed_vote.clone(),
             entries,
         }, Ghost(*state));
+        let ghost g1 = output.gstore@@;   // [OCH-5] the record right after: the command at `g0.len()`
+        proof {
+            assert(g1[g0.len() as int] matches Command::AppendEntries { entries, .. } && entries@ == ents);
+            assert(g0 == old(output).gstore@@);
+        }
 
         // Since this entry, the condition to commit has been changed.
         // But we only need to commit in the new membership config.
@@ -235,6 +245,13 @@ impl<'x> LeaderHandler<'x>
             }
         }
 
+        proof {   // [OCH-5] the command stays where it was put: the record only grew since
+            let gf = output.gstore@@;
+            let j = g0.len() as int;
+            assert(gf == g1 || crate::protocol::ghost_log_exec::grows(g1, gf));
+            if gf != g1 { assert(gf.take(g1.len() as int)[j] == g1[j]); }
+            assert(gf[j] == g1[j]);
+        }
         Some(log_ids)
     }
 
