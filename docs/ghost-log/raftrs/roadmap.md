@@ -3032,3 +3032,7 @@ record. The asynchronous case of the first step stays the host's premise (user's
 - *First full verification of the split, before that fix*: 10,710 verified, 1 error (that lemma), 0 trigger notes.
 - *Gate.* `f1b71940`, the six jobs green on a clean pushed tree: 10,712 verified, 0 errors, 0 trigger notes; logs
   in `~/gate-logs/mark-split-f1b71940`. Branch `mark-split` pushed, not merged. With this A26 is done.
+- *Merge gate.* `bc81c3c4`, the branch with `origin/main` (`1507f14e`, OpenRaft's channels) merged in, no conflict
+  and no use of the old `Mark` in what came in: the six jobs green on a clean pushed tree, 10,713 verified, 0
+  errors, 0 trigger notes; logs in `~/gate-logs/mark-split-bc81c3c4`. Merged into `main` on the user's request
+  (2026-11-30).
