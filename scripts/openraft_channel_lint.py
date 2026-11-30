@@ -12,6 +12,7 @@ differential harness is). This lint checks what the compiler does not:
      step    forwards to a verified function of the port whose contract keeps the invariant
      query   verified in `Node`: a value of the node's state, stated against the replay under the invariant
      report  verified in `Node`: the host tells the node something it did; the invariant is kept
+     release verified in `Node`: replies leave the node; what left is what the log holds, no earlier than allowed
      read    hands the host a value or a shared reference of the node's state; no projection of the replay is stated
      write   a trusted pass-through: the host changes the node's state or takes something off one of its queues
      config  a configuration constant or the constructor
@@ -30,12 +31,12 @@ HOSTS = ['scripts/bench/openraft/diff/port_prelude.rs', 'scripts/bench/openraft/
 
 # the open positions, by name: a new one is a change of this list
 READS = {'leader_ref', 'state', 'io_state', 'earliest_read_deadline'}
-WRITES = {'queue_vote_reply', 'take_satisfied_responds', 'take_responders_upto', 'take_responders_from'}
+WRITES = {'queue_vote_reply', 'take_responders_upto', 'take_responders_from'}
 # what a host file may not name
 FORBIDDEN = [r'\.engine\b', r'\bCoreProtocol\b', r'\.inner\b', r'\bclient_responders\b', r'\bpending_reads\b',
              r'\bEngine::new\b', r'\bEng::new\b', r'core::protocol\b']
 
-KINDS = ('step', 'query', 'report', 'read', 'write', 'config')
+KINDS = ('step', 'query', 'report', 'release', 'read', 'write', 'config')
 bad = []
 src = open(os.path.join(ROOT, NODE)).read()
 
@@ -95,5 +96,5 @@ if bad:
     sys.exit(1)
 from collections import Counter
 c = Counter(k for _, k, _ in rows)
-print('OpenRaft channels: `Node` closed (one private field), %d functions (step %d, query %d, report %d, read %d, write %d, config %d); %d open (read + write), listed by name; the reference host names neither the carrier nor the Engine; no violation'
-      % (len(rows), c['step'], c['query'], c['report'], c['read'], c['write'], c['config'], c['read'] + c['write']))
+print('OpenRaft channels: `Node` closed (one private field), %d functions (step %d, query %d, report %d, release %d, read %d, write %d, config %d); %d open (read + write), listed by name; the reference host names neither the carrier nor the Engine; no violation'
+      % (len(rows), c['step'], c['query'], c['report'], c['release'], c['read'], c['write'], c['config'], c['read'] + c['write']))

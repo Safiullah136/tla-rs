@@ -1499,6 +1499,79 @@ impl Engine {
         }
     }
 
+    /// [OCH-10] What a released reply is: its message is in the raw history (the conclusion of
+    /// `theorem_respond_release`, by the reply's kind).
+    pub(crate) open spec fn released_msg(&self, resp: Respond) -> bool {
+        match resp {
+            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value)),
+            Respond::Vote(vs) => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, vote_resp_view(self.state.universe(), vs.value, self.state.gc().my_id)),
+            _ => true,
+        }
+    }
+
+    /// [OCH-10] IOMatch at the exit of the deferred replies: the first `k` replies of the log-io queue left, each
+    /// with its io at or below the flushed cursor (`releasable`), and, the state being quiet (no ticket left open
+    /// that the flush closes: what the flush report's step ensures), each a message of the raw history.
+    pub(crate) open spec fn taken_ok(&self, k: int) -> bool {
+        let p0 = self.output.pending_responds.on_log_io@;
+        &&& 0 <= k <= p0.len()
+        &&& forall|j: int| #![trigger p0[j]] 0 <= j < k ==>
+                crate::ports::openraft::coupling::tickets::releasable(Some(p0[j].wait_for), self.state.flushed_now())
+                && (self.state.quiet() ==> self.released_msg(p0[j].respond))
+    }
+
+    /// [OCH-10] Taking replies off the front of the pending queues keeps the invariant: the replies that stay
+    /// were bound before, and nothing else reads the queues.
+    pub(crate) proof fn lemma_inv_pend_taken(pre: Engine, post: Engine, k: int)
+        requires
+            pre.inv(),
+            post == (Engine { output: EngineOutput { pending_responds: post.output.pending_responds, ..pre.output }, ..pre }),
+            0 <= k <= pre.output.pending_responds.on_log_io@.len(),
+            post.output.pending_responds.on_log_io@ == pre.output.pending_responds.on_log_io@.skip(k),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        assert(post.alpha() == pre.alpha());
+        assert(post.wire_ok());
+        assert(post.resp_ok()) by {
+            reveal(Engine::resp_ok_at);
+            let p0 = pre.output.pending_responds.on_log_io@;
+            let p1 = post.output.pending_responds.on_log_io@;
+            assert forall|j: int| 0 <= j < p1.len() implies post.resp_bound(Some(Condition::IOFlushed { io_id: (#[trigger] p1[j]).wait_for }), p1[j].respond) by {
+                assert(p1[j] == p0[j + k]);
+            }
+        }
+    }
+
+    /// [OCH-10] The replies taken are released: from `pop_if_satisfied`'s order to `releasable`, and, a quiet state,
+    /// `theorem_respond_release` for each.
+    pub(crate) proof fn lemma_taken_ok(&self, k: int)
+        requires
+            self.inv(),
+            0 <= k <= self.output.pending_responds.on_log_io@.len(),
+            self.state.io_state.log_progress.flushed is Some,
+            forall|j: int| #![trigger self.output.pending_responds.on_log_io@[j]] 0 <= j < k ==>
+                (<crate::ports::openraft::raft_state::IOId as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.state.io_state.log_progress.flushed.unwrap(), &self.output.pending_responds.on_log_io@[j].wait_for)
+                    matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)),
+        ensures self.taken_ok(k),
+    {
+        let p0 = self.output.pending_responds.on_log_io@;
+        let f = self.state.io_state.log_progress.flushed.unwrap();
+        assert forall|j: int| #![trigger p0[j]] 0 <= j < k implies
+            crate::ports::openraft::coupling::tickets::releasable(Some(p0[j].wait_for), self.state.flushed_now())
+            && (self.state.quiet() ==> self.released_msg(p0[j].respond)) by {
+            crate::ports::openraft::shims::verus_glue::lemma_io_id_order(f, p0[j].wait_for);
+            crate::ports::openraft::shims::verus_glue::lemma_io_id_order(p0[j].wait_for, f);
+            crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+            assert(crate::ports::openraft::coupling::tickets::io_le(p0[j].wait_for, f));
+            if self.state.quiet() {
+                assert(p0.contains(p0[j]));
+                self.theorem_respond_release(p0[j]);
+            }
+        }
+    }
+
     /// Every entry point requires and ensures it (§3; conjuncts are added step by step: O4-2 ..).
     pub(crate) open spec fn inv(&self) -> bool {
         &&& self.wf()

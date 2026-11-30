@@ -7,7 +7,7 @@
 //! else. The carrier and the Engine keep their `pub` fields for the port's own contracts; what is closed is the
 //! way from a host to them.
 //!
-//! Every function here forwards or is a few lines of its own. Each is one of six kinds, named in its comment and listed, with its reason, in
+//! Every function here forwards or is a few lines of its own. Each is one of seven kinds, named in its comment and listed, with its reason, in
 //! `scripts/openraft_channel_lint.py`:
 //! - `step`: a verified function of the port whose contract keeps the invariant. The contract is the callee's:
 //!   this wrapper is outside the verified region and restates none of it, so a host owes the callee's
@@ -18,6 +18,8 @@
 //!   with no contract.
 //! - `query` (verified here): a value of the node's state, with a postcondition that states it against the replay
 //!   of the ghost log under the invariant.
+//! - `release` (verified here): replies leave the node. The function states IOMatch at the exit: what left is
+//!   what the log holds, no earlier than its condition allows.
 //! - `report` (verified here): the host tells the node something it did (an I/O submitted, a purge done, a lease
 //!   ended). The function keeps the invariant, under the precondition it states.
 //! - `config`: a configuration constant.
@@ -277,13 +279,6 @@ impl Node {
         self.inner.engine.output.push_command(cmd)
     }
 
-    /// [write] The deferred replies whose I/O condition is met leave the node: taken off the pending queues, for the
-    /// host to send (K rows 41, 42). Each comes with the phase's name, as the drain yields it.
-    pub(crate) fn take_satisfied_responds(&mut self) -> Vec<(String, Respond)> {
-        let io_state = self.inner.engine.state.io_state();
-        self.inner.engine.output.pending_responds.drain_satisfied(io_state).map(|(phase, respond)| (phase.to_string(), respond)).collect()
-    }
-
     /// [write] The client responders up to the applied index leave the node, for the host to answer (the replies to
     /// clients cross outside the port, coupling.md 2.19).
     pub(crate) fn take_responders_upto(&mut self, index: u64) -> Vec<(u64, CoreResponder)> {
@@ -353,6 +348,62 @@ impl Node {
             }
         }
         self.inner.engine.state.last_log_id()
+    }
+
+    // ---------------------------------------------------------------
+    // Releases: replies leave the node (IOMatch at the exit)
+    // ---------------------------------------------------------------
+
+    /// [release] The deferred replies whose I/O condition is met leave the node, phase by phase as upstream's drain
+    /// yields them (the log-io queue, the log-flush queue, the apply queue, the snapshot queue), for the host to send.
+    /// Of the log-io queue, the one the invariant binds (the replies to AppendEntries and vote requests): a front
+    /// part left, each reply with its io at or below the flushed cursor; and, the state being quiet (what the flush
+    /// report's step ensures of a node that does not lead), each reply's message is in the raw history of the ghost
+    /// log (`Engine::taken_ok`). The invariant is kept. Nothing is said of what leaves the other three queues.
+    pub(crate) fn take_satisfied_responds(&mut self) -> (r: (Vec<Respond>, Vec<Respond>, Vec<Respond>, Vec<Respond>))
+        requires old(self)@.engine.inv(),
+        ensures
+            self@.engine.inv(),
+            self@.engine.state == old(self)@.engine.state,
+            self@.engine.output.commands == old(self)@.engine.output.commands,
+            self@.engine.output.gsent == old(self)@.engine.output.gsent,
+            self@.engine.output.gstore == old(self)@.engine.output.gstore,
+            old(self)@.engine.taken_ok(r.0@.len() as int),
+            self@.engine.output.pending_responds.on_log_io@ == old(self)@.engine.output.pending_responds.on_log_io@.skip(r.0@.len() as int),
+            forall|j: int| #![trigger r.0@[j]] 0 <= j < r.0@.len() ==> r.0@[j] == old(self)@.engine.output.pending_responds.on_log_io@[j].respond,
+    {
+        let ghost e0 = self.inner.engine;
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
+        let a = match self.inner.engine.state.io_state.log_progress.flushed() {
+            Some(flushed) => crate::ports::openraft::engine::pending_responds::take_satisfied(&mut self.inner.engine.output.pending_responds.on_log_io, flushed),
+            None => Vec::new(),
+        };
+        proof {   // the log-io queue is the old one without its first `a.len()` replies (none taken: the queue as it was)
+            assert(self.inner.engine.output.pending_responds.on_log_io@ =~= e0.output.pending_responds.on_log_io@.skip(a@.len() as int));
+        }
+        let ghost q1 = self.inner.engine.output.pending_responds.on_log_io;
+        let b = match self.inner.engine.state.io_state.log_progress.flushed() {
+            Some(flushed) => match flushed.last_log_id() {
+                Some(log_id) => crate::ports::openraft::engine::pending_responds::take_satisfied(&mut self.inner.engine.output.pending_responds.on_log_flush, log_id),
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let c = match self.inner.engine.state.io_state.apply_progress.flushed() {
+            Some(applied) => crate::ports::openraft::engine::pending_responds::take_satisfied(&mut self.inner.engine.output.pending_responds.on_apply, applied),
+            None => Vec::new(),
+        };
+        let d = match self.inner.engine.state.io_state.snapshot.flushed() {
+            Some(snapshot) => crate::ports::openraft::engine::pending_responds::take_satisfied(&mut self.inner.engine.output.pending_responds.on_snapshot, snapshot),
+            None => Vec::new(),
+        };
+        proof {
+            let k = a@.len() as int;
+            assert(self.inner.engine.output.pending_responds.on_log_io == q1);
+            Engine::lemma_inv_pend_taken(e0, self.inner.engine, k);
+            if k > 0 { e0.lemma_taken_ok(k); }
+        }
+        (a, b, c, d)
     }
 
     // ---------------------------------------------------------------

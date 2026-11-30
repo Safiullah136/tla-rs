@@ -80,6 +80,46 @@ where
     None
 }
 
+/// [port-own, OCH-10] One phase of the drain as a verified loop: the replies at the front of `queue` whose condition
+/// `actual` meets, in order (`pop_if_satisfied` until it yields none, as `DrainSatisfied::next` does within a phase).
+/// What left is a front part of the queue, each reply with a condition at or below `actual`; the rest stays.
+pub(crate) fn take_satisfied<V>(queue: &mut VecDeque<PendingRespond<V>>, actual: &V) -> (r: Vec<Respond>)
+where
+    V: PartialOrd,
+    requires <V as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+    ensures
+        r@.len() <= old(queue)@.len(),
+        queue@ == old(queue)@.skip(r@.len() as int),
+        forall|j: int| #![trigger old(queue)@[j]] 0 <= j < r@.len() ==> r@[j] == old(queue)@[j].respond
+            && (<V as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(actual, &old(queue)@[j].wait_for) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)),
+{
+    let mut out: Vec<Respond> = Vec::new();
+    let ghost q0 = queue@;
+    loop
+        invariant
+            <V as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+            q0 == old(queue)@,
+            out@.len() <= q0.len(),
+            queue@ == q0.skip(out@.len() as int),
+            forall|j: int| #![trigger q0[j]] 0 <= j < out@.len() ==> out@[j] == q0[j].respond
+                && (<V as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(actual, &q0[j].wait_for) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)),
+        decreases queue@.len(),
+    {
+        let ghost n = out@.len() as int;
+        match pop_if_satisfied(queue, actual) {
+            Some(resp) => {
+                proof {
+                    assert(q0.skip(n)[0] == q0[n]);
+                    assert(q0.skip(n).skip(1) =~= q0.skip(n + 1));
+                }
+                out.push(resp);
+            }
+            None => { break; }
+        }
+    }
+    out
+}
+
 /// Iterator that drains satisfied responds from pending queues.
 ///
 /// Iterates through all phases (LogIO, LogFlush, Apply, Snapshot) and yields responds

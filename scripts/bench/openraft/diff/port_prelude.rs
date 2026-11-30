@@ -271,9 +271,13 @@ pub(crate) fn to_non_committed(vote: &Vote) -> UncommittedVote {
 /// `RaftCore::send_satisfied_responds` (host): send the postponed responds whose condition now holds.
 pub(crate) fn send_satisfied_responds(core: &mut Core) -> Vec<String> {
     let mut sent = vec![];
-    for (phase, respond) in core.take_satisfied_responds() {
-        sent.push(format!("{}: {}", phase, respond));
-        respond.send();
+    // [OCH-10] the four phases of upstream's drain, in its order, each a list
+    let (a, b, c, d) = core.take_satisfied_responds();
+    for (phase, responds) in [("log_io", a), ("log_flush", b), ("apply", c), ("snapshot", d)] {
+        for respond in responds {
+            sent.push(format!("{}: {}", phase, respond));
+            respond.send();
+        }
     }
     sent
 }
