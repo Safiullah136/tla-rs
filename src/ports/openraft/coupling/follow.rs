@@ -2613,6 +2613,8 @@ impl Engine {
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply
             crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(mid.state.universe(), v.leader_id.node_id), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [A20-7] ... to the request's leader
             self.state.reply_bound(old(self).state.dep_now(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded or owed by a ticket on the accepted io, the reply's condition
+            // [OCH-5] the log now holds the entries the follower appended: the request's, from the first conflict on
+            forall|i: int| #![trigger seg.entries@[i]] first_conflict(mid.state, seg.entries@, 0) <= i < seg.entries.len() ==> crate::ports::openraft::coupling::stream::held_entry(self.state, seg.entries@[i]),
     {
         let ghost st = mid.state;
         proof {   // [contract audit] the memberships' log ids stay this log's
@@ -2636,6 +2638,7 @@ impl Engine {
             let post = self.state;
             assert(acc_state(mid, v, seg, post));
             Engine::lemma_acc_agree(mid, v, seg, post);
+            Engine::lemma_acc_held(mid, v, seg, post);   // [OCH-5]
             Engine::lemma_acc_mono(mid, v, seg, post);
             Engine::lemma_acc_commit(mid, v, seg, post);
             Engine::lemma_acc_snap(mid, v, seg, post);   // [O4-5]
@@ -2650,6 +2653,42 @@ impl Engine {
             Engine::lemma_wire_ok_frame(mid, *self);
             RaftState::lemma_moved_same(mid.state, old_self.state); RaftState::lemma_moved_trans(mid.state, old_self.state, self.state);   // [O10-13]
             Engine::lemma_resp_ok_kept(mid, *self);
+        }
+    }
+
+    /// [OCH-5] After the accept, the shadow log holds every entry of the request from the first conflict on, at its
+    /// index: the entries the follower hands its log store (`FollowingHandler::append_entries` appends that suffix).
+    /// The entries before the conflict matched by id and were not written; nothing is said of them here.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_acc_held(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
+        requires acc_state(mid, v, seg, post),
+        ensures forall|i: int| #![trigger seg.entries@[i]] first_conflict(mid.state, seg.entries@, 0) <= i < seg.entries.len() ==>
+            crate::ports::openraft::coupling::stream::held_entry(post, seg.entries@[i]),
+    {
+        Engine::lemma_accept_comps(mid, v, seg);
+        Engine::lemma_acc_log(mid, v, seg, post.log_ids);
+        let st = mid.state;
+        let u = st.universe();
+        let es = seg.entries@;
+        let k = es.len() as int;
+        let t0 = acc_t0(seg);
+        let sc = acc_sc(st, seg);
+        let scc = first_conflict(st, es, 0);
+        let cut = acc_cut(mid, seg);
+        let g2 = replay(post.glog()).log;
+        assert(post.universe() == u);
+        assert forall|i: int| #![trigger es[i]] scc <= i < k implies crate::ports::openraft::coupling::stream::held_entry(post, es[i]) by {
+            if es[i].log_id.index >= 1 {
+                assert(i >= t0);
+                assert(i >= sc);
+                lemma_es_index(es, sc, i);
+                lemma_es_index(es, i, k - 1);
+                let q = cut + (i - sc);
+                reveal(crate::ports::openraft::engine::LogIdList::wf);
+                assert(g2.len() == es[k - 1].log_id.index as int);
+                assert(cut <= q < g2.len());
+                assert(g2[q] == ent_view(u, es[sc + (q - cut)]));
+            }
         }
     }
 
