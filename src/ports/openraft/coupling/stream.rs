@@ -86,6 +86,51 @@ pub open spec fn held_entry(st: RaftState, e: EntryT) -> bool {
     e.log_id.index >= 1 ==> ((e.log_id.index as int) <= replay(st.glog()).log.len() && replay(st.glog()).log[e.log_id.index - 1] == ent_view(st.universe(), e))
 }
 
+/// [OCH-5] The storage command at position `j` of the storage record is an append whose every entry the state's
+/// shadow log holds: what is handed to the log store is, entry by entry, what the log's replay has at that index
+/// (the leader's term, the payload's value, a membership payload's configuration). IOMatch of the storage channel
+/// for the entries, stated when the step that queued the command has recorded it. Opaque.
+#[verifier::opaque]
+pub open spec fn stored_held(st: RaftState, g: Seq<crate::ports::openraft::engine::Command>, j: int) -> bool {
+    &&& 0 <= j < g.len()
+    &&& g[j] matches crate::ports::openraft::engine::Command::AppendEntries { entries, .. }
+        && forall|k: int| #![trigger entries@[k]] 0 <= k < entries@.len() ==> held_entry(st, entries@[k])
+}
+
+/// [OCH-5] A leader's batch, stored and recorded: the command `batch_stored` describes (the leader's ids from
+/// `first` on, the payloads `ps`) holds entries of the log once the log has grown by the batch's spec entries
+/// (`batch_entries`), the batch starting right past the log (`first` is its length plus one) at the leader's term.
+pub proof fn lemma_stored_held(st: RaftState, log0: Seq<LLogEntry>, t: int, g: Seq<crate::ports::openraft::engine::Command>, j: int,
+    lid: crate::ports::openraft::type_config::alias::CommittedLeaderIdOf, first: u64, ps: Seq<crate::ports::openraft::type_config::alias::PayloadOf>)
+    requires
+        0 <= j < g.len(),
+        g[j] matches crate::ports::openraft::engine::Command::AppendEntries { entries, .. } && entries@.len() == ps.len()
+            && forall|k: int| #![trigger entries@[k]] 0 <= k < ps.len() ==>
+                entries@[k].log_id == (crate::ports::openraft::log_id::LogId { leader_id: lid, index: (first + k) as u64 }) && entries@[k].payload == ps[k],
+        replay(st.glog()).log == log0 + crate::ports::openraft::coupling::leader::batch_entries(t, st.universe(), ps),
+        first as int == log0.len() + 1,
+        first as int + ps.len() <= u64::MAX as int,
+        enc(st.universe(), lid.term, lid.node_id) == t,
+    ensures stored_held(st, g, j),
+{
+    reveal(stored_held);
+    let u = st.universe();
+    let es = crate::ports::openraft::coupling::leader::batch_entries(t, u, ps);
+    let lg = replay(st.glog()).log;
+    match g[j] {
+        crate::ports::openraft::engine::Command::AppendEntries { entries, .. } => {
+            assert forall|k: int| #![trigger entries@[k]] 0 <= k < entries@.len() implies held_entry(st, entries@[k]) by {
+                let e = entries@[k];
+                assert(e.log_id.index as int == first + k);
+                assert(lg[e.log_id.index - 1] == es[k]);
+                assert(es[k] == crate::ports::openraft::coupling::leader::payload_entry(t, u, ps[k]));
+                assert(ent_view(u, e) == es[k]);
+            }
+        },
+        _ => {},
+    }
+}
+
 /// [O10-14] The state a stream's request came from (K row 57): a step boundary of this node (the invariant holds) at
 /// the stream's vote `v`, leading, whose log holds the request's `prev` and every entry it carries (the entries the
 /// store returned are the shadow log's at their indices), and whose universe holds the stream's target, another node.

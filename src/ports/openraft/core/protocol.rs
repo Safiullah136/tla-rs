@@ -459,13 +459,15 @@ impl CoreProtocol
         &mut self,
         payloads: BatchOf<PayloadOf>,
         responders: BatchOf<Option<CoreResponder>>,
-    ) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
+    ) -> (r: Option<LeaderLogIds<CommittedLeaderIdOf>>)
         requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*self.engine.state.membership_state.effective).log_id == (*self.engine.state.membership_state.committed).log_id,   // [O8-3d] a membership payload comes after `ensure_committed` (`change_membership`, `append_membership`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
+            // [OCH-5] IOMatch of the storage channel at the step: the append queued here holds, entry by entry, what the log now has
+            r is Some ==> crate::ports::openraft::coupling::stream::stored_held(self.engine.state, self.engine.output.gstore@@, old(self).engine.output.gstore@@.len() as int),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); if self.engine.leader is Some { Engine::lemma_leader_append_ok(*self.engine.leader.unwrap(), self.engine.state); } }
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
@@ -538,6 +540,16 @@ impl CoreProtocol
                 assert((*self.engine.state.membership_state.effective).log_id.unwrap().leader_id == pre.state.vote.data.leader_id);   // [contract audit] the leader's own id
             }
             pre.lemma_append_coupled(self.engine, es, jm);
+        }
+        proof {   // [OCH-5] the batch queued for the log store is the batch recorded
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+            let log0 = crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).log;
+            let t = crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()).current_term;
+            assert(log_ids.first as int == log0.len() + 1);
+            assert(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).log == log0 + es);
+            assert(crate::ports::openraft::coupling::rank::enc(u, log_ids.committed_leader_id.term, log_ids.committed_leader_id.node_id) == t);
+            crate::ports::openraft::coupling::stream::lemma_stored_held(self.engine.state, log0, t, self.engine.output.gstore@@, pre.output.gstore@@.len() as int,
+                log_ids.committed_leader_id, log_ids.first, ps);
         }
 
         // Record write batch size to external metrics recorder
