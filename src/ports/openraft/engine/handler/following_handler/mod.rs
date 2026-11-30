@@ -40,7 +40,7 @@ use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
-broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+broadcast use {crate::ports::openraft::coupling::grows::group_log_grows, crate::protocol::ghost_log_exec::group_grows}; // [O11] the step contract's growth, chained; [OCH-5] the storage record's growth through the output frame
 
 
 #[cfg(test)]

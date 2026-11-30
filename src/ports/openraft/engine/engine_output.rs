@@ -95,10 +95,13 @@ impl EngineOutput
             cmd matches Command::TruncateLog { after } ==> crate::ports::openraft::coupling::view::trunc_cert(pre, *state, after),   // [OCH-3] `pre`: the state before the cut
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
             crate::protocol::ghost_log_io::crossed(old(self).gstore@@, self.gstore@@, seq![cmd]), // [OCH-1] the command joins the storage record
+            crate::protocol::ghost_log_exec::grows(old(self).gstore@@, self.gstore@@), // [OCH-5] the form the output frame carries
             crate::protocol::ghost_log_io::sent_same(old(self).gsent@@, self.gsent@@), self.gsent == old(self).gsent, self.grecvd == old(self).grecvd,
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
+        let ghost g0 = self.gstore@@;
         proof { self.gstore.borrow_mut().cross(seq![cmd]); } // [OCH-1]
+        proof { crate::protocol::ghost_log_exec::lemma_grows_concat(g0, seq![cmd]); } // [OCH-5]
         self.commands.push_back(cmd)
     }
 

@@ -19,6 +19,8 @@ use crate::ports::openraft::engine::Engine;
 
 verus! {
 
+broadcast use crate::protocol::ghost_log_exec::group_grows; // [OCH-5] the storage record's growth through the output frame
+
 
 /// The spec value of an entry's payload (an uninterpreted view: the spec compares values, never reads them).
 pub uninterp spec fn payload_value(p: PayloadOf) -> int;

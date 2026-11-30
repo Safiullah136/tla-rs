@@ -20,6 +20,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::protocol::ghost_log_exec::group_grows; // [OCH-5] the storage record's growth through the output frame
+
 #[cfg(test)]
 mod trigger_snapshot_test;
 #[cfg(test)]

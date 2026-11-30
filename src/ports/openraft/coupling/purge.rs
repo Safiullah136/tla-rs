@@ -10,6 +10,8 @@ use crate::ports::openraft::type_config::alias::{LogIdOf, CommittedLeaderIdOf};
 
 verus! {
 
+broadcast use crate::protocol::ghost_log_exec::group_grows; // [OCH-5] the storage record's growth through the output frame
+
 /// [O4-5, K row 46] A built snapshot's metadata: its last log id is a committed id of this log.
 pub open spec fn built_snap_ok(st: RaftState, meta: Option<crate::ports::openraft::type_config::alias::SnapshotMetaOf>) -> bool {
     match meta {

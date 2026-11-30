@@ -21,6 +21,8 @@ use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
+broadcast use crate::protocol::ghost_log_exec::group_grows; // [OCH-5] the storage record's growth through the output frame
+
 #[cfg(test)]
 mod calc_purge_upto_test;
 #[cfg(test)]

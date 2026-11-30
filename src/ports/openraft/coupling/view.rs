@@ -24,6 +24,8 @@ use crate::ports::openraft::log_id::LogId;
 
 verus! {
 
+broadcast use crate::protocol::ghost_log_exec::group_grows; // [OCH-5] the storage record's growth through the output frame
+
 // ---------------------------------------------------------------
 // The log ids at an index (O3 left `at_spec` open)
 // ---------------------------------------------------------------
@@ -791,6 +793,7 @@ pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
     &&& out_frame0(pre, post)
     &&& post.gsent == pre.gsent && crate::protocol::ghost_log_io::sent_same(pre.gsent@@, post.gsent@@)   // [A24] nothing handed out
     &&& post.grecvd == pre.grecvd && crate::protocol::ghost_log_io::recvd_same(pre.grecvd@@, post.grecvd@@)   // [A24] nothing handed in
+    &&& (post.gstore == pre.gstore || crate::protocol::ghost_log_exec::grows(pre.gstore@@, post.gstore@@))   // [OCH-5] the storage record stays or grows
 }
 
 /// [O10-13] A step that queued one reply, last: everything else as `out_frame`.

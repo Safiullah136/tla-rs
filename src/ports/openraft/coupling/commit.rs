@@ -19,7 +19,7 @@ use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel,
 
 verus! {
 
-broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+broadcast use {crate::ports::openraft::coupling::grows::group_log_grows, crate::protocol::ghost_log_exec::group_grows}; // [O11] the step contract's growth, chained; [OCH-5] the storage record's growth through the output frame
 
 
 /// A log id of the log stays one as the log grows (a leader's appends: the purged id, the held leaders and the term
