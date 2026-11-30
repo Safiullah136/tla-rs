@@ -1460,6 +1460,10 @@ before, has `rlimit(30)`.
 **Verified.** Whole crate: 10,740 verified, 0 errors. The port's side of the harness against the traces of the
 host before §2.23: 72 runs, byte-identical. Control 3 of `scripts/openraft_exits_negative_controls.sh` replaced:
 `log_ok` without `quiet` (as before this step), `theorem_respond_release` must fail.
+Four of four rejected.
+
+**Gate.** `495ce5e2`: six jobs pass, 10,740 verified, 0 errors, 0 notes; logs in
+`~/gate-logs/openraft-append-cert-495ce5e2`.
 
 ## 3. The invariant
 
