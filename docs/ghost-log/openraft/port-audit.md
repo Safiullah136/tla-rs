@@ -1171,6 +1171,15 @@ directly makes "every crossing goes through an interface" unfalsifiable.
 | `engine/engine_output.rs` | `push_returned_reply`, the body of `push_command` for a reply the Engine returned | port-own function |
 | `coupling/view.rs` | `resp_bound_at`: a case for a Pre-Vote reply; `released_msg`, `taken_ok`, two lemmas; one assertion of `lemma_resp_bound_same_tl` dropped | spec, proof |
 
+**OCH-12 (2026-11-30), further edits to ported files** (`coupling.md` §2.26). Ghost code and contracts only; no
+executable statement changed.
+
+| File | Edit | Kind |
+|---|---|---|
+| `core/protocol.rs` | `handle_state_machine_result`, `InstallSnapshot` branch: `ghost_settle` after the cursor's move (the second place the flushed cursor moves); `handle_local_io`: the settle through `lemma_inv_flush_settled` | ghost call, proof |
+| `engine/handler/*/mod.rs`, `raft_state/mod.rs` | 47 contracts: "the flushed cursor is as it was" beside "the ghost state is as it was" | contract |
+| `coupling/{gstate,view,purge,vote,follow,snap}.rs` | `log_ok = log_ok0 ∧ quiet`; the frame lemmas' and six ghost steps' premise on the cursor; `lemma_inv_flush_settled`; `taken_ok`, `theorem_respond_release` with no condition | spec, proof |
+
 The reference host no longer runs `engine.handle_vote_req` and `output.push_command(Respond)` itself, nor
 upstream's `drain_satisfied` iterator: it calls `Node::vote_request` / `pre_vote_request` and
 `Node::take_satisfied_responds`, which return the four phases' replies as four lists in the iterator's order.

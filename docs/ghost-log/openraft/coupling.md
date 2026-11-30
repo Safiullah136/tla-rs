@@ -1382,7 +1382,7 @@ earlier than its condition allows: IOMatch at the exit.
   each reply that left has its io at or below the flushed cursor (`releasable`), and, *the state being quiet*, its
   message is in the raw history (`theorem_respond_release`, which was a theorem about a call the host made and is
   now the postcondition of that call).
-- *Quiet is a premise, not an invariant.* `quiet` (no ticket left open that the flushed io closes) is what the
+- *Quiet is a premise, not an invariant (until §2.26, which makes it one and drops the condition).* `quiet` (no ticket left open that the flushed io closes) is what the
   flush report's step ensures of a node that does not lead (`handle_local_io`). The reference host drains after
   every notification, not only that one. So "no reply leaves before its condition" is proved of every drain;
   "its `Send` is in the log when it leaves" is proved at the drains that follow a flush report. That every step
@@ -1422,6 +1422,44 @@ Four of four rejected.
 
 **Gate.** `664f50a5`: six jobs pass, 10,739 verified, 0 errors, 0 notes; logs in
 `~/gate-logs/openraft-append-cert-664f50a5`.
+
+### 2.26 Quiet is the invariant's: a reply's `Send` is in the log when it leaves (OCH-12, 2026-11-30)
+
+§2.25 proved "a taken reply's message is in the raw history" at the drains that follow a flush report only,
+because `quiet` (nothing closable is open, and every ticket whose release io has flushed has its sends recorded)
+was a postcondition of that one step. It is now a conjunct of `RaftState::log_ok`, so of `Engine::inv`, and the
+condition is gone: `taken_ok` and `theorem_respond_release` hold in every state of the invariant, at every drain.
+
+**How.** `quiet` reads two things: the ticket history and the flushed cursor
+(`io_state.log_progress.flushed`).
+- *The ticket history.* Every ticket operation already ensured `quiet` after it (`tick_post`); nothing to prove.
+- *The cursor.* `log_ok = log_ok0 ∧ quiet`, with `log_ok0` the conjuncts before. The frame lemmas that carry
+  `log_ok` across a change of the code's state (`lemma_vote_raised`, `lemma_vote_moved`, `lemma_acc_moved`,
+  `lemma_log_ok_wf`, `lemma_log_ok_revote`, `lemma_inv_io_flush`, `lemma_inv_frame_misc`, `lemma_log_ok_moved`,
+  `lemma_inv_snap_change`) gained one premise: the flushed cursor is the same. 47 contracts of the handlers that
+  said "the ghost state is as it was" say "and the flushed cursor" beside it, and six ghost steps
+  (`ghost_vote_req`, `ghost_vote_resp_reject`, `ghost_adopt_vote`, `ghost_higher_vote`, `ghost_ae_vote`,
+  `ghost_snap_install`) ask that it has not moved since the state they were handed.
+- *Where the cursor moves.* `ghost_settle` asks `log_ok0` and gives `quiet`; `lemma_inv_flush_settled(pre, mid,
+  post)` is the invariant across "the cursor moved, then the settle".
+
+**What this found.** The text of `quiet` said the flushed cursor moves only at the flush report
+(`handle_local_io`), which settles. It moves at a second place: the completion of a snapshot install
+(`handle_state_machine_result`, the `InstallSnapshot` branch, `log_progress.try_flush(IOId::Log(..))`), with no
+settle. After that step a ticket whose io the install's completion flushed stayed open, and a reply waiting on it
+could be taken with its `Send` still owed, not in the raw history. Nothing noticed, because quietness was asked of
+nobody there: the proof of the invariant with `quiet` in it failed at exactly this line. The branch settles now
+(ghost code only: the executable text is as it was). No trace differs.
+
+**Proof cost.** Two proofs that unfold the invariant went over the default resource limit with the wider
+`log_ok`: `ghost_snap_stale` hides `quiet` (it uses none of it), `lemma_accept_comps`, at the limit's edge
+before, has `rlimit(30)`.
+
+**Not covered still.** The three other queues (log flush, apply, snapshot); the client responders.
+
+**Verified.** Whole crate: 10,740 verified, 0 errors. The port's side of the harness against the traces of the
+host before §2.23: 72 runs, byte-identical. Control 3 of `scripts/openraft_exits_negative_controls.sh` replaced:
+`log_ok` without `quiet` (as before this step), `theorem_respond_release` must fail.
 
 ## 3. The invariant
 

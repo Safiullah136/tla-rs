@@ -6,7 +6,8 @@
 # 1. The reply binding has no case for a Pre-Vote reply (as before OCH-11): `Node::pre_vote_request` must fail.
 # 2. The vote reply is queued with no condition (not held for the vote's flush): `Node::vote_request` must fail
 #    (the reply may still be owed by a ticket, not in the raw history).
-# 3. A taken reply is said released whether or not the state is quiet: `Engine::lemma_taken_ok` must fail.
+# 3. [OCH-12] The invariant does not hold quietness (as before OCH-12): `Engine::theorem_respond_release`, which
+#    says a taken reply is in the raw history in every state of the invariant, must fail.
 # 4. Taking replies is said to keep the whole log-io queue: `Node::take_satisfied_responds` must fail.
 set -uo pipefail
 verus=$1
@@ -43,12 +44,13 @@ control "the reply binding has no Pre-Vote case" $V \
 control "the vote reply is queued with no condition" $N \
     '            when: condition,' '            when: None,' \
     "Node::vote_request" ports::openraft::core::node
-control "a taken reply is released in any state" $V \
-    '                && (self.state.quiet() ==> self.released_msg(p0[j].respond))
-    }' \
-    '                && self.released_msg(p0[j].respond)
-    }' \
-    "Engine::lemma_taken_ok" ports::openraft::coupling::view
+control "the invariant does not hold quietness" src/ports/openraft/coupling/gstate.rs \
+    '        &&& self.log_ok0()
+        // [OCH-12] quiet: nothing closable is open, and what the flushed io releases is recorded. Every ticket
+        // operation leaves it; here, so that every step carries it
+        &&& self.quiet()' \
+    '        &&& self.log_ok0()' \
+    "Engine::theorem_respond_release" ports::openraft::coupling::view
 control "taking replies keeps the whole queue" $N \
     '            self@.engine.output.pending_responds.on_log_io@ == old(self)@.engine.output.pending_responds.on_log_io@.skip(r.0@.len() as int),' \
     '            r.0@.len() > 0 ==> self@.engine.output.pending_responds.on_log_io@ == old(self)@.engine.output.pending_responds.on_log_io@,' \

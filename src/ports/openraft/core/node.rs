@@ -391,9 +391,9 @@ impl Node {
     /// [release] The deferred replies whose I/O condition is met leave the node, phase by phase as upstream's drain
     /// yields them (the log-io queue, the log-flush queue, the apply queue, the snapshot queue), for the host to send.
     /// Of the log-io queue, the one the invariant binds (the replies to AppendEntries and vote requests): a front
-    /// part left, each reply with its io at or below the flushed cursor; and, the state being quiet (what the flush
-    /// report's step ensures of a node that does not lead), each reply's message is in the raw history of the ghost
-    /// log (`Engine::taken_ok`). The invariant is kept. Nothing is said of what leaves the other three queues.
+    /// part left, each reply with its io at or below the flushed cursor, and each reply's message is in the raw
+    /// history of the ghost log (`Engine::taken_ok`; [OCH-12] with no condition on the state: quietness is the
+    /// invariant's). The invariant is kept. Nothing is said of what leaves the other three queues.
     pub(crate) fn take_satisfied_responds(&mut self) -> (r: (Vec<Respond>, Vec<Respond>, Vec<Respond>, Vec<Respond>))
         requires old(self)@.engine.inv(),
         ensures

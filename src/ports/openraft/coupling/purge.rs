@@ -348,6 +348,7 @@ impl Engine {
             post.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted,
             post.state.io_state.apply_progress.accepted == pre.state.io_state.apply_progress.accepted,
             post.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+            post.state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12]
             out_frame(pre.output, post.output),
             post.state.snap_in(),
         ensures

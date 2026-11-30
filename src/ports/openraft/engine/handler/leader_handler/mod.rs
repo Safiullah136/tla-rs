@@ -76,7 +76,7 @@ impl<'x> LeaderHandler<'x>
     /// Return whether the leader's lease is valid.
     pub(crate) fn is_lease_valid(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> bool
         requires leader.wf(),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
     {
         leader.is_lease_valid(config.timer_config.leader_lease)
     }
@@ -107,7 +107,7 @@ impl<'x> LeaderHandler<'x>
             // [contract audit, B row 10] with a membership payload: the effective membership lies at or below the last
             // log id, of a leader at most this one's (`mem_ids_in`; the caller states it)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> crate::ports::openraft::coupling::member::eff_below_vote(*state),  // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,
@@ -154,7 +154,7 @@ impl<'x> LeaderHandler<'x>
         let mut log_id_it = log_ids.clone().into_iter();
         proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); }   // [O8-3d]
         for payload in it: payloads.into_iter()
-            invariant state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), // [O8-3d] the membership entry, if any, is the batch's membership payload's, at its position
+            invariant state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), // [O8-3d] the membership entry, if any, is the batch's membership payload's, at its position
                 it.history@.len() <= ps.len(),
                 entries@.len() == it.history@.len(), forall|k: int| 0 <= k < entries@.len() ==> (#[trigger] entries@[k]).log_id == (crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: (log_ids.first + k) as u64 }),   // [OCH-2] the entries' ids are the assigned ones, in order
                 forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == ps[k],
@@ -257,7 +257,7 @@ impl<'x> LeaderHandler<'x>
 
     pub(crate) fn send_heartbeat(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, bypass_min_interval: bool) -> bool
         requires leader.wf(),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state),
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state),
     {
         if !Self::heartbeat_is_allowed(config, leader, state, output, crate::ports::openraft::shims::verus_glue::now()) {
             return false;
@@ -275,7 +275,7 @@ impl<'x> LeaderHandler<'x>
 
     fn heartbeat_is_allowed(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> bool
         requires leader.wf(),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
     {
         let Some(period) = config.quorum_loss_probe_interval else {
             return true;
@@ -296,7 +296,7 @@ impl<'x> LeaderHandler<'x>
 
     fn quorum_activity_age(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> Option<Duration>
         requires leader.wf(),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
     {
         if leader.is_self_quorum() {
             return None;
@@ -312,7 +312,7 @@ impl<'x> LeaderHandler<'x>
     /// See: [Read Operation](crate::ports::openraft::docs::protocol::read)
     pub(crate) fn get_read_log_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> (r: ReadLogId)
         requires match state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &leader.noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == leader.noop_log_id.leader_id },
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), *leader == *old(leader), *state == *old(state), *output == *old(output),
             r.log_id == crate::ports::openraft::coupling::read::read_lid(leader.noop_log_id, state.io_state.apply_progress.accepted),   // [O4-7]
     {
         ReadLogId::new(leader.noop_log_id.clone(), state.local_committed().cloned())
@@ -320,7 +320,7 @@ impl<'x> LeaderHandler<'x>
 
     /// Disable proposing new logs for this Leader and transfer Leader to another node
     pub(crate) fn transfer_leader(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.last_log_id == old(leader).last_log_id, leader.noop_log_id == old(leader).noop_log_id, leader.clock_progress == old(leader).clock_progress, leader.committed_vote == old(leader).committed_vote,
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress == old(leader).progress, leader.last_log_id == old(leader).last_log_id, leader.noop_log_id == old(leader).noop_log_id, leader.clock_progress == old(leader).clock_progress, leader.committed_vote == old(leader).committed_vote,
             old(leader).wf() ==> leader.wf(), *config == *old(config),
             *state == (RaftState { vote: state.vote, ..*old(state) }), state.vote.data == old(state).vote.data,   // [O4-7] the target and the lease only
     {
@@ -339,7 +339,7 @@ impl<'x> LeaderHandler<'x>
     /// Return a replication session id
     #[allow(dead_code)]
     pub(crate) fn replication_session_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> ReplicationSessionId
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
     {
         let committed_vote = leader.committed_vote.clone();
         let membership_log_id = state.membership_state.effective().log_id();

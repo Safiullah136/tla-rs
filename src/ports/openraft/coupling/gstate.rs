@@ -93,6 +93,15 @@ impl RaftState {
     /// (`tl_ok`), and the sequential view is a closed, refining, well-formed, routed log (what the step
     /// lemmas read; a consequence of `tl_ok`, carried so that they need no lemma call).
     pub open spec fn log_ok(&self) -> bool {
+        &&& self.log_ok0()
+        // [OCH-12] quiet: nothing closable is open, and what the flushed io releases is recorded. Every ticket
+        // operation leaves it; here, so that every step carries it
+        &&& self.quiet()
+    }
+
+    /// [OCH-12] The log layer's invariant but quietness: what holds between a flush report's cursor move and its
+    /// settle (`handle_local_io`), and what `ghost_settle` asks.
+    pub open spec fn log_ok0(&self) -> bool {
         &&& tl_ok(self.gs.tl@@, self.gc())
         &&& crate::ports::openraft::coupling::ahead::ahead_ok(self.gs.tl@@, self.gc())   // [O12] every send is certified or a recorded send of an open ticket; an early one's action holds from the certified state
         &&& crate::ports::openraft::coupling::keep::keep_ok(self.gs.tl@@)   // [O12-3] what a restart may keep: a leader's tickets sit behind a claiming ticket whose sends are out
@@ -159,7 +168,8 @@ impl RaftState {
     /// vote's io.
     pub proof fn lemma_vote_raised(pre: RaftState, post: RaftState)
         requires
-            pre.log_ok(), post.gs == pre.gs,
+            pre.log_ok(), post.gs == pre.gs, post.io_state.log_progress.flushed == pre.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays: quietness reads it
+
             crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed) == Some(core::cmp::Ordering::Greater),
             crate::ports::openraft::coupling::cover::dvl(post.io_state.log_progress.accepted, post.vote.data), post.io_state.log_progress.accepted is Some,
             dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
@@ -176,7 +186,8 @@ impl RaftState {
     /// strictly greater vote leaves the state `raised`.
     pub proof fn lemma_vote_moved(pre: RaftState, post: RaftState)
         requires
-            pre.log_ok(), post.gs == pre.gs,
+            pre.log_ok(), post.gs == pre.gs, post.io_state.log_progress.flushed == pre.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays: quietness reads it
+
             (post.vote.data == pre.vote.data && post.io_state.log_progress.accepted == pre.io_state.log_progress.accepted) || ({
                 let o = crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed);
                 &&& crate::ports::openraft::shims::verus_glue::is_ge(o)
@@ -205,7 +216,8 @@ impl RaftState {
     /// [O12-2] The accepted io moved under the same vote, the ghost state as it was.
     pub proof fn lemma_acc_moved(pre: RaftState, post: RaftState)
         requires
-            pre.log_ok(), post.gs == pre.gs, post.vote.data == pre.vote.data,
+            pre.log_ok(), post.gs == pre.gs, post.io_state.log_progress.flushed == pre.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays: quietness reads it
+            post.vote.data == pre.vote.data,
             crate::ports::openraft::coupling::cover::dvl(post.io_state.log_progress.accepted, post.vote.data),
             dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
         ensures post.log_ok(),
@@ -216,7 +228,8 @@ impl RaftState {
     /// [O12-2] The same from well-formedness: the state moved under the same vote, the ghost state as it was.
     pub proof fn lemma_log_ok_wf(pre: RaftState, post: RaftState)
         requires
-            pre.log_ok(), post.gs == pre.gs, post.vote.data == pre.vote.data, post.wf(),
+            pre.log_ok(), post.gs == pre.gs, post.io_state.log_progress.flushed == pre.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays: quietness reads it
+            post.vote.data == pre.vote.data, post.wf(),
             dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1]
         ensures post.log_ok(),
     {
@@ -227,7 +240,8 @@ impl RaftState {
     /// [O12-2] Nothing accepted yet (a fresh store): the log invariant holds at any vote.
     pub proof fn lemma_log_ok_revote(pre: RaftState, post: RaftState)
         requires
-            pre.log_ok(), post.gs == pre.gs,
+            pre.log_ok(), post.gs == pre.gs, post.io_state.log_progress.flushed == pre.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays: quietness reads it
+
             pre.io_state.log_progress.accepted is None, post.io_state.log_progress.accepted is None,
         ensures post.log_ok(),
     {
@@ -299,7 +313,8 @@ impl RaftState {
     /// [O10-13] Quiet: what a settle leaves and every ticket operation re-establishes -- nothing closable is open,
     /// and every ticket whose release io has flushed has its sends recorded. The flushed cursor moves only at
     /// `handle_local_io`, which settles, and the ghost log only through the operations, so it holds at every
-    /// step's end; it is carried by the operations' postconditions (`tick_post`), not yet by `inv`.
+    /// step's end. [OCH-12] It is part of `log_ok`, so of the invariant. The flushed cursor moves at two places, the
+    /// flush report (`handle_local_io`) and an install's completion (`handle_state_machine_result`); both settle.
     pub open spec fn quiet(&self) -> bool {
         &&& crate::ports::openraft::coupling::tickets::settled_now(self.gs.tl@@, self.flushed_now())
         &&& crate::ports::openraft::coupling::tickets::released_now(self.gs.tl@@, self.flushed_now())
@@ -389,7 +404,7 @@ impl RaftState {
 
     /// Settle: record the sends the flushed io releases, close the tickets it covers. The view is unchanged.
     pub fn ghost_settle(&mut self)
-        requires old(self).log_ok(),
+        requires old(self).log_ok0(),   // [OCH-12] the flushed cursor has just moved: quietness is what the settle restores
         ensures
             self.log_ok(),
             self.glog() == old(self).glog(),

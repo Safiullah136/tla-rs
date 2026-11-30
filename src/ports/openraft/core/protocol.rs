@@ -1177,10 +1177,10 @@ impl CoreProtocol
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let ghost pre = self.engine;   // [O4-7]
         self.engine.state.io_state.log_progress.try_flush(io_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
-        proof { Engine::lemma_inv_io_flush(pre, self.engine); }   // [O4-7] the flushed io is no part of the invariant
         let ghost flushed = self.engine;   // [O10-13]
+        proof { assert(flushed.state.log_ok0()); }   // [OCH-12] all of the log's invariant but quietness, which the cursor's move may have broken
         self.engine.state.ghost_settle();   // [O10-13] the flush report: the replies io `io_id` releases are recorded (the host sends them now), the tickets it covers certified
-        proof { Engine::lemma_inv_same_view(flushed, self.engine); }
+        proof { Engine::lemma_inv_flush_settled(pre, flushed, self.engine); }   // [OCH-12] quiet again: the invariant
         let ghost settled = self.engine;   // [O10-13]
 
         match io_id {
@@ -1250,7 +1250,12 @@ impl CoreProtocol
                         st.snapshot.try_flush(last.clone());
                     }
                 }
-                proof { Engine::lemma_inv_io_flush(pre, self.engine); }   // [O4-7]
+                // [OCH-12] the install's completion moves the log's flushed cursor too (the snapshot's log io): the second
+                // place it moves. Settle here as the flush report does, or what this io releases stays owed
+                let ghost flushed = self.engine;
+                proof { reveal(Engine::wf); assert(flushed.state.log_ok0()); }
+                self.engine.state.ghost_settle();
+                proof { Engine::lemma_inv_flush_settled(pre, flushed, self.engine); }   // [O4-7]
             }
             sm::Response::Apply(res) => {
                 self.runtime_stats.record_log_stage_now(Stage::Applied, crate::ports::openraft::shims::verus_glue::succ(res.last_applied.index()));

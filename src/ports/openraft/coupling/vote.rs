@@ -302,6 +302,7 @@ impl Engine {
     #[verifier::spinoff_prover]
     pub(crate) fn ghost_vote_req(&mut self, Ghost(pre): Ghost<Engine>, Ghost(req): Ghost<VoteRequest>, granted: bool)
         requires
+            old(self).state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays since `pre`
             pre.inv(),
             pre.vote_req_ok(req),
             old(self).wf(),
@@ -671,6 +672,7 @@ impl Engine {
     #[verifier::rlimit(30)]   // [O12] at the default's edge: `log_ok` gained a clause (`ahead_ok`, one opaque atom) and the query tipped over
     pub(crate) fn ghost_vote_resp_reject(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>)
         requires
+            old(self).state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays since `pre`
             pre.inv(),
             pre.vote_resp_ok(target, resp),
             pre.candidate is Some,
@@ -874,6 +876,7 @@ impl Engine {
     #[verifier::spinoff_prover]
     pub(crate) fn ghost_adopt_vote(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>, Ghost(m): Ghost<LRaftMessage>)
         requires
+            old(self).state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays since `pre`
             pre.inv(),
             pre.vote_resp_ok(target, resp),
             crate::protocol::RaftOR::ghost_log::msg_term(m) == enc(pre.state.universe(), resp.vote.leader_id.term, resp.vote.leader_id.node_id),
@@ -1041,6 +1044,7 @@ impl Engine {
     /// `AppendResponse`.
     pub(crate) fn ghost_higher_vote(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(higher): Ghost<crate::ports::openraft::type_config::alias::VoteOf>)
         requires
+            old(self).state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays since `pre`
             pre.inv(),
             pre.leader is Some,
             pre.higher_vote_ok(target, higher),

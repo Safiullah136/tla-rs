@@ -134,6 +134,7 @@ impl Engine {
             cond ==> crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), v.leader_id.node_id), snap_stale_resp(replay(pre.state.glog()), pre.state.gc())),   // [A20-7] the refusal is recorded, to the request's leader
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
+        hide(crate::ports::openraft::raft_state::RaftState::quiet);   // [OCH-12] the tickets' part of the invariant comes through the lemmas, not by unfolding
         let ghost u = pre.state.universe();
         let ghost c = pre.state.gc();
         let ghost s = replay(pre.state.glog());
@@ -637,6 +638,7 @@ impl Engine {
     /// this node's term, in its three outcomes; the reply claims the snapshot's position (S5: within the commit).
     pub(crate) fn ghost_snap_install(&mut self, Ghost(mid): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(sn): Ghost<SmSnapshotOf>, Ghost(installed): Ghost<bool>)
         requires
+            old(self).state.io_state.log_progress.flushed == mid.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays since `mid`
             mid.inv(),
             mid.snap_req_ok(v, sn),
             mid.snap_agree_ok(v, sn, mid.state.gview()),

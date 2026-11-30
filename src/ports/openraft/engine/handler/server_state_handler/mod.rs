@@ -31,7 +31,7 @@ impl<'st> ServerStateHandler<'st>
     /// Re-calculate the server-state if it changed, update the `server_state` field and dispatch
     /// commands to inform a runtime.
     pub(crate) fn update_server_state_if_changed(config: &EngineConfig, state: &mut RaftState)
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, old(state).wf() ==> state.wf()
+        ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, old(state).wf() ==> state.wf()
     {
         proof { reveal(RaftState::wf); }
         let server_state = state.calc_server_state(&config.id);

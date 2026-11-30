@@ -174,6 +174,7 @@ impl Engine {
     #[verifier::rlimit(50)]   // [A20-7]
     pub(crate) fn ghost_ae_vote(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(m): Ghost<LRaftMessage>)
         requires
+            old(self).state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays since `pre`
             pre.inv(),
             v.committed, v.leader_id.term > 0,
             pre.state.universe().contains(v.leader_id.node_id),
@@ -1552,6 +1553,7 @@ impl Engine {
     /// [O4-4] What an accepted request needs of the spec (`comps_ok`), read off the code's checks: the prev matched
     /// (`ensure_log_consecutive`), the entries before the first conflict are present, the conflicting one is not.
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(30)]   // [OCH-12] at the default limit's edge before; over it once `log_ok` gained `quiet`
     pub(crate) proof fn lemma_accept_comps(mid: Engine, v: VoteOf, seg: LogSegment)
         requires
             mid.inv(),
@@ -1578,6 +1580,7 @@ impl Engine {
         }),
     {
         hide(crate::protocol::ghost_log_core::replay);   // [StateMatch 1b] the body needs no unfolding of it
+        hide(crate::ports::openraft::raft_state::RaftState::quiet);   // [OCH-12] nor of the tickets' part of the invariant
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         let st = mid.state;
         let u = st.universe();
@@ -2597,6 +2600,7 @@ impl Engine {
             old(self).state.vote == mid.state.vote,
             old(self).state.io_state.apply_progress == mid.state.io_state.apply_progress,
             old(self).state.gs == mid.state.gs,
+            old(self).state.io_state.log_progress.flushed == mid.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays
             acc_mem_rel(mid.state, old(self).state.membership_state, seg),   // [O8-3d] the cut, then the batch's last two membership entries
             old(self).state.snapshot_meta == mid.state.snapshot_meta, old(self).state.purge_upto == mid.state.purge_upto,   // [O4-5]
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,

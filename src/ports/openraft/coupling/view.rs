@@ -1485,7 +1485,7 @@ impl Engine {
     /// is at or below the flushed cursor, `pop_if_satisfied`).
     pub(crate) proof fn theorem_respond_release(&self, p: crate::ports::openraft::engine::respond_command::PendingRespond<crate::ports::openraft::raft_state::IOId>)
         requires
-            self.inv(), self.state.quiet(),
+            self.inv(),   // [OCH-12] quietness is the invariant's
             self.output.pending_responds.on_log_io@.contains(p),
             crate::ports::openraft::coupling::tickets::releasable(Some(p.wait_for), self.state.flushed_now()),
         ensures match p.respond {
@@ -1495,6 +1495,7 @@ impl Engine {
         },
     {
         reveal(Engine::resp_ok_at);
+        assert(self.state.quiet()) by { reveal(Engine::wf); reveal(RaftState::wf); }   // [OCH-12]
         let pend = self.output.pending_responds.on_log_io@;
         let j = choose|j: int| 0 <= j < pend.len() && pend[j] == p;
         let when = Some(Condition::IOFlushed { io_id: p.wait_for });
@@ -1520,14 +1521,14 @@ impl Engine {
     }
 
     /// [OCH-10] IOMatch at the exit of the deferred replies: the first `k` replies of the log-io queue left, each
-    /// with its io at or below the flushed cursor (`releasable`), and, the state being quiet (no ticket left open
-    /// that the flush closes: what the flush report's step ensures), each a message of the raw history.
+    /// with its io at or below the flushed cursor (`releasable`), and each a message of the raw history ([OCH-12]
+    /// in every state of the invariant: quietness is part of it).
     pub(crate) open spec fn taken_ok(&self, k: int) -> bool {
         let p0 = self.output.pending_responds.on_log_io@;
         &&& 0 <= k <= p0.len()
         &&& forall|j: int| #![trigger p0[j]] 0 <= j < k ==>
                 crate::ports::openraft::coupling::tickets::releasable(Some(p0[j].wait_for), self.state.flushed_now())
-                && (self.state.quiet() ==> self.released_msg(p0[j].respond))
+                && self.released_msg(p0[j].respond)
     }
 
     /// [OCH-10] Taking replies off the front of the pending queues keeps the invariant: the replies that stay
@@ -1554,7 +1555,7 @@ impl Engine {
         }
     }
 
-    /// [OCH-10] The replies taken are released: from `pop_if_satisfied`'s order to `releasable`, and, a quiet state,
+    /// [OCH-10] The replies taken are released: from `pop_if_satisfied`'s order to `releasable`, and
     /// `theorem_respond_release` for each.
     pub(crate) proof fn lemma_taken_ok(&self, k: int)
         requires
@@ -1570,15 +1571,13 @@ impl Engine {
         let f = self.state.io_state.log_progress.flushed.unwrap();
         assert forall|j: int| #![trigger p0[j]] 0 <= j < k implies
             crate::ports::openraft::coupling::tickets::releasable(Some(p0[j].wait_for), self.state.flushed_now())
-            && (self.state.quiet() ==> self.released_msg(p0[j].respond)) by {
+            && self.released_msg(p0[j].respond) by {
             crate::ports::openraft::shims::verus_glue::lemma_io_id_order(f, p0[j].wait_for);
             crate::ports::openraft::shims::verus_glue::lemma_io_id_order(p0[j].wait_for, f);
             crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
             assert(crate::ports::openraft::coupling::tickets::io_le(p0[j].wait_for, f));
-            if self.state.quiet() {
-                assert(p0.contains(p0[j]));
-                self.theorem_respond_release(p0[j]);
-            }
+            assert(p0.contains(p0[j]));
+            self.theorem_respond_release(p0[j]);
         }
     }
 
@@ -2203,6 +2202,7 @@ impl Engine {
             post.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted,
             post.state.io_state.apply_progress.accepted == pre.state.io_state.apply_progress.accepted,
             post.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+            post.state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12] the flushed cursor stays (its move is the flush report's: `lemma_inv_flush_settled`)
         ensures
             post.inv(),
     {
@@ -2213,6 +2213,31 @@ impl Engine {
         Engine::lemma_wire_ok_frame(pre, post);
         crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
         Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
+    }
+
+    /// [OCH-12] The flush report: the flushed cursor moved (`mid`), then the settle restored quietness and left the
+    /// view alone (`post`). The invariant holds again.
+    pub(crate) proof fn lemma_inv_flush_settled(pre: Engine, mid: Engine, post: Engine)
+        requires
+            pre.inv(),
+            mid == (Engine { state: RaftState { io_state: mid.state.io_state, ..pre.state }, ..pre }),
+            mid.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted,
+            mid.state.io_state.apply_progress.accepted == pre.state.io_state.apply_progress.accepted,
+            mid.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+            post == (Engine { state: RaftState { gs: GhostState { tl: post.state.gs.tl, ..mid.state.gs }, ..mid.state }, ..mid }),
+            post.state.log_ok(),
+            post.state.glog() == mid.state.glog(),
+            RaftState::raw_grows(&mid.state, &post.state), RaftState::bounds_kept(&mid.state, &post.state),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_out_frame_refl(pre.output);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_wire_ok_frame(pre, post);
         Engine::lemma_resp_ok_kept(pre, post);
     }
 
@@ -2259,6 +2284,7 @@ impl Engine {
             post.config == pre.config,
             post.candidate == pre.candidate,
             post.state.gs == pre.state.gs,
+            post.state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12]
             post.state.snapshot_meta == pre.state.snapshot_meta, post.state.purge_upto == pre.state.purge_upto,   // [O4-5]
             post.state.vote.data == pre.state.vote.data,
             post.state.log_ids == pre.state.log_ids,
@@ -2346,6 +2372,7 @@ impl Engine {
         requires
             pre.state.log_ok(), post.wf(),
             post.state.gs == pre.state.gs, post.state.vote.data == pre.state.vote.data,
+            post.state.io_state.log_progress.flushed == pre.state.io_state.log_progress.flushed,   // [OCH-12]
             crate::ports::openraft::coupling::tickets::dep_le(pre.state.io_state.log_progress.accepted, post.state.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
         ensures post.state.log_ok(),
     {
