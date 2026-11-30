@@ -1236,6 +1236,10 @@ argument.
 **Verified.** The whole crate: 10,722 verified, 0 errors. Controls
 (`scripts/openraft_store_entries_negative_controls.sh`, 7 and 8): `write_entries` without the wrapper's call; the
 log said to have grown at the next term.
+Two of two rejected.
+
+**Gate.** `193d6e8d`: six jobs pass, 10,722 verified, 0 errors, 0 notes; logs in
+`~/gate-logs/openraft-append-cert-193d6e8d`. Branch `openraft-append-cert` pushed, not merged.
 
 ## 3. The invariant
 
