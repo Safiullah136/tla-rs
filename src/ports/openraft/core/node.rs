@@ -1,0 +1,318 @@
+//! [OCH-8] `Node`: the OpenRaft port's node as a host holds it. Port-own (upstream has no such type: its runtime,
+//! `RaftCore`, holds the Engine and the queues in the open; `docs/ghost-log/openraft/coupling.md` 2.23).
+//!
+//! `Node` wraps the carrier (`CoreProtocol`) in a private field. This module is the only one that can name the
+//! field, so a host, even one compiled into this crate, as the differential harness is, reaches the node's state
+//! (the Engine, its state and output, the responder and read queues) through the functions below and nothing
+//! else. The carrier and the Engine keep their `pub` fields for the port's own contracts; what is closed is the
+//! way from a host to them.
+//!
+//! Every function here forwards. Each is one of four kinds, named in its comment and listed, with its reason, in
+//! `scripts/openraft_channel_lint.py`:
+//! - `step`: a verified function of the port whose contract keeps the invariant. The contract is the callee's:
+//!   this wrapper is outside the verified region and restates none of it, so a host owes the callee's
+//!   preconditions as it did when it called the callee directly.
+//! - `read`: the host is handed a value or a shared reference of the node's state. Nothing states it as a
+//!   projection of the replay yet.
+//! - `write`: a trusted pass-through. The host changes the node's state or takes something off one of its queues,
+//!   with no contract.
+//! - `config`: a configuration constant.
+
+use std::sync::Arc;
+
+use crate::ports::openraft::type_config_impl::C;
+use crate::ports::openraft::ChangeMembers;
+use crate::ports::openraft::Membership;
+use crate::ports::openraft::RaftState;
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::config::Config;
+use crate::ports::openraft::config::RuntimeConfig;
+use crate::ports::openraft::core::ClientResponderQueue;
+use crate::ports::openraft::core::PendingReadDeadlineNotifier;
+use crate::ports::openraft::core::PendingReadQueue;
+use crate::ports::openraft::core::notification::Notification;
+use crate::ports::openraft::core::protocol::CoreProtocol;
+use crate::ports::openraft::core::raft_msg::AppendEntriesTx;
+use crate::ports::openraft::core::raft_msg::ClientReadTx;
+use crate::ports::openraft::core::raft_msg::membership_payloads::MembershipPayloads;
+use crate::ports::openraft::engine::Command;
+use crate::ports::openraft::engine::Engine;
+use crate::ports::openraft::engine::EngineConfig;
+use crate::ports::openraft::engine::Respond;
+use crate::ports::openraft::errors::Fatal;
+use crate::ports::openraft::impls::ProgressResponder;
+use crate::ports::openraft::proposer::Leader;
+use crate::ports::openraft::proposer::LeaderQuorumSet;
+use crate::ports::openraft::raft::AppendEntriesRequest;
+use crate::ports::openraft::raft::ClientWriteResult;
+use crate::ports::openraft::raft::Precondition;
+use crate::ports::openraft::raft::SnapshotResponse;
+use crate::ports::openraft::raft::VoteRequest;
+use crate::ports::openraft::raft::VoteResponse;
+use crate::ports::openraft::raft::linearizable_read::LinearizerOption;
+use crate::ports::openraft::raft::responder::core_responder::CoreResponder;
+use crate::ports::openraft::raft_state::IOId;
+use crate::ports::openraft::raft_state::LogStateReader;
+use crate::ports::openraft::raft_state::io_state::IOState;
+use crate::ports::openraft::shims::metrics::RuntimeStats;
+use crate::ports::openraft::type_config::alias::BatchOf;
+use crate::ports::openraft::type_config::alias::InstantOf;
+use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::type_config::alias::OneshotSenderOf;
+use crate::ports::openraft::type_config::alias::PayloadOf;
+use crate::ports::openraft::type_config::alias::SmSnapshotOf;
+use crate::ports::openraft::type_config::alias::VoteOf;
+
+type NodeIdOf = <C as RaftTypeConfig>::NodeId;
+type NodeOf = <C as RaftTypeConfig>::Node;
+
+/// [OCH-8] The node a host holds: a carrier it cannot look into.
+pub(crate) struct Node {
+    inner: CoreProtocol,
+}
+
+impl Node {
+    // ---------------------------------------------------------------
+    // Construction
+    // ---------------------------------------------------------------
+
+    /// [config] A node from a state the host read from its storage (a fresh one, or a restart's: the restart's
+    /// contract is on the state, K rows 41, 42, 54) and its configuration. The Engine and the queues are built here.
+    pub(crate) fn new(id: NodeIdOf, config: Arc<Config>, state: RaftState, election_timeout_ms: u64) -> Node {
+        let mut ec = EngineConfig::new(id, &config);
+        ec.timer_config.election_timeout = std::time::Duration::from_millis(election_timeout_ms);
+        let engine = Engine::new(state, ec);
+        Node {
+            inner: CoreProtocol {
+                id,
+                runtime_config: Arc::new(RuntimeConfig::new(&config)),
+                engine,
+                client_responders: ClientResponderQueue::new(),
+                pending_reads: PendingReadQueue::default(),
+                pending_read_deadline_notifier: PendingReadDeadlineNotifier::new(),
+                runtime_stats: RuntimeStats::default(),
+                metrics_recorder: None,
+                heartbeat_handle: crate::ports::openraft::core::heartbeat::HeartbeatWorkersHandle::new_host(),
+                config,
+            },
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Steps: verified functions of the port (their contracts are the callees')
+    // ---------------------------------------------------------------
+
+    /// [step] `CoreProtocol::handle_append_entries_request`.
+    pub(crate) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx) {
+        self.inner.handle_append_entries_request(req, tx, vstd::prelude::Ghost::assume_new())
+    }
+
+    /// [step] `CoreProtocol::handle_notification`.
+    pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal> {
+        self.inner.handle_notification(notify)
+    }
+
+    /// [step] `CoreProtocol::write_entries`.
+    pub(crate) fn write_entries(&mut self, payloads: BatchOf<PayloadOf>, responders: BatchOf<Option<CoreResponder>>) -> bool {
+        self.inner.write_entries(payloads, responders).is_some()
+    }
+
+    /// [step] `CoreProtocol::send_heartbeat`.
+    pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool {
+        self.inner.send_heartbeat(emitter)
+    }
+
+    /// [step] `CoreProtocol::handle_get_linearizer`.
+    pub(crate) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx) {
+        self.inner.handle_get_linearizer(linearizer_option, tx)
+    }
+
+    /// [step] `CoreProtocol::change_membership`.
+    pub(crate) fn change_membership(&mut self, changes: ChangeMembers<NodeIdOf, NodeOf>, retain: bool, preconditions: BatchOf<Precondition>,
+                                    payloads: MembershipPayloads, tx: ProgressResponder<ClientWriteResult>) {
+        self.inner.change_membership(changes, retain, preconditions, payloads, tx)
+    }
+
+    /// [step] `CoreProtocol::append_membership`.
+    pub(crate) fn append_membership(&mut self, payload: PayloadOf, preconditions: BatchOf<Precondition>, tx: ProgressResponder<ClientWriteResult>) {
+        self.inner.append_membership(payload, preconditions, tx)
+    }
+
+    /// [step] `CoreProtocol::fail_pending_reads`.
+    pub(crate) fn fail_pending_reads(&mut self) {
+        self.inner.fail_pending_reads()
+    }
+
+    /// [step] `Engine::handle_vote_req`: the reply it returns is on the send record.
+    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
+        self.inner.engine.handle_vote_req(req)
+    }
+
+    /// [step] `Engine::handle_pre_vote_req`.
+    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
+        self.inner.engine.handle_pre_vote_req(req)
+    }
+
+    /// [step] `Engine::handle_install_full_snapshot`.
+    pub(crate) fn handle_install_full_snapshot(&mut self, vote: VoteOf, snapshot: SmSnapshotOf, tx: OneshotSenderOf<SnapshotResponse>) {
+        self.inner.engine.handle_install_full_snapshot(vote, snapshot, tx)
+    }
+
+    /// [step] `Engine::initialize`; `true` when the node was initialized.
+    pub(crate) fn initialize(&mut self, membership: Membership<NodeIdOf, NodeOf>) -> bool {
+        self.inner.engine.initialize(membership).is_ok()
+    }
+
+    /// [step] `Engine::startup`.
+    pub(crate) fn startup(&mut self) {
+        self.inner.engine.startup()
+    }
+
+    /// [step] `Engine::elect`.
+    pub(crate) fn elect(&mut self) {
+        self.inner.engine.elect()
+    }
+
+    /// [step] `Engine::pre_elect`.
+    pub(crate) fn pre_elect(&mut self) {
+        self.inner.engine.pre_elect()
+    }
+
+    /// [step] `Engine::elect_by_leadership_transfer`.
+    pub(crate) fn elect_by_leadership_transfer(&mut self) {
+        self.inner.engine.elect_by_leadership_transfer()
+    }
+
+    /// [step] `Engine::trigger_transfer_leader`.
+    pub(crate) fn trigger_transfer_leader(&mut self, to: NodeIdOf) {
+        self.inner.engine.trigger_transfer_leader(to)
+    }
+
+    /// [step] `SnapshotHandler::trigger_snapshot` on the node's state and output (upstream's `RaftCore` calls the
+    /// handler itself).
+    pub(crate) fn trigger_snapshot(&mut self) -> bool {
+        crate::ports::openraft::engine::handler::snapshot_handler::SnapshotHandler::trigger_snapshot(&mut self.inner.engine.state, &mut self.inner.engine.output)
+    }
+
+    // ---------------------------------------------------------------
+    // The command queue: what the Engine handed its runtime
+    // ---------------------------------------------------------------
+
+    /// [step] `EngineOutput::sched_commands`: the queue's own reordering before a pop.
+    pub(crate) fn sched_commands(&mut self, config: &Config) {
+        self.inner.engine.output.sched_commands(config)
+    }
+
+    /// [step] `EngineOutput::pop_command`: the next command for the runtime. What it carries was recorded when it
+    /// was queued (`gsent`, `gstore`).
+    pub(crate) fn pop_command(&mut self) -> Option<Command> {
+        self.inner.engine.output.pop_command()
+    }
+
+    /// [step] `EngineOutput::postpone_command`: a command whose condition is not met goes back.
+    pub(crate) fn postpone_command(&mut self, cmd: Command) -> Result<(), &'static str> {
+        self.inner.engine.output.postpone_command(cmd)
+    }
+
+    /// [step] `Engine::next_progress_driven_command`: the apply command, as a query (coupling.md 2.18).
+    pub(crate) fn next_progress_driven_command(&self) -> Option<Command> {
+        self.inner.engine.next_progress_driven_command()
+    }
+
+    // ---------------------------------------------------------------
+    // Reads: the node's state, handed to the host with no projection stated
+    // ---------------------------------------------------------------
+
+    /// [read] The node's id.
+    pub(crate) fn id(&self) -> NodeIdOf {
+        self.inner.id
+    }
+
+    /// [read] The leader state, if the node leads: its vote and its progress (heartbeats, metrics).
+    pub(crate) fn leader_ref(&self) -> Option<&Leader<LeaderQuorumSet>> {
+        self.inner.engine.leader_ref()
+    }
+
+    /// [read] Whether the node is a candidate.
+    pub(crate) fn is_candidate(&self) -> bool {
+        self.inner.engine.candidate_ref().is_some()
+    }
+
+    /// [read] The whole state, read-only (the host's metrics line; a log id by its index).
+    pub(crate) fn state(&self) -> &RaftState {
+        &self.inner.engine.state
+    }
+
+    /// [read] The I/O progress: which queued commands and pending replies are due.
+    pub(crate) fn io_state(&self) -> &IOState {
+        self.inner.engine.state.io_state()
+    }
+
+    /// [read] The read queue's earliest deadline.
+    pub(crate) fn earliest_read_deadline(&self) -> Option<InstantOf> {
+        self.inner.pending_reads.earliest_deadline()
+    }
+
+    // ---------------------------------------------------------------
+    // Configuration
+    // ---------------------------------------------------------------
+
+    /// [config] The node's configuration.
+    pub(crate) fn config(&self) -> Arc<Config> {
+        self.inner.config.clone()
+    }
+
+    // ---------------------------------------------------------------
+    // Writes: trusted pass-throughs (no contract)
+    // ---------------------------------------------------------------
+
+    /// [write] The host queues the reply to a vote or pre-vote request (`Command::Respond`). Upstream's `RaftCore`
+    /// does it through `push_command`, whose precondition in the port refuses a command that carries a message
+    /// (coupling.md 2.22); the reply's components are on the send record since the request's step returned it.
+    pub(crate) fn queue_vote_reply(&mut self, cmd: Command) {
+        self.inner.engine.output.push_command(cmd)
+    }
+
+    /// [write] The deferred replies whose I/O condition is met leave the node: taken off the pending queues, for the
+    /// host to send (K rows 41, 42). Each comes with the phase's name, as the drain yields it.
+    pub(crate) fn take_satisfied_responds(&mut self) -> Vec<(String, Respond)> {
+        let io_state = self.inner.engine.state.io_state();
+        self.inner.engine.output.pending_responds.drain_satisfied(io_state).map(|(phase, respond)| (phase.to_string(), respond)).collect()
+    }
+
+    /// [write] The client responders up to the applied index leave the node, for the host to answer (the replies to
+    /// clients cross outside the port, coupling.md 2.19).
+    pub(crate) fn take_responders_upto(&mut self, index: u64) -> Vec<(u64, CoreResponder)> {
+        self.inner.client_responders.drain_upto(index)
+    }
+
+    /// [write] As `take_responders_upto`, for the responders from an index on (a truncation fails them).
+    pub(crate) fn take_responders_from(&mut self, index: u64) -> Vec<(u64, CoreResponder)> {
+        self.inner.client_responders.drain_from(index).collect()
+    }
+
+    /// [write] The host submits the log I/O a storage command stands for: the log progress cursor moves.
+    pub(crate) fn submit_log_io(&mut self, io_id: IOId) {
+        self.inner.engine.state.log_progress_mut().submit(io_id);
+    }
+
+    /// [write] As `submit_log_io`, for the apply cursor.
+    pub(crate) fn submit_apply(&mut self, log_id: LogIdOf) {
+        self.inner.engine.state.apply_progress_mut().submit(log_id);
+    }
+
+    /// [write] As `submit_log_io`, for the snapshot cursor.
+    pub(crate) fn submit_snapshot(&mut self, log_id: LogIdOf) {
+        self.inner.engine.state.snapshot_progress_mut().submit(log_id);
+    }
+
+    /// [write] The host records a purge as done.
+    pub(crate) fn update_purged(&mut self, upto: LogIdOf) {
+        self.inner.engine.state.io_state_mut().update_purged(Some(upto));
+    }
+
+    /// [write] The host ends the vote's lease (a leadership transfer asked for by the leader).
+    pub(crate) fn disable_vote_lease(&mut self) {
+        self.inner.engine.state.vote.disable_lease();
+    }
+}

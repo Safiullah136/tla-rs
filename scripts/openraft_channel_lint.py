@@ -1,114 +1,97 @@
 #!/usr/bin/env python3
-"""[OCH-7] The channel table of the OpenRaft port: every way the reference host reaches into the node is classified,
-and the table is checked against the host's code.
+"""[OCH-7, OCH-8] The channels of the OpenRaft port: a host reaches the node through `Node`'s functions and nothing
+else, and every such function has a kind.
 
-OpenRaft has no sealed surface: the port's carrier (`CoreProtocol`) and its `Engine` keep their fields `pub`
-(docs/ghost-log/openraft/coupling.md 2.19), and the host is upstream's `RaftCore` text, kept outside the verified
-region (`scripts/bench/openraft/diff/port_prelude.rs`). So the positions are not the parameters of a public API, as
-for raft-rs (`scripts/raftrs_channel_lint.py`), but the accesses the host makes: every distinct `core.<path>` it
-writes, a call or a field.
+`Node` (src/ports/openraft/core/node.rs) wraps the carrier in a private field; its module is the only one that can
+name the field, so the compiler keeps a host out of the node's state, even a host compiled into the crate (the
+differential harness is). This lint checks what the compiler does not:
 
-Each access has one kind:
-  step      a verified function of the port, whose contract keeps the invariant; the note names the I/O records its
-            contract speaks of (`gsent`, `grecvd`, `gstore`, `greq`)
-  read      the host reads the node's state directly: nothing states the value as a projection of the replay
-  write     the host writes the node's state or drains one of its queues directly: outside the verified region, bound
-            by a trusted row at most
-  config    a configuration constant
-
-`read` and `write` are the open positions; each has its reason beside it. The lint fails when the host makes an
-access the table does not list, or the table lists one the host no longer makes, or a `step` names a function the
-port does not have. A new way into the node therefore reaches this table before it reaches the gate.
+1. `Node` has one field, private, and no `Deref`/`AsRef`/`Borrow` gives the carrier out; no function of `Node` hands
+   out a `&mut` into the node.
+2. Every function of `Node` carries one kind in its comment, `[step]`, `[read]`, `[write]` or `[config]`:
+     step    forwards to a verified function of the port whose contract keeps the invariant
+     read    hands the host a value or a shared reference of the node's state; no projection of the replay is stated
+     write   a trusted pass-through: the host changes the node's state or takes something off one of its queues
+     config  a configuration constant or the constructor
+   `read` and `write` are the open positions. Their names are listed below: adding one means changing this file.
+3. The reference host (scripts/bench/openraft/diff/port_prelude.rs and the shared driver diff_common.rs) names neither
+   the carrier nor the Engine: it would otherwise build a node of its own beside `Node`.
 
     scripts/openraft_channel_lint.py            # check
-    scripts/openraft_channel_lint.py --table    # print the table as Markdown
+    scripts/openraft_channel_lint.py --table    # print the functions by kind, as Markdown
 """
 import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST = 'scripts/bench/openraft/diff/port_prelude.rs'
-ENGINE = 'src/ports/openraft/engine/engine_impl.rs'
-CORE = 'src/ports/openraft/core/protocol.rs'
+NODE = 'src/ports/openraft/core/node.rs'
+HOSTS = ['scripts/bench/openraft/diff/port_prelude.rs', 'scripts/bench/openraft/diff/diff_common.rs']
 
-# access -> (kind, where the function is (for a step), note)
-TABLE = {
-    # the carrier's steps
-    '.handle_append_entries_request(': ('step', CORE, 'an AppendEntries request: `grecvd` (the request), `gsent` (the reply); the entries appended are stated one call down, at `Engine::append_entries` (`gstore`, coupling.md 2.20)'),
-    '.handle_notification(': ('step', CORE, 'the runtime\'s notifications (a replication reply, a flush, a state machine result, a tick): `grecvd`, `gsent`'),
-    '.write_entries(': ('step', CORE, 'a client\'s write: `greq` (the payloads), `gstore` (the batch), the log grown by them (2.20, 2.21)'),
-    '.send_heartbeat(': ('step', CORE, 'queues the heartbeat command; nothing is handed out here (`gsent` unchanged): the heartbeats cross in `broadcast_heartbeat`'),
-    '.handle_get_linearizer(': ('step', CORE, 'a linearizable read request; keeps the invariant, the read\'s reply leaves through the trusted read queue'),
-    '.change_membership(': ('step', CORE, 'a membership change request; becomes a payload of `write_entries`; its own contract names no record'),
-    '.append_membership(': ('step', CORE, 'a membership payload, through `write_entries`; `gsent` and `grecvd` unchanged'),
-    '.fail_pending_reads(': ('step', CORE, 'pending reads failed; keeps the invariant'),
-    # the Engine's steps the host calls directly
-    '.engine.handle_vote_req(': ('step', ENGINE, 'a vote request: `grecvd`, and the reply it returns is on `gsent`'),
-    '.engine.handle_pre_vote_req(': ('step', ENGINE, 'a pre-vote request: the returned reply is on `gsent`; the request is not a message of the specification and `grecvd` is unchanged'),
-    '.engine.handle_install_full_snapshot(': ('step', ENGINE, 'a snapshot to install: `grecvd`, `gsent`; the state machine\'s command is recorded on `gstore` without a certificate (2.19)'),
-    '.engine.initialize(': ('step', ENGINE, 'the cluster\'s initialization entry; no record moves'),
-    '.engine.startup(': ('step', ENGINE, 'the node starts from its stored state: `gsent` (what it sends at once); the restart itself is on trusted rows (K rows 41, 42, 54)'),
-    '.engine.elect(': ('step', ENGINE, 'an election: `gsent` (the vote requests)'),
-    '.engine.pre_elect(': ('step', ENGINE, 'a pre-vote round: `gsent`'),
-    '.engine.elect_by_leadership_transfer(': ('step', ENGINE, 'an election asked for by a leader: `gsent`'),
-    '.engine.trigger_transfer_leader(': ('step', ENGINE, 'a leadership transfer; no record moves'),
-    # reads
-    '.engine.leader_ref(': ('read', None, 'the leader state (its vote, its progress): the host builds metrics and decides whether to send heartbeats'),
-    '.engine.leader.is_some(': ('read', None, 'whether the node leads'),
-    '.engine.candidate_ref(': ('read', None, 'whether the node is a candidate (metrics)'),
-    '.engine.state': ('read', None, 'the whole state, for the metrics the host publishes'),
-    '.engine.state.vote_ref(': ('read', None, 'the vote: the condition of a vote reply (its flush), a transfer\'s check'),
-    '.engine.state.last_log_id(': ('read', None, 'the last log id: a transfer\'s check'),
-    '.engine.state.io_state(': ('read', None, 'the I/O progress: which pending replies are due'),
-    '.engine.state.membership_state.effective(': ('read', None, 'the effective membership: the voters, a node\'s address'),
-    '.engine.state.membership_state.is_voter_in_effective_or_committed(': ('read', None, 'whether this node may start an election'),
-    '.pending_reads.earliest_deadline(': ('read', None, 'the read queue\'s next deadline (trusted queue)'),
-    '.id': ('read', None, 'the node\'s id'),
-    # writes
-    '.engine.output.push_command(': ('write', None, 'the host queues the reply to a vote or pre-vote request itself (`Command::Respond`). `push_command`\'s precondition refuses a command that carries a message (`!net_cmd`); the host is outside the verified region, so nothing checks it. The reply\'s components are on `gsent` since `handle_vote_req` returned it'),
-    '.engine.output.pending_responds.drain_satisfied(': ('write', None, 'the host takes the replies whose I/O condition is met and sends them: where a deferred reply leaves the node (K rows 41, 42)'),
-    '.engine.output': ('write', None, 'the output, handed with the state to `SnapshotHandler::trigger_snapshot`: a handler called by the host directly'),
-    '.client_responders.drain_upto(': ('write', None, 'the host takes the client responders up to the applied index and answers them: the replies to clients cross outside the port (2.19)'),
-    '.client_responders.drain_from(': ('write', None, 'as `drain_upto`, for the responders a leader change fails'),
-    '.engine.state.log_progress_mut(': ('write', None, 'the host submits the log I/O a storage command stands for (`run_state_machine`, host text): the progress cursor moves outside the port'),
-    '.engine.state.apply_progress_mut(': ('write', None, 'as `log_progress_mut`, for the apply cursor'),
-    '.engine.state.snapshot_progress_mut(': ('write', None, 'as `log_progress_mut`, for the snapshot cursor'),
-    '.engine.state.io_state_mut(': ('write', None, 'the host records a purge as done (`update_purged`)'),
-    '.engine.state.vote.disable_lease(': ('write', None, 'the host ends the vote\'s lease on a transfer request'),
-    # configuration
-    '.config.heartbeat_interval': ('config', None, ''),
-    '.config.max_payload_entries': ('config', None, ''),
-}
-
-def accesses():
-    s = open(os.path.join(ROOT, HOST)).read()
-    s = re.sub(r'//[^\n]*', '', s)
-    out = set()
-    for m in re.finditer(r'\bcore((?:\.[a-z_][a-z_0-9]*)+)(\()?', s):
-        out.add(m.group(1) + (m.group(2) or ''))
-    return out
+# the open positions, by name: a new one is a change of this list
+READS = {'id', 'leader_ref', 'is_candidate', 'state', 'io_state', 'earliest_read_deadline'}
+WRITES = {'queue_vote_reply', 'take_satisfied_responds', 'take_responders_upto', 'take_responders_from',
+          'submit_log_io', 'submit_apply', 'submit_snapshot', 'update_purged', 'disable_vote_lease'}
+# what a host file may not name
+FORBIDDEN = [r'\.engine\b', r'\bCoreProtocol\b', r'\.inner\b', r'\bclient_responders\b', r'\bpending_reads\b',
+             r'\bEngine::new\b', r'\bEng::new\b', r'core::protocol\b']
 
 bad = []
-got = accesses()
-for a in sorted(got - set(TABLE)): bad.append('%s: the host reaches `core%s`, which the channel table does not list' % (HOST, a))
-for a in sorted(set(TABLE) - got): bad.append('the channel table lists `core%s`, which the host does not use' % a)
-src = {}
-for a, (kind, where, _) in TABLE.items():
-    if kind not in ('step', 'read', 'write', 'config'): bad.append('`core%s`: unknown kind `%s`' % (a, kind))
-    if kind == 'step':
-        name = a.rstrip('(').split('.')[-1]
-        if where not in src: src[where] = open(os.path.join(ROOT, where)).read()
-        if not re.search(r'\n    (?:pub(?:\([a-z]+\))? )?fn ' + name + r'\b', src[where]):
-            bad.append('`core%s`: no function `%s` in %s' % (a, name, where))
+src = open(os.path.join(ROOT, NODE)).read()
+
+# 1. the wrapper's shape
+m = re.search(r'pub\(crate\) struct Node \{(.*?)\n\}', src, re.S)
+if not m:
+    bad.append('%s: `Node` not found' % NODE)
+else:
+    fields = [l.strip() for l in m.group(1).split('\n') if l.strip() and not l.strip().startswith('//')]
+    if len(fields) != 1 or re.match(r'pub', fields[0]):
+        bad.append('%s: `Node` must have one field, private: found %s' % (NODE, fields))
+for t in ('Deref', 'DerefMut', 'AsRef', 'AsMut', 'Borrow', 'BorrowMut'):
+    if re.search(r'impl[^\n]*\b' + t + r'\b[^\n]*for\s+Node\b', src): bad.append('%s: `Node` implements %s' % (NODE, t))
+
+# 2. every function has a kind
+rows = []
+for m in re.finditer(r'((?:    ///[^\n]*\n)+)    pub\(crate\) fn (\w+)\s*\(', src):
+    doc, name = m.group(1), m.group(2)
+    depth, k = 1, m.end()
+    while depth:
+        depth += {'(': 1, ')': -1}.get(src[k], 0); k += 1
+    ret = re.match(r'\s*->\s*([^\n{]*)', src[k:])
+    ret = ret.group(1).strip() if ret else ''
+    km = re.match(r'\s*/// \[(\w+)\] ?(.*)', doc)
+    if not km or km.group(1) not in ('step', 'read', 'write', 'config'):
+        bad.append('%s: `%s` has no kind ([step], [read], [write] or [config]) at the start of its comment' % (NODE, name)); continue
+    note = ' '.join(l.strip()[3:].strip() for l in doc.strip().split('\n'))
+    note = re.sub(r'^\[\w+\]\s*', '', note)
+    rows.append((name, km.group(1), note))
+    if '&mut' in ret: bad.append('%s: `%s` returns a mutable reference into the node (%s)' % (NODE, name, ret))
+n_fns = len(re.findall(r'^    pub\(crate\) fn \w+', src, re.M))
+if n_fns != len(rows) + sum(1 for b in bad if 'has no kind' in b):
+    bad.append('%s: %d functions, %d with a comment the lint could read' % (NODE, n_fns, len(rows)))
+if re.search(r'^    pub fn |^    fn ', src, re.M): bad.append('%s: a function of `Node` that is not `pub(crate)`' % NODE)
+reads = {n for n, k, _ in rows if k == 'read'}
+writes = {n for n, k, _ in rows if k == 'write'}
+if reads != READS: bad.append('%s: the `read` functions are %s; this lint lists %s' % (NODE, sorted(reads), sorted(READS)))
+if writes != WRITES: bad.append('%s: the `write` functions are %s; this lint lists %s' % (NODE, sorted(writes), sorted(WRITES)))
+
+# 3. the reference host does not go round the wrapper
+for h in HOSTS:
+    text = re.sub(r'//[^\n]*', '', open(os.path.join(ROOT, h)).read())
+    for pat in FORBIDDEN:
+        for mm in re.finditer(pat, text):
+            line = text.count('\n', 0, mm.start()) + 1
+            bad.append('%s:%d: names `%s`: a host reaches the node through `Node` only' % (h, line, mm.group(0)))
+if not re.search(r'pub\(crate\) type Core = crate::ports::openraft::core::node::Node;', open(os.path.join(ROOT, HOSTS[0])).read()):
+    bad.append('%s: the host\'s node type must be `Node`' % HOSTS[0])
 
 if '--table' in sys.argv:
-    print('| access | kind | note |'); print('|---|---|---|')
-    for a, (kind, _, note) in TABLE.items(): print('| `core%s` | %s | %s |' % (a.rstrip('('), kind, note))
+    print('| function | kind | note |'); print('|---|---|---|')
+    for name, kind, note in rows: print('| `Node::%s` | %s | %s |' % (name, kind, note))
     sys.exit(0)
 if bad:
     print('OpenRaft channels: %d violation(s)' % len(bad))
     for b in bad: print('  ' + b)
     sys.exit(1)
 from collections import Counter
-c = Counter(k for k, _, _ in TABLE.values())
-print('OpenRaft channels: %d accesses of the host (step %d, read %d, write %d, config %d); %d open (read + write), each with its reason; no violation'
-      % (len(TABLE), c['step'], c['read'], c['write'], c['config'], c['read'] + c['write']))
+c = Counter(k for _, k, _ in rows)
+print('OpenRaft channels: `Node` closed (one private field), %d functions (step %d, read %d, write %d, config %d); %d open (read + write), listed by name; the reference host names neither the carrier nor the Engine; no violation'
+      % (len(rows), c['step'], c['read'], c['write'], c['config'], c['read'] + c['write']))

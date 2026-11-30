@@ -784,7 +784,7 @@ impl CoreProtocol
         self.reschedule_pending_read_check();
     }
 
-    fn fail_pending_reads(&mut self)
+    pub(super) fn fail_pending_reads(&mut self)   // [OCH-8] visibility only: `Node` forwards to it
         requires self.engine.inv(), self.engine.state.has_room(),
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out

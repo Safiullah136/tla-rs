@@ -631,3 +631,45 @@ pub(crate) fn write_discarded(core: &Core) -> WriteRes {
         reason: crate::errors::ForwardReason::NotLeader,
     }))
 }
+
+// ---- [OCH-8] what the shared driver does to a node, through the prelude (the driver's own text before: moved here
+// unchanged, so that the port's side can go through its `Node`) ----
+pub(crate) fn core_config(core: &Core) -> Arc<Config> {
+    core.config.clone()
+}
+
+pub(crate) fn core_sched_commands(core: &mut Core, config: &Config) {
+    core.engine.output.sched_commands(config)
+}
+
+pub(crate) fn core_pop_command(core: &mut Core) -> Option<Command> {
+    core.engine.output.pop_command()
+}
+
+pub(crate) fn core_postpone_command(core: &mut Core, cmd: Command) -> Result<(), &'static str> {
+    core.engine.output.postpone_command(cmd)
+}
+
+pub(crate) fn core_io_state(core: &Core) -> &IOState<DC> {
+    &core.engine.state.io_state
+}
+
+pub(crate) fn core_next_progress_cmd(core: &Core) -> Option<Command> {
+    core.engine.next_progress_driven_command()
+}
+
+pub(crate) fn core_submit_log(core: &mut Core, io_id: IOId) {
+    core.engine.state.log_progress_mut().submit(io_id);
+}
+
+pub(crate) fn core_submit_apply(core: &mut Core, log_id: LogId) {
+    core.engine.state.apply_progress_mut().submit(log_id);
+}
+
+pub(crate) fn core_get_log_id(core: &Core, index: u64) -> Option<LogId> {
+    core.engine.state.get_log_id(index)
+}
+
+pub(crate) fn core_cluster_committed(core: &Core) -> Option<LogId> {
+    core.engine.state.cluster_committed().cloned()
+}

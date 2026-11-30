@@ -1282,6 +1282,49 @@ accesses that host makes: every distinct `core.<path>` it writes, a call or a fi
 **Gate.** `ec725b28`: six jobs pass, 10,722 verified, 0 errors, 0 notes; logs in
 `~/gate-logs/openraft-append-cert-ec725b28`.
 
+### 2.23 The door closed: `Node`, and the host through it (OCH-8, 2026-11-30)
+
+§2.22 listed how the reference host reaches the node; ten of the forty ways were writes of the node's state from
+outside the verified region, and nothing but a lint over one file kept the list from growing. This step puts the
+compiler there (user's decision, 2026-11-30).
+
+- **`Node`** (`core/node.rs`, port-own). It wraps the carrier (`CoreProtocol`) in a private field. Its module is
+  the only one that can name the field, so a host cannot reach the Engine, its state, its output or the queues,
+  even a host compiled into the crate (the differential harness is mounted inside the port's module tree). The
+  carrier and the Engine keep their `pub` fields for the port's own contracts (§2.19: closing those was tried and
+  given up); what is closed is the way from a host to them. A host that writes `core.inner` does not compile
+  (checked: `error[E0616]: field inner of struct Node is private`).
+- **The interface.** 39 functions, each forwarding, each with a kind in its comment: `step` 22 (a verified
+  function of the port whose contract keeps the invariant; the command queue's pop, reorder and put-back are among
+  them), `read` 6 (`id`, `leader_ref`, `is_candidate`, `state`, `io_state`, `earliest_read_deadline`), `write` 9,
+  `config` 2. The constructor builds the Engine and the queues; the host supplies the state it read from storage.
+- **The nine writes**, trusted pass-throughs, by name: `queue_vote_reply`; `take_satisfied_responds`,
+  `take_responders_upto`, `take_responders_from` (the replies leave the node); `submit_log_io`, `submit_apply`,
+  `submit_snapshot`, `update_purged`, `disable_vote_lease`. §2.22's tenth, the snapshot handler called by the host,
+  is a step now (`trigger_snapshot`: the handler is verified; the host no longer holds its two arguments).
+- **The reference host** (`port_prelude.rs`, and the driver `diff_common.rs` it shares with the original's side)
+  goes through `Node` only. The driver's eighteen direct accesses became ten prelude functions with the same names
+  on both sides; the original's side keeps upstream's text in them.
+- **The lint** (`scripts/openraft_channel_lint.py`, rewritten): `Node` has one private field and no `Deref`; no
+  function returns a `&mut` into the node; every function has a kind; the `read` and `write` functions are the
+  ones listed by name in the lint, so a new one changes that file; the host files name neither the carrier nor
+  the Engine. `--table` prints the functions by kind. §2.22's table over the host's accesses is replaced by it.
+
+**What it does not do.**
+- The wrapper is outside the verified region and restates no contract: a `step`'s preconditions are the host's
+  to meet, as they were. (raft-rs generates verified wrappers that carry the contracts; not done here.)
+- `state()` hands out `&RaftState`, whose fields are `pub`: the host can read all of it. A shared reference,
+  so no write; but no projection of the replay is stated for any of the six reads.
+- The nine writes are as trusted as before; they are now nine named functions.
+- The other host, upstream's runtime over the port (`scripts/bench/openraft/fork/`, the performance
+  evaluation's), is generated separately and still reaches the carrier directly. Not converted.
+- A host can still build a carrier of its own from the port's public types; the lint refuses it in the reference
+  host's files only.
+
+**Checked.** The port's side of the harness, built with the host before and after: 72 runs (3 and 5 nodes, the 18
+scenarios, two seeds, 2,000 steps; 786,375 trace lines), byte-identical. The main crate type-checks with
+`core/node.rs`. The harness against the pinned original: see `port-audit.md` §22.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

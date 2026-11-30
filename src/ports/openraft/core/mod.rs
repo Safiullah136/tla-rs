@@ -6,6 +6,7 @@
 //! runtime-stats stage. The declarations below are the subset of the original
 //! `core/mod.rs` that exists in the port.
 pub(crate) mod heartbeat;   // [O10-15]
+pub(crate) mod node;   // [OCH-8] the node as a host holds it (port-own)
 pub(crate) mod notification;
 pub(crate) mod protocol;
 pub(crate) mod raft_msg;

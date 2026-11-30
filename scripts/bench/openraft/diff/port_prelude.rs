@@ -9,15 +9,8 @@ pub(crate) use crate::ports::openraft::EmptyNode;
 pub(crate) use crate::ports::openraft::EntryPayload;
 pub(crate) use crate::ports::openraft::Membership;
 pub(crate) use crate::ports::openraft::ServerState;
-pub(crate) use crate::ports::openraft::config::RuntimeConfig;
 pub(crate) use crate::ports::openraft::core::ApplyResult;
-pub(crate) use crate::ports::openraft::core::ClientResponderQueue;
-pub(crate) use crate::ports::openraft::core::PendingReadDeadlineNotifier;
-pub(crate) use crate::ports::openraft::core::PendingReadQueue;
-pub(crate) use crate::ports::openraft::core::protocol::CoreProtocol;
-pub(crate) use crate::ports::openraft::shims::metrics::RuntimeStats;
 pub(crate) use crate::ports::openraft::core::sm;
-pub(crate) use crate::ports::openraft::engine::EngineConfig;
 pub(crate) use crate::ports::openraft::entry::RaftEntry;
 pub(crate) use crate::ports::openraft::progress::inflight_id::InflightId;
 pub(crate) use crate::ports::openraft::progress::stream_id::StreamId;
@@ -36,8 +29,8 @@ pub(crate) use crate::ports::openraft::async_runtime::OneshotSender;
 /// The port's one type configuration.
 pub(crate) type DC = crate::ports::openraft::type_config_impl::C;
 
-pub(crate) type Core = CoreProtocol;
-pub(crate) type Eng = crate::ports::openraft::engine::Engine;
+/// [OCH-8] The node as a host holds it: the carrier behind `Node`'s interface (coupling.md 2.23).
+pub(crate) type Core = crate::ports::openraft::core::node::Node;
 pub(crate) type Command = crate::ports::openraft::engine::Command;
 pub(crate) type Cmd = Command;
 pub(crate) type Condition = crate::ports::openraft::engine::Condition;
@@ -119,43 +112,29 @@ pub(crate) fn fresh_state(id: u64) -> RaftState {
 }
 
 pub(crate) fn new_core(id: u64, config: Arc<Config>, state: RaftState, election_timeout_ms: u64) -> Core {
-    let mut ec = EngineConfig::new(id, &config);
-    ec.timer_config.election_timeout = std::time::Duration::from_millis(election_timeout_ms);
-    let engine = Eng::new(state, ec);
-    CoreProtocol {
-        id,
-        runtime_config: Arc::new(RuntimeConfig::new(&config)),
-        engine,
-        client_responders: ClientResponderQueue::new(),
-        pending_reads: PendingReadQueue::default(),
-        pending_read_deadline_notifier: PendingReadDeadlineNotifier::new(),
-        runtime_stats: RuntimeStats::default(),
-        metrics_recorder: None,
-        heartbeat_handle: crate::ports::openraft::core::heartbeat::HeartbeatWorkersHandle::new_host(),   // [O10-15]
-        config,
-    }
+    Core::new(id, config, state, election_timeout_ms)
 }
 
 /// `RaftCore::handle_append_entries_request` (lifted; the port's carries the request's read context as a
 /// ghost argument).
 pub(crate) fn core_ae(core: &mut Core, req: AeReq, tx: Tx<AeRes>) {
-    core.handle_append_entries_request(req, tx, vstd::prelude::Ghost::assume_new())
+    core.handle_append_entries_request(req, tx)
 }
 
 /// `RaftCore::handle_vote_request` / `handle_pre_vote_request` (host, not lifted: their text, verbatim).
 pub(crate) fn core_vote_req(core: &mut Core, req: VReq, tx: Tx<VResp>, pre: bool) {
     if pre {
-        let resp = core.engine.handle_pre_vote_req(req);
-        core.engine.output.push_command(Command::Respond {
+        let resp = core.handle_pre_vote_req(req);
+        core.queue_vote_reply(Command::Respond {
             when: None,
             resp: Respond::new(resp, tx),
         });
     } else {
-        let resp = core.engine.handle_vote_req(req);
+        let resp = core.handle_vote_req(req);
         let condition = Some(Condition::IOFlushed {
-            io_id: IOId::new(core.engine.state.vote_ref()),
+            io_id: IOId::new(core.state().vote_ref()),
         });
-        core.engine.output.push_command(Command::Respond {
+        core.queue_vote_reply(Command::Respond {
             when: condition,
             resp: Respond::new(resp, tx),
         });
@@ -166,21 +145,21 @@ pub(crate) fn core_vote_req(core: &mut Core, req: VReq, tx: Tx<VResp>, pre: bool
 pub(crate) fn core_write(core: &mut Core, payloads: Vec<EntryPayload<u64, u64, EmptyNode>>) -> bool {
     let n = payloads.len();
     let responders: Vec<Option<crate::ports::openraft::raft::responder::core_responder::CoreResponder>> = (0..n).map(|_| None).collect();
-    core.write_entries(payloads, responders).is_some()
+    core.write_entries(payloads, responders)
 }
 
 /// `RaftCore::handle_initialize` (host, not lifted): initialize, then elect (no responder).
 pub(crate) fn core_initialize(core: &mut Core, voters: std::collections::BTreeSet<u64>) -> bool {
     let m = Membership0::new_with_defaults(vec![voters], vec![]);
-    let ok = core.engine.initialize(m).is_ok();
+    let ok = core.initialize(m);
     if ok {
-        core.engine.elect();
+        core.elect();
     }
     ok
 }
 
 pub(crate) fn core_startup(core: &mut Core) {
-    core.engine.startup()
+    core.startup()
 }
 
 pub(crate) fn core_notify(core: &mut Core, n: Noti) {
@@ -189,35 +168,35 @@ pub(crate) fn core_notify(core: &mut Core, n: Noti) {
 
 /// The leader's replication targets with their matching log id and stream id (`broadcast_heartbeat`).
 pub(crate) fn leader_targets(core: &Core) -> Vec<(u64, Option<LogId>, StreamId)> {
-    match core.engine.leader_ref() {
+    match core.leader_ref() {
         None => vec![],
         Some(l) => l.progress.iter().map(|p| (p.id, p.matching.clone(), p.data.stream_id)).collect(),
     }
 }
 
 pub(crate) fn leader_need_heartbeat(core: &Core, target: u64, now: Instant, min_interval: std::time::Duration) -> bool {
-    match core.engine.leader_ref() {
+    match core.leader_ref() {
         None => false,
         Some(l) => l.need_heartbeat(&target, now, min_interval),
     }
 }
 
 pub(crate) fn leader_vote(core: &Core) -> Option<CommittedVote> {
-    core.engine.leader_ref().map(|l| l.committed_vote.clone())
+    core.leader_ref().map(|l| l.committed_vote.clone())
 }
 
 pub(crate) fn session_id_of(core: &Core) -> Option<SessionId> {
-    let l = core.engine.leader_ref()?;
+    let l = core.leader_ref()?;
     Some(SessionId::new(
         l.committed_vote.clone(),
-        core.engine.state.membership_state.effective().log_id().clone(),
+        core.state().membership_state.effective().log_id().clone(),
     ))
 }
 
 pub(crate) type SessionId = crate::ports::openraft::replication::replication_session_id::ReplicationSessionId;
 
 pub(crate) fn effective_voters(core: &Core) -> Vec<u64> {
-    core.engine.state.membership_state.effective().voter_ids().into_iter().collect()
+    core.state().membership_state.effective().voter_ids().into_iter().collect()
 }
 
 /// The port's `Config` has no `heartbeat_min_interval` (host knob); the original's default is `None`, i.e. 0.
@@ -226,11 +205,11 @@ pub(crate) fn heartbeat_min_interval(core: &Core) -> u64 {
 }
 
 pub(crate) fn heartbeat_interval(core: &Core) -> u64 {
-    core.config.heartbeat_interval
+    core.config().heartbeat_interval
 }
 
 pub(crate) fn max_payload_entries(core: &Core) -> u64 {
-    core.config.max_payload_entries
+    core.config().max_payload_entries
 }
 
 pub(crate) fn fail_pending_reads(core: &mut Core) {
@@ -238,7 +217,7 @@ pub(crate) fn fail_pending_reads(core: &mut Core) {
 }
 
 pub(crate) fn update_purged(core: &mut Core, upto: LogId) {
-    core.engine.state.io_state_mut().update_purged(Some(upto));
+    core.update_purged(upto);
 }
 
 pub(crate) fn sm_apply_result(since: u64, end: u64, last_applied: LogId) -> Noti {
@@ -254,8 +233,8 @@ pub(crate) fn sm_apply_result(since: u64, end: u64, last_applied: LogId) -> Noti
 /// A one-line summary of a node's protocol state (no instants, no allocation addresses).
 pub(crate) fn state_line(core: &Core) -> String {
     use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-    let st = &core.engine.state;
-    let lead = match core.engine.leader_ref() {
+    let st = core.state();
+    let lead = match core.leader_ref() {
         None => String::from("-"),
         Some(l) => {
             let v: Vec<String> = l.progress.iter().map(|p| format!("{}:{}", p.id, p.matching.display())).collect();
@@ -271,7 +250,7 @@ pub(crate) fn state_line(core: &Core) -> String {
         st.io_applied().display(),
         st.io_state.purged.display(),
         lead,
-        core.engine.candidate_ref().is_some(),
+        core.is_candidate(),
         st.membership_state
     )
 }
@@ -292,8 +271,7 @@ pub(crate) fn to_non_committed(vote: &Vote) -> UncommittedVote {
 /// `RaftCore::send_satisfied_responds` (host): send the postponed responds whose condition now holds.
 pub(crate) fn send_satisfied_responds(core: &mut Core) -> Vec<String> {
     let mut sent = vec![];
-    let io_state = core.engine.state.io_state();
-    for (phase, respond) in core.engine.output.pending_responds.drain_satisfied(io_state) {
+    for (phase, respond) in core.take_satisfied_responds() {
         sent.push(format!("{}: {}", phase, respond));
         respond.send();
     }
@@ -331,7 +309,7 @@ pub(crate) fn config_line(c: &Config) -> String {
 }
 
 pub(crate) fn is_leader(core: &Core) -> bool {
-    core.engine.leader_ref().is_some()
+    core.leader_ref().is_some()
 }
 
 /// `StorageHelper::get_initial_state` after a restart (no snapshot, nothing purged): the stored vote, the
@@ -393,7 +371,7 @@ pub(crate) fn read_res_str(r: &ReadRes) -> String {
 /// The read-deadline notifier's job (`PendingReadDeadlineNotifier`): whether the earliest pending-read
 /// deadline has passed.
 pub(crate) fn read_deadline_due(core: &Core) -> bool {
-    match core.pending_reads.earliest_deadline() {
+    match core.earliest_read_deadline() {
         None => false,
         Some(d) => DC::now() >= d,
     }
@@ -404,13 +382,13 @@ pub(crate) fn core_external(core: &mut Core, which: u64, arg: u64) -> String {
     match which {
         0 | 1 => {
             let pre_vote = which == 1;
-            if core.engine.leader.is_some() {
+            if core.leader_ref().is_some() {
                 String::from("elect: already a leader")
-            } else if core.engine.state.membership_state.is_voter_in_effective_or_committed(&core.id) {
+            } else if core.state().membership_state.is_voter_in_effective_or_committed(&core.id()) {
                 if pre_vote {
-                    core.engine.pre_elect();
+                    core.pre_elect();
                 } else {
-                    core.engine.elect();
+                    core.elect();
                 }
                 format!("elect pre_vote={}", pre_vote)
             } else {
@@ -422,7 +400,7 @@ pub(crate) fn core_external(core: &mut Core, which: u64, arg: u64) -> String {
             format!("heartbeat sent={}", sent)
         }
         _ => {
-            core.engine.trigger_transfer_leader(arg);
+            core.trigger_transfer_leader(arg);
             format!("transfer_leader to={}", arg)
         }
     }
@@ -433,13 +411,13 @@ pub(crate) type TransferReq = crate::ports::openraft::raft::message::TransferLea
 /// `RaftMsg::HandleTransferLeader` (host text).
 pub(crate) fn core_handle_transfer_leader(core: &mut Core, req: &TransferReq) -> String {
     use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-    if core.engine.state.vote_ref() == &req.from_leader {
-        core.engine.state.vote.disable_lease();
-        if core.id == req.to_node_id {
-            if req.last_log_id.as_ref() > core.engine.state.last_log_id() {
+    if core.state().vote_ref() == &req.from_leader {
+        core.disable_vote_lease();
+        if core.id() == req.to_node_id {
+            if req.last_log_id.as_ref() > core.state().last_log_id() {
                 return String::from("ignore transfer: local log not up to date");
             }
-            core.engine.elect_by_leadership_transfer();
+            core.elect_by_leadership_transfer();
             return String::from("elect by leadership transfer");
         }
         return String::from("lease disabled");
@@ -463,25 +441,25 @@ pub(crate) fn mk_snap_meta(last_log_id: Option<LogId>, mem: (Option<LogId>, Opti
 
 /// `RaftCore::trigger_snapshot` (host text: the Engine's snapshot handler).
 pub(crate) fn core_trigger_snapshot(core: &mut Core) -> bool {
-    crate::ports::openraft::engine::handler::snapshot_handler::SnapshotHandler::trigger_snapshot(&mut core.engine.state, &mut core.engine.output)
+    core.trigger_snapshot()
 }
 
 /// `RaftCore::handle_install_full_snapshot_request` (host text).
 pub(crate) fn core_install_snapshot(core: &mut Core, vote: Vote, meta: SnapMeta, tx: Tx<SnapResp>) {
     let snapshot = SmSnap { meta, snapshot: () };
-    core.engine.handle_install_full_snapshot(vote, snapshot, tx);
+    core.handle_install_full_snapshot(vote, snapshot, tx);
 }
 
 /// `RaftCore::run_state_machine` (host text): the IO progress a state-machine command submits.
 pub(crate) fn sm_submit(core: &mut Core, command: &SmCmd) {
     if let Some(io_id) = command.get_log_progress() {
-        core.engine.state.log_progress_mut().submit(io_id);
+        core.submit_log_io(io_id);
     }
     if let Some(log_id) = command.get_apply_progress() {
-        core.engine.state.apply_progress_mut().submit(log_id);
+        core.submit_apply(log_id);
     }
     if let Some(log_id) = command.get_snapshot_progress() {
-        core.engine.state.snapshot_progress_mut().submit(log_id);
+        core.submit_snapshot(log_id);
     }
 }
 
@@ -556,11 +534,11 @@ pub(crate) fn write_res_str(r: &WriteRes) -> String {
 pub(crate) type CoreResp = crate::ports::openraft::raft::responder::core_responder::CoreResponder;
 
 pub(crate) fn drain_responders_upto(core: &mut Core, index: u64) -> Vec<(u64, CoreResp)> {
-    core.client_responders.drain_upto(index)
+    core.take_responders_upto(index)
 }
 
 pub(crate) fn drain_responders_from(core: &mut Core, index: u64) -> Vec<(u64, CoreResp)> {
-    core.client_responders.drain_from(index).collect()
+    core.take_responders_from(index)
 }
 
 pub(crate) fn responder_commit(tx: &mut CoreResp, log_id: LogId) {
@@ -581,7 +559,7 @@ pub(crate) fn write_ok(e: &Entry) -> WriteRes {
 
 /// `RaftCore::current_leader`: the committed vote's leader.
 pub(crate) fn current_leader(core: &Core) -> Option<u64> {
-    let v = core.engine.state.vote_ref();
+    let v = core.state().vote_ref();
     if !v.is_committed() {
         return None;
     }
@@ -591,10 +569,53 @@ pub(crate) fn current_leader(core: &Core) -> Option<u64> {
 /// `LogEntryDiscarded` for a responder whose entry was purged or truncated (`run_purge_log`, `run_truncate_log`).
 pub(crate) fn write_discarded(core: &Core) -> WriteRes {
     let leader_id = current_leader(core);
-    let leader_node = leader_id.and_then(|l| core.engine.state.membership_state.effective().get_node(&l).cloned());
+    let leader_node = leader_id.and_then(|l| core.state().membership_state.effective().get_node(&l).cloned());
     Err(crate::ports::openraft::errors::ClientWriteError::LogEntryDiscarded(crate::ports::openraft::errors::ForwardToLeader {
         leader_id,
         leader_node,
         reason: crate::ports::openraft::errors::ForwardReason::NotLeader,
     }))
+}
+
+// ---- [OCH-8] what the shared driver does to a node, through the prelude (the original's side keeps upstream's text) ----
+pub(crate) fn core_config(core: &Core) -> Arc<Config> {
+    core.config()
+}
+
+/// `RaftCore::run_engine_commands`: the queue's reordering, the next command, and a command put back.
+pub(crate) fn core_sched_commands(core: &mut Core, config: &Config) {
+    core.sched_commands(config)
+}
+
+pub(crate) fn core_pop_command(core: &mut Core) -> Option<Command> {
+    core.pop_command()
+}
+
+pub(crate) fn core_postpone_command(core: &mut Core, cmd: Command) -> Result<(), &'static str> {
+    core.postpone_command(cmd)
+}
+
+pub(crate) fn core_io_state(core: &Core) -> &IOState {
+    core.io_state()
+}
+
+pub(crate) fn core_next_progress_cmd(core: &Core) -> Option<Command> {
+    core.next_progress_driven_command()
+}
+
+/// `RaftCore::run_command`: the log I/O a command submits; the apply point.
+pub(crate) fn core_submit_log(core: &mut Core, io_id: IOId) {
+    core.submit_log_io(io_id)
+}
+
+pub(crate) fn core_submit_apply(core: &mut Core, log_id: LogId) {
+    core.submit_apply(log_id)
+}
+
+pub(crate) fn core_get_log_id(core: &Core, index: u64) -> Option<LogId> {
+    core.state().get_log_id(index)
+}
+
+pub(crate) fn core_cluster_committed(core: &Core) -> Option<LogId> {
+    core.state().cluster_committed().cloned()
 }

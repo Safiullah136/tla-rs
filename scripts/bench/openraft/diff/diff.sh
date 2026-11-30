@@ -21,7 +21,7 @@ for n in 3 5; do for cfg in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do for 
   if cmp -s "$OUT/traces/orig_$t.txt" "$OUT/traces/port_$t.txt"; then
     echo "PASS $t ($(wc -l < "$OUT/traces/orig_$t.txt") lines, $(tail -2 "$OUT/traces/orig_$t.txt" | head -1))"
   else
-    fail=$((fail+1)); echo "FAIL $t"; diff "$OUT/traces/orig_$t.txt" "$OUT/traces/port_$t.txt" | head -8
+    fail=$((fail+1)); echo "FAIL $t"; { diff "$OUT/traces/orig_$t.txt" "$OUT/traces/port_$t.txt" || true; } | head -8 || true   # [OCH-8] `head` closing the pipe ended the script at the first difference (pipefail)
   fi
 done; done; done
 echo "$((total-fail))/$total identical"

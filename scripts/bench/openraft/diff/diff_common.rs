@@ -219,15 +219,15 @@ impl Sim {
             self.log(format!("  n{} respond {}", self.nodes[i].id, r));
         }
         loop {
-            let cfg = self.nodes[i].core.config.clone();
-            pt(|| self.nodes[i].core.engine.output.sched_commands(&cfg));
-            let Some(cmd) = pt(|| self.nodes[i].core.engine.output.pop_command()) else {
+            let cfg = core_config(&self.nodes[i].core);
+            pt(|| core_sched_commands(&mut self.nodes[i].core, &cfg));
+            let Some(cmd) = pt(|| core_pop_command(&mut self.nodes[i].core)) else {
                 break;
             };
             if let Some(c) = pt(|| cmd.condition()) {
-                if !pt(|| c.is_met(&self.nodes[i].core.engine.state.io_state)) {
+                if !pt(|| c.is_met(core_io_state(&self.nodes[i].core))) {
                     self.log(format!("  n{} postpone {}", self.nodes[i].id, cmd));
-                    if pt(|| self.nodes[i].core.engine.output.postpone_command(cmd)).is_ok() {
+                    if pt(|| core_postpone_command(&mut self.nodes[i].core, cmd)).is_ok() {
                         continue;
                     }
                     break;
@@ -235,7 +235,7 @@ impl Sim {
             }
             self.run_command(i, cmd);
         }
-        while let Some(cmd) = pt(|| self.nodes[i].core.engine.next_progress_driven_command()) {
+        while let Some(cmd) = pt(|| core_next_progress_cmd(&self.nodes[i].core)) {
             self.run_command(i, cmd);
         }
         self.poll_waits();
@@ -249,13 +249,13 @@ impl Sim {
         self.log(format!("  n{} cmd {}", id, line));
         match cmd {
             Command::UpdateIOProgress { io_id, .. } => {
-                self.nodes[i].core.engine.state.log_progress_mut().submit(io_id.clone());
+                core_submit_log(&mut self.nodes[i].core, io_id.clone());
                 self.nodes[i].noti.push_back(Notification::LocalIO { io_id });
             }
             Command::AppendEntries { committed_vote, entries } => {
                 let last = entries.last().unwrap().log_id();
                 let io_id = IOId::new_log_io(committed_vote, Some(last.clone()));
-                self.nodes[i].core.engine.state.log_progress_mut().submit(io_id.clone());
+                core_submit_log(&mut self.nodes[i].core, io_id.clone());
                 let n = &mut self.nodes[i];
                 let written: Vec<Entry> = entries.iter().cloned().collect();
                 for e in entries.into_iter() {
@@ -272,7 +272,7 @@ impl Sim {
             }
             Command::SaveVote { vote } => {
                 let io_id = IOId::new(&vote);
-                self.nodes[i].core.engine.state.log_progress_mut().submit(io_id.clone());
+                core_submit_log(&mut self.nodes[i].core, io_id.clone());
                 self.nodes[i].vote = Some(vote.clone());
                 self.nodes[i].noti.push_back(Notification::LocalIO { io_id });
                 {
@@ -346,17 +346,17 @@ impl Sim {
                 self.broadcast_heartbeat(i, session_id, bypass_min_interval)
             }
             Command::SaveCommittedAndApply { already_applied, upto } => {
-                self.nodes[i].core.engine.state.apply_progress_mut().submit(upto.clone());
+                core_submit_apply(&mut self.nodes[i].core, upto.clone());
                 self.nodes[i].committed = Some(upto.clone());
                 let first_index = match &already_applied {
                     None => 0,
                     Some(a) => a.index + 1,
                 };
-                let first = self.nodes[i].core.engine.state.get_log_id(first_index).unwrap();
+                let first = core_get_log_id(&self.nodes[i].core, first_index).unwrap();
                 // [O8-4] `apply_to_state_machine`: the responders up to `upto` learn their commit and ride with the apply
                 let mut rs = drain_responders_upto(&mut self.nodes[i].core, upto.index);
                 for (idx, tx) in rs.iter_mut() {
-                    let lid = self.nodes[i].core.engine.state.get_log_id(*idx).unwrap();
+                    let lid = core_get_log_id(&self.nodes[i].core, *idx).unwrap();
                     responder_commit(tx, lid);
                 }
                 self.nodes[i].sm.push_back(SmJob::Apply(first, upto, rs));
@@ -431,7 +431,7 @@ impl Sim {
         if cur != session_id {
             return;
         }
-        let committed = self.nodes[i].core.engine.state.cluster_committed().cloned();
+        let committed = core_cluster_committed(&self.nodes[i].core);
         let now = now();
         let min_interval = Duration::from_millis(heartbeat_min_interval(&self.nodes[i].core));
         let vote = leader_vote(&self.nodes[i].core).unwrap();
@@ -776,7 +776,7 @@ impl Sim {
         nd.bcast_committed = None;
         let st = restart_state(id, nd.vote.clone(), keys, mc, me, applied, nd.purged.clone(), snap_meta);
         let et = 150 + 37 * id;
-        let config = nd.core.config.clone();
+        let config = core_config(&nd.core);
         nd.core = new_core(id, config, st, et);
         self.waits.retain(|w| match w {
             Wait::Vote { node, .. } | Wait::Ae { node, .. } | Wait::Read { node, .. } | Wait::Write { node, .. } | Wait::Snap { node, .. } => *node != id,
@@ -1161,7 +1161,7 @@ pub(crate) fn main() {
         for k in 0..micro {
             let payloads: Vec<_> = (0..batch).map(|j| EntryPayload::Normal(k * batch + j)).collect();
             assert!(pt(|| core_write(&mut sim.nodes[lead].core, payloads)));
-            while pt(|| sim.nodes[lead].core.engine.output.pop_command()).is_some() {}
+            while pt(|| core_pop_command(&mut sim.nodes[lead].core)).is_some() {}
         }
         let total = t0.elapsed().as_nanos();
         let p = PT_NS.with(|c| c.get());

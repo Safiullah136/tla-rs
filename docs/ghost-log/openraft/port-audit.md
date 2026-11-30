@@ -1122,3 +1122,44 @@ OCH-3 and OCH-4 (the same day; `coupling.md` §2.18):
 | the five handler files of the table above | the seven `hand_store` calls pass it (`Ghost(*state)`; `truncate_logs` passes `Ghost(*old(state))`) | ghost argument |
 | `engine/engine_impl.rs` | `next_progress_driven_command` names its result and ensures two clauses; one lemma call in a `proof` block | spec, ghost |
 
+## 22. OCH-5 to OCH-8 (2026-11-30): the stored entries, the requests, and `Node`
+
+**Edits to ported files** (`coupling.md` §2.20, §2.21, §2.23).
+
+| File | Edit | Kind |
+|---|---|---|
+| `entry/raft_entry.rs`, `entry/entry.rs` | `RaftEntry::payload_spec`; `new` ensures the entry carries its payload | spec |
+| `engine/engine_output.rs` | field `greq: Tracked<IoRec<Payload>>` (erased) and `take_requests`; `hand_store` ensures the record grew; five queue functions ensure `greq` is as it was | ghost field, port-own function, spec |
+| `engine/handler/leader_handler/mod.rs` | `leader_append_entries`: one loop invariant clause, ghost bindings around `hand_store`, a `proof` block, one postcondition (`batch_stored`) | spec, ghost |
+| `engine/handler/following_handler/mod.rs` | `do_append_entries`, `append_entries`: ghost bindings, a `proof` block, postconditions on the storage record | spec, ghost |
+| `engine/engine_impl.rs` | `append_entries`: one ghost binding, a `proof` block, one postcondition (`follower_append_held`) | spec, ghost |
+| `core/protocol.rs` | `write_entries`: its result named (`r`); `take_requests` called at its start (ghost effect only); a `proof` block; three postconditions. `fail_pending_reads` is `pub(super)` | spec, ghost; visibility |
+| `core/mod.rs` | `pub(crate) mod node;` | declaration |
+| eight files with a module-level `broadcast use` | the growth lemmas of the I/O records added to it | proof |
+
+No executable statement of a ported function changed. `core/node.rs` is new and port-own (§4): forwarding
+functions outside the verified region.
+
+**The reference host is no longer upstream's text where it touches the node.** `port_prelude.rs` reached into
+`core.engine`, `core.engine.state`, `core.engine.output` and the queues as `RaftCore` does; it now calls `Node`'s
+functions. The shared driver `diff_common.rs` reached in at eighteen places; they are ten prelude functions now,
+upstream's text on the original's side (`orig_prelude.rs`). A deliberate exception to "the host is upstream's
+text" (user's decision, 2026-11-30), for the same reason as raft-rs's T10: a host that can reach the state
+directly makes "every crossing goes through an interface" unfalsifiable.
+
+**The differential harness (§12) had stopped building, and what it shows now.**
+- *Stale since October.* `make_port.py` mounted the RaftOR specification only. The port has since come to import
+  the ghost-log library (`protocol::ghost_log_*`, thirteen modules), `protocol::Raft`, its two bridge modules, and
+  two `std` specifications that live in another port's shims. The harness is not in the gate, so nothing noticed.
+  `make_port.py` now mounts them; `diff.sh` no longer stops at the first differing trace (`head` closing the pipe
+  under `pipefail`).
+- *Against the pinned original: 22 of 36 identical* (3 and 5 nodes, the 18 scenarios, one seed, 1,500 steps). The
+  14 that differ are scenarios with crashes or membership changes. The first difference was read in three of
+  them: a restarted former leader campaigns in a higher term where the original restores itself (F-O2, upstream
+  #2236, ported); `change_membership` on a node that cannot write answers `ForwardToLeader` where the original
+  answers `InProgress` (F-O4, upstream #2194, ported). Both are fixes the port carries and the pin predates. The
+  other eleven were not read one by one: that they differ for the same two reasons is likely, not checked.
+- *So the harness no longer says "the port is the original" for those scenarios.* It would again against a pin
+  that has the fixes, or with the fixes switched off in the port. Neither was done.
+- *What was used instead for this step:* the port against itself, host before and host after (§2.23).
+
