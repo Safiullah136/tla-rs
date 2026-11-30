@@ -116,7 +116,8 @@ mod log_unstable;
 mod quorum;
 mod raft;
 mod raft_log;
-pub mod raw_node;
+pub(crate) mod raw_node; // [A26-2] not nameable outside the crate: a host holds a `Node`
+pub mod node; // [A26-2] the node as a host holds it (generated: scripts/raftrs_node_gen.py)
 mod read_only;
 mod status;
 pub mod storage;
@@ -137,7 +138,9 @@ pub use raft_log::{RaftLog, NO_LIMIT};
 pub use shims::raft_proto::protocompat;
 #[allow(deprecated)]
 pub use raw_node::is_empty_snap;
-pub use raw_node::{LightReady, Peer, RawNode, Ready, SnapshotStatus};
+pub use raw_node::{LightReady, Peer, Ready, SnapshotStatus};
+pub(crate) use raw_node::RawNode;
+pub use node::Node; // [A26-2]
 pub use read_only::{ReadOnlyOption, ReadState};
 pub use status::Status;
 pub use storage::{GetEntriesContext, RaftState, Storage};
@@ -150,7 +153,8 @@ pub mod prelude {
     pub use crate::ports::raftrs::config::Config;
     pub use crate::ports::raftrs::raft::Raft;
     pub use crate::ports::raftrs::storage::{RaftState, Storage};
-    pub use crate::ports::raftrs::raw_node::{Peer, RawNode, Ready, SnapshotStatus};
+    pub use crate::ports::raftrs::raw_node::{Peer, Ready, SnapshotStatus};
+    pub(crate) use crate::ports::raftrs::raw_node::RawNode;
     pub use crate::ports::raftrs::Progress;
     pub use crate::ports::raftrs::status::Status;
     pub use crate::ports::raftrs::read_only::{ReadOnlyOption, ReadState};

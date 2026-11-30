@@ -1180,6 +1180,14 @@ impl<T: Storage> RaftLog<T> {
             r is Some ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index > since_idx,
             // [A10] and applicable: at most `applied_index_upper_bound`
             r is Some ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index <= self.spec_apply_upper(),
+            // [A26-1] a non-empty run of the log, contiguous, from the store's window on, with the log's contents
+            r is Some ==> r.unwrap().len() >= 1,
+            r is Some ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == r.unwrap()@[0].index + i,
+            r is Some ==> r.unwrap()@[0].index >= self.spec_first_index(),
+            r is Some ==> forall|i: int| 0 <= i < r.unwrap().len() ==>
+                (#[trigger] r.unwrap()@[i]).term as int == self.spec_term_at(r.unwrap()@[i].index as int)
+                && r.unwrap()@[i].data@ == self.spec_data_at(r.unwrap()@[i].index as int)
+                && r.unwrap()@[i].entry_type == self.spec_type_at(r.unwrap()@[i].index as int),
     {
         let offset = cmp::max(since_idx + 1, self.first_index());
         let high = self.applied_index_upper_bound() + 1;

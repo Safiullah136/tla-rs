@@ -72,6 +72,9 @@ jobs:
       - name: I/O boundary lint (the I/O records are written by the wrappers only, A24)
         working-directory: .
         run: python3 scripts/io_boundary_lint.py
+      - name: raft-rs public surface (a host holds a Node and cannot reach into it, A26-2)
+        working-directory: .
+        run: python3 scripts/raftrs_node_gen.py --check && python3 scripts/raftrs_surface_lint.py && python3 scripts/raftrs_channel_lint.py
       - name: trusted manifest (every trusted contract of the port is listed with its reason, A16)
         working-directory: .
         run: python3 scripts/trusted_manifest_lint.py

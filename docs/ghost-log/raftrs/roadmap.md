@@ -2615,3 +2615,387 @@ The six steps that do I/O now state them of the call, in the library's forms (`s
 - No executable line changed.
 - *Gate* on `337ed72f`: all six jobs pass, 10,620 verified, 0 errors, 0 trigger notes; controls 4 of 4 rejected.
   Logs in `~/gate-logs/raftrs-iomatch-step-337ed72f`.
+
+### A26: persistence and the application as I/O; no direct access (planned 2026-11-28, branch `raftrs-io-channels`)
+
+**Why.** IOMatch is what a reader has to trust: the views of what crosses the boundary, and the records it is
+compared with. StateMatch can then stay internal, because a wrong or even fabricated state view cannot change what
+the node is seen to do. That holds only if IOMatch covers every channel through which the node's state reaches the
+outside. Today it covers the network only. Three gaps let internal state out unchecked:
+- what the host is told to persist: the hard state is tied to the replay by the Ready certificate
+  (`certs.rs` `cert_local_ok`), but the entries and the snapshot only indirectly (through StateMatch and the
+  restart contract);
+- what the application is handed: `read_states` are bound (`read_outs_ok_of`), the `committed_entries` it applies
+  are not bound at all, nor the soft state or `status()`;
+- direct access: `RawNode::raft` is `pub` (as upstream), `Raft`, `RaftCore` and `RaftLog` have 7, 30 and 7 `pub`
+  fields (part of them made `pub` for the contracts, T9), `Raft` derefs to `RaftCore`, `store()` and `mut_store()`
+  hand out the store, and `status()` borrows the node. TiKV reaches past the API at about 290 sites
+  (`../tikv/b2-survey.md`).
+
+**Goal.** Every crossing of the node's boundary is either a recorded I/O whose step contract ties it to the log
+(IOMatch), or a query whose result is a stated projection of the replay, or excluded with a reason. Nothing else is
+reachable from a host written in safe Rust.
+
+**Vocabulary.** The log's events become three pairs. `Send`/`Recv`: messages of the specification exchanged with
+peers (as now). `Expose`/`Confirm`: interactions with the host, the storage and the application that are not
+messages of the specification. `Expose(kind)` hands the outside the state as of this position of the log; it
+carries no free data, its content is a function of the replay there, and the I/O record holds what really crossed.
+`Confirm(kind)` is the outside reporting that something is done. `Set`/`Close`/`Tick` are unchanged. Both new
+events are passive (they change no specification state and LogLegal ignores them), as the `Mark` they replace.
+In raft-rs: `Ready{number, term, vote, commit}` becomes `Expose(Persist(n))` and `Persisted(n)` becomes
+`Confirm(Persisted(n))`; new are `Expose(Deliver(i))`, `Confirm(Applied(i))` and `Confirm(Compacted(i))`.
+The core's single `Entry::Mark` is split only in A26-6, because every case uses it.
+
+**The channels and how each is closed.**
+
+| Channel | Direction | Where in raft-rs | Event | Record and IOMatch |
+|---|---|---|---|---|
+| network | out / in | `Ready`/`LightReady` messages; `step` | `Send` / `Recv` | `sent` / `recvd` (A24, A25), unchanged |
+| persistence | out | `Ready.entries`, `Ready.hs`, `Ready.snapshot`, handed out by `ready()` | `Expose(Persist(n))` | `stored` gains exactly what the Ready asks to persist; the entries equal the replay's log over the range since the last `Persist`, the hard state equals the replay's term, vote and commit, the snapshot's prefix equals the replay's log prefix |
+| persistence | in | host reports (`advance`, `on_persist_ready`); `Storage` reads while running and at `new_from_store` | `Confirm(Persisted(n))` | the storage contract restated over the record: the store's view is the fold of the confirmed `stored` operations, less the host's compactions; a restart starts from the replay at the last `Persisted` |
+| storage, host-side | in | the host compacts | `Confirm(Compacted(i))` | the A23 bounds (`compact_host_ok`) as the event's condition; this is A23-3 |
+| application | out | `committed_entries` (`Ready`, `LightReady`, `take_committed_entries`) | `Expose(Deliver(i))` | `delivered` gains the entries handed out; their indices continue the last delivered one without a gap, none above the replay's commit, each equal to the replay's entry there; a snapshot handed to the application is delivered as its prefix |
+| application | out | `read_states` | (unchanged) | moved into `delivered`, the existing binding kept |
+| application | in | `advance_apply`, `advance_apply_to` | `Confirm(Applied(i))` | the applied index never passes what was delivered |
+| application | in | `propose`, `propose_conf_change`, `read_index` | segment opener as now | `requested` (an `IoRec`); a `ClientRequest`, `ProposeConfChange` or `ReadRequest` reads a request handed in at this call or earlier (the library's *within*). Not a `Recv`: clients are not nodes of the run model |
+| queries | out | soft state, `status()`, the accessors a host needs (term, leader, role, commit, applied, progress) | none | the postcondition `r == π(replay(log))`, π a small projection the reviewer reads |
+
+**No direct access.** In safe Rust a field that is not `pub` cannot be read from another crate; what remains are the
+public items. So: `RawNode::raft` and the `pub` fields of `Raft`, `RaftCore` and `RaftLog` become private or
+`pub(crate)`, the contracts reading them through `open(crate)` spec accessors (this also undoes T9); `mut_store()`
+and `store()` go, the reference host's storage writes go through wrappers that record them; `status()` returns
+copies; the query functions of the table replace the fields hosts read. A lint over the crate's public surface fails
+on a `pub` mutable field, a function returning a reference into the node, a `Deref` to an internal type, or a
+closure parameter that receives one. What stays outside is a host that uses `unsafe` on the node (a trusted
+assumption) and a host that runs past the API (TiKV's 290 sites; written as the host contract "through the API
+only" until its glue is moved to the query functions). This changes the upstream API: the change is recorded in
+the T ledger as a deliberate exception to the port rule (user's decision, 2026-11-28).
+
+**The theorem.** Per node, the certificate plus the new records' IOMatch. For the system, one new statement about the
+application rather than the specification: the sequences of entries any two nodes deliver to their applications are
+prefixes of one another (State Machine Safety lifted through `delivered`). The crash run restates the restart through
+`stored`.
+
+**Steps.**
+
+| Step | Content | Estimate |
+|---|---|---|
+| A26-1 | `delivered` + `Expose(Deliver)` + `Confirm(Applied)`; `read_states` folded in; the application-level theorem in `exec_bridge.rs` | 2–3 days |
+| A26-2 | ban direct access: visibility, accessors, removal of `store`/`mut_store`, query functions with their projections; the harness, benchmarks and differential tests moved to the API (`scripts/bench/raftrs/*` read internals today); the public-surface lint in the gate | 2–3 days |
+| A26-3 | `stored` + `Expose(Persist)` + `Confirm(Persisted)`; the certificates restated over the record; the storage contract over the record; `Confirm(Compacted)` (A23-3) | 3–5 days |
+| A26-4 | `requested` for the application's requests | 1–2 days |
+| A26-5 | the channel lint: every output position of the public API (return fields, `&mut` parameters, host-trait arguments) is covered by a record, a listed contract, or a reasoned exclusion | 1 day |
+| A26-6 | the core: `Entry::Mark` split into `Expose` and `Confirm` across the library and every case, mechanical, when no other branch is open on the core | 1–2 days |
+
+**Where to start: A26-1.** It closes the gap that matters most for what the theorem means: today State Machine
+Safety is a statement about the specification's logs and does not reach the entries the application applies. It is
+self-contained (no API change, no crash machinery), and the facts it needs exist: the view of the log equals the
+replay (StateMatch) and the commit index bounds what is handed out. Then A26-2, because it makes "the application
+channel is the public API" true, which A26-5's lint needs. A26-3 is the largest and touches the crash run (B45) and
+A23; it comes third. A26-4 to A26-6 follow.
+
+**Risks.**
+- A snapshot handed to the application replaces entries by state; its data matching the prefix is the application's
+  contract (the data is the sender's state machine), so `Deliver` of a snapshot binds the prefix, not the bytes.
+- A26-2 breaks every consumer of the internals: the in-tree harness and benchmarks, and the TiKV fork. The fork is
+  not rebuilt in this step.
+- A26-3 restates the certificates the crash run is proved over; rlimit pressure in `certs.rs` and `crash_*.rs` is
+  likely.
+- Other sessions may hold raft-rs branches; A26-6 touches every case and waits for a quiet window.
+
+**Other cases**, after raft-rs: the same table per case. delta-rs already has its storage as recorded I/O; TiKV hands
+writes to a trusted engine model; OpenRaft's storage commands share the command queue with its messages; Qdrant's
+storage actions and Kademlia's record store are to be checked.
+
+**A26-1 as built (2026-11-28/29, branch `raftrs-io-channels`).** The application channel is recorded I/O.
+
+- *Event.* `LMark::Deliver(to)` (`protocol/Raft/ghost_log.rs`), the `Expose(Deliver)` of the vocabulary: the
+  application now holds the committed prefix up to `to`. Passive, pushed at a boundary by
+  `Raft::ghost_mark_deliver` (`coupling.rs`), which requires `to` committed in the replay and keeps `inv`, the
+  certificates and the replay. The certificate library ignores it (neither a `Ready` nor a `Persisted` mark).
+- *Record.* `RawNode::delivered: IoRec<Delivery>`, `Delivery` being `Entries(Seq<Entry>)` or `Snapshot(Snapshot)`:
+  what was really handed out. Extended only by `RawNode::deliver` (`scripts/io_boundary_lint.py`), called where
+  raft-rs moves its delivery cursor `commit_since_index`: for the committed entries in `gen_light_ready`, for a
+  pending snapshot in `ready`. Both calls sit inside branches raft-rs already has: no executable branch was added.
+- *IOMatch* (`surface/bindings.rs`). `delivery_reads(u, d, s)`: every entry delivered is at a committed index of
+  `s` and its view is `s`'s entry there; a snapshot's ghost prefix is `s`'s log up to its index, committed.
+  `delivery_at`: a `Deliver` mark of the log, at a boundary, at which the delivery reads the replay.
+  `delivered_ok` (in `RawNode::wf`, opaque, used through `outputs.rs`'s lemmas): the deliveries come one after
+  another from `deliver_base` to the cursor and each is recorded. The step template states that the record only
+  grows; `gen_light_ready` states what it gained.
+- *The code's side.* `RaftLog::next_entries_since` now states its result: non-empty, contiguous, from the window on,
+  with the log's term, type and data at each index (it had stated indices only). With StateMatch (the view of the
+  log is the replay) that makes the entries handed out the replay's. For a snapshot the view below its index reads
+  the pending snapshot's prefix.
+- *Not "right after".* `delivery_follows` says a batch comes after the previous delivery, not immediately after: at a
+  restart from a store compacted past the applied index raft-rs resumes from the store's first entry
+  (`next_entries_since` takes the later of the two). Upstream's behaviour, recorded, not changed.
+- *The theorem.* `theorem_committed_stable` (`refinement_proof/committed.rs`): in a behavior, an entry a server holds
+  committed at one point is the entry any server holds committed at that index at any other point (from the
+  history variable `commit_log`, which only grows; the invariant's `StateMachineSafety` compares two servers at one
+  point). `app_bridge.rs`: a boundary of a node's log is the node's state at a step of the schedule
+  (`lemma_boundary_state`), so entries committed at two boundaries of two logs agree
+  (`theorem_committed_at_boundaries`), so two recorded deliveries agree at every index both cover
+  (`theorem_deliveries_agree`). End to end, `theorem_exec_raftrs_app`: under `theorem_exec_raftrs`'s premises, for
+  any two nodes and any two deliveries in their final records, `delivered_at` agrees at every common index.
+  `theorem_exec_raftrs` now also ensures `certs_ok`.
+- *What it does not say.* A snapshot's bytes against its prefix (the application's contract, as planned). That the
+  application applies what it was handed (`Confirm(Applied)` is not recorded yet). Nothing about `read_states`
+  changed: they keep their own binding and were not moved into `delivered`.
+- *Proof notes.* `ready` and `advance_append` assumed `gen_light_ready` left the log alone; they now carry the
+  delivery marks through (the read outputs' witnesses, the recorded components, the growth chain). The invariant
+  had to be opaque: open, `ready` no longer fit its limit. `theorem_committed_at_boundaries` runs at rlimit 100 in
+  its own solver (the composition's definitions in scope).
+- *Negative controls* (`scripts/app_channel_negative_controls.sh`, 2026-11-29; each verifies the one function that
+  must fail): all five rejected. A delivered entry need not be the replay's, need not be committed, a mark need not
+  sit at a boundary, a snapshot need not be the replay's prefix: `theorem_deliveries_agree` fails each time.
+  `next_entries_since` saying nothing of its contents: `gen_light_ready` fails.
+- *Gate.* At `6faddad0` (2026-11-29, main `771d3177` merged in): format, test, lint, rolling, drift, mako pass;
+  rolling 10,643 verified / 0 errors, no trigger note; the raft-rs audit index regenerated (bindings +7, views +1).
+  Logs `~/gate-logs/raftrs-io-channels-6faddad0`. Branch pushed, not merged. Next: A26-2.
+
+**A26-2 as built (2026-11-29, branch `raftrs-io-channels`).** A host outside the crate cannot reach into the node.
+
+- *Not by making the fields private.* The plan was `pub(crate)` fields with `open(crate)` accessors. Tried on one
+  field (`RawNode::raft`): Verus then treats `RawNode` as an opaque datatype, and no field expression is allowed in
+  the contract of a public function or in a public open spec function. Every one of them reported (43 functions at
+  the first field alone: the step template, `wf`, the run model's `rn_call`, the compaction and application
+  theorems), and each contract would have to be rewritten through accessors. Not done.
+- *By a wrapper.* `RawNode` stays as it is, and it and its module become `pub(crate)` (`mod.rs`; the prelude too):
+  outside the crate the type cannot be named. A host holds `Node<T>` (`node.rs`): one private field, the wrapped
+  node, and the node's functions forwarded one by one. `Node::view` (`self@`) is the wrapped node for specifications
+  only. Each forwarding function carries `RawNode`'s contract restated over `self@` (the step template for the
+  steps), so a `Node`'s calls are the wrapped node's calls and the run theorems read `node@`. The file is
+  generated from `raw_node.rs` (`scripts/raftrs_node_gen.py`; `--check` in the gate's lint job): the contracts are
+  copied by the script, not by hand. No proof of the port changed. Inside the crate (the in-tree harness mounts the
+  port as its own modules, Qdrant's host) `RawNode` is still reachable: the barrier is the crate boundary, which is
+  where an external host (the fork a TiKV build links) sits.
+- *What a host can call.* 33 forwarded functions (the two gated constructors, `step`, `tick`, `propose`, `ready`,
+  the `advance` family, ...), `store` / `mut_store`, and three queries whose results are projections of the
+  replay: `term`, `commit`, `is_leader` (`r == π(replay(log))`, proved from StateMatch; the reviewer reads π).
+  Not forwarded: `new` (ungated), `propose_conf_change` and `apply_conf_change` (outside the verified region in
+  `RawNode`; `apply_conf_change_v2` is forwarded), `status` (it borrows the progress tracker),
+  `with_default_logger` (a feature this crate lacks).
+- *Different from the plan: the store stays reachable.* `store()` and `mut_store()` are kept. The store is the
+  host's own component, and in the port the host has no other handle on it (raft-rs's `MemStorage` shared one
+  through `Arc`, removed at T7); the in-tree harness writes through `mut_store` at 74 sites. What the host may write
+  is the storage contract, which A26-3 restates over a record.
+- *The check.* `scripts/raftrs_surface_lint.py` (lint job): `raw_node` crate-private and `RawNode` not re-exported
+  `pub`; `Node`'s field private; no `Deref`-like impl; no public function of `Node` returning a reference besides
+  the three listed (`store`, `mut_store`, `snap`), none taking a closure.
+- *Left open.* More queries as hosts need them (leader id, applied index, progress: each with its projection; the
+  leader id is not a field of the specification's state). `Raft` and the other re-exports of `mod.rs` are still
+  public: a host can build a `Raft` of its own, which is not a node of the theorem. A host using `unsafe`. The
+  TiKV fork is not rebuilt on `Node`: its roughly 290 direct accesses now fail to compile there until moved to the
+  queries. The port ledger has the change as T10 (`port-audit.md`).
+- *Gate.* At `aa8f5453` (2026-11-29): format, test, lint (with the two new checks), rolling, drift, mako pass;
+  rolling 10,680 verified / 0 errors, no trigger note; audit indexes match. Logs
+  `~/gate-logs/raftrs-io-channels-aa8f5453`. Branch pushed, not merged. Next: A26-3.
+
+**A26-3a as built (2026-11-29, branch `raftrs-io-channels`).** What the host is told to persist is recorded I/O.
+
+- *Event.* The existing `Ready` mark is the `Expose(Persist)`: `ready` pushes one, and so does `advance_append` for
+  the `LightReady`. No new mark.
+- *Record.* `RawNode::stored: IoRec<Persist>`, `Persist` holding what one `Ready` or `LightReady` hands out to
+  persist: the entries (`Ready.entries`), the hard state if it changed (`Ready.hs`), a pending snapshot
+  (`Ready.snapshot`), a `LightReady`'s commit index. Extended only by `RawNode::persist_out`
+  (`scripts/io_boundary_lint.py`), called right after the mark in `ready` and in `advance_append`.
+- *IOMatch* (`surface/bindings.rs`). `persist_reads(u, x, s)`: the entries are `s`'s log, one after another,
+  through its end; the hard state is `s`'s term, vote and commit index (`hs_reads`, what the certificate already
+  said of the mark's hard state); a snapshot's prefix is `s`'s committed prefix up to its index; a commit index is
+  `s`'s. `persist_at`: a `Ready` mark with the element's number, at a boundary, at which it reads the replay.
+  `stored_ok` (in `RawNode::wf`, opaque). The step template states the record only grows.
+- *The code's side.* `lemma_ready_persist_reads`: the unstable window is the log's tail (the view reads it), the
+  hard state is the state's, a pending snapshot is the prefix. `Ready::default` now states it carries no hard state
+  (it stated its read states only), so the element's hard state is the one `ready` set or none.
+- *What it does not say yet (A26-3b).* Nothing consumes the record: the storage contract (`persist_contract`, the
+  restart's `restart_cert_ok`) is still stated on the store against the node's state, and the host's reports
+  (`Persisted`) and compactions are not tied to it.
+- *Negative controls* (`scripts/persist_channel_negative_controls.sh`): four, all rejected. `ready` handing out the
+  previous hard state (`RawNode::ready` fails), `advance_append` the previous commit index
+  (`RawNode::advance_append` fails), the unstable entries not consecutive, the hard state's commit read from the
+  applied index (`lemma_ready_persist_reads` fails twice). The first run labelled the first control "accepted":
+  the script matched "0 verified, 1 errors" and `ready`'s line is "1 verified, 1 errors"; the verdict now asks for
+  a definite failure in the output.
+- *Gate.* `d63e3714`, the six jobs green on a clean pushed tree: 10,687 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-d63e3714`. Branch pushed, not merged.
+
+**A26-3b, first step, as built (2026-11-29, branch `raftrs-io-channels`).** The storage contract's window and
+snapshot clauses, from the record.
+
+- *What was wrong.* `persist_storage_ok`, a precondition of `advance`, asks the host that the store agrees with
+  the node's unstable window (`persisted_window_matches`) and pending snapshot. Since A26-2 a host cannot see
+  either: the contract was about state behind the interface.
+- *The host's half* (`surface/bindings.rs`). `store_holds(store, x)`: every entry of the element `x` reads back
+  from the store at its index (term, data, type), and a snapshot of `x` is the store's (position, term there). It
+  names the store and what crossed, nothing of the node.
+- *The node's half.* `RawNode::window_as_handed()`: the unstable entries are the last element's, a pending
+  snapshot is its snapshot. Opaque. `ready` ensures it, and `handed_out(rd)`: the record's last element is what
+  the `Ready` carries (number, entries, hard state, snapshot), so the host reads the element off the `Ready`.
+- *The lemma.* `lemma_storage_of_record` (on `RawNode`, and on `Node` for a host): `wf`, `window_as_handed` and
+  `store_holds(store, stored.last())` give `persisted_window_matches`, `persisted_snapshot_matches`, and, with
+  the exec-checked `persist_records_ok` and `store_hs_core_ok`, `persist_storage_ok`.
+- *What stays the host's premise.*
+  - `window_as_handed` between `ready` and `advance`. A host that calls `advance` on the `Ready` it just took has
+    it from `ready`. No function is proved to keep it: a host that steps the node in between (asynchronous
+    persistence) still owes it, as it owed `persisted_window_matches` before. Proving it kept needs either a
+    clause through every step ("no entry joined the window") or the history argument upstream relies on (the
+    last entry's index and term, checked by `stable_entries`, identify the window).
+  - `store_hs_core_ok`, the hard-state clause: it compares the stored commit with the node's window and commit
+    index. Not restated.
+  - `Node::mut_store` is outside the verified region: a verified host knows nothing of the node after it.
+- *Not done.* The restart (`restart_cert_ok` from the record: the store is the fold of the confirmed elements,
+  not the last one), the `Persisted` report tied to the record, `Confirm(Compacted)` (A23-3).
+- *`ready`'s resource limit.* The first form (the two predicates over `self`, revealed in `ready`) put `ready`
+  over its limit. They are now over plain arguments (`handed_window`, `handed_elem`), opaque, established by one
+  lemma (`lemma_handed_push`).
+- *Negative controls* (`scripts/persist_channel_negative_controls.sh`, 5 and 6): `store_holds` without the
+  entries' terms, `handed_window` without the entries; `lemma_storage_of_record` must fail on both.
+  Six of six rejected.
+- *Gate.* `4656a7c8`, the six jobs green on a clean pushed tree: 10,690 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-4656a7c8`. Branch pushed, not merged.
+
+**A26-3b, second step, as built (2026-11-29, branch `raftrs-io-channels`).** The restart's store clauses, from the
+record. The asynchronous case of the first step stays the host's premise (user's decision, 2026-11-29).
+
+- *What the restart asks.* `lemma_restart_cert_of_store` takes a certificate `k` and asks the host that the store
+  holds `k`'s hard state (`store.spec_hard_state() == k.durable`) and `k`'s log (`store_log_agrees`): the store
+  against the replay at a `Ready` mark, which a host cannot see.
+- *The node's half.* `RawNode::cert_as_handed()` (opaque, `handed_cert`): the last certificate's state is the
+  replay's, its hard state the node's, and a hard state on the record's last element is that one. `ready` ensures
+  it beside `window_as_handed`.
+- *The lemma.* `lemma_restart_of_record` (on `RawNode` and on `Node`): `wf`, the two facts from `ready`,
+  `store_holds(store, stored.last())`, no snapshot on the element, and the store ending where the element's
+  entries end, give `store_log_agrees(u, store, last_cert().view.log)`; and when the element carries a hard state
+  and the store has it, `store.spec_hard_state() == last_cert().durable`. Below the element's entries the log is
+  the store's already (the view reads the store there), which is why the last element alone is enough and no
+  fold over the record is needed at this point of a run.
+- *Scope.* The point right after `ready`, the host having persisted that Ready and called nothing else on the
+  node: the same point as the first step. Left as the host's premise: an element with a snapshot; an element
+  without a hard state (the store then keeps an earlier one, and nothing here says it is the certificate's);
+  the configuration clauses of `lemma_restart_cert_of_store` (the stored `ConfState`, the apply order), which are
+  about what the application applied; a crash later than this point (the durable certificate is then an earlier
+  Ready's, and the store is that element's plus what came after).
+- *Not done.* The `Persisted` report tied to the record (`on_persist_ready`, `advance`: the report names an
+  element of `stored`), `Confirm(Compacted)` (A23-3).
+- *Negative controls* (7 and 8): `handed_cert` without the state clause; `lemma_restart_of_record` without the
+  premise on the store's last index. `lemma_restart_of_record` must fail on both.
+  Eight of eight rejected.
+- *Gate.* `b4271bc5`, the six jobs green on a clean pushed tree: 10,693 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-b4271bc5`. Branch pushed, not merged.
+
+**A26-3b, third step, as built (2026-11-29, branch `raftrs-io-channels`).** The host's reports as recorded I/O.
+
+- *Event.* The existing `Persisted(n)` mark is the `Confirm(Persisted(n))`: `on_persist_ready(number)` pushes one
+  (`advance` and `advance_append` report through it). No new mark.
+- *Record.* `RawNode::reported: IoRec<u64>`, the numbers the host reported. Extended only by `RawNode::report_in`
+  (`scripts/io_boundary_lint.py`), called right after the mark.
+- *IOMatch* (`surface/bindings.rs`). `reported_ok` (in `RawNode::wf`, opaque): every element of the record is a
+  `Persisted` mark of the log with that number. `on_persist_ready` states that the record gained exactly its
+  argument; the step template that the record only grows.
+- *The converse is structural, not proved.* That the log holds no `Persisted` mark but at a report: the mark has
+  one writer (`Raft::ghost_mark_persisted`), called at one place, followed by `report_in`
+  (`scripts/raftrs_surface_lint.py` fails otherwise). A proof would put "no `Persisted` mark written" through
+  every step, as `no_recvs` is for `Recv`. The restart's `Persisted(0)` is written by the constructor before the
+  incarnation's first step and is no report.
+- *What a report does not carry.* `on_persist_ready` asks nothing of the store: the report is the host's word
+  that the Readies up to `n` are persisted, and the crash run takes the durable certificate from it. The store
+  is tied to a certificate only at the restart (`restart_cert_ok`, and from the record at the point the second
+  step covers).
+- *Negative controls* (9 and 10): `report_in` without its premise on the mark (`report_in` must fail);
+  `on_persist_ready` without the call (`on_persist_ready` must fail).
+  Ten of ten rejected.
+- *Gate.* `19cddc87`, the six jobs green on a clean pushed tree: 10,697 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-19cddc87`. Branch pushed, not merged.
+
+**A26-3b, fourth step = A23-3, as built (2026-11-29, branch `raftrs-io-channels`).** Compaction in the run theorem.
+
+- *No event.* The plan gave compaction an event, `Confirm(Compacted(i))`. A compaction is the host's write to its
+  own store (`MemStorageCore::compact` through `mut_store`): no function of the node is called, so nothing writes
+  the ghost log at that moment, and raft-rs has no call a mark could ride on. Adding one would add an entry point
+  upstream does not have. The compaction is therefore a host step of the run, and its condition a premise of the
+  run, not an event of the log.
+- *The run* (`compact.rs`). `rn_host(a, b)`: the host left the node alone, or compacted its store within the
+  bounds (`node_compacted` and `compact_host_ok`). `rn_call_h(a, b)`: a call that began from `a` or from `a`
+  compacted. `rn_run_ok_h`: `rn_run_ok` with `rn_call_h` between consecutive boundary states.
+- *The theorem.* `lemma_host_then_call`: a compaction before a call is absorbed by the call (same ghost log,
+  records and constants, and the invariant, by `theorem_compact_keeps_wf`). `lemma_run_h`: a run with compactions
+  is a run `theorem_exec_raftrs` covers. `theorem_exec_raftrs_compact`: `theorem_exec_raftrs` with `rn_run_ok_h`
+  in the premise, the conclusion unchanged. `theorem_exec_raftrs` and the run model are untouched.
+- *What it says and does not.* The host's bounds (`compact_host_ok`: the new first index is an applied position,
+  at or below the persisted commit index) are now in the statement of a run theorem. The host's other store
+  writes between calls (a Ready's entries, a snapshot, the hard state) are still not named by the run: their
+  result is `advance`'s precondition, and from the record at the point the first and second steps cover. The
+  crash run (`theorem_crash_run`) and the application theorem (`theorem_exec_raftrs_app`) are not restated with
+  compactions; the same lemma (`lemma_run_h`) would carry the second.
+- *Negative control* (`scripts/compact_negative_controls.sh`, 7): `rn_host` without `compact_host_ok`;
+  `lemma_host_then_call` must fail.
+  Seven of seven rejected.
+- *Gate (A26-3 closed).* `1edaf6f1`, the six jobs green on a clean pushed tree: 10,701 verified, 0 errors, 0 trigger
+  notes; logs in `~/gate-logs/raftrs-io-channels-1edaf6f1`. Branch pushed, not merged.
+
+**A26-4 as built (2026-11-29, branch `raftrs-io-channels`).** The application's requests, by the structural route
+(user's decision, 2026-11-29).
+
+- *Why not the plan's statement.* The plan asked that every `ClientRequest`, `ProposeConfChange` or `ReadRequest`
+  of the log read a request handed in. That is a statement about what the log does *not* hold, so every function
+  of the core that may write the log would carry "the requests this call closes read this message", as the
+  receive half does (`recvs_of`, 56 places in `raft.rs`); and a leader's entries have three sources (its own
+  application, a follower's forwarded `MsgPropose`, the empty entry of an election or of the automatic leave), so
+  the binding is not to this node's record alone. Estimated two to four days in the functions closest to their
+  resource limits. Not done.
+- *Record.* `RawNode::requested: IoRec<Request>`, `Request` a proposal's payload or a read's context. Extended
+  only by `RawNode::request_in` (`scripts/io_boundary_lint.py`), called in `propose` right after the entry is
+  built and in `read_index`. `read_index` states the record gained its context; `propose` that it gained one
+  proposal (its payload is an `impl Into<Bytes>`, which a contract cannot name before the conversion; the element
+  recorded is the built entry's payload). The step template states the record only grows.
+- *What is proved.* `Raft::append_entry`, the one writer of a `ClientRequest` or a `ProposeConfChange`, ensures
+  `prop_closed`: the log ends with the close of the action whose value (or change) is the handed entry's payload
+  as the views read it (`prop_label`). So a leader cannot close a request with a value other than the entry's.
+- *What is structural* (`scripts/raftrs_surface_lint.py`). The two labels are built at one place; `append_entry`
+  is called at three, with these arguments: the automatic leave's empty configuration entry, a new leader's empty
+  entry, the proposal message's entries; `propose` records the payload right after building the entry. From
+  `propose` to `append_entry` the entry travels in the message `step` is handed, which no contract follows.
+- *One upstream behaviour to know.* Before `append_entry`, `check_conf_change_proposals` replaces a configuration
+  entry it refuses by an empty normal entry: the value the log gains is then the empty payload's, not what the
+  application proposed. `append_entry`'s statement is about the entry it is handed, after that replacement.
+- *Not covered.* `ReadRequest` against the record (the read path's binding stays what A13 proved of the outputs);
+  `propose_conf_change` (outside the verified region in `RawNode`, not forwarded by `Node`); a follower's
+  forwarded proposal as a recorded receive.
+- *Negative controls* (`scripts/request_channel_negative_controls.sh`): `prop_label` reading the entry's context
+  (`Raft::append_entry` must fail); `propose` without the record (`RawNode::propose` must fail); `read_index`
+  recording an empty context (`RawNode::read_index` must fail).
+  Three of three rejected.
+
+**A26-5 as built (2026-11-29, branch `raftrs-io-channels`).** The channel table and its lint.
+
+- *The table* (`scripts/raftrs_channel_lint.py`; `--table` prints it). Every position at which something crosses
+  between the node and the outside, with one kind each: every parameter and the return value of every public
+  function of `Node`; every public accessor of `Ready` and `LightReady`; every executable method of the `Storage`
+  trait. Kinds: `record:<field>` (on an I/O record, bound to the log by that record's IOMatch), `contract` (bound
+  by a pre- or postcondition), `query` (a projection of the replay), `config` (a constructor's argument, gated),
+  `status` (an error code or flag), `ready` (the object whose fields are classified at their accessors), `proof`,
+  and `open` (crosses, nothing binds it, the reason beside it).
+- *The lint* (lint job of `scripts/ci_local.sh`, CI). Fails when a public function, an accessor or a trait method
+  is not in the table, when one's positions differ from the table's, or when a `record:` names a field `RawNode`
+  does not have. A change of the API reaches the table before the gate.
+- *The count today.* 85 positions: record 21, contract 23, query 3, config 5, status 9, ready 4, proof 4, open 16.
+- *The open ones.* The logger (two); `propose`'s context (carried in the entry, the views read the payload only);
+  `transfer_leader`'s target (a host command, any target is the specification's); the progress hints
+  (`report_unreachable`, `report_snapshot`: three); `on_entries_fetched`'s context (asynchronous fetching, not
+  scheduled); the local knobs (`set_priority`, `skip_bcast_commit`, `set_batch_append`); `mut_store` (the host's
+  store, outside the verified region); `apply_conf_change_v2`'s returned `ConfState` (its `Ok` is bound, its
+  content is not); `snap` (the pending snapshot, no contract at this function); `Ready::ss` (the soft state: no
+  contract binds leader id and role to the replay); `Ready::must_sync` (advisory).
+- *What the table is and is not.* The lint checks that the table is complete against the code's signatures; it
+  does not check that a kind is right. The kinds were assigned by reading each function's contract; three were
+  wrong at first and corrected against the contracts (`apply_conf_change_v2`'s result, `snap`, `transfer_leader`'s
+  target). A `contract` row says a clause exists, not how much it says: the `Storage` rows and `advance`'s `rd`
+  are as strong as the contracts the earlier steps describe. Not in the table: `Status` (not forwarded by
+  `Node`), anything a host does with `unsafe`.
+- *Gate (A26-4 and A26-5).* `36c5d3f9`, the six jobs green on a clean pushed tree: 10,702 verified, 0 errors, 0
+  trigger notes; logs in `~/gate-logs/raftrs-io-channels-36c5d3f9`.
+- *Merge gate (A26-1 to A26-5).* `b92b0954`, the branch with `origin/main` (`1ebc8264`) merged in, no conflict:
+  the six jobs green on a clean pushed tree, 10,709 verified, 0 errors, 0 trigger notes; logs in
+  `~/gate-logs/raftrs-io-channels-b92b0954`. Merged into `main` on the user's request (2026-11-29). A26-6 follows on
+  its own branch.

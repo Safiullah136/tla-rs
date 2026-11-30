@@ -47,6 +47,15 @@ macro_rules! step_contract {
                     // [A20-2] the I/O records only grow; the node's identity and receive base stay
                     $crate::protocol::ghost_log_exec::grows(old($this).sent@@, $this.sent@@),
                     $crate::protocol::ghost_log_exec::grows(old($this).recvd@@, $this.recvd@@),
+                    // [A26-1] and so does the application's record; its base stays
+                    $crate::protocol::ghost_log_exec::grows(old($this).delivered@@, $this.delivered@@),
+                    $this.deliver_base@ == old($this).deliver_base@,
+                    // [A26-3] and the persistence record
+                    $crate::protocol::ghost_log_exec::grows(old($this).stored@@, $this.stored@@),
+                    // [A26-3b] and the host's reports
+                    $crate::protocol::ghost_log_exec::grows(old($this).reported@@, $this.reported@@),
+                    // [A26-4] and the application's requests
+                    $crate::protocol::ghost_log_exec::grows(old($this).requested@@, $this.requested@@),
                     $this.recv_base@ == old($this).recv_base@,
                     $this.raft.c == old($this).raft.c,
                     $this.raft.universe() == old($this).raft.universe(),

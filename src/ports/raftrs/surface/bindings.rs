@@ -307,4 +307,213 @@ pub broadcast proof fn lemma_recv_step_none(r0: Seq<Message>, r1: Seq<Message>, 
     assert(r0 =~= r1.subrange(0, r0.len() as int)) by { assert(r1.take(r0.len() as int) == r0); }
 }
 
+
+// ---------------------------------------------------------------
+// [A26-1] The application channel: what is delivered to the application
+// ---------------------------------------------------------------
+
+/// [A26-1] One delivery to the application: the committed entries a `LightReady` hands it, or a snapshot that
+/// replaces its state. The element of the record `RawNode::delivered` (what really crossed).
+pub enum Delivery {
+    Entries(Seq<Entry>),
+    Snapshot(Snapshot),
+}
+
+/// [A26-1] The `Expose(Deliver)` mark recording a delivery up to index `to`.
+pub open spec fn deliver_mark_of(to: u64) -> GEntry {
+    GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Deliver(to))
+}
+
+/// [A26-1] The index a delivery brings the application to.
+pub open spec fn delivery_to(d: Delivery) -> int {
+    match d {
+        Delivery::Entries(es) => if es.len() > 0 { es.last().index as int } else { 0 },
+        Delivery::Snapshot(sn) => sn.spec_metadata().index as int,
+    }
+}
+
+/// [A26-1] A delivery continues the application's sequence from `prev`: entries come after it, one after another; a
+/// snapshot does not go back. (Not "right after": a store compacted past the applied index at a restart makes
+/// raft-rs resume from the store's first entry, `RaftLog::next_entries_since`.)
+pub open spec fn delivery_follows(d: Delivery, prev: int) -> bool {
+    match d {
+        Delivery::Entries(es) => {
+            &&& es.len() > 0
+            &&& es[0].index as int > prev
+            &&& forall|i: int| 0 <= i < es.len() ==> #[trigger] es[i].index as int == es[0].index + i
+        }
+        Delivery::Snapshot(sn) => sn.spec_metadata().index as int >= prev,
+    }
+}
+
+/// [A26-1] IOMatch of one delivery against the spec state `s` at its mark: every entry delivered is committed in `s`
+/// and is `s`'s entry at its index; a snapshot is `s`'s committed prefix up to its index.
+pub open spec fn delivery_reads(u: Set<u64>, d: Delivery, s: LState) -> bool {
+    match d {
+        Delivery::Entries(es) => forall|i: int| 0 <= i < es.len() ==> {
+            &&& 1 <= (#[trigger] es[i]).index && es[i].index as int <= s.commit_index && es[i].index as int <= s.log.len()
+            &&& entry_view(u, es[i]) == s.log[es[i].index - 1]
+        },
+        Delivery::Snapshot(sn) => {
+            &&& sn.spec_metadata().index as int <= s.commit_index && sn.spec_metadata().index as int <= s.log.len()
+            &&& sn.prefix@ == s.log.take(sn.spec_metadata().index as int)
+        },
+    }
+}
+
+/// [A26-1] Position `p` of the log holds the `Expose(Deliver)` mark of delivery `x`, which reads the replay there.
+pub open spec fn delivery_at(u: Set<u64>, x: Delivery, l: Seq<GEntry>, p: int) -> bool {
+    &&& 0 <= p < l.len()
+    &&& l[p] == deliver_mark_of(delivery_to(x) as u64)
+    &&& fully_closed(l.take(p)) // a boundary: the replay there is a state of the node's run
+    &&& delivery_reads(u, x, replay(l.take(p)))
+}
+
+/// [A26-1] The delivery is recorded in the log: a mark at which it reads the replay.
+pub open spec fn delivery_recorded(u: Set<u64>, x: Delivery, l: Seq<GEntry>) -> bool {
+    exists|p: int| #[trigger] delivery_at(u, x, l, p)
+}
+
+/// [A26-1] IOMatch of the application channel over the node's lifetime: the deliveries `d` follow one another from
+/// `base` (where this incarnation's application started) up to the node's cursor, and each is recorded by an
+/// `Expose(Deliver)` mark of the log at which it reads the replay. Opaque: a step's proof uses it through
+/// `outputs.rs`'s lemmas (growth, a delivery, a fresh node).
+#[verifier::opaque]
+pub open spec fn delivered_ok(d: Seq<Delivery>, base: int, cursor: int, u: Set<u64>, l: Seq<GEntry>) -> bool {
+    &&& forall|k: int| 0 <= k < d.len() ==> delivery_follows(#[trigger] d[k], if k == 0 { base } else { delivery_to(d[k - 1]) })
+    &&& cursor == (if d.len() == 0 { base } else { delivery_to(d.last()) })
+    &&& forall|k: int| 0 <= k < d.len() ==> delivery_recorded(u, #[trigger] d[k], l)
+}
+
+
+// ---------------------------------------------------------------
+// [A26-3] The persistence channel: what the host is told to persist
+// ---------------------------------------------------------------
+
+/// [A26-3] What one `Ready` (or `LightReady`) hands the host to persist: the entries to append, the hard state if
+/// it changed, a snapshot to install, and a `LightReady`'s commit index. The element of the record
+/// `RawNode::stored` (what really crossed).
+pub struct Persist {
+    pub number: u64,
+    pub entries: Seq<Entry>,
+    pub hs: Option<crate::ports::raftrs::eraftpb::HardState>,
+    pub snapshot: Option<Snapshot>,
+    pub commit: Option<u64>,
+}
+
+/// [A26-3] A hard state is the spec state's term, vote and commit index.
+pub open spec fn hs_reads(u: Set<u64>, h: crate::ports::raftrs::eraftpb::HardState, s: LState) -> bool {
+    &&& s.current_term == h.term as int
+    &&& s.commit_index == h.commit as int
+    &&& s.has_voted == (h.vote != 0)
+    &&& s.voted_for == (if h.vote == 0 { 0int } else { rank(u, h.vote) })
+}
+
+/// [A26-3] IOMatch of what is handed out to persist against the spec state `s` at its `Ready` mark
+/// (`Expose(Persist)`): the entries are `s`'s log, one after another, through its end; the hard state is `s`'s; a
+/// snapshot is `s`'s committed prefix up to its index; a commit index is `s`'s.
+pub open spec fn persist_reads(u: Set<u64>, x: Persist, s: LState) -> bool {
+    &&& forall|i: int| 0 <= i < x.entries.len() ==> {
+            &&& 1 <= (#[trigger] x.entries[i]).index && x.entries[i].index as int <= s.log.len()
+            &&& x.entries[i].index as int == x.entries[0].index + i
+            &&& entry_view(u, x.entries[i]) == s.log[x.entries[i].index - 1]
+        }
+    &&& x.entries.len() > 0 ==> x.entries.last().index as int == s.log.len()
+    &&& x.hs is Some ==> hs_reads(u, x.hs.unwrap(), s)
+    &&& x.snapshot is Some ==> {
+            let sn = x.snapshot.unwrap();
+            &&& sn.spec_metadata().index as int <= s.commit_index && sn.spec_metadata().index as int <= s.log.len()
+            &&& sn.prefix@ == s.log.take(sn.spec_metadata().index as int)
+        }
+    &&& x.commit is Some ==> x.commit.unwrap() as int == s.commit_index
+}
+
+/// [A26-3] Position `p` of the log holds the `Ready` mark numbered as `x`, at a boundary, at which `x` reads the replay.
+pub open spec fn persist_at(u: Set<u64>, x: Persist, l: Seq<GEntry>, p: int) -> bool {
+    &&& 0 <= p < l.len()
+    &&& (match l[p] {
+            GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Ready { number, term, vote, commit }) => number == x.number,
+            _ => false,
+        })
+    &&& fully_closed(l.take(p))
+    &&& persist_reads(u, x, replay(l.take(p)))
+}
+
+pub open spec fn persist_recorded(u: Set<u64>, x: Persist, l: Seq<GEntry>) -> bool {
+    exists|p: int| #[trigger] persist_at(u, x, l, p)
+}
+
+/// [A26-3] IOMatch of the persistence channel over the node's lifetime: everything handed out to persist is
+/// recorded by a `Ready` mark of the log at which it reads the replay. Opaque (used through `outputs.rs`'s lemmas).
+#[verifier::opaque]
+pub open spec fn stored_ok(d: Seq<Persist>, u: Set<u64>, l: Seq<GEntry>) -> bool {
+    forall|k: int| 0 <= k < d.len() ==> persist_recorded(u, #[trigger] d[k], l)
+}
+
+// ---------------------------------------------------------------
+// [A26-4] The application's requests
+// ---------------------------------------------------------------
+
+/// [A26-4] What the application hands in: a proposal's payload, a read's context. The element of the record
+/// `RawNode::requested` (what really crossed).
+pub enum Request {
+    Propose { data: Seq<u8> },
+    Read { ctx: Seq<u8> },
+}
+
+/// [A26-4] The action an appended entry closes, read off the entry: a command's value, a configuration entry's
+/// change.
+pub open spec fn prop_label(u: Set<u64>, e: Entry) -> crate::protocol::Raft::ghost_log::ActionLabel {
+    if crate::ports::raftrs::surface::views::is_conf_type(e.entry_type) {
+        crate::protocol::Raft::ghost_log::ActionLabel::ProposeConfChange { change: crate::ports::raftrs::surface::views::change_view(u, e.entry_type, e.data@) }
+    } else {
+        crate::protocol::Raft::ghost_log::ActionLabel::ClientRequest { value: crate::ports::raftrs::surface::views::entry_value_view(e.entry_type, e.data@) }
+    }
+}
+
+/// [A26-4] The log ends with the close of the action that appends `e`: the value (or the change) the leader's log
+/// gained is `e`'s payload as the views read it. What `Raft::append_entry`, the one writer of a `ClientRequest` or
+/// `ProposeConfChange`, states of the entry it was handed. Opaque.
+#[verifier::opaque]
+pub open spec fn prop_closed(l: Seq<GEntry>, u: Set<u64>, e: Entry) -> bool {
+    l.len() > 0 && l.last() == GEntry::Close(prop_label(u, e))
+}
+
+/// [A26-3b] IOMatch of the host's reports "persisted up to `n`" (`Confirm(Persisted)`): position `p` of the log
+/// holds the `Persisted` mark with the number handed in.
+pub open spec fn report_at(n: u64, l: Seq<GEntry>, p: int) -> bool {
+    0 <= p < l.len() && l[p] == GEntry::Mark(crate::protocol::Raft::ghost_log::LMark::Persisted(n))
+}
+
+pub open spec fn report_recorded(n: u64, l: Seq<GEntry>) -> bool {
+    exists|p: int| #[trigger] report_at(n, l, p)
+}
+
+/// [A26-3b] Over the node's lifetime: every report the host made (`RawNode::reported`, what really crossed) is a
+/// `Persisted` mark of the log with that number. Opaque (used through `outputs.rs`'s lemmas). The converse, that
+/// no `Persisted` mark is written but at a report, is structural: one function writes the mark, called at one
+/// place, beside the record's one extension (`scripts/raftrs_surface_lint.py`).
+#[verifier::opaque]
+pub open spec fn reported_ok(d: Seq<u64>, l: Seq<GEntry>) -> bool {
+    forall|k: int| #![trigger d[k]] 0 <= k < d.len() ==> report_recorded(d[k], l)
+}
+
+/// [A26-3b] The storage contract over the record: the store holds what the element `x` of `RawNode::stored` handed
+/// out to persist. Every entry of `x` reads back at its index, and a snapshot of `x` is the store's (its position
+/// and the term there). Stated on the store and on what crossed only: nothing of the node's state is named, so a
+/// host can establish it from its own storage code.
+pub open spec fn store_holds<T: crate::ports::raftrs::Storage>(store: T, x: Persist) -> bool {
+    &&& forall|i: int| 0 <= i < x.entries.len() ==> {
+            let e = #[trigger] x.entries[i];
+            &&& store.spec_entry_term(e.index as int) == e.term as int
+            &&& store.spec_entry_data(e.index as int) == e.data@
+            &&& store.spec_entry_type(e.index as int) == e.entry_type
+        }
+    &&& x.snapshot is Some ==> {
+            let m = x.snapshot.unwrap().spec_metadata();
+            &&& store.spec_snapshot_index() == m.index as int
+            &&& store.spec_entry_term(m.index as int) == m.term as int
+        }
+}
+
 } // verus!
