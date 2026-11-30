@@ -975,6 +975,8 @@ impl Engine
         ensures self.state.io_state.apply_progress == old(self).state.io_state.apply_progress,   // [A24, phase 2] the commit moves at the carrier's step, not here
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, crate::ports::openraft::coupling::follow::ae_reads(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), old(self).state.universe(), *vote, segment)),   // [A20-7] the receipts read the request's components
             r is Ok ==> self.state.io_state.log_progress.accepted is Some,
+            // [OCH-5] IOMatch of the storage channel at the step: the entries an accepted request had appended are, entry by entry, what the log now holds
+            r is Ok ==> crate::ports::openraft::coupling::stream::follower_append_held(self.state, old(self).output.gstore@@, self.output.gstore@@),
             self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame0(old(self).output, self.output), self.output.gsent == old(self).output.gsent, crate::protocol::ghost_log_io::sent_same(old(self).output.gsent@@, self.output.gsent@@),   // [O4-4] the commit step at the request's vote is owed (coupling.md §2.9)
             crate::protocol::ghost_log_io::recvd_gains(old(self).output.grecvd@@, self.output.grecvd@@, crate::ports::openraft::coupling::recv::ae_trx(old(self).state.universe(), *vote, segment)),   // [A24] the receive wrapper for an AppendEntries request: its components join the receive record
             Engine::recv_step(*old(self), *self),   // [§8.6] IOMatch at the step against the log, in the library's form
@@ -1033,6 +1035,7 @@ impl Engine
         }
         let ghost o1 = self.output;   // [O4-4]
         proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); reveal(crate::ports::openraft::shims::verus_glue::io_demoted); } }   // [O3] the accepted io is at most the (committed) vote ([fix, F-O2] a committed vote is not demoted)
+        let ghost st_h = self.state;   // [OCH-5] the state the handler starts from
         FollowingHandler::append_entries(&leader_vote, &mut self.config, &mut self.state, &mut self.output, segment.prev_log_id, segment.entries);
         proof { Engine::lemma_out_frame_trans(mid.output, o1, self.output); }   // [O4-4]
         let ghost a0 = *self;   // [A20-7]
@@ -1042,6 +1045,24 @@ impl Engine
         proof { let fc = crate::ports::openraft::coupling::follow::first_comp(pre.state.universe(), *vote, seg); let sdr = crate::ports::openraft::coupling::follow::step_down_recv(pre.state.universe(), *vote, fc, crate::protocol::RaftOR::ghost_log::replay(pre.state.glog())); let bm = crate::ports::openraft::coupling::follow::batch_map(pre.state.universe(), *vote, seg, crate::ports::openraft::coupling::follow::acc_t0(seg)); assert((crate::ports::openraft::coupling::follow::recvs_of(pre.state.glog()) + sdr) + bm =~= crate::ports::openraft::coupling::follow::recvs_of(pre.state.glog()) + (sdr + bm)); }   // [O10-13, T7b]
 
         proof { Engine::lemma_ae_recv_step(*old(self), *self, *vote, seg, crate::ports::openraft::coupling::view::stream_of(Ok(last))); }   // [§8.6]
+        proof {   // [OCH-5] the handler's append, if any, is the record's last command, and the accept recorded its entries
+            let es = seg.entries@;
+            let fc = crate::ports::openraft::coupling::follow::first_conflict(mid.state, es, 0);
+            let g = self.output.gstore@@;
+            let h = o1.gstore@@.len() as int;
+            crate::ports::openraft::coupling::follow::lemma_first_conflict(mid.state, es, 0);
+            assert(st_h == mid.state);
+            assert(st_h.reader_ok() && st_h.log_ids.last_index_view() < u64::MAX);
+            assert(old(self).output.gstore@@.len() <= h);
+            assert(a0.output == self.output);
+            if fc < es.len() {
+                assert(h <= g.len());
+                crate::ports::openraft::coupling::stream::lemma_follower_held(self.state, g, es, fc);
+            } else {
+                assert(g == o1.gstore@@);
+            }
+            assert(crate::ports::openraft::coupling::stream::tail_held(self.state, g, h));
+        }
         Ok(last)
     }
 

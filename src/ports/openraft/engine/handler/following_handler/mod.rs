@@ -91,6 +91,11 @@ impl FollowingHandler<'_>
                 &&& fc < entries.len() ==> entries@[fc].log_id.index as int >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*old(state).membership_state.committed).log_id)
             }),
             state.vote == old(state).vote, state.io_state.apply_progress == old(state).io_state.apply_progress,   // [O4-4]
+            (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> ({   // [OCH-5] what went on the storage record: nothing when every entry was present, else, last, the append of the entries from the first conflict on
+                let fc = crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0);
+                &&& fc == entries.len() ==> output.gstore == old(output).gstore
+                &&& fc < entries.len() ==> output.gstore@@.len() > 0 && (output.gstore@@.last() matches Command::AppendEntries { entries: e, .. } && e@ == entries@.subrange(fc, entries@.len() as int))
+            }),
             state.log_ids.wf(), crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(state.vote.data)), *config == *old(config), state.io_state.cluster_committed == old(state).io_state.cluster_committed,   // [O4-4] the log ids' and the io's parts of the state's invariant
             state.io_state.log_progress.accepted == crate::ports::openraft::coupling::follow::acc_io_after(old(state).io_state.log_progress.accepted, *leader_vote, prev_log_id, entries@),   // [O4-4] the greater accepted io
             (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> (state.log_ids.purged == old(state).log_ids.purged
@@ -242,6 +247,7 @@ impl FollowingHandler<'_>
                 && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater),
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),
             state.log_ids.purged == old(state).log_ids.purged, state.log_ids.wf(),   // [O4-4]
+            output.gstore@@.len() > 0 && (output.gstore@@.last() matches Command::AppendEntries { entries: e, .. } && e@ == entries@),   // [OCH-5] the last storage command is the append of these entries
             (forall|i: int| 0 <= i < entries@.len() ==> !(#[trigger] entries@[i]).has_membership_spec()) ==> state.membership_state == old(state).membership_state,   // [O8-3]
             ({   // [O8-3] the last two membership entries become the committed and the effective one
                 let p = crate::ports::openraft::coupling::member::back_mems(entries@, 0);
@@ -269,11 +275,17 @@ impl FollowingHandler<'_>
         Self::append_membership(leader_vote, config, state, output, &entries);
         proof { if entries@.len() > 0 { assert(last_ref == Some(entries@[entries@.len() - 1].log_id)); assert(state.log_ids.last_spec() == last_ref); } }   // [OCH-2] the batch ends at the log's last id
 
+        let ghost g0 = output.gstore@@;   // [OCH-5]
+        let ghost ents = entries@;   // [OCH-5]
         output.hand_store(&*state, Command::AppendEntries {   // [port, OCH-2]
             // A follower should always use the node's vote.
             committed_vote: leader_vote.clone(),
             entries,
         }, Ghost(*state));
+        proof {   // [OCH-5] the command just queued is the record's last
+            assert(output.gstore@@ == g0 + seq![output.gstore@@.last()]);
+            assert(output.gstore@@.last() matches Command::AppendEntries { entries: e, .. } && e@ == ents);
+        }
     }
 
     /// Delete log entries since log index `since`, inclusive, when the log at `since` is found

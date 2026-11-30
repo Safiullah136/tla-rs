@@ -131,6 +131,41 @@ pub proof fn lemma_stored_held(st: RaftState, log0: Seq<LLogEntry>, t: int, g: S
     }
 }
 
+/// [OCH-5] From position `h` of the storage record on, either nothing was queued, or the last command is an append
+/// whose every entry the log holds.
+pub open spec fn tail_held(st: RaftState, g: Seq<crate::ports::openraft::engine::Command>, h: int) -> bool {
+    h == g.len() || stored_held(st, g, g.len() - 1)
+}
+
+/// [OCH-5] IOMatch of the storage channel for a follower's accepted request, at the step: there is a point of the
+/// step's additions to the storage record (where the follower's handler began) from which either nothing was queued
+/// (the request's entries were all present), or the last command is the append of the request's entries from the
+/// first conflict on, each held by the log. What the step's other calls queued before that point (a vote to save, a
+/// truncation) is not described here.
+pub open spec fn follower_append_held(st: RaftState, g0: Seq<crate::ports::openraft::engine::Command>, g: Seq<crate::ports::openraft::engine::Command>) -> bool {
+    exists|h: int| g0.len() <= h <= g.len() && #[trigger] tail_held(st, g, h)
+}
+
+/// [OCH-5] The follower's append, stored and recorded: the last command is the append of the suffix `es[fc..]`, and
+/// the log holds every entry of that suffix.
+pub proof fn lemma_follower_held(st: RaftState, g: Seq<crate::ports::openraft::engine::Command>, es: Seq<EntryT>, fc: int)
+    requires
+        0 <= fc < es.len(), g.len() > 0,
+        g.last() matches crate::ports::openraft::engine::Command::AppendEntries { entries, .. } && entries@ == es.subrange(fc, es.len() as int),
+        forall|i: int| #![trigger es[i]] fc <= i < es.len() ==> held_entry(st, es[i]),
+    ensures stored_held(st, g, g.len() - 1),
+{
+    reveal(stored_held);
+    match g.last() {
+        crate::ports::openraft::engine::Command::AppendEntries { entries, .. } => {
+            assert forall|k: int| #![trigger entries@[k]] 0 <= k < entries@.len() implies held_entry(st, entries@[k]) by {
+                assert(entries@[k] == es[fc + k]);
+            }
+        },
+        _ => {},
+    }
+}
+
 /// [O10-14] The state a stream's request came from (K row 57): a step boundary of this node (the invariant holds) at
 /// the stream's vote `v`, leading, whose log holds the request's `prev` and every entry it carries (the entries the
 /// store returned are the shadow log's at their indices), and whose universe holds the stream's target, another node.
