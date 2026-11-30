@@ -9,7 +9,11 @@
 //!
 //! Mark entries are the host boundary's (a Ready handed out with its hard
 //! state, a Ready reported persisted): they change no state and belong to no
-//! action; what they carry is the protocol's `Mark` type. A mark recorded at
+//! action; what they carry is the protocol's `Mark` type. [A26-6] A mark has a
+//! direction: `Expose` (the node hands the outside its state as of this
+//! position) or `Confirm` (the outside reports that something is done). The
+//! protocol declares each mark's direction once (`mark_expose`), `mark_entry`
+//! builds the entry, and `is_mark` / `mark_of` read a mark of either kind. A mark recorded at
 //! a boundary extends the closed prefix (A14 H2: a certificate is the prefix
 //! before a `Ready` mark), so `is_boundary` and `last_boundary` see through
 //! marks, and the segment that follows marks may be taken to start at any of

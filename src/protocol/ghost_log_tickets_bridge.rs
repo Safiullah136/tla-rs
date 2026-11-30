@@ -2060,6 +2060,50 @@ pub proof fn lemma_canonical_append<P: LogProtocol>(l: Seq<Entry<P>>, opener: En
     }
 }
 
+/// [A26-6] The shape half of `lemma_first_segment`, apart (with marks of two kinds the one proof ran over its
+/// resource limit): where the first segment past `l` closes, and what lies before that close.
+#[verifier::spinoff_prover]
+pub proof fn lemma_first_segment_shape<P: LocalInv>(s0: P::State, l: Seq<Entry<P>>, l2: Seq<Entry<P>>, c: P::Consts) -> (j: int)
+    requires
+        l.is_prefix_of(l2), l.len() < l2.len(), fully_closed::<P>(l), no_marks::<P>(l),
+        log_inv_from::<P>(s0, l2, c), wf::<P>(l2), routed::<P>(l2), fully_closed::<P>(l2),
+        opened::<P>(l2), non_empty_segments::<P>(l2), no_marks::<P>(l2),
+    ensures
+        l.len() < j < l2.len(),
+        is_close::<P>(l2[j]),
+        is_opener::<P>(l2[l.len() as int]),
+        forall|k: int| l.len() < k < j ==> !is_opener::<P>(#[trigger] l2[k]),
+        forall|k: int| l.len() <= k < j ==> !is_close::<P>(#[trigger] l2[k]) && !is_mark::<P>(l2[k]),
+        group_trigger::<P>(l2, j) == Option::Some(l2[l.len() as int]),
+        P::label_compatible(close_label::<P>(l2[j]), Option::Some(l2[l.len() as int])),
+        adjacent_boundaries::<P>(l2, l.len() as int, j + 1),
+        segment_routed::<P>(l2, l.len() as int, j + 1),
+{
+    let i = l.len() as int;
+    let n = l2.len() as int;
+    assert forall|k: int| 0 <= k < i implies #[trigger] l2[k] == l[k] by { assert(l2.take(i)[k] == l[k]); }
+    assert(is_boundary::<P>(l2, i)) by {
+        if i > 0 { lemma_closed_no_marks_ends_close::<P>(l); assert(l2[i - 1] == l[i - 1]); }
+    }
+    lemma_closed_no_marks_ends_close::<P>(l2);
+    lemma_first_close::<P>(l2, i);
+    let j = first_close::<P>(l2, i);
+    assert(j < n) by { assert(is_close::<P>(l2[n - 1])); }
+    assert(is_close::<P>(l2[j]));
+    assert(j > i) by { if j == i { assert(is_boundary::<P>(l2, j)); } }
+    assert(!is_mark::<P>(l2[i]));
+    assert(is_opener::<P>(l2[i]));
+    assert forall|k: int| i <= k < j implies !is_close::<P>(#[trigger] l2[k]) && !is_mark::<P>(l2[k]) by {}
+    assert forall|k: int| i < k <= j implies !is_boundary::<P>(l2, k) by { assert(!is_close::<P>(l2[k - 1])); assert(!is_mark::<P>(l2[k - 1])); }
+    assert forall|k: int| i < k < j implies !is_opener::<P>(#[trigger] l2[k]) by {}
+    lemma_group_trigger_back::<P>(l2, i, j);
+    assert(group_trigger::<P>(l2, j) == Option::Some(l2[i]));
+    assert(P::label_compatible(close_label::<P>(l2[j]), Option::Some(l2[i])));
+    assert(adjacent_boundaries::<P>(l2, i, j + 1));
+    assert(segment_routed::<P>(l2, i, j + 1));
+    j
+}
+
 /// The first segment of `l2` past its closed prefix `l`: its entries, its label, and that it is
 /// the label's action from the state `l` leaves (what `ticket_extend` derives, factored out).
 #[verifier::rlimit(120)]
@@ -2084,32 +2128,14 @@ pub proof fn lemma_first_segment<P: LocalInv>(s0: P::State, l: Seq<Entry<P>>, l2
 {
     let i = l.len() as int;
     let n = l2.len() as int;
-    assert forall|k: int| 0 <= k < i implies #[trigger] l2[k] == l[k] by { assert(l2.take(i)[k] == l[k]); }
-    assert(is_boundary::<P>(l2, i)) by {
-        if i > 0 { lemma_closed_no_marks_ends_close::<P>(l); assert(l2[i - 1] == l[i - 1]); }
-    }
-    lemma_closed_no_marks_ends_close::<P>(l2);
-    lemma_first_close::<P>(l2, i);
-    let j = first_close::<P>(l2, i);
-    assert(j < n) by { assert(is_close::<P>(l2[n - 1])); }
-    assert(is_close::<P>(l2[j]));
-    assert(j > i) by { if j == i { assert(is_boundary::<P>(l2, j)); } }
+    let j = lemma_first_segment_shape::<P>(s0, l, l2, c);
     let es = l2.subrange(i, j);
     let label = close_label::<P>(l2[j]);
-    assert(!is_mark::<P>(l2[i]));
-    assert(is_opener::<P>(l2[i]));
-    assert forall|k: int| i < k <= j implies !is_boundary::<P>(l2, k) by { assert(!is_close::<P>(l2[k - 1])); assert(!is_mark::<P>(l2[k - 1])); }
-    assert forall|k: int| i < k < j implies !is_opener::<P>(#[trigger] l2[k]) by {}
     assert(es.len() == j - i);
     assert(es[0] == l2[i]);
     assert forall|k: int| 0 <= k < es.len() implies #[trigger] es[k] == l2[i + k] by {}
     assert forall|k: int| 1 <= k < es.len() implies !is_opener::<P>(#[trigger] es[k]) && !is_close::<P>(es[k]) && !is_mark::<P>(es[k]) by { assert(es[k] == l2[i + k]); }
     assert forall|k: int| 0 <= k < es.len() implies pendable::<P>(#[trigger] es[k]) by { assert(es[k] == l2[i + k]); }
-    lemma_group_trigger_back::<P>(l2, i, j);
-    assert(group_trigger::<P>(l2, j) == Option::Some(l2[i]));
-    assert(P::label_compatible(label, Option::Some(l2[i])));
-    assert(adjacent_boundaries::<P>(l2, i, j + 1));
-    assert(segment_routed::<P>(l2, i, j + 1));
     assert(trigger_of::<P>(es) == Option::Some(l2[i]));
     assert forall|k: int| 0 <= k < es.len() && (#[trigger] es[k]) is Send implies P::dst_ok(label, trigger_of::<P>(es), es[k]->Send_0) by {
         assert(es[k] == l2[i + k]);
