@@ -672,8 +672,8 @@ at four sites of `query_finished` / `query_timeout` the event's result, statisti
 before the event is built so that the proof can name the event (`port-audit.md` §2, T3-bind). Nothing else in the
 exec code moved.
 
-Not bound: the `RoutingUpdated`, `UnroutablePeer`, `RoutablePeer`, `PendingRoutablePeer`, `InboundRequest` and
-`ModeChanged` events (the spec has no outputs for the routing table's or the inbound side's reports); the
+Not bound: the `RoutingUpdated`, `UnroutablePeer`, `RoutablePeer`, `PendingRoutablePeer` and `ModeChanged` events (the
+spec has no outputs for the routing table's reports; `InboundRequest` is bound since §23); the
 application-visible `QueryStats` and `ProgressStep` fields (not in the spec).
 
 ## 18. K3-11: the deferred maintenance as the library's `Exchange` (2026-10-17)
@@ -1012,3 +1012,49 @@ poll without `sent_step`.
 notes; controls 15 of 15 rejected. Merged with `origin/main` `b5a934ae` (TiKV's steps, the library's
 `recvd_within`) at `f7b8c8d8`: all green, 10,617 verified, 0 errors, 0 trigger notes. Logs in
 `~/gate-logs/kad-iomatch-step-a8fafac8` and `-f7b8c8d8`.
+
+## 23. The inbound requests' reports bound to the log (KCH, 2026-11-30; the user)
+
+The kinds of raft-rs's A26 for this case (`../theory/contract-framework.md` §8.8), the application-out column: five
+kinds of event were under the contract `event_ok`; `InboundRequest` was not (§17: "the spec has no outputs for the
+inbound side's reports"). It has no output in the spec, but it has a record in the log: the segment that served the
+request. The report is now bound to it, by the mechanism §17 built (`ghost_log_bind`: `witnessed`, `bound`).
+
+- **The need** (`surface/outputs.rs`, `inbound_need`; `event_need` returns it for an `InboundRequest`):
+
+  | Report | The record it needs |
+  |---|---|
+  | `FindNode { num_closer_peers }` | a `Send` of a `FindNodeResp` whose closer peers are `num_closer_peers` many |
+  | `GetProvider { num_closer_peers, .. }` | a `Send` of a `GetProvidersResp` with as many closer peers |
+  | `GetRecord { num_closer_peers, .. }` | a `Send` of a `GetValueResp` with as many closer peers |
+  | `PutRecord { source, .. }` | a `Send` of a `PutValueResp` (the echo) to `source` |
+  | `AddProvider { .. }` | the close of a `RecvAddProvider` segment over an `AddProvider` packet (an announcement has no reply) |
+
+- **Where it holds.** `event_ok` is `event_need` witnessed in the log, so the queue's clause of the invariant
+  (`queue_ok_seq`) asks it of every queued report, and `poll_k3` ensures it of the report it hands the application.
+  It stays as the log grows (`lemma_event_ok_grows`, the library's).
+- **Proof.** At the three serving arms of `on_connection_handler_event_k3` the report is named (`let ghost`) and
+  witnessed by the reply `log_serve` recorded (`lemma_inbound_ok_reply`). In `record_received` and
+  `provider_received` the report is queued inside a branch: each new entry of the queue is shown bound
+  (`put_report` / `add_report`, `lemma_put_report_ok` by the echo, `lemma_add_report_ok` by the segment just closed).
+  No executable line changed.
+
+**Not bound in the reports.** `num_provider_peers` (the reply holds the providers as a set of ranks; the report counts
+a vector); `present_locally` (the reply's record is the wire copy; equal to it, not stated); the record a filtered
+`PutRecord` or `AddProvider` hands the application for it to store (`record: Some(..)`: the application's to keep or
+drop, the node did not store it); `connection`.
+
+**The rest of the row** (§8.8) stands as surveyed: the routing table's events and the dial requests unbound;
+`set_mode` and `QueryMut::finish` unverified (KG34); `store_mut` hands out the store past the log, and closing it is
+a change of the public interface, not made.
+
+**Verified.** `ports::kad::behaviour`, `surface::{outputs, transport, couple}`: 257 verified, 0 errors. Controls,
+seven, each rejected: the three counts off by one; the echo to another peer; the announcement's report bound to
+another kind of segment; a report naming a count the reply does not have; a report queued with no witness.
+
+
+**Gate.** `3333647e`: six jobs pass, 10,714 verified, 0 errors, 0 notes; the audit surface matches the regenerated
+index (on the branch; `main` has moved since, so the merge needs a gate on the merged tree).
+
+**Merge gate.** `4b9647e9` (`main` at `d81604d1` merged in, no conflict): six jobs pass, 10,717 verified, 0 errors,
+0 notes.
