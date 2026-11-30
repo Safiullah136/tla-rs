@@ -10,10 +10,11 @@
 # 4. The write step records a batch other than the one it stored (the spec entries of an empty batch):
 #    `CoreProtocol::write_entries` must fail.
 # The follower's side:
-# 5. The accept's lemma claims the log holds every entry of the request, not only those from the first conflict on:
-#    `Engine::lemma_acc_held` must fail (the entries before the conflict matched by id and are not known held).
-# 6. `lemma_follower_held` without the premise that the log holds the suffix: it must fail.
-# 7. The follower's step does not use the handler's append (the lemma's call dropped): `Engine::append_entries` must fail.
+# 5. `lemma_follower_held` without the premise that the log holds the suffix: it must fail.
+# 6. The follower's step does not use the handler's append (the lemma's call dropped): `Engine::append_entries` must fail.
+# Not a control: "the accept holds every entry of the request, not only those from the first conflict on" was tried
+# at the step (`Engine::ghost_ae_accept`) and at the lemma (`Engine::lemma_acc_held`); both runs ended at the resource
+# limit, which is no verdict, so it is not listed.
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -54,10 +55,6 @@ control "the step's lemma is told another batch" src/ports/openraft/core/protoco
     '                log_ids.committed_leader_id, log_ids.first, ps);' \
     '                log_ids.committed_leader_id, log_ids.first, ps.drop_last());' \
     "CoreProtocol::write_entries" ports::openraft::core::protocol
-control "the accept's lemma claims every entry of the request held" src/ports/openraft/coupling/follow.rs \
-    'ensures forall|i: int| #![trigger seg.entries@[i]] first_conflict(mid.state, seg.entries@, 0) <= i < seg.entries.len() ==>' \
-    'ensures forall|i: int| #![trigger seg.entries@[i]] 0 <= i < seg.entries.len() ==>' \
-    "Engine::lemma_acc_held" ports::openraft::coupling::follow
 control "the log need not hold the suffix" src/ports/openraft/coupling/stream.rs \
     '        forall|i: int| #![trigger es[i]] fc <= i < es.len() ==> held_entry(st, es[i]),
 ' '' "lemma_follower_held" ports::openraft::coupling::stream

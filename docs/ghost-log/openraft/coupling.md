@@ -1199,8 +1199,13 @@ instead of assuming it. The whole crate verifies with the changed view (10,713 v
 the leader's handler and the view: 10,713 verified, 0 errors. Controls
 (`scripts/openraft_store_entries_negative_controls.sh`), seven. The leader's four: the old view of a membership
 entry; the handler not keeping the payloads; the batch not starting past the log; the step's lemma told another
-batch (four of four rejected). The follower's three: the accept claiming every entry held; the lemma without the
-premise on the suffix; the step without the handler's append.
+batch (four of four rejected). The follower's two: the lemma without the premise on the suffix; the step without the
+handler's append (two of two rejected). A third was tried and is not counted: the accept claiming every entry of the
+request held, not only those from the first conflict on. At the step and at the lemma the verifier ended at its
+resource limit instead of failing an assertion: no verdict either way.
+
+**Gate.** `a4490d7f` (`main` at `47f842ca` merged in, no conflict): six jobs pass, 10,720 verified, 0 errors, 0 notes;
+logs in `~/gate-logs/openraft-append-cert-a4490d7f`. Branch `openraft-append-cert` pushed, not merged.
 
 ## 3. The invariant
 
