@@ -3030,3 +3030,5 @@ record. The asynchronous case of the first step stays the host's premise (user's
   with six entry kinds, and did not finish at twice the limit. Its shape half is now a lemma of its own
   (`lemma_first_segment_shape`); the limit is unchanged.
 - *First full verification of the split, before that fix*: 10,710 verified, 1 error (that lemma), 0 trigger notes.
+- *Gate.* `f1b71940`, the six jobs green on a clean pushed tree: 10,712 verified, 0 errors, 0 trigger notes; logs
+  in `~/gate-logs/mark-split-f1b71940`. Branch `mark-split` pushed, not merged. With this A26 is done.
