@@ -1279,6 +1279,9 @@ accesses that host makes: every distinct `core.<path>` it writes, a call or a fi
   request is not on `grecvd`; `send_heartbeat` hands nothing out; the carrier's AppendEntries step does not itself
   state the stored entries).
 
+**Gate.** `ec725b28`: six jobs pass, 10,722 verified, 0 errors, 0 notes; logs in
+`~/gate-logs/openraft-append-cert-ec725b28`.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
