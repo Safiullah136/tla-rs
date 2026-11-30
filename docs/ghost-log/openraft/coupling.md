@@ -1207,6 +1207,36 @@ resource limit instead of failing an assertion: no verdict either way.
 **Gate.** `a4490d7f` (`main` at `47f842ca` merged in, no conflict): six jobs pass, 10,720 verified, 0 errors, 0 notes;
 logs in `~/gate-logs/openraft-append-cert-a4490d7f`. Branch `openraft-append-cert` pushed, not merged.
 
+### 2.21 The application's requests: a client's write (OCH-6, 2026-11-30)
+
+A26's *application in* for this case. A client's write reaches the node through `CoreProtocol::write_entries`,
+which is handed the payloads, has the leader's handler assign ids and queue the append, and records the batch
+(`record_batch`). Payloads and recording meet in one function, so the binding is a postcondition, not a call-site
+argument.
+
+- **The record** (`EngineOutput::greq`, `IoRec<Payload>`): every payload a client's write handed the node, in
+  order. Extended by `EngineOutput::take_requests` only (the lint lists the field and the wrapper), called at
+  the start of `write_entries`, whether the write is accepted or forwarded.
+- **The frame.** `out_frame` says the request record is as it was. `push_command`, `prepend_command`,
+  `postpone_command`, `hand_out` and `hand_store` state it; fifteen handler postconditions failed without those
+  five clauses and pass with them. No solver budget moved.
+- **IOMatch at the step** (`write_entries`'s postconditions): the request record gained exactly the payloads
+  handed in; and when the write is accepted, the log's replay grew by exactly their spec entries, in order, at
+  the leader's term (`batch_entries`: a membership payload as the configuration entry, any other as its value).
+  With §2.20: what the application handed in is what the log gained and what the log store was handed.
+
+**Not done.**
+- A forwarded write (`r` is `None`): the record has the payloads; that the log did not move is not stated here
+  (the step's `log_grows` allows no shrinking, not no growth).
+- The payload's value is an uninterpreted reading of the bytes (`payload_value`), as for the messages: the
+  statement is that one reading is used throughout, not what a payload means.
+- Reads (`PendingReadQueue`, trusted), the replies to clients (outside the port, §2.19), membership changes
+  requested through the public API before they become a payload.
+
+**Verified.** The whole crate: 10,722 verified, 0 errors. Controls
+(`scripts/openraft_store_entries_negative_controls.sh`, 7 and 8): `write_entries` without the wrapper's call; the
+log said to have grown at the next term.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

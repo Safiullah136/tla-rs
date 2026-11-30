@@ -15,6 +15,9 @@
 # Not a control: "the accept holds every entry of the request, not only those from the first conflict on" was tried
 # at the step (`Engine::ghost_ae_accept`) and at the lemma (`Engine::lemma_acc_held`); both runs ended at the resource
 # limit, which is no verdict, so it is not listed.
+# The application's requests (OCH-6, coupling.md 2.21):
+# 7. `write_entries` does not record the payloads handed in: `CoreProtocol::write_entries` must fail.
+# 8. `write_entries` claims the log grew by the payloads' entries at the next term: it must fail.
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -61,4 +64,11 @@ control "the log need not hold the suffix" src/ports/openraft/coupling/stream.rs
 control "the follower's step does not use the handler's append" src/ports/openraft/engine/engine_impl.rs \
     '                crate::ports::openraft::coupling::stream::lemma_follower_held(self.state, g, es, fc);
 ' '' "Engine::append_entries" ports::openraft::engine::engine_impl
+control "write_entries does not record the request" src/ports/openraft/core/protocol.rs \
+    '        self.engine.output.take_requests(Ghost(payloads@));   // [port, OCH-6] the request wrapper: the write\'s payloads join the request record
+' '' "CoreProtocol::write_entries" ports::openraft::core::protocol
+control "the log grew by the payloads at another term" src/ports/openraft/core/protocol.rs \
+    '+ crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(old(self).engine.state.glog()).current_term, old(self).engine.state.universe(), payloads@),' \
+    '+ crate::ports::openraft::coupling::leader::batch_entries(crate::protocol::RaftOR::ghost_log::replay(old(self).engine.state.glog()).current_term + 1, old(self).engine.state.universe(), payloads@),' \
+    "CoreProtocol::write_entries" ports::openraft::core::protocol
 exit $rc
