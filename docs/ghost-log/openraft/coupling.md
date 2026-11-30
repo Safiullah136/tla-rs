@@ -1168,20 +1168,39 @@ So the statement belongs at the step that queued the command, after it has recor
 now reads 0 for a membership payload. Not a wrong theorem: an unstated assumption, found by proving `held_entry`
 instead of assuming it. The whole crate verifies with the changed view (10,713 verified, 0 errors).
 
+**The follower's side.**
+- *The accept.* `Engine::lemma_acc_held`, and `ghost_ae_accept` ensures it: after an accepted request is recorded,
+  the log holds every entry of the request from the first conflict on, at its index (from the closed form of the
+  log after an accept, `lemma_acc_log`). The entries before the conflict matched by id and are not written;
+  that they are the log's is Log Matching, which nothing local proves, and nothing is said of them.
+- *The handlers.* `do_append_entries` ensures the storage record's last command is the append of the entries it
+  was handed. `FollowingHandler::append_entries` ensures: every entry present, the record is as it was; else its
+  last command is the append of the entries from the first conflict on.
+- *The step.* `Engine::append_entries` ensures `follower_append_held(state, g0, g)`: there is a position among the
+  step's additions to the record (where the handler began) from which either nothing was queued, or the last
+  command is that append, each of its entries held by the log (`stored_held`). Its resource limit (160) did not
+  move.
+- *Weaker than the leader's statement, and why.* Before the handler, the step calls `update_vote` and
+  `ensure_log_consecutive`, which may queue a vote to save or a truncation; their contracts do not say they queue no
+  append. So the statement is not "every append this step queued is held": it describes the record from the
+  handler's start. The stronger form needs "queues no append" down `update_vote`'s chain (four or five functions);
+  not done.
+
 **Not done.**
-- *The follower's side.* `FollowingHandler::do_append_entries` queues the request's entries from the first conflict
-  on, after a `TruncateLog` when it cuts; the step (`Engine::append_entries`, resource limit 160, the replay hidden)
-  records them afterwards (`ghost_ae_accept`). The same statement is owed there and is not made.
-- *The new leader's blank entry* (`Engine::establish_leader`'s path): `leader_append_entries` states `batch_stored`
-  for it; the step does not state `stored_held`.
+- *The new leader's blank entry* (`Engine::establish_leader`): `leader_append_entries` states `batch_stored` for
+  it; the step does not state `stored_held`. The function is private, at a resource limit of 300, and no caller
+  reads such a clause.
 - *The index and the position.* `stored_held` says the entry at index `i` is the replay's at `i - 1`; that the
   log store keeps it there is the storage contract.
 
 **Verified.** `lemma_stored_held`, `LeaderHandler::leader_append_entries` (its module, 9 verified),
-`CoreProtocol::write_entries`; the whole crate after the frame, the constructor, the handler and the view:
-10,713 verified, 0 errors. Controls (`scripts/openraft_store_entries_negative_controls.sh`), four: the old view of
-a membership entry; the handler not keeping the payloads; the batch not starting past the log; the step's lemma
-told another batch.
+`CoreProtocol::write_entries`; `Engine::lemma_acc_held`, `Engine::ghost_ae_accept`, the follower's handler module
+(8 verified), `lemma_follower_held`, `Engine::append_entries`; the whole crate after the frame, the constructor,
+the leader's handler and the view: 10,713 verified, 0 errors. Controls
+(`scripts/openraft_store_entries_negative_controls.sh`), seven. The leader's four: the old view of a membership
+entry; the handler not keeping the payloads; the batch not starting past the log; the step's lemma told another
+batch (four of four rejected). The follower's three: the accept claiming every entry held; the lemma without the
+premise on the suffix; the step without the handler's append.
 
 ## 3. The invariant
 
