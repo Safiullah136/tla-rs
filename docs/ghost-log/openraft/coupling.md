@@ -1418,6 +1418,10 @@ port's side of the harness with this host against the traces of the host before 
 scenarios among them), byte-identical. Controls (`scripts/openraft_exits_negative_controls.sh`), four: the binding
 without the Pre-Vote case; the vote reply queued with no condition; a taken reply said released in any state;
 taking said to keep the whole queue.
+Four of four rejected.
+
+**Gate.** `664f50a5`: six jobs pass, 10,739 verified, 0 errors, 0 notes; logs in
+`~/gate-logs/openraft-append-cert-664f50a5`.
 
 ## 3. The invariant
 
