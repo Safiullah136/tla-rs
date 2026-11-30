@@ -1047,11 +1047,12 @@ said of them (`push_command` stated only that no message was handed out).
   entries it builds (two loop invariant clauses in `leader_append_entries`). No solver budget moved.
 
 **Not done.**
-- The state machine's commands are recorded and carry no certificate. (`TruncateLog` and the apply command: §2.18.)
+- The state machine's commands are recorded and carry no certificate (§2.19). (`TruncateLog` and the apply command:
+  §2.18.)
 - The record says what was queued, not what the host did with it: the queue is drained by host code outside the port
   (K rows 41, 42, 54). The other direction — the flush report, the apply report, the restart — is unchanged: contracts
   on trusted rows.
-- The replies to clients (the responder queue) and the fields' visibility: not touched.
+- The replies to clients (the responder queue) and the fields' visibility: §2.19.
 
 **Verified.** All 159 modules of `ports::openraft`: 1,365 verified, 0 errors. Controls, seven, each rejected: a
 storage command through `push_command`; `hand_store` not recording, recording twice; and the certificate turned into a
@@ -1091,6 +1092,36 @@ stated.
 **Verified.** All 159 modules of `ports::openraft`: 1,365 verified, 0 errors. Controls, four wrong claims, each rejected: the
 cut keeping one id past `after`; `after` not an id the log held; the query yielding another command; the apply range
 starting at the accepted point.
+
+### 2.19 What is left of the channels, and why it is left (2026-11-30)
+
+Three items of §2.17's list were tried or read through and are not done. Each is an exclusion with its reason, not
+an open step.
+
+- **The state machine's commands carry no certificate.** Tried for the install (`InstallFullSnapshot`: its I/O ends at
+  the snapshot id the node accepted). The state machine's command type (`core/sm/command.rs`) is outside the verified
+  region: its constructors are under `assume_specification` with no contract (`shims/verus_glue.rs`), so the
+  verifier does not know which command `install_full_snapshot(..)` builds. A certificate would have to be written into
+  those trusted specifications: a wider trusted row for one clause. The commands are recorded (`gstore`).
+- **The replies to clients cross outside the port.** A write's reply is sent by host code: the carrier registers the
+  client's responder at the entry's index (`write_entries`: `client_responders.push(index, tx)`, a queue under
+  `assume_specification` with no contract), and the host drains the queue up to the applied index when the state
+  machine reports (`drain_upto`, in the host: `scripts/bench/openraft/diff/port_prelude.rs` is one). A refused write is
+  answered through `verus_glue::respond`, trusted. So no reply leaves through verified code, and there is no place in
+  the port for a send record of them. A read's reply is the same (`PendingReadQueue`, trusted). What the port could
+  state is the registration (the responder of payload `j` at the id of entry `j`); it reads the trusted queue's
+  contract, which does not exist.
+- **The fields stay `pub`.** `Engine`, `RaftState`, `EngineOutput`, `CoreProtocol`: every field, the three records
+  among them. Unlike TiKV's sequential host (`tikv/coupling.md` §4.48), the records here are read by contracts in most
+  modules of the port (the handlers, `engine_impl.rs`, `core/protocol.rs`, `coupling/*`, `exec_bridge.rs`), several
+  through struct updates that name the field (`EngineOutput { gsent: .., ..pre.output }`, `lemma_inv_gsent`); behind
+  closed accessors those lemmas lose their statement. The host code outside the port builds `CoreProtocol` by a
+  literal and reads its fields (`port_prelude.rs`). What keeps the records is the lint: each is extended in its listed
+  wrappers only (`scripts/io_boundary_lint.py`).
+
+One thing would unlock more than any of the three: a frame for the records on every handler ("this step extends
+`gstore` by these commands and nothing else"). With it the storage record could be stated at the step, as the send
+record is (`sent_step`), and the reports could be recorded. It is the cost §8.8 named, and it is not paid here.
 
 ## 3. The invariant
 
