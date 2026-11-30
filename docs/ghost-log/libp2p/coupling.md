@@ -1055,3 +1055,6 @@ another kind of segment; a report naming a count the reply does not have; a repo
 
 **Gate.** `3333647e`: six jobs pass, 10,714 verified, 0 errors, 0 notes; the audit surface matches the regenerated
 index (on the branch; `main` has moved since, so the merge needs a gate on the merged tree).
+
+**Merge gate.** `4b9647e9` (`main` at `d81604d1` merged in, no conflict): six jobs pass, 10,717 verified, 0 errors,
+0 notes.
