@@ -1052,3 +1052,6 @@ a change of the public interface, not made.
 seven, each rejected: the three counts off by one; the echo to another peer; the announcement's report bound to
 another kind of segment; a report naming a count the reply does not have; a report queued with no witness.
 
+
+**Gate.** `3333647e`: six jobs pass, 10,714 verified, 0 errors, 0 notes; the audit surface matches the regenerated
+index (on the branch; `main` has moved since, so the merge needs a gate on the merged tree).
