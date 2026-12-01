@@ -9,6 +9,9 @@
 # 3. [OCH-12] The invariant does not hold quietness (as before OCH-12): `Engine::theorem_respond_release`, which
 #    says a taken reply is in the raw history in every state of the invariant, must fail.
 # 4. Taking replies is said to keep the whole log-io queue: `Node::take_satisfied_responds` must fail.
+# 5. [OCH-14] `Node::log_id_at` is said to give the replay's term at any index, held or not: must fail.
+# 6. [OCH-14] `Node::committed` is said to be one above the replay's commit index: must fail.
+# 7. [OCH-14] `Node::cluster_committed` is said to be within the local commit for a node that does not lead: must fail.
 set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
@@ -55,4 +58,16 @@ control "taking replies keeps the whole queue" $N \
     '            self@.engine.output.pending_responds.on_log_io@ == old(self)@.engine.output.pending_responds.on_log_io@.skip(r.0@.len() as int),' \
     '            r.0@.len() > 0 ==> self@.engine.output.pending_responds.on_log_io@ == old(self)@.engine.output.pending_responds.on_log_io@,' \
     "Node::take_satisfied_responds" ports::openraft::core::node
+control "a log id's term at an index the log does not hold" $N \
+    "self@.engine.state.has_room() && index >= 1 && self@.engine.state.log_ids.holds_index(index as int)) ==> (r matches Some(x)" \
+    "self@.engine.state.has_room() && index >= 1) ==> (r matches Some(x)" \
+    "Node::log_id_at" ports::openraft::core::node
+control "the commit is one above the replay's" $N \
+    ".commit_index == (match r { Some(x) => x.index as int, None => 0int })," \
+    ".commit_index + 1 == (match r { Some(x) => x.index as int, None => 0int })," \
+    "Node::committed" ports::openraft::core::node
+control "the cluster commit is within the local commit for any node" $N \
+    "(self@.engine.inv() && self@.engine.leader is Some) ==> match self@.engine.state.io_state.cluster_committed.value {" \
+    "self@.engine.inv() ==> match self@.engine.state.io_state.cluster_committed.value {" \
+    "Node::cluster_committed" ports::openraft::core::node
 exit $rc

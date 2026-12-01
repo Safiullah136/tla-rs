@@ -180,14 +180,14 @@ pub(crate) fn session_id_of(core: &Core) -> Option<SessionId> {
     let l = core.leader_ref()?;
     Some(SessionId::new(
         l.committed_vote.clone(),
-        core.state().membership_state.effective().log_id().clone(),
+        core.membership_ref().effective().log_id().clone(),
     ))
 }
 
 pub(crate) type SessionId = crate::ports::openraft::replication::replication_session_id::ReplicationSessionId;
 
 pub(crate) fn effective_voters(core: &Core) -> Vec<u64> {
-    core.state().membership_state.effective().voter_ids().into_iter().collect()
+    core.membership_ref().effective().voter_ids().into_iter().collect()
 }
 
 /// The port's `Config` has no `heartbeat_min_interval` (host knob); the original's default is `None`, i.e. 0.
@@ -224,7 +224,6 @@ pub(crate) fn sm_apply_result(since: u64, end: u64, last_applied: LogId) -> Noti
 /// A one-line summary of a node's protocol state (no instants, no allocation addresses).
 pub(crate) fn state_line(core: &Core) -> String {
     use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-    let st = core.state();
     let lead = match core.leader_ref() {
         None => String::from("-"),
         Some(l) => {
@@ -234,15 +233,15 @@ pub(crate) fn state_line(core: &Core) -> String {
     };
     format!(
         "vote={} st={:?} last={} committed={} applied={} purged={} lead={} cand={} mem={}",
-        st.vote_ref(),
-        st.server_state,
-        st.last_log_id().display(),
-        st.committed().display(),
-        st.io_applied().display(),
-        st.io_state.purged.display(),
+        core.vote_ref(),
+        core.server_state(),
+        core.last_log_id().display(),
+        core.committed().display(),
+        core.io_state().applied().display(),
+        core.io_state().purged.display(),
         lead,
         core.is_candidate(),
-        st.membership_state
+        core.membership_ref()
     )
 }
 
@@ -379,7 +378,7 @@ pub(crate) fn core_external(core: &mut Core, which: u64, arg: u64) -> String {
             let pre_vote = which == 1;
             if core.is_leader() {
                 String::from("elect: already a leader")
-            } else if core.state().membership_state.is_voter_in_effective_or_committed(&core.id()) {
+            } else if core.membership_ref().is_voter_in_effective_or_committed(&core.id()) {
                 if pre_vote {
                     core.pre_elect();
                 } else {
@@ -564,7 +563,7 @@ pub(crate) fn current_leader(core: &Core) -> Option<u64> {
 /// `LogEntryDiscarded` for a responder whose entry was purged or truncated (`run_purge_log`, `run_truncate_log`).
 pub(crate) fn write_discarded(core: &Core) -> WriteRes {
     let leader_id = current_leader(core);
-    let leader_node = leader_id.and_then(|l| core.state().membership_state.effective().get_node(&l).cloned());
+    let leader_node = leader_id.and_then(|l| core.membership_ref().effective().get_node(&l).cloned());
     Err(crate::ports::openraft::errors::ClientWriteError::LogEntryDiscarded(crate::ports::openraft::errors::ForwardToLeader {
         leader_id,
         leader_node,
@@ -608,9 +607,9 @@ pub(crate) fn core_submit_apply(core: &mut Core, log_id: LogId) {
 }
 
 pub(crate) fn core_get_log_id(core: &Core, index: u64) -> Option<LogId> {
-    core.state().get_log_id(index)
+    core.log_id_at(index)
 }
 
 pub(crate) fn core_cluster_committed(core: &Core) -> Option<LogId> {
-    core.state().cluster_committed().cloned()
+    core.cluster_committed().cloned()
 }

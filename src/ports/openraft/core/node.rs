@@ -234,9 +234,15 @@ impl Node {
         self.inner.engine.leader_ref()
     }
 
-    /// [read] The whole state, read-only (the host's metrics line; a log id by its index).
-    pub(crate) fn state(&self) -> &RaftState {
-        &self.inner.engine.state
+    /// [read] The membership state (the effective and the committed configuration): the host's session id, the
+    /// voters it sends to, a node's address.
+    pub(crate) fn membership_ref(&self) -> &crate::ports::openraft::type_config::alias::MembershipStateOf {
+        &self.inner.engine.state.membership_state
+    }
+
+    /// [read] The server state the node computed for itself (the host's metrics line).
+    pub(crate) fn server_state(&self) -> crate::ports::openraft::ServerState {
+        self.inner.engine.state.server_state
     }
 
     /// [read] The I/O progress: which queued commands and pending replies are due.
@@ -331,6 +337,69 @@ impl Node {
             }
         }
         self.inner.engine.state.last_log_id()
+    }
+
+    /// [query] [OCH-14] The log id the node holds at an index (the purged id at the purged index). Under the
+    /// invariant, with room in the log (`has_room`, every step's premise), at an index the log holds, its leader
+    /// id, encoded, is the term of the replay's log there.
+    pub(crate) fn log_id_at(&self, index: u64) -> (r: Option<LogIdOf>)
+        ensures
+            (self@.engine.inv() && self@.engine.state.has_room()) ==> r == self@.engine.state.log_ids.at_view(index as int),
+            (self@.engine.inv() && self@.engine.state.has_room() && index >= 1 && self@.engine.state.log_ids.holds_index(index as int)) ==> (r matches Some(x)
+                && index <= crate::protocol::RaftOR::ghost_log::replay(self@.engine.state.glog()).log.len()
+                && crate::protocol::RaftOR::ghost_log::replay(self@.engine.state.glog()).log[index - 1].term == crate::ports::openraft::coupling::rank::enc(self@.engine.state.universe(), x.leader_id.term, x.leader_id.node_id)),
+    {
+        proof {
+            crate::ports::openraft::coupling::quorum::lemma_clone_clid();
+            if self.inner.engine.inv() {
+                reveal(Engine::wf);
+                reveal(RaftState::wf);
+                reveal(crate::ports::openraft::engine::LogIdList::wf);
+                let st = self.inner.engine.state;
+                assert(st.log_ids_agree(st.gview()));
+                if index >= 1 { crate::ports::openraft::coupling::view::lemma_at_view_holds(st.log_ids, index as int); }
+                crate::ports::openraft::coupling::view::lemma_at_view_beyond(st.log_ids);
+                crate::ports::openraft::coupling::view::lemma_at_view_last(st.log_ids);
+                if st.has_room() {
+                    assert(st.reader_ok());
+                    if index >= 1 && st.log_ids.holds_index(index as int) {
+                        assert(index as int <= st.log_ids.last_index_view());
+                        assert(st.gview().log[index - 1].term == crate::ports::openraft::coupling::rank::enc(st.universe(), st.log_ids.leader_at(index as int).term, st.log_ids.leader_at(index as int).node_id));
+                    }
+                }
+            }
+        }
+        self.inner.engine.state.get_log_id(index)
+    }
+
+    /// [query] [OCH-14] The local commit (the accepted apply point). Under the invariant its index is the replay's
+    /// commit index (0 for none).
+    pub(crate) fn committed(&self) -> (r: Option<&LogIdOf>)
+        ensures
+            match r { Some(x) => self@.engine.state.io_state.apply_progress.accepted == Some(*x), None => self@.engine.state.io_state.apply_progress.accepted is None },
+            self@.engine.inv() ==> crate::protocol::RaftOR::ghost_log::replay(self@.engine.state.glog()).commit_index == (match r { Some(x) => x.index as int, None => 0int }),
+    {
+        proof {
+            if self.inner.engine.inv() {
+                reveal(Engine::wf);
+                assert(crate::protocol::RaftOR::ghost_log::replay(self.inner.engine.state.glog()) == self.inner.engine.alpha());
+            }
+        }
+        LogStateReader::committed(&self.inner.engine.state)
+    }
+
+    /// [query] [OCH-14] The cluster commit a leader told this node of (or this leader computed). Under the invariant,
+    /// for a node that leads and a cluster commit of its own vote: it is not above the local commit.
+    pub(crate) fn cluster_committed(&self) -> (r: Option<&LogIdOf>)
+        ensures
+            match r { Some(x) => self@.engine.state.cc_lid() == Some(*x), None => self@.engine.state.cc_lid() is None },
+            (self@.engine.inv() && self@.engine.leader is Some) ==> match self@.engine.state.io_state.cluster_committed.value {
+                Some(cc) => cc.committed_vote.leader_id == self@.engine.state.vote.data.leader_id
+                    ==> !crate::ports::openraft::coupling::quorum::p_gt(cc.log_id, self@.engine.state.io_state.apply_progress.accepted),
+                None => true,
+            },
+    {
+        self.inner.engine.state.cluster_committed()
     }
 
     // ---------------------------------------------------------------

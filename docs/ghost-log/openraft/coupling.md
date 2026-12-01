@@ -1489,6 +1489,34 @@ state).
 two), for four trusted rows whose content a host can check by reading its own store. raft-rs has the result for
 this kind (`raftrs/roadmap.md`, A26-3b: the restart from the record). The cut is kept nowhere: it did not verify.
 
+### 2.28 The whole-state read is gone: three more queries (OCH-14, 2026-12-01)
+
+`Node::state()` handed the host the whole `RaftState`, read-only. It is removed. What the reference host read
+through it is now:
+
+- **Queries** (verified in `Node`; the value stated against the replay under the Engine's invariant):
+  - `log_id_at(index)`: the id the node holds at an index. With room in the log (`has_room`, every step's
+    premise), at an index the log holds, its leader id, encoded, is the term of the replay's log there
+    (`log_ids_agree`);
+  - `committed`: the local commit; its index is the replay's commit index (0 for none);
+  - `cluster_committed`: for a node that leads and a cluster commit of its own vote, not above the local commit
+    (`lead_cc_e`). For a node that does not lead nothing is stated here (`cc_e` relates it to the accepted id,
+    not to a replay field).
+- **Reads** (no projection stated), narrower than the state:
+  - `membership_ref`: the effective and committed configuration (the session id, the voters, a node's address).
+    The invariant ties it to the replay's log (`mem_ok`); the getters the host calls on it have no contract here;
+  - `server_state`: the state the node computed for itself, for the metrics line.
+
+**The count** (`scripts/openraft_channel_lint.py`): 45 functions: step 22, query 7, report 5, release 1, read 5,
+write 2, config 3. Seven open: the reads `leader_ref`, `membership_ref`, `server_state`, `io_state`,
+`earliest_read_deadline`, and the two takes of the client responders. One more read than before, each of a part
+where there was the whole.
+
+**Verified.** `ports::openraft::core::node`: 15 verified, 0 errors, 0 trigger notes. The port's side of the
+harness with this host against the traces of the host before §2.23: 72 runs, byte-identical. Controls
+(`scripts/openraft_exits_negative_controls.sh`, 5 to 7): the term claimed at an index the log does not hold; the
+commit claimed one above the replay's; the cluster commit's bound claimed of a node that does not lead.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:

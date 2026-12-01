@@ -30,7 +30,7 @@ NODE = 'src/ports/openraft/core/node.rs'
 HOSTS = ['scripts/bench/openraft/diff/port_prelude.rs', 'scripts/bench/openraft/diff/diff_common.rs']
 
 # the open positions, by name: a new one is a change of this list
-READS = {'leader_ref', 'state', 'io_state', 'earliest_read_deadline'}
+READS = {'leader_ref', 'membership_ref', 'server_state', 'io_state', 'earliest_read_deadline'}
 WRITES = {'take_responders_upto', 'take_responders_from'}
 # what a host file may not name
 FORBIDDEN = [r'\.engine\b', r'\bCoreProtocol\b', r'\.inner\b', r'\bclient_responders\b', r'\bpending_reads\b',
