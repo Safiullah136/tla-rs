@@ -1031,7 +1031,8 @@ pub(crate) open spec fn rec_tout(a: Engine, b: Engine) -> Seq<crate::ports::open
 pub(crate) open spec fn or_rec_call(a: Engine, b: Engine, sw: Seq<crate::ports::openraft::coupling::wire::TIo>) -> bool {
     &&& b.inv()
     &&& a.state.glog().is_prefix_of(b.state.glog())
-    &&& Engine::sent_step(a, b)   // NEGATIVE CONTROL: no recv_step
+    &&& Engine::recv_step(a, b)
+    &&& Engine::sent_step(a, b)
     &&& outs_recorded(b.state.glog(), crate::ports::openraft::coupling::wire::proj(sw))
     &&& crate::ports::openraft::coupling::wire::closed(a.state.universe(), a.state.gc().my_id, sw)   // [step 3] the streams' requests, each with every payload reading (`next_request`)
     &&& b.state.universe() == a.state.universe()
