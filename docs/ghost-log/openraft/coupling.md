@@ -1516,6 +1516,11 @@ where there was the whole.
 harness with this host against the traces of the host before §2.23: 72 runs, byte-identical. Controls
 (`scripts/openraft_exits_negative_controls.sh`, 5 to 7): the term claimed at an index the log does not hold; the
 commit claimed one above the replay's; the cluster commit's bound claimed of a node that does not lead.
+Three of three rejected.
+
+**Gate, and the merge.** `1a2e3231` (this section on top of §2.20 to §2.27): six jobs pass, 10,743 verified,
+0 errors, 0 notes; logs in `~/gate-logs/openraft-reads-1a2e3231`. Before the merge the earlier controls were run
+again: the stored entries 8 of 8, the I/O boundary 19 of 19, the exits 7 of 7, all rejected.
 
 ## 3. The invariant
 
