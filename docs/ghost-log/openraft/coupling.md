@@ -1465,6 +1465,30 @@ Four of four rejected.
 **Gate.** `495ce5e2`: six jobs pass, 10,740 verified, 0 errors, 0 notes; logs in
 `~/gate-logs/openraft-append-cert-495ce5e2`.
 
+### 2.27 The storage's side stays the host's: two reports trusted (OCH-13, 2026-12-01; decided, not done)
+
+What the node hands its store is recorded and certified (§2.17, §2.18, §2.20). What comes back is trusted, at two
+places, and stays so by decision (2026-12-01): they are rows of the host's contract.
+
+- **The flush report** (`handle_local_io`). The host says "io X is flushed". The code reads X as an id of the
+  leader's log (K row 35). Nothing asks that X answer a command the node handed out.
+- **The restart** (`Engine::restart_ok`, K rows 41, 42, 54). The host rebuilds the state from its store. That the
+  store holds what the recorded commands wrote is assumed, not derived from `gstore`.
+
+**What was tried.** The first: `UpdateIOProgress` as a storage command (its io comes back as a report too), the io
+of a command (`cmd_io`), the premise "the reported io is a recorded command's" (`reported_in`), and two invariants
+of the record (a recorded log io under the leader's vote names an id of its log; a recorded io's vote is at most
+the node's). Whole crate: 10,713 verified, 27 errors, one cause. The handlers say of the storage record "as it
+was, or it grew" (`out_frame`), not what it gained; an invariant over the record cannot be re-established for
+commands nobody named. It needs the frame the send record has (`sent_step`, stated on about 60 functions): "this
+step added these commands, at this state". §2.19 named that cost; it is still not paid. The restart needs the same
+frame and a model of the store on top (the store is the fold of the recorded commands; the fold is the node's
+state).
+
+**Why it is left.** Days of proof, each new conjunct of the invariant at the solver's limit somewhere (§2.26 met
+two), for four trusted rows whose content a host can check by reading its own store. raft-rs has the result for
+this kind (`raftrs/roadmap.md`, A26-3b: the restart from the record). The cut is kept nowhere: it did not verify.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
