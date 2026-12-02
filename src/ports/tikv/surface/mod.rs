@@ -45,5 +45,6 @@ pub mod heartbeat; // [HB-3] the heartbeat on the store (a stutter)
 pub mod replies; // [CS-3] a commit's success reply at the primary: the commit at its timestamp
 pub mod resumed; // [PL-6c] the resumed acquire (lock waiting): its chain as segments
 pub mod run_model; // [TIO-5b] the run model: the nodes' runs, and the run theorem's premise from what the stores record
+pub mod msg_run; // [DS-M6a] the run theorem on the specification's messages: req_ok from the network's premise and the client's send guard (can_send)
 pub mod mem_table; // [PL-8c] the in-memory lock table lost: a pessimistic rollback per lost lock
 

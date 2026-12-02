@@ -246,11 +246,37 @@ Two reads of the system's state therefore remain in the message steps by design:
 | M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | open: needs the scheduling argument |
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
 | M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | open: as M3 |
-| M6 | the code side: requests as `Recv` records in the node logs, the I/O records (`ins`, `outs`) bound to `reqs` and `reps`; `req_ok` of the run theorem replaced by `can_send` | open |
+| M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
+| M6b | the code side, the logs: requests as `Recv` records in the node logs, so that a store's segment names its request; the run as a behaviour of `msg_spec.rs` | open |
+
+### 7.5 The run theorem on the specification's messages (M6a)
+
+`src/ports/tikv/surface/msg_run.rs`. The run theorem of §5 (`theorem_exec_tikv`) rests on one trusted
+premise for the client and the network together, `req_ok`: a request handed to a store carries only facts
+that existed before it arrived. That is a statement about the whole system's history. It is now derived
+(`lemma_req_ok`) from two premises that each speak of one party:
+
+| Premise | Says | Reads |
+|---|---|---|
+| `net_req`, `net_rep` (the network) | a request handed to a store was handed out by the client node in a call that began earlier; a reply handed to the client node was handed out by a store in a call that began earlier | the I/O records of the two ends |
+| `client_ok` (the client) | the client hands out a commit or a prewrite only when `can_send_at` holds of every request the command stands for (`cmd_reqs`), at its own state after some closed segment of its log and with the status replies it has received; the transaction timestamp is positive | the client node's own log and receive record |
+
+`can_send_at` is the send guard of `msg_spec.rs` (`can_send` is it at the system's state). So the client's
+obligation in the run theorem and the client's step in the specification are one definition.
+`theorem_exec_tikv_msg` is the run theorem on these premises; its conclusion is unchanged.
+
+The client is still not verified. What changed is what is asked of it and of the network: the network's
+premise is the one every message-passing case has (a delivered message was sent), and the client's is a
+guard over its own state, with no reference to a store's state or to time.
+
+Scope: the first slice, as the run theorem (`Prewrite` and `Commit` commands). The store side is unchanged:
+its logs still open segments with `Tick`, and the binding of a segment to its request is `rx_seg`
+(the receive record beside the log). M6b puts the request into the log.
 
 ## 8. Records
 
 | Date | What | Check |
 |---|---|---|
 | 2026-12-02 | `dist_spec.rs`, this file §1–§6 | module 7/0; gate on `e28bcd6d` green, 10,750/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-e28bcd6d`) |
-| 2026-12-02 | M1, M2: `msg_spec.rs` | module 10/0 at the default rlimit, 0 trigger notes |
+| 2026-12-02 | M1, M2: `msg_spec.rs` | module 10/0 at the default rlimit, 0 trigger notes; gate on `96c111f7` green, 10,760/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-96c111f7`) |
+| 2026-12-02 | M6a: `surface/msg_run.rs` (`can_send_at` in `msg_spec.rs`) | the two modules 14/0 at the default rlimit, 0 trigger notes; negative controls 4/4 fail as they must (`scripts/tikv_msg_negative_controls.sh`: the network's reply premise dropped; the ticket dropped from the send guard; the ticket fact without its "below the floor" form; the client's send guard dropped) |

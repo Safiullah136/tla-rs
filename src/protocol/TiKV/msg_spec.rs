@@ -109,22 +109,26 @@ pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
 }
 
 /// A client may send a request when it has what the request says: the timestamps from the TSO (the environment
-/// node's own state), the primary's commit from a reply.
-pub open spec fn can_send(cfg: TCfg, ms: MsgState, m: Req) -> bool {
-    let e = ms.ds.env;
+/// node's own state `e`), the primary's status from a reply it has (`has`). It reads nothing else: this is the client's
+/// own obligation, which the run model asks of the client at its own state (surface/msg_run.rs).
+pub open spec fn can_send_at(cfg: TCfg, e: NodeState, has: spec_fn(Rep) -> bool, m: Req) -> bool {
     match m {
         Req::Prewrite { txn: t, .. } => e.initial_floor.dom().contains(t),
         Req::Commit { txn: t, ts, key: k } => {
             &&& e.initial_floor.dom().contains(t)
             &&& e.tickets.dom().contains(t) && e.tickets[t] == ts
-            &&& (k != cfg.c[t].primary ==> ms.reps.contains(Rep::Committed { txn: t, ts }))
+            &&& (k != cfg.c[t].primary ==> has(Rep::Committed { txn: t, ts }))
         },
         Req::Read { ts, .. } => e.snapshots.contains(ts),
         Req::Status { txn: t } => e.initial_floor.dom().contains(t),
         // [M2] the primary's abort reply, or the client's own cancellation (the environment node's state)
-        Req::Rollback { txn: t, .. } => ms.reps.contains(Rep::Aborted { txn: t }) || e.cancelled.contains(t),
+        Req::Rollback { txn: t, .. } => has(Rep::Aborted { txn: t }) || e.cancelled.contains(t),
         Req::Lock { txn: t, .. } => e.initial_floor.dom().contains(t),
     }
+}
+
+pub open spec fn can_send(cfg: TCfg, ms: MsgState, m: Req) -> bool {
+    can_send_at(cfg, ms.ds.env, |r: Rep| ms.reps.contains(r), m)
 }
 
 /// The actions a request asks a store for.
