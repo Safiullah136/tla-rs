@@ -1070,7 +1070,13 @@ pub open spec fn rs_eff(coll: m::Coll, op: qm::Op) -> m::Coll {
 /// [QD17-2] What the abort of resharding `k` does: its moves unregistered, a scale-up's new shard dropped or a
 /// scale-down's replicas given back, the resharding's state cleared. The model's abort without its guard (R2).
 pub open spec fn abort_eff(coll: m::Coll, k: m::RKey) -> m::Coll {
-    let c0 = qm::unrelated(coll, k, None);
+    abort_keep_eff(coll, k, None)
+}
+
+/// [QD17-3] The same with move `keep` left registered (the abort of a move aborts the resharding first and
+/// unregisters the move itself).
+pub open spec fn abort_keep_eff(coll: m::Coll, k: m::RKey, keep: Option<m::Move>) -> m::Coll {
+    let c0 = qm::unrelated(coll, k, keep);
     let c1 = match k.dir {
         m::Dir::Up => qm::drop_shard(c0, k.shard, k.key),
         m::Dir::Down => qm::restore(c0, k, None),
@@ -1363,17 +1369,16 @@ pub proof fn lemma_drop_mid(coll: m::Coll, k: m::RKey, u: bool, d: bool)
     assert(x.shards == part_drop(coll, k.shard, k.key, u, d).shards && x.keys == part_drop(coll, k.shard, k.key, u, d).keys);
 }
 
-/// The crash points of the drop are fine for the abort of the scale-up.
-pub proof fn lemma_drop_traj_good(g0: m::CState, c: m::CId, coll: m::Coll, k: m::RKey, acts: Seq<Action>)
-    requires abort_live(coll, k), k.dir is Up, traj_by(g0, c, acts, drop_part(coll, k.shard, k.key)),
-    ensures traj_by(g0, c, acts, rs_good(qm::Op::AbortResharding { c, k }, abort_eff(coll, k))),
+/// The crash points of the drop are crash points of the abort of the scale-up.
+pub proof fn lemma_drop_traj_good(g0: m::CState, c: m::CId, coll: m::Coll, k: m::RKey, keep: Option<m::Move>, acts: Seq<Action>)
+    requires k.dir is Up, traj_by(g0, c, acts, drop_part(coll, k.shard, k.key)),
+    ensures traj_by(g0, c, acts, abort_pt(coll, k, keep)),
 {
     let p = drop_part(coll, k.shard, k.key);
-    let q = rs_good(qm::Op::AbortResharding { c, k }, abort_eff(coll, k));
+    let q = abort_pt(coll, k, keep);
     assert forall|x: m::Coll| #[trigger] p(x) implies q(x) by {
         let (u, d) = choose|u: bool, d: bool| x == #[trigger] part_drop(coll, k.shard, k.key, u, d);
         lemma_drop_mid(coll, k, u, d);
-        lemma_mid_good(coll, x, k, c);
     }
     lemma_by_weaken(g0, c, acts, p, q);
 }
@@ -1428,26 +1433,126 @@ pub proof fn lemma_restore_mid(st: State, c: Seq<char>, key: ReshardKey, list: S
     }
 }
 
-/// The crash points of the restore's list are fine for the abort of the scale-down.
-pub proof fn lemma_restore_traj(g0: m::CState, c: m::CId, st: State, key: ReshardKey, list: Seq<Action>)
-    requires
-        restore_listing(st, c, key, None, list),
-        abort_live(coll_view(st), rkey_view(key)), rkey_view(key).dir is Down,
-    ensures
-        traj_by(qa::on_coll(g0, c, coll_view(st)), c, list,
-            rs_good(qm::Op::AbortResharding { c, k: rkey_view(key) }, abort_eff(coll_view(st), rkey_view(key)))),
+/// The crash points of the restore's list are crash points of the abort of the scale-down.
+pub proof fn lemma_restore_traj(g0: m::CState, c: m::CId, st: State, key: ReshardKey, keep: Option<m::Move>, list: Seq<Action>)
+    requires restore_listing(st, c, key, None, list), rkey_view(key).dir is Down,
+    ensures traj_by(qa::on_coll(g0, c, coll_view(st)), c, list, abort_pt(coll_view(st), rkey_view(key), keep)),
 {
     let coll = coll_view(st);
     let k = rkey_view(key);
     let g1 = qa::on_coll(g0, c, coll);
-    let q = rs_good(qm::Op::AbortResharding { c, k }, abort_eff(coll, k));
+    let q = abort_pt(coll, k, keep);
     assert forall|n: int| 0 <= n <= list.len() implies #[trigger] pt(g1, c, list, n, q) by {
         lemma_restore_prefix(g0, c, st, key, None, list, n);
         let x = activated(coll, listed(list, n));
         lemma_restore_mid(st, c, key, list, n);
-        lemma_mid_good(coll, x, k, c);
         lemma_on_coll_twice(g0, c, coll, x);
         assert(qa::on_coll(g0, c, x).collections[c] == x);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD17-3] The crash points of the abort, with a move left registered or none
+// ---------------------------------------------------------------------------------------------
+
+/// A state the abort of `k` can leave half done.
+pub open spec fn abort_mid(coll: m::Coll, x: m::Coll, k: m::RKey) -> bool {
+    (k.dir is Up && up_mid(coll, x, k)) || (k.dir is Down && down_mid(coll, x, k))
+}
+
+/// The move the abort leaves registered is registered still.
+pub open spec fn kept(coll: m::Coll, x: m::Coll, keep: Option<m::Move>) -> bool {
+    keep is Some && coll.moves.contains(keep.unwrap()) ==> x.moves.contains(keep.unwrap())
+}
+
+/// The crash points of the abort of `k` that leaves `keep` registered: a half-done abort with `keep` registered
+/// still, or the abort done.
+pub open spec fn abort_pt(coll: m::Coll, k: m::RKey, keep: Option<m::Move>) -> spec_fn(m::Coll) -> bool {
+    |x: m::Coll| x == abort_keep_eff(coll, k, keep) || (abort_mid(coll, x, k) && kept(coll, x, keep))
+}
+
+/// The start state is a half-done abort.
+pub proof fn lemma_mid_self(coll: m::Coll, k: m::RKey)
+    ensures abort_mid(coll, coll, k),
+{
+    assert(coll.shards == part_drop(coll, k.shard, k.key, false, false).shards && coll.keys == part_drop(coll, k.shard, k.key, false, false).keys);
+}
+
+/// The listed transfers are moves other than the one left registered: unregistering them leaves it.
+pub proof fn lemma_done_keeps(ts: Set<ShardTransfer>, key: ReshardKey, skip: Option<ShardTransferKey>, list: Seq<ShardTransfer>, n: int,
+    x: m::Coll, coll: m::Coll)
+    requires
+        related_listing(ts, key, skip, list), 0 <= n <= list.len(),
+        forall|i: int| 0 <= i < list.len() ==> rmove(#[trigger] list[i]),
+        kept(coll, x, keep_view(skip)),
+    ensures kept(coll, without(x, done(list, n)), keep_view(skip)),
+{
+    if keep_view(skip) is Some {
+        let mv = keep_view(skip).unwrap();
+        if done(list, n).contains(mv) {
+            let t0 = mseq(list).take(n);
+            let i = choose|i: int| 0 <= i < t0.len() && #[trigger] t0[i] == mv;
+            assert(t0[i] == move_view(list[i]));
+            assert(rmove(list[i]));
+            assert(Some(spec_key(list[i])) != skip);
+            assert(spec_key(list[i]) == skip.unwrap());
+        }
+    }
+}
+
+/// With no move left registered, the crash points of the abort are fine for its replay.
+pub proof fn lemma_pt_traj_good(g0: m::CState, c: m::CId, coll: m::Coll, k: m::RKey, acts: Seq<Action>)
+    requires abort_live(coll, k), traj_by(g0, c, acts, abort_pt(coll, k, None)),
+    ensures rs_traj(g0, c, qm::Op::AbortResharding { c, k }, abort_eff(coll, k), acts),
+{
+    let p = abort_pt(coll, k, None);
+    let q = rs_good(qm::Op::AbortResharding { c, k }, abort_eff(coll, k));
+    assert forall|x: m::Coll| #[trigger] p(x) implies q(x) by {
+        if x != abort_eff(coll, k) { lemma_mid_good(coll, x, k, c); }
+    }
+    lemma_by_weaken(g0, c, acts, p, q);
+}
+
+/// A move's record applied after `before`: its crash points are the state before it, then the move unregistered.
+pub proof fn lemma_unreg_traj(g0: m::CState, c: m::CId, cur: m::Coll, before: Seq<Action>, acts: Seq<Action>, mv: m::Move,
+    p: spec_fn(m::Coll) -> bool)
+    requires
+        unreg_shape(acts, c, mv),
+        in_slice_w(before),
+        qa::apply_all(g0, acts_view_w(before)) == qa::on_coll(g0, c, cur),
+        traj_by(g0, c, before, p),
+        p(cur), p(m::Coll { moves: cur.moves.remove(mv), ..cur }),
+    ensures traj_by(g0, c, before + acts, p),
+{
+    let all = before + acts;
+    let s1 = qa::on_coll(g0, c, cur);
+    let n = acts.len() as int;
+    assert forall|k: int| 0 <= k <= all.len() implies #[trigger] pt(g0, c, all, k, p) by {
+        if k <= before.len() {
+            assert(all.take(k) =~= before.take(k));
+            assert(pt(g0, c, before, k, p));
+        } else {
+            let j = k - before.len();
+            assert(all.take(k) =~= before + acts.take(j));
+            if j < n {
+                let v = acts_view_w(acts.take(j));
+                lemma_extended2(g0, before, acts.take(j));
+                assert forall|i: int| 0 <= i < j implies #[trigger] v[i] == qa::Act::Local by {
+                    assert(acts.take(j)[i] == acts[i]);
+                    assert(act_view_w(acts[i]) == Some(qa::Act::Local));
+                }
+                lemma_local_prefix(s1, v, j);
+                assert(v.take(j) =~= v);
+                assert(s1.collections[c] == cur);
+                lemma_on_coll_twice(g0, c, cur, cur);
+            } else {
+                assert(acts.take(j) =~= acts);
+                lemma_unreg_shape(g0, c, cur, before, acts, mv);
+                let y = m::Coll { moves: cur.moves.remove(mv), ..cur };
+                assert(qa::on_coll(g0, c, y).collections[c] == y);
+                lemma_on_coll_twice(g0, c, y, y);
+            }
+        }
     }
 }
 
@@ -1481,11 +1586,18 @@ pub proof fn lemma_keys_unique2(st: State)
 }
 
 /// What an accepted operation on a move does to its collection, at any state of the scope (the model's step
-/// without its guard). The abort of a move is not covered yet.
+/// without its guard). The abort of a move aborts the resharding in progress, if any, then unregisters the move.
 pub open spec fn mv_eff(coll: m::Coll, op: qm::Op) -> m::Coll {
     match op {
         qm::Op::StartMove { c: _, mv } => qm::start_move_after(coll, mv),
         qm::Op::FinishMove { c: _, mv } => qm::finish_move_after(coll, mv),
+        qm::Op::AbortMove { c: _, mv } => {
+            let c1 = match coll.resharding {
+                Some(r) => abort_eff(coll, r.k),
+                None => coll,
+            };
+            m::Coll { moves: c1.moves.remove(mv), ..c1 }
+        },
         _ => coll,
     }
 }
@@ -1497,12 +1609,13 @@ pub open spec fn mv_does(s: ClusterState, c: String, op: qm::Op, acts: Seq<Actio
 
 /// The operations on a move whose plans carry the trajectory.
 pub open spec fn mv_p1_op(op: qm::Op) -> bool {
-    op is StartMove || op is FinishMove
+    op is StartMove || op is FinishMove || op is AbortMove
 }
 
 /// The premise of P1 for an operation on a move. A shard under one key (what the acceptance on the view reads).
 /// For a start: the destination replica, if it is in a transfer state, is in this resharding's (QD16: not in the
-/// state another transfer gave it; L9's premise for a move).
+/// state another transfer gave it; L9's premise for a move). For an abort: the key of the resharding in progress
+/// fits the sharding method (what the resharding's own abort asks, `rs_pre`).
 pub open spec fn mv_pre(coll: m::Coll, op: qm::Op) -> bool {
     &&& keys_single(coll)
     &&& match op {
@@ -1510,6 +1623,7 @@ pub open spec fn mv_pre(coll: m::Coll, op: qm::Op) -> bool {
             coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to)
                 && crate::ports::qdrant::replay::partial_like(coll.shards[mv.to_shard][mv.to])
                 ==> coll.shards[mv.to_shard][mv.to] == qm::move_state(coll),
+        qm::Op::AbortMove { .. } => coll.resharding is Some && coll.resharding.unwrap().k.key is Some ==> !coll.auto,
         _ => true,
     }
 }
@@ -1595,6 +1709,90 @@ pub proof fn lemma_finish_move_points(coll: m::Coll, peers: Set<PeerId>, mv: m::
     }
     assert(qm::finish_move_after(x1, mv).shards =~= goal.shards);
     assert(qm::finish_move_after(x1, mv) == goal);
+}
+
+/// A shard taken off a key's list: still under one key at most.
+pub proof fn lemma_single_unlist(coll: m::Coll, sh: ShardId, key: m::SKey)
+    requires keys_single(coll),
+    ensures keys_single(qm::unlist(coll, sh, key)),
+{
+    let x = qm::unlist(coll, sh, key);
+    assert forall|k: m::SKey, j: m::SKey, s: ShardId| #![trigger x.keys[k].contains(s), x.keys[j].contains(s)]
+        x.keys.contains_key(k) && x.keys.contains_key(j) && x.keys[k].contains(s) && x.keys[j].contains(s) implies k == j by {
+        assert(coll.keys[k].contains(s) && coll.keys[j].contains(s));
+    }
+}
+
+/// A half-done abort keeps a shard under one key at most; so does the abort done.
+pub proof fn lemma_single_mid(coll: m::Coll, x: m::Coll, k: m::RKey, keep: Option<m::Move>)
+    requires keys_single(coll), abort_pt(coll, k, keep)(x),
+    ensures keys_single(x),
+{
+    if k.key is Some { lemma_single_unlist(coll, k.shard, k.key.unwrap()); }
+    if x == abort_keep_eff(coll, k, keep) {
+        assert(x.keys == if k.dir is Up && k.key is Some { qm::unlist(coll, k.shard, k.key.unwrap()).keys } else { coll.keys });
+    } else if k.dir is Up {
+        let (u, d) = choose|u: bool, d: bool| #![trigger part_drop(coll, k.shard, k.key, u, d)]
+            x.shards == part_drop(coll, k.shard, k.key, u, d).shards && x.keys == part_drop(coll, k.shard, k.key, u, d).keys;
+        assert(x.keys == if u && k.key is Some { qm::unlist(coll, k.shard, k.key.unwrap()).keys } else { coll.keys });
+    }
+}
+
+/// The abort of a registered move with no resharding in progress: its two states.
+pub proof fn lemma_abort_move_plain(coll: m::Coll, peers: Set<PeerId>, mv: m::Move, c: m::CId)
+    requires coll.moves.contains(mv), coll.resharding is None, keys_single(coll),
+    ensures ({
+        let op = qm::Op::AbortMove { c, mv };
+        let q = mv_good(peers, op, mv_eff(coll, op));
+        q(coll) && q(mv_eff(coll, op)) && mv_eff(coll, op) == m::Coll { moves: coll.moves.remove(mv), ..coll }
+    }),
+{
+    let goal = m::Coll { moves: coll.moves.remove(mv), ..coll };
+    assert(goal.moves.remove(mv) =~= goal.moves);
+}
+
+/// The abort of a registered move with resharding `k` in progress: the crash points of the resharding's abort that
+/// leaves the move, then the move unregistered, are states from which the replay of the move's abort is fine.
+pub proof fn lemma_abort_move_traj(g0: m::CState, c: m::CId, coll: m::Coll, peers: Set<PeerId>, mv: m::Move, acts: Seq<Action>)
+    requires
+        coll.moves.contains(mv), coll.resharding is Some, abort_live(coll, coll.resharding.unwrap().k), keys_single(coll),
+        traj_by(g0, c, acts, abort_pt(coll, coll.resharding.unwrap().k, Some(mv))),
+    ensures ({
+        let op = qm::Op::AbortMove { c, mv };
+        let goal = mv_eff(coll, op);
+        let a = abort_keep_eff(coll, coll.resharding.unwrap().k, Some(mv));
+        &&& traj_by(g0, c, acts, mv_good(peers, op, goal))
+        &&& mv_good(peers, op, goal)(a) && mv_good(peers, op, goal)(goal)
+        &&& goal == m::Coll { moves: a.moves.remove(mv), ..a }
+    }),
+{
+    let k = coll.resharding.unwrap().k;
+    let op = qm::Op::AbortMove { c, mv };
+    let goal = mv_eff(coll, op);
+    let a = abort_keep_eff(coll, k, Some(mv));
+    let b = abort_eff(coll, k);
+    let p = abort_pt(coll, k, Some(mv));
+    let q = mv_good(peers, op, goal);
+    // the two aborts differ in the move only
+    let c1 = qm::unrelated(coll, k, Some(mv));
+    let c0 = qm::unrelated(coll, k, None);
+    assert(c1.moves.remove(mv) =~= c0.moves.remove(mv));
+    assert forall|sh: ShardId| m::belongs(c1, sh, k.key) == m::belongs(c0, sh, k.key) by {}
+    if k.dir is Down { assert(qm::restore(c1, k, None).shards =~= qm::restore(c0, k, None).shards); }
+    assert(goal == m::Coll { moves: a.moves.remove(mv), ..a });
+    assert(goal.moves.remove(mv) =~= goal.moves);
+    lemma_single_mid(coll, a, k, Some(mv));
+    assert(a.moves.contains(mv));
+    assert(q(a));
+    assert(keys_single(goal));
+    assert(q(goal));
+    assert forall|x: m::Coll| #[trigger] p(x) implies q(x) by {
+        lemma_single_mid(coll, x, k, Some(mv));
+        if x != a {
+            if k.dir is Up { lemma_up_again(coll, x, k); } else { lemma_down_again(coll, x, k); }
+        }
+    }
+    lemma_by_weaken(g0, c, acts, p, q);
 }
 
 // ---------------------------------------------------------------------------------------------

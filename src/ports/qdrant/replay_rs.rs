@@ -106,8 +106,9 @@ pub fn replay_resharding(state: &ClusterState, context: &NodeContext, name: &str
 }
 
 /// [QD17-3] `replay_after_crash_converges` for the operations on a move whose plans carry the trajectory (the start,
-/// the finish): every crash point, every state in the scope, under the premise `reshard::mv_pre` (a shard under one
-/// key; for a start, the destination replica in no other transfer's state). No invariant is asked.
+/// the finish, the abort): every crash point, every state in the scope, under the premise `reshard::mv_pre` (a shard under one
+/// key; for a start, the destination replica in no other transfer's state; for an abort, the key of the resharding
+/// in progress fitting the sharding method). No invariant is asked.
 pub fn replay_move(state: &ClusterState, context: &NodeContext, name: &str, operation: &ShardTransferOperations, crash_after: usize)
     requires
         gate_w(*state),
