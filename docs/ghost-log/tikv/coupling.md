@@ -18,6 +18,10 @@
 
 ## 1. The spec side (`ghost_log.rs`, `compose.rs`)
 
+> The per-node specification as a whole (nodes, node state, every action's guard and effect, the system's step and
+> the refinement to `model.rs`) is presented in [dist-spec.md](dist-spec.md) and stated in
+> `src/protocol/TiKV/dist_spec.rs` (2026-12-02). This section is the record of how its parts landed.
+
 ### 1.1 Projections
 
 A node holds a projection `Proj` of the spec's `State`. T0 had three groups (store: per key; primary store:
