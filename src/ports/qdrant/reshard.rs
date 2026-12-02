@@ -1038,6 +1038,118 @@ pub proof fn lemma_step2(g0: m::CState, c: m::CId, cur: m::Coll, before: Seq<Act
 }
 
 // ---------------------------------------------------------------------------------------------
+// [QD17] P1 for resharding, by the trajectory: every crash point of a plan is a state from which the replay is fine
+// ---------------------------------------------------------------------------------------------
+
+/// What an accepted resharding plan does to its collection, as a function of the view alone: the code's effect at
+/// any state, the states a crash leaves among them. Where the refinement's premises hold it is the model's step
+/// (`rs_refines`); elsewhere it can do more (a start onto a shard that exists, L10: what a replay of a start needs).
+/// The abort is not covered yet.
+pub open spec fn rs_eff(coll: m::Coll, op: qm::Op) -> m::Coll {
+    match op {
+        qm::Op::StartResharding { c: _, k } => {
+            let c1 = if k.dir is Up && !coll.shards.contains_key(k.shard) { qm::add_shard(coll, k.shard, k.peer, k.key) } else { coll };
+            if coll.resharding is None { m::Coll { resharding: Some(m::Reshard { k, stage: m::Stage::Migrating }), ..c1 } } else { c1 }
+        },
+        qm::Op::CommitRead { .. } | qm::Op::CommitWrite { .. } => qm::resharding_step(coll, op).unwrap(),
+        qm::Op::FinishResharding { c: _, k } => {
+            if coll.resharding is None {
+                coll
+            } else {
+                let c1 = if k.dir is Down { qm::drop_shard(coll, k.shard, k.key) } else { coll };
+                m::Coll { resharding: None, ..c1 }
+            }
+        },
+        _ => coll,
+    }
+}
+
+/// The plan does what `rs_eff` says, on collection `c` only.
+pub open spec fn rs_does(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>) -> bool {
+    &&& in_slice_w(acts)
+    &&& qa::apply_all(view(s), acts_view_w(acts)) == qa::on_coll(view(s), c@, rs_eff(coll_view(s.collections@[c]), op))
+}
+
+/// The resharding operations whose plans carry the trajectory (`rs_traj`).
+pub open spec fn rs_p1_op(op: qm::Op) -> bool {
+    op is StartResharding || op is CommitRead || op is CommitWrite || op is FinishResharding
+}
+
+/// A replay of `op` from collection `x` is fine against `goal`: accepted, it leads to the goal; rejected, the goal
+/// was reached already.
+pub open spec fn rs_replay_ok(x: m::Coll, op: qm::Op, goal: m::Coll) -> bool {
+    if rs_coll_accepts(x, op) { rs_eff(x, op) == goal } else { x == goal }
+}
+
+/// Dropping a shard that is half dropped already (off its key's list, or gone) ends where dropping it whole does.
+pub proof fn lemma_drop_again(coll: m::Coll, sh: ShardId, key: Option<m::SKey>, unlisted: bool, dropped: bool)
+    requires unlisted ==> key is Some,
+    ensures ({
+        let c1 = if unlisted { qm::unlist(coll, sh, key.unwrap()) } else { coll };
+        let x = if dropped { m::Coll { shards: c1.shards.remove(sh), ..c1 } } else { c1 };
+        qm::drop_shard(x, sh, key) == qm::drop_shard(coll, sh, key)
+    }),
+{
+    let c1 = if unlisted { qm::unlist(coll, sh, key.unwrap()) } else { coll };
+    let x = if dropped { m::Coll { shards: c1.shards.remove(sh), ..c1 } } else { c1 };
+    let a = qm::drop_shard(x, sh, key);
+    let b = qm::drop_shard(coll, sh, key);
+    assert(a.shards =~= b.shards);
+    match key {
+        Some(k) => {
+            if coll.keys.contains_key(k) {
+                assert(coll.keys[k].remove(sh).remove(sh) =~= coll.keys[k].remove(sh));
+                assert(a.keys =~= b.keys);
+            }
+        },
+        None => {},
+    }
+}
+
+/// Crash point `k` of the plan `acts` from `g0`: only collection `c` moved, and the replay from there is fine.
+pub open spec fn rs_point(g0: m::CState, c: m::CId, op: qm::Op, goal: m::Coll, acts: Seq<Action>, k: int) -> bool {
+    let g = qa::apply_all(g0, acts_view_w(acts.take(k)));
+    g == qa::on_coll(g0, c, g.collections[c]) && rs_replay_ok(g.collections[c], op, goal)
+}
+
+/// Every crash point of the plan is fine (P1 for this plan, on the model).
+pub open spec fn rs_traj(g0: m::CState, c: m::CId, op: qm::Op, goal: m::Coll, acts: Seq<Action>) -> bool {
+    forall|k: int| 0 <= k <= acts.len() ==> #[trigger] rs_point(g0, c, op, goal, acts, k)
+}
+
+/// No action yet: the start state is a crash point.
+pub proof fn lemma_traj_start(g0: m::CState, c: m::CId, op: qm::Op, goal: m::Coll, acts: Seq<Action>)
+    requires acts.len() == 0, g0.collections.contains_key(c), rs_replay_ok(g0.collections[c], op, goal),
+    ensures rs_traj(g0, c, op, goal, acts),
+{
+    assert forall|k: int| 0 <= k <= acts.len() implies #[trigger] rs_point(g0, c, op, goal, acts, k) by {
+        assert(acts.take(k) =~= acts);
+        assert(acts_view_w(acts).len() == 0);
+        lemma_on_coll_same(g0, c);
+    }
+}
+
+/// One pushed action: the state after it is a crash point too.
+pub proof fn lemma_traj_push(g0: m::CState, c: m::CId, op: qm::Op, goal: m::Coll, cur: m::Coll, before: Seq<Action>, after: Seq<Action>, a: Action)
+    requires
+        after == before.push(a),
+        rs_traj(g0, c, op, goal, before),
+        qa::apply_all(g0, acts_view_w(after)) == qa::on_coll(g0, c, cur),
+        rs_replay_ok(cur, op, goal),
+    ensures rs_traj(g0, c, op, goal, after),
+{
+    assert forall|k: int| 0 <= k <= after.len() implies #[trigger] rs_point(g0, c, op, goal, after, k) by {
+        if k <= before.len() {
+            assert(after.take(k) =~= before.take(k));
+            assert(rs_point(g0, c, op, goal, before, k));
+        } else {
+            assert(after.take(k) =~= after);
+            assert(qa::on_coll(g0, c, cur).collections[c] == cur);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The abort of a scale-down: the replicas given back
 // ---------------------------------------------------------------------------------------------
 

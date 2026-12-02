@@ -1283,6 +1283,10 @@ impl ClusterState {
                 qm::Op::StartResharding { c: collection@, k: rkey_view(*key) }),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
             r is Ok ==> no_transfer_acts(r.unwrap()@), // [QD12-5]
+            // [QD17] what the plan does at any state, and P1: every crash point is a state from which the replay is fine
+            r is Ok ==> rs_does(*self, collection, qm::Op::StartResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            r is Ok ==> rs_traj(view(*self), collection@, qm::Op::StartResharding { c: collection@, k: rkey_view(*key) },
+                rs_eff(coll_view(self.collections@[collection]), qm::Op::StartResharding { c: collection@, k: rkey_view(*key) }), r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1350,7 +1354,9 @@ impl ClusterState {
 
         let mut actions = Actions::new();
         let ghost mut cur = coll;
-        proof { lemma_start2(g0, cs@, actions@); }
+        let ghost p1op = qm::Op::StartResharding { c: cs@, k: kv }; // [QD17]
+        let ghost goal = rs_eff(coll, p1op);
+        proof { lemma_start2(g0, cs@, actions@); lemma_traj_start(g0, cs@, p1op, goal, actions@); }
 
         if key.direction == ReshardingDirection::Up && !state.shards.contains_key(&key.shard_id) {
             let ghost before = actions@;
@@ -1374,6 +1380,7 @@ impl ClusterState {
                 lemma_step2(g0, cs@, cur, before, actions@, a);
                 cur = coll_apply(cur, act_view_w(a).unwrap());
                 assert(cur == qm::add_shard(coll, kv.shard, kv.peer, kv.key));
+                lemma_traj_push(g0, cs@, p1op, goal, cur, before, actions@, a); // [QD17]
             }
         }
 
@@ -1399,6 +1406,7 @@ impl ClusterState {
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                 cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
                 assert(cur == qt::Coll { resharding: Some(qt::Reshard { k: kv, stage: qt::Stage::Migrating }), ..c_before });
+                lemma_traj_push(g0, cs@, p1op, goal, cur, before, actions@, actions@.last()); // [QD17]
             }
         }
 
@@ -1415,11 +1423,13 @@ impl ClusterState {
                 proof {
                     lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                     cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
+                    lemma_traj_push(g0, cs@, p1op, goal, cur, before, actions@, actions@.last()); // [QD17]
                 }
             }
         }
 
         proof {
+            assert(cur == goal); // [QD17]
             if gate_w(*self) && qs::coll_resharding_ok(coll) && start_wf(coll, kv) {
                 let op = qm::Op::StartResharding { c: cs@, k: kv };
                 if st.resharding is None && key.direction is Up {
@@ -1450,6 +1460,10 @@ impl ClusterState {
                 qm::Op::CommitRead { c: collection@, k: rkey_view(*key) }),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
             r is Ok ==> no_transfer_acts(r.unwrap()@), // [QD12-5]
+            // [QD17] P1: every crash point of the plan is a state from which the replay is fine
+            r is Ok ==> rs_does(*self, collection, qm::Op::CommitRead { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            r is Ok ==> rs_traj(view(*self), collection@, qm::Op::CommitRead { c: collection@, k: rkey_view(*key) },
+                rs_eff(coll_view(self.collections@[collection]), qm::Op::CommitRead { c: collection@, k: rkey_view(*key) }), r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1462,6 +1476,10 @@ impl ClusterState {
                 lemma_stage_rank(st.resharding.unwrap().stage);
             }
             lemma_start2(g0, cs@, Seq::<Action>::empty());
+            // [QD17] the start state is a crash point (an accepted operation has its step)
+            if rs_coll_accepts(coll, qm::Op::CommitRead { c: cs@, k: rkey_view(*key) }) {
+                lemma_traj_start(g0, cs@, qm::Op::CommitRead { c: cs@, k: rkey_view(*key) }, qm::resharding_step(coll, qm::Op::CommitRead { c: cs@, k: rkey_view(*key) }).unwrap(), Seq::<Action>::empty());
+            }
         }
         let state = self.collection(&collection).expect("collection exists");
 
@@ -1501,6 +1519,10 @@ impl ClusterState {
             lemma_step2(g0, cs@, coll, e, a0, actions@[0]);
             let c1 = coll_apply(coll, act_view_w(actions@[0]).unwrap());
             lemma_step2(g0, cs@, c1, a0, actions@, actions@[1]);
+            // [QD17] the two states after the actions are crash points
+            let goal = qm::resharding_step(coll, qm::Op::CommitRead { c: cs@, k: rkey_view(*key) }).unwrap();
+            lemma_traj_push(g0, cs@, qm::Op::CommitRead { c: cs@, k: rkey_view(*key) }, goal, c1, e, a0, actions@[0]);
+            lemma_traj_push(g0, cs@, qm::Op::CommitRead { c: cs@, k: rkey_view(*key) }, goal, coll_apply(c1, act_view_w(actions@[1]).unwrap()), a0, actions@, actions@[1]);
         }
         Ok(actions)
     }
@@ -1520,6 +1542,10 @@ impl ClusterState {
                 qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) }),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
             r is Ok ==> no_transfer_acts(r.unwrap()@), // [QD12-5]
+            // [QD17] P1: every crash point of the plan is a state from which the replay is fine
+            r is Ok ==> rs_does(*self, collection, qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            r is Ok ==> rs_traj(view(*self), collection@, qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) },
+                rs_eff(coll_view(self.collections@[collection]), qm::Op::CommitWrite { c: collection@, k: rkey_view(*key) }), r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1532,6 +1558,10 @@ impl ClusterState {
                 lemma_stage_rank(st.resharding.unwrap().stage);
             }
             lemma_start2(g0, cs@, Seq::<Action>::empty());
+            // [QD17] the start state is a crash point (an accepted operation has its step)
+            if rs_coll_accepts(coll, qm::Op::CommitWrite { c: cs@, k: rkey_view(*key) }) {
+                lemma_traj_start(g0, cs@, qm::Op::CommitWrite { c: cs@, k: rkey_view(*key) }, qm::resharding_step(coll, qm::Op::CommitWrite { c: cs@, k: rkey_view(*key) }).unwrap(), Seq::<Action>::empty());
+            }
         }
         let state = self.collection(&collection).expect("collection exists");
 
@@ -1555,6 +1585,9 @@ impl ClusterState {
             let e = Seq::<Action>::empty();
             assert(actions@ =~= e.push(actions@[0]));
             lemma_step2(g0, cs@, coll, e, actions@, actions@[0]);
+            // [QD17] the state after the action is a crash point
+            let goal = qm::resharding_step(coll, qm::Op::CommitWrite { c: cs@, k: rkey_view(*key) }).unwrap();
+            lemma_traj_push(g0, cs@, qm::Op::CommitWrite { c: cs@, k: rkey_view(*key) }, goal, coll_apply(coll, act_view_w(actions@[0]).unwrap()), e, actions@, actions@[0]);
         }
         Ok(actions)
     }
@@ -1574,6 +1607,10 @@ impl ClusterState {
                 qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) }),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
             r is Ok ==> no_transfer_acts(r.unwrap()@), // [QD12-5]
+            // [QD17] what the plan does at any state, and P1: every crash point is a state from which the replay is fine
+            r is Ok ==> rs_does(*self, collection, qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) }, r.unwrap()@),
+            r is Ok ==> rs_traj(view(*self), collection@, qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) },
+                rs_eff(coll_view(self.collections@[collection]), qm::Op::FinishResharding { c: collection@, k: rkey_view(*key) }), r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1584,6 +1621,9 @@ impl ClusterState {
             lemma_view_coll(*self, cs);
             if st.resharding is Some { lemma_rkey_view(spec_rkey(st.resharding.unwrap()), *key); }
             lemma_start2(g0, cs@, Seq::<Action>::empty());
+            if st.resharding is None { // [QD17] nothing to finish: the start state is the goal
+                lemma_traj_start(g0, cs@, qm::Op::FinishResharding { c: cs@, k: kv }, rs_eff(coll, qm::Op::FinishResharding { c: cs@, k: kv }), Seq::<Action>::empty());
+            }
         }
         let state = self.collection(&collection).expect("collection exists");
 
@@ -1597,6 +1637,9 @@ impl ClusterState {
         let ghost mut cur = coll;
         let ghost mut unlisted = false;
         let ghost mut dropped = false;
+        let ghost p1op = qm::Op::FinishResharding { c: cs@, k: kv }; // [QD17]
+        let ghost goal = rs_eff(coll, p1op);
+        proof { lemma_traj_start(g0, cs@, p1op, goal, actions@); }
 
         if key.direction == ReshardingDirection::Down {
             if let Some(shard_key) = &key.shard_key { // [port, QT10] a let chain, nested
@@ -1612,6 +1655,8 @@ impl ClusterState {
                             lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                             cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
                             unlisted = true;
+                            lemma_drop_again(coll, kv.shard, kv.key, true, false); // [QD17]
+                            lemma_traj_push(g0, cs@, p1op, goal, cur, before, actions@, actions@.last());
                         }
                     }
                 }
@@ -1639,6 +1684,8 @@ impl ClusterState {
                     proof {
                         lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                         cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
+                        lemma_drop_again(coll, kv.shard, kv.key, unlisted, false); // [QD17]
+                        lemma_traj_push(g0, cs@, p1op, goal, cur, before, actions@, actions@.last());
                     }
                 }
             }
@@ -1653,6 +1700,8 @@ impl ClusterState {
                     lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                     cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
                     dropped = true;
+                    lemma_drop_again(coll, kv.shard, kv.key, unlisted, true); // [QD17]
+                    lemma_traj_push(g0, cs@, p1op, goal, cur, before, actions@, actions@.last());
                 }
             }
             proof { lemma_drop_shard_code(st, key.shard_id, key.shard_key, cur, unlisted, dropped); }
@@ -1666,6 +1715,8 @@ impl ClusterState {
         proof {
             lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
             cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
+            assert(cur == goal); // [QD17]
+            lemma_traj_push(g0, cs@, p1op, goal, cur, before, actions@, actions@.last());
             if gate_w(*self) && finish_wf(coll, kv) {
                 let op = qm::Op::FinishResharding { c: cs@, k: kv };
                 assert(qm::resharding_step(coll, op) == Some(cur));
