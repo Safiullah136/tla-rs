@@ -168,8 +168,82 @@ client.
 | Client | usually a node | folded into the environment node |
 | The log's records | `Recv`, `Set`, `Send`, `Close` | `Tick`, `Set`, `Close`; requests and replies are on I/O records beside the log |
 
-Turning evidence into messages would add a set of sent requests and replies to the system's state, replace
-`ev_ok` by "the request was sent", and add one invariant: every fact a sent message claims holds and keeps
-holding. The run theorem already has that argument for five facts (`Fact`, `lemma_step_keeps_fact`); the
-work would be to extend it to every evidence field and to carry requests in the node logs as `Recv`
-records. It is not done; nothing in the present theorems depends on it.
+Turning evidence into messages is the M line, §7.
+
+## 7. The specification with messages (M line, started 2026-12-02)
+
+`src/protocol/TiKV/msg_spec.rs`. The system's state gains a network: the requests the clients have sent
+and the replies the stores have sent (`MsgState`; messages are never removed, so delay, duplication and
+loss are all allowed). A store acts on a request, and the evidence of its action is what the request
+carries. `ev_ok` is then no premise of the step: it is proved.
+
+### 7.1 Steps
+
+| Step | Who | What it reads beyond the acting node |
+|---|---|---|
+| `Send(m)` | a client | the environment node's state (the client's timestamps), the replies sent |
+| `Handle{node, req, action, ev}` | a store, on a request in the network | the request; the safe point, when the action needs one above it (`sp_promise`) |
+| `Local{node, action}` | a store, on its own (an action without evidence) | nothing |
+| `Env{action, ev}` | the environment node: the TSO, PD, a client's decision | its claims about the stores (`ev_ok`): the environment contract of §5 |
+| `Assumed(l)` | a store, on evidence no message carries yet | `ev_ok`: the remainder, §7.3 |
+
+The argument has two halves, both stated in the specification:
+
+1. **A client sends only what it has** (`can_send`). A prewrite or a status request needs the transaction
+   begun; a commit request needs the TSO's ticket for that timestamp, and for a secondary also the primary's
+   `Committed` reply in the network; a read needs its snapshot issued.
+2. **What a sent message says stays true** (`good`, `lemma_good_stable`, proved for every action of the
+   transaction model). A begun transaction, an issued snapshot and a told commit hold for ever. A commit
+   timestamp can be replaced, but only after the transaction's floor has passed it, so a commit request
+   says "this is `t`'s ticket, or it is below `t`'s floor". The primary store finds the timestamp at or
+   above the floor its lock carries, so it is the ticket (`lemma_handle_ev_ok`). This is the stale-request
+   case the run theorem of §5 excluded by a run condition; here it is part of the proof.
+
+### 7.2 Theorems
+
+| Theorem | Statement |
+|---|---|
+| `lemma_handle_ev_ok` | a store acting on a request, with evidence the request carries, acts on evidence that is true of the system |
+| `theorem_msg_step` | a `Send` moves no node; every other step is a `dist_step` of §4 (so a step of the transaction model); the invariant `msg_inv` (every sent message says what is true) is kept |
+| `theorem_msg_refines` | every behaviour of the specification with messages is a behaviour of the transaction model (a send is a stutter); the safety invariant holds at every state |
+
+### 7.3 Scope of M1, and what is left
+
+M1 carries four facts: begun, snapshot issued, commit timestamp issued, commit told by the primary.
+
+| Store action | By message in M1 | Left under `Assumed` |
+|---|---|---|
+| `Prewrite`, `PrewriteAsync` | yes | over a rollback record (`decided_against`); after a fallback (`fallen_back`) |
+| `CommitPrimary`, `ResolveCommit`, `ObserveStatus`, `ReadKey`, `PushMin`, `FenceSecondary` | yes | |
+| `AbortPrimary` | the plain case | of an async-locked primary (`not_all_mins`, `fenced`) |
+| `ResolveAbort` | | all (`decided_against`) |
+| `DecideAsync` | | all (the aggregate of the prewrite replies) |
+| `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | | all (the safe point's value) |
+| `AcquirePessimistic`, `PrewritePessimisticAsync` after a fallback | | all |
+| `Collapse`, `PrewritePessimistic`, `PessimisticRollback`, `PrewritePessimisticAsync` | `Local`: no evidence | |
+
+Two reads of the system's state remain by design, not for lack of a step:
+
+- **`sp_promise`**: the action's timestamp is above the GC safe point. No message can carry it: a request in
+  flight says nothing about a safe point that advances later. It is the clients' promise P-GC1 / P-GC2, a
+  timing assumption in TiKV itself (a transaction is done before the safe point passes its start).
+- **`Env`**: the environment node's own claims when it issues a commit timestamp, cancels or advances the
+  safe point (`pending`, `all_locked`, ...). They are the environment contract of §5 until M5.
+
+### 7.4 Plan
+
+| Step | Content | State |
+|---|---|---|
+| M1 | the network, `Send` / `Handle`, four facts, the refinement | done 2026-12-02 |
+| M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`, the prewrite over a rollback record | |
+| M3 | the async-commit facts: prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | |
+| M4 | the GC safe point by message (its value is monotone: a collection under an older safe point); the four collections | |
+| M5 | the environment node's claims from replies: `IssueCommit` and `Cancel` from the prewrite replies | |
+| M6 | the code side: requests as `Recv` records in the node logs, the I/O records (`ins`, `outs`) bound to `reqs` and `reps`; `req_ok` of the run theorem replaced by `can_send` | |
+
+## 8. Records
+
+| Date | What | Check |
+|---|---|---|
+| 2026-12-02 | `dist_spec.rs`, this file §1–§6 | module 7/0; gate on `e28bcd6d` green, 10,750/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-e28bcd6d`) |
+| 2026-12-02 | M1: `msg_spec.rs` | module 9/0 at the default rlimit, 0 trigger notes |
