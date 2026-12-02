@@ -54,13 +54,16 @@ pub fn apply_prefix_w(state: &mut ClusterState, actions: &Vec<Action>, n: usize)
     }
 }
 
-/// `replay_after_crash_converges` for the resharding operations whose plans carry the trajectory (the start, the two
-/// commits, the finish): every crash point, every state in the scope (ordinary transfers and moves; no invariant is
-/// asked: the states a crash leaves satisfy none). States are compared through the view.
+/// `replay_after_crash_converges` for the five resharding operations (the start, the two commits, the finish, the
+/// abort): every crash point, every state in the scope (ordinary transfers and moves; no invariant is asked: the
+/// states a crash leaves satisfy none). States are compared through the view.
 pub fn replay_resharding(state: &ClusterState, context: &NodeContext, name: &str, operation: &ReshardingOperation, crash_after: usize)
     requires
         gate_w(*state),
         rs_p1_op(rs_op_view(resolve(*state, name@)@, *operation)),
+        // the abort's premise: the resharding's key fits the sharding method (a clause of P2)
+        state.collections@.contains_key(resolve(*state, name@)) ==>
+            rs_pre(coll_view(state.collections@[resolve(*state, name@)]), rs_op_view(resolve(*state, name@)@, *operation)),
 {
     let ghost cs = resolve(*state, name@);
     let ghost c = cs@;
@@ -83,7 +86,7 @@ pub fn replay_resharding(state: &ClusterState, context: &NodeContext, name: &str
         assert(actions@.take(actions@.len() as int) =~= actions@);
         assert(view(goal) == qa::on_coll(s0, c, goalc));
         assert(rs_point(s0, c, o, goalc, actions@, crash_after as int)); // the crash point is on the trajectory
-        assert(at_crash == qa::on_coll(s0, c, x) && rs_replay_ok(x, o, goalc));
+        assert(at_crash == qa::on_coll(s0, c, x) && rs_replay_ok(x, o, goalc) && rs_pre(x, o));
         assert(resolve(crashed, name@) == cs);
         lemma_on_coll_twice(s0, c, x, goalc);
     }
