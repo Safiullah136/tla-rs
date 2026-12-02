@@ -8,7 +8,8 @@ scripts/io_boundary_lint.py, and restores the file; it must report the mutation.
   scripts/tikv/negative_controls.py [--verus PATH] [--jobs N] [CONTROL ...]
       (controls: tio-send, tio-content, tio-recv, tio-c-recv, tio-c-unrecorded, tio-c-noticket, tio-c-caller, tio-lint,
        tio5-ticket, tio5-fresh, tio5-handed, tio5-home, tio5-p1, tio5-req,
-       tio6-early, tio6-hist, tio6-claim, tio6-fresh, tio6-instants, tio6-ticket)
+       tio6-early, tio6-hist, tio6-claim, tio6-fresh, tio6-instants, tio6-ticket,
+       cio-among, cio-noscope, cio-mark, cio-slice, cio-client)
 """
 import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
 
@@ -101,8 +102,8 @@ CONTROLS = {
         M_STORE, "lemma_chost_seg_served",
         "a history update may serve a request handed in after it"),
     "tio6-hist": (GHOST,
-        "        super::sched_store::lemma_run_push(g.store@.cfg, log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@, None, false); // [TIO-6] the hand-over's boundary\n"
-        "        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });\n", "",
+        "        super::sched_store::lemma_run_push(g.store@.cfg, log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@, None, false, g.store@.env); // [TIO-6] the hand-over's boundary\n"
+        "        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false, env: g.store@.env });\n", "",
         M_GHOST, "ghost_store_hand_over",
         "the concurrent hand-over crosses the send record without extending the run"),
     "tio6-claim": (GHOST,
@@ -124,6 +125,32 @@ CONTROLS = {
         "        tok.value() is Done, tok.value()->Done_0.has_cmd(),\n    ensures t.id() == inv.constant().srv_id",
         M_GHOST, "ghost_store_served",
         "a served-request ticket for a command that is no longer live"),
+    # [CIO] IOMatch at an atomic step of the concurrent host's run (coupling.md §4.51), and the concurrent hosts on the
+    # specification's messages (dist-spec.md §7.7)
+    "cio-among": (STORE,
+        "    crate::protocol::ghost_log_io::recvd_within(x.ins.take(b0.ins as int), x.ins.take(b1.ins as int), b0.log as int,\n",
+        "    crate::protocol::ghost_log_io::recvd_among(x.ins.take(b0.ins as int), x.ins.take(b1.ins as int), b0.log as int,\n",
+        M_STORE, "theorem_chost_step",
+        "the request a concurrent effect serves was handed in by that same atomic step"),
+    "cio-noscope": (STORE,
+        "    requires crun_ok(cfg, x), 0 <= c < x.hist.len() - 1,\n    ensures cstep_sent(x, c), cstep_recvd(cfg, x, c), cstep_serves(cfg, x, c),",
+        "    requires run_inv(cfg, x.st.log, x.ins, x.outs, x.hist), 0 <= c < x.hist.len() - 1,\n    ensures cstep_sent(x, c), cstep_recvd(cfg, x, c), cstep_serves(cfg, x, c),",
+        M_STORE, "theorem_chost_step",
+        "the receive half at every atomic step with no premise of scope (an async decision's segment names no request)"),
+    "cio-mark": (GHOST,
+        "Some(u as nat), sl, st1.env); // [TIO-6] the update's boundary\n",
+        "Some(u as nat), true, st1.env); // [TIO-6] the update's boundary\n",
+        M_GHOST, "ghost_ctx_effect",
+        "the concurrent effect marks its boundary first-slice whatever its command"),
+    "cio-slice": (STORE,
+        "            && (sl ==> crate::ports::tikv::surface::run_model::slice_eff(env, ins0[served->Some_0 as int]) // [CIO-1]\n                && crate::ports::tikv::surface::run_model::segs_claim(cfg, log0, log1, ins0[served->Some_0 as int])),",
+        "            && (sl ==> crate::ports::tikv::surface::run_model::segs_claim(cfg, log0, log1, ins0[served->Some_0 as int])),",
+        M_STORE, "lemma_run_push",
+        "a boundary marked first-slice whose request is not a first-slice effect at the step's environment"),
+    "cio-client": (STORE,
+        "        crate::ports::tikv::surface::msg_run::client_ok(cfg, env),\n", "",
+        M_STORE, "theorem_chosts_tikv_msg",
+        "the concurrent hosts' run theorem on messages with no send guard at the client"),
 }
 
 

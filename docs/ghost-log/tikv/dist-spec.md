@@ -303,6 +303,22 @@ the command carries what the request says), not of the command's kind, because t
 receive record states (`rx_seg`); replies are still marks, not `Send` records; and the run is not yet
 exhibited as a behaviour of `msg_spec.rs` (M6c).
 
+### 7.7 The concurrent hosts (CIO-2)
+
+M6a and M6b were stated for runs given as `TRun`s with the store-side premises (`run_shape`, `rx_seg`,
+`tx_ok`), which the sequential host's run theorem supplies. The concurrent host supplies the same
+(`theorem_chost_run`, from the run its atomic invariant holds), and its history is built by the same
+`action_seg`, so its segments open with `Recv(req_of(label))` too. Two statements in
+`storage/txn/sched_store.rs` say it:
+
+- `theorem_chosts_tikv_msg`: the run theorem for `n` concurrent stores and the environment's run, with
+  `net_req`, `net_rep` and the client's send guard `client_ok` in place of `req_ok`.
+- `theorem_chost_recv_sent`: `theorem_recv_sent` for a concurrent store. The stamp is the instant of the
+  atomic step that recorded the segment.
+
+Both are one call into `msg_run.rs` after `lemma_chosts_runs`. The same change set gives the concurrent
+host IOMatch at an atomic step in the library's forms (`coupling.md` §4.51).
+
 ## 8. Records
 
 | Date | What | Check |
@@ -312,3 +328,4 @@ exhibited as a behaviour of `msg_spec.rs` (M6c).
 | 2026-12-02 | M6a: `surface/msg_run.rs` (`can_send_at` in `msg_spec.rs`) | the two modules 14/0 at the default rlimit, 0 trigger notes; negative controls 4/4 fail as they must (`scripts/tikv_msg_negative_controls.sh`: the network's reply premise dropped; the ticket dropped from the send guard; the ticket fact without its "below the floor" form; the client's send guard dropped) |
 | 2026-12-02 | M6b: `msgs.rs` (the vocabulary, `req_of`), `ghost_log.rs` (`opener`, `label_compatible`), `theorem_recv_sent` | whole crate 10,767/0 at the default rlimit, 0 trigger notes; negative controls 6/6 fail as they must (two new: the certificate not holding a label to its opener; a `Tick` opener whatever the label) |
 | 2026-12-02 | gate on `c95bba3e` (M6a, M6b) | green, 10,769/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-c95bba3e`) |
+| 2026-12-02 | CIO-1, CIO-2: the concurrent host — IOMatch at an atomic step (`theorem_chost_step_sent`, `theorem_chost_step`; `coupling.md` §4.51), `theorem_chosts_tikv_msg`, `theorem_chost_recv_sent` | `sched_store` 29/0, `sched_ghost` 40/0, `scheduler` 133/0 at the default rlimit, 0 trigger notes; negative controls 5/5 fail as they must (`scripts/tikv/negative_controls.py cio-*`) |

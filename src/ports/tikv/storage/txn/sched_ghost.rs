@@ -1397,8 +1397,8 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         lemma_pend_extends(log0, st1.log, g.pend@); // [TIO-4]
         assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
         assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
-        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, Some(u as nat), sl); // [TIO-6] the update's boundary
-        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: Some(u as nat), sl });
+        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, Some(u as nat), sl, st1.env); // [TIO-6] the update's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: Some(u as nat), sl, env: st1.env });
         assert(g.view(k).slots =~= v1.slots);
         assert(g.view(k).cmd =~= v1.cmd);
         assert(g.view(k) == v1);
@@ -1500,8 +1500,8 @@ pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostV
         assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
         crate::ports::tikv::surface::segments::lemma_extends_refl(g.store@.log);
         assert(g.ins@.take(ins0.len() as int) =~= ins0);
-        super::sched_store::lemma_run_push(g.store@.cfg, g.store@.log, ins0, g.outs@, g.hist, g.store@.log, g.ins@, g.outs@, None, false); // [TIO-6] the arrival's boundary
-        g.hist = g.hist.push(super::sched_store::Bound { log: g.store@.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });
+        super::sched_store::lemma_run_push(g.store@.cfg, g.store@.log, ins0, g.outs@, g.hist, g.store@.log, g.ins@, g.outs@, None, false, g.store@.env); // [TIO-6] the arrival's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: g.store@.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false, env: g.store@.env });
         assert(srv_ok(g.ins@, g.srv@)) by { // the tickets' requests stay where they are
             assert forall|a2: nat| #[trigger] g.srv@.dom().contains(a2) implies g.srv@[a2].0 < g.ins@.len() && g.ins@[g.srv@[a2].0 as int] == g.srv@[a2].1 by {
                 assert(g.ins@.take(ins0.len() as int)[g.srv@[a2].0 as int] == ins0[g.srv@[a2].0 as int]);
@@ -1592,8 +1592,8 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         lemma_pend_extends(log0, st1.log, g.pend@); // [TIO-4]
         assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
         assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
-        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, None, false); // [TIO-6] the update's boundary (it names no request)
-        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });
+        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, None, false, st1.env); // [TIO-6] the update's boundary (it names no request)
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false, env: st1.env });
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
         lemma_store_ok_decide(k.tok_id, v, sv0, g.sview());
         assert(g.wf(k));
@@ -1676,8 +1676,8 @@ pub proof fn ghost_store_hand_over(tracked inv: &SchedInv, x: crate::ports::tikv
         assert(g.outs@.take(outs0.len() as int) =~= outs0);
         crate::ports::tikv::surface::segments::lemma_extends_refl(log);
         assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
-        super::sched_store::lemma_run_push(g.store@.cfg, log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@, None, false); // [TIO-6] the hand-over's boundary
-        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false });
+        super::sched_store::lemma_run_push(g.store@.cfg, log, g.ins@, outs0, g.hist, log, g.ins@, g.outs@, None, false, g.store@.env); // [TIO-6] the hand-over's boundary
+        g.hist = g.hist.push(super::sched_store::Bound { log: log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false, env: g.store@.env });
         assert(g.sview() == g.sview());
         assert(g.wf(k));
     });
@@ -1753,8 +1753,8 @@ pub proof fn ghost_store_decide_for(tracked inv: &SchedInv, tracked st_half: &mu
         lemma_pend_extends(log0, st1.log, g.pend@);
         assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
         assert(g.ins@.take(g.ins@.len() as int) =~= g.ins@);
-        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, Some(u), sl);
-        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: Some(u), sl });
+        super::sched_store::lemma_run_push(st1.cfg, log0, g.ins@, g.outs@, g.hist, st1.log, g.ins@, g.outs@, Some(u), sl, st1.env);
+        g.hist = g.hist.push(super::sched_store::Bound { log: st1.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: Some(u), sl, env: st1.env });
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
         lemma_store_ok_decide(k.tok_id, v, sv0, g.sview());
         assert(g.wf(k));

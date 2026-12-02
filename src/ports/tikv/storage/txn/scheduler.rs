@@ -4018,10 +4018,10 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
     // [TG-1] the store's history so far, taken behind the library's handle (it is a legal closed log: `st_run_ok`)
     let tracked glog = super::sched_store::glog_start(st0);
-    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0, served: None, sl: false }], srv, srv_next: 0nat, writes: crate::protocol::ghost_log_io::IoRec::new(), refusals: crate::protocol::ghost_log_io::IoRec::new(), cached: crate::protocol::ghost_log_io::IoRec::new() }; // [TIO-4] fresh records; [TIO-6] the run starts
+    let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, ins: crate::protocol::ghost_log_io::IoRec::new(), outs: crate::protocol::ghost_log_io::IoRec::new(), pend, pend_next: 0nat, glog, hist: seq![super::sched_store::Bound { log: st0.log.len(), ins: 0, outs: 0, served: None, sl: false, env: st0.env }], srv, srv_next: 0nat, writes: crate::protocol::ghost_log_io::IoRec::new(), refusals: crate::protocol::ghost_log_io::IoRec::new(), cached: crate::protocol::ghost_log_io::IoRec::new() }; // [TIO-4] fresh records; [TIO-6] the run starts
     proof {
         lemma_slots_num();
-        super::sched_store::lemma_run_start(st0.cfg, st0.log); // [TIO-6]
+        super::sched_store::lemma_run_start(st0.cfg, st0.log, st0.env); // [TIO-6]
         assert(g.wf(k));
         let v = g.view(k);
         assert(v.lat =~= lat_v);

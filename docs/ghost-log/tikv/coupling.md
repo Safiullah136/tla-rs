@@ -2311,3 +2311,53 @@ another store's (both: postcondition not satisfied); the command's snapshot as a
 proved: the resource limit ran out).
 
 **Gate.** `0b01aa84`: six jobs pass, 10,631 verified, 0 errors, 0 notes; the regression harness identical (671 lines).
+
+### 4.51 [CIO] IOMatch at an atomic step of the concurrent host, in the library's words (2026-12-02, the user: "CHost能提升到和Host一样强度吗")
+
+§4.46 put both halves of IOMatch at the step into the sequential host's `host_call`, in the library's forms, and left
+the concurrent host with the invariant form (§4.44: `io_out` and `recv_ok` at every boundary of the run). This closes
+the difference that was real, and records the two that were not.
+
+**The step of a concurrent host is an atomic step.** `Host`'s step form is the postcondition of a call. `CHost`
+cannot state one there: once a call's atomic step is over, other threads move the shared state, so a postcondition
+about the history holds of no state the caller can name. The step is two neighbouring boundaries of the run the
+atomic invariant holds (`hist[c]`, `hist[c + 1]`): one opening of the invariant that changed the history or a record.
+
+**As built** (`storage/txn/sched_store.rs`).
+- `Bound` gained `env`: the environment's log as the store saw it at the step. `recv_ok` gained a clause: a boundary
+  marked first-slice (`sl`) names a request that *is* a first-slice effect at that environment (`slice_eff`). Before,
+  `sl` was a mark the effect chose; marking it obliged the claim (`segs_claim`), and nothing said what the mark meant.
+  `lemma_run_push` asks it; the two events that mark (`ghost_ctx_effect`, `ghost_store_decide_for`) had it already.
+- `cstep_sent(x, c)`: `sent_among(outs before, outs after, out_rec(history after the step))`, the sequential host's
+  reading. `theorem_chost_step_sent`: at **every** atomic step, from `run_inv` alone, no premise of scope.
+- `cstep_recvd(cfg, x, c)`: `recvd_within(ins before, ins after, |history before|, history after, seg_reads(cfg, env
+  of the step))`, the sequential host's reading. `cstep_serves`: the older clause beside it, as in `host_call` (the
+  segments of one step serve one request, handed in before the step, TSO-ticketed, claiming only its facts).
+  `theorem_chost_step`: at every atomic step of a first-slice run (`crun_ok`).
+- `lemma_slice_ticketed`: a first-slice effect is TSO-ticketed. The sequential host asks `cmd_ticketed` of every
+  live command, as a host contract at `arrive`, and keeps it because its environment's log is fixed across a call.
+  The concurrent host's environment grows under it (`ghost_store_env`) and a ticket is not stable, so it admits
+  commands on the stable part of their readiness and does not carry `cmd_ticketed`; for the first slice it follows
+  from the slice.
+
+**What is the same in both hosts** (a first reading listed these two as the concurrent host's weaknesses; they are not).
+- *Scope.* The receive half with content is first-slice in both hosts: `host_call` asks `segs_claim` under
+  `slice_eff`, and `theorem_host_run` has the premise `slice_reqs`; `theorem_chost_step` has `slice_updates`. Past the
+  first slice is dist-spec.md §7.4 (M3, M5), one piece of work for both.
+- *Instants.* Both run theorems take `timing_ok`: a node's instants are in the order of its steps. It cannot be
+  discharged by taking the step's index as its instant, because the instants are compared across nodes (`req_ok`,
+  `net_req`: a reply left before the request that carries its fact arrived). It is the clock condition of a run with
+  stamps (A18's C1), a part of what a stamped run is, in both hosts. What the concurrent host does prove is that the
+  order exists: `hist` is extended inside the atomic invariant, one boundary per opening.
+
+**What stays different.** A segment a step records while naming no request (`ghost_store_decide`: an async
+decision) has no reading in `seg_reads`; the sequential host has no such step. `theorem_chost_step_sent` covers that
+step; `theorem_chost_step` excludes it by `slice_updates` (control `cio-noscope`).
+
+**Controls** (`scripts/tikv/negative_controls.py`, each rejected): `recvd_among` in place of `recvd_within`
+(`cio-among`: the request arrived at an earlier atomic step); the receive half with `run_inv` alone (`cio-noscope`);
+the effect marking its boundary first-slice whatever its command (`cio-mark`); `lemma_run_push` without the new
+clause (`cio-slice`); the message run theorem without the client's send guard (`cio-client`, dist-spec.md §7.7).
+
+**Verified** at the default rlimit: `sched_store` 29, `sched_ghost` 40, `scheduler` 133, 0 errors, no trigger notes.
+No executable line changed.
