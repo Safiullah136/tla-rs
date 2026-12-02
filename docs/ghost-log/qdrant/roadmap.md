@@ -710,3 +710,42 @@ Design: `host.md` §8. Steps QD14-1 (send), QD14-2 (receive), QD14-3 (`rx_inv`, 
 
 Status (2026-11-21): QD14-1 `da69a7b3` (gate green, 10,418/0, 0 notes), QD14-2 `f346f083`, QD14-3 `445b57c7`, the
 controls `16d56c49`; host.md §8.4 is the record as built.
+
+## 16. QD16: the P1 probe widened (2026-12-02, the user: widen the probe before deciding on the proof)
+
+QD13-2's probe (W12) found no bad crash point, within one move at a time on one peer, automatic sharding and no
+ordinary transfer beside the move. W13 (`scripts/bench/qdrant/witness/w13_p1_wide.rs`, output in
+`evidence/qd16-p1-wide.txt`) drops those limits by exploring instead of picking scenarios. On Qdrant at the pin.
+
+**The exploration.** Eight bases: one or two replicas per shard; automatic sharding or a shard key; a scale-up or a
+scale-down started; three peers. From each base, every state reached by up to two accepted operations of a menu is a
+context: the start and the finish of a move and of an ordinary transfer, for every shard and every pair of peers, and
+the two commits. In every context every operation of the menu is probed, with the aborts of moves and transfers, the
+deactivation, activation and removal of every replica, and the resharding's finish and abort. A probe is W12's: every
+prefix of the operation's plan applied (the crash), the operation applied again (the replay), the state compared
+with the goal.
+
+**Size.** 1,540 contexts, 46,280 accepted probes, 194,786 crash points.
+
+**Result: 2,832 bad crash points, every one a replay rejected; none ends in another state.** Three kinds.
+
+| Bad points | The replay is rejected with | Needs | Reading |
+|---|---|---|---|
+| 1,884 | "Shard 2 of alpha not found", at a removal of a replica of the shard a scale-up is filling | the new shard has a second replica (a move or a transfer into it on another peer) | **new** (L13, `findings.md`): the removal's plan aborts the resharding, the abort drops the new shard, and the replay looks for the shard |
+| 820 | "Shard N is already involved in transfer A -> B", at the start of an ordinary transfer or of a move | an ordinary transfer and a move that meet at one destination replica | L9's mechanism by a new route: the destination is in a transfer state because the other kind of transfer put it there (with K4: a move starts onto any shard's replica) |
+| 128 | "Cannot deactivate the last active replica" / "must have at least one active replica after removing" | an ordinary transfer and a move together, a scale-down | E1 and E1b's mechanism with a move in the picture |
+
+**What stays clean.** Every bad point has an ordinary transfer in it or is a removal of a replica of the new shard.
+Without those — any number of moves the menu reaches, between any peers, the five resharding operations, a move's
+start, finish and abort, every deactivation and activation, and the removal of a replica of any other shard — there
+is no bad crash point. So W12's result extends to several moves and to moves across peers.
+
+**What this says for the proof.** P1 for resharding and moves does not hold on the code as it is: a proof needs
+premises, as P1 for the first slice has (`e1_free`, `l9_free`). The probe says which: no ordinary transfer registered
+while a resharding runs (or `l9_free` and `e1_free` widened to moves), and no removal of a replica of the shard
+being filled while it has another replica. Under those the probe is clean at this depth. It is a test: depth two,
+three peers, three shards, one resharding.
+
+**Not decided here:** whether to prove P1 under those premises. The premises are the finding; the proof would
+confirm that nothing else is needed.
+

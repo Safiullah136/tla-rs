@@ -19,6 +19,7 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | K4 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5 (moves); witnessed at the CSM level (W10); a premise of the refinement |
 | K5 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5; witnessed at the CSM level (W11); a premise of the refinement |
 | L12 | availability (a deactivation rejected) | the pin | not searched yet | from QD12-5g; read, no witness; needs a move left over from an earlier resharding (K3, K5); low priority |
+| L13 | P1 (a partially applied operation is never rejected) | the pin | not searched yet | from QD16 (the widened probe W13); witnessed at the CSM level (1,884 crash points); no proof touches it yet |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
 
@@ -381,3 +382,37 @@ deactivation aborts the resharding before the list is made. The rejection theref
 of the resharding in progress, before a listed move that is: a move left registered by an earlier resharding (K3,
 K5). Not witnessed. The model accepts the deactivation (it aborts all the moves, in no order); the refinement is
 stated for accepted plans, so this lead is no premise of it.
+
+## Findings from the widened replay probe (QD16, 2026-12-02)
+
+`roadmap.md` §16; output in `evidence/qd16-p1-wide.txt`.
+
+### L13: removing a replica of the shard a scale-up is filling is rejected on replay
+
+P1 again: a partially applied operation is never rejected on replay. During a scale-up the new shard can have a
+second replica (a move or a transfer into it on a peer other than the resharding's). Removing one of its replicas
+(`UpdateCollection` with a `Remove` change) is accepted; the plan has nine actions: it aborts what the replica takes
+part in, and with it the resharding, and the abort of a scale-up drops the new shard. After a crash past that action
+and before the plan's end (after 4 to 7 of the 9 actions), the replay looks the shard up, does not find it, and is
+rejected: "Shard 2 of alpha not found". The rest of the plan is never applied on that peer.
+
+Smallest context W13 reports: a scale-up started; `move start 0@42->2@43`; then `remove 2@43`.
+
+```
+W13 [one replica, auto, up]: in [start; move start 0@42->2@43] op [remove 2@43]: crash after 4 of 9: REJECTED (Bad request: Shard 2 of alpha not found) | crash after 5 of 9: ... | crash after 6 of 9: ... | crash after 7 of 9: ...
+```
+
+It is E1's shape (a replica removal that undoes its own guard) with another guard: the shard's existence, not the
+last source of truth. Not analysed further: what the peer's state lacks after the rejected replay, and whether
+Qdrant's drivers ever put a second replica into the shard being filled (the CSM accepts it; K4).
+
+### L9 and E1b by new routes
+
+- **L9** (a start whose destination already is in a transfer state is rejected on replay): the destination needs no
+  snapshot recovery to be in a transfer state. A move into a replica, then an ordinary transfer to the same replica
+  (or the other way round), does it: 820 bad crash points, e.g. `move start 0@42->1@43` then `transfer start
+  1@42->43`, rejected after 1 of 3 actions with "Shard 1 is already involved in transfer 42 -> 43".
+- **E1 / E1b** (a replayed removal or deactivation of a transfer's source is rejected): with a move beside the
+  ordinary transfer in a scale-down, 128 bad crash points, e.g. `transfer start 0@42->43; move start 1@42->0@43` then
+  `deactivate 0@42`, rejected after 2 to 4 of 5 actions.
+
