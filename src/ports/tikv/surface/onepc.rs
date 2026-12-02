@@ -291,7 +291,12 @@ pub proof fn lemma_onepc_pstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
     }
     assert(pinv_pending(s2, pend, t, n + 1));
     assert(pinv_others(s0, s2, pend, n + 1));
-    assert(pinv_pushed(s0, s2, t));
+    assert(pinv_pushed(s0, s2, t)) by {
+        assert forall|t2: int| t2 != t implies (#[trigger] s2.pushed.dom().contains(t2) == s0.pushed.dom().contains(t2))
+            && (s0.pushed.dom().contains(t2) ==> s2.pushed[t2] == s0.pushed[t2]) by {
+            assert(s_.pushed.dom().contains(t2) == s0.pushed.dom().contains(t2));
+        }
+    }
     assert(onepc_pinv(cfg, i, log, v, pend, t, n + 1));
 }
 

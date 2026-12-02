@@ -1,4 +1,4 @@
-//! [DS-M6a] The run theorem with the specification's messages (docs/ghost-log/tikv/dist-spec.md §7.5).
+//! [DS-M6a, M6b] The run theorem with the specification's messages (docs/ghost-log/tikv/dist-spec.md §7.5).
 //!
 //! `run_model.rs` derives the run theorem from one trusted premise for the client and the network together, `req_ok`:
 //! a request handed to a store carries only facts that existed before it arrived. That premise speaks of the whole
@@ -17,7 +17,11 @@
 use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::*;
 use crate::protocol::TiKV::run::*;
-use crate::protocol::TiKV::msg_spec::{Req, Rep, MFact, req_facts, can_send_at};
+use crate::protocol::TiKV::msg_spec::{Req, Rep, MFact, req_facts, can_send_at, req_of, claims, msg_label};
+use crate::protocol::TiKV::model::Action;
+use crate::protocol::ghost_log_core::Entry as CEntry;
+use crate::protocol::ghost_log_compose::ComposeProtocol;
+use crate::protocol::ghost_log_local::LocalInv;
 use crate::protocol::ghost_log_core::boundaries;
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_exec::{ncalls, final_log, finals, handed_in, handed_out, call_of, seg_stamp, exec_stamp,
@@ -33,15 +37,17 @@ verus! {
 // A command as the specification's requests
 // ---------------------------------------------------------------------------------------------------
 
-/// The requests of the specification a command stands for: a commit command, the commit of each key it names at its
-/// timestamp (and of the primary: what a commit of any key needs, the primary's needs too); a prewrite command, the
-/// prewrite of its transaction's keys.
+/// The requests of the specification a command stands for: a commit command, the commit of its transaction at its
+/// timestamp, and of each key it names other than the primary; a prewrite command, the prewrite of its transaction's
+/// keys.
 pub open spec fn cmd_reqs(cfg: TCfg, cmd: Command, m: Req) -> bool {
     match cmd {
         Command::Commit(c) => {
             let t = c.lock_ts.0 as int;
-            m matches Req::Commit { txn, ts, key } && txn == t && ts == c.commit_ts.0 as int
-                && (key == cfg.c[t].primary || exists|j: int| 0 <= j < c.keys@.len() && kid((#[trigger] c.keys@[j]).0@) == key)
+            let cts = c.commit_ts.0 as int;
+            ||| m == (Req::Commit { txn: t, ts: cts })
+            ||| (m matches Req::CommitKey { txn, ts, key } && txn == t && ts == cts && key != cfg.c[t].primary
+                && exists|j: int| 0 <= j < c.keys@.len() && kid((#[trigger] c.keys@[j]).0@) == key)
         },
         Command::Prewrite(p) => m matches Req::Prewrite { txn, .. } && txn == p.start_ts.0 as int,
         _ => false,
@@ -80,9 +86,9 @@ pub proof fn lemma_cmd_fact_req(cfg: TCfg, cmd: Command, f: Fact) -> (m: Req)
             let cts = c.commit_ts.0 as int;
             if f == Fact::Commit(t, cts) {
                 let j = choose|j: int| 0 <= j < c.keys@.len() && kid((#[trigger] c.keys@[j]).0@) != cfg.c[t].primary;
-                Req::Commit { txn: t, ts: cts, key: kid(c.keys@[j].0@) }
+                Req::CommitKey { txn: t, ts: cts, key: kid(c.keys@[j].0@) }
             } else {
-                Req::Commit { txn: t, ts: cts, key: cfg.c[t].primary }
+                Req::Commit { txn: t, ts: cts }
             }
         },
         Command::Prewrite(p) => Req::Prewrite { txn: p.start_ts.0 as int, key: 0 },
@@ -256,6 +262,111 @@ pub proof fn theorem_exec_tikv_msg(cfg: TCfg, runs: Seq<TRun>) -> (sched: Seq<in
 {
     lemma_req_ok(cfg, runs);
     theorem_exec_tikv(cfg, runs)
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [M6b] The `Recv` records of a store's log, and the commands the client node handed out
+// ---------------------------------------------------------------------------------------------------
+
+/// The command carries everything the request says: each fact of the request is a fact of the command.
+pub open spec fn covers(cfg: TCfg, cmd: Command, m: Req) -> bool {
+    forall|f: MFact| #[trigger] req_facts(cfg, m, f) ==>
+        exists|f0: Fact| #[trigger] cmd_facts(cfg, cmd, f0) && !(f0 is AboveSp) && mfact(f0) == f
+}
+
+/// A classic-path label of a certified segment, whose evidence messages carry, claims everything its request says
+/// (the local guard makes it claim them), so a command that carries the label's claims carries the request.
+pub proof fn lemma_label_covers(cfg: TCfg, i: int, s: Proj, s_: Proj, l: TLabel, cmd: Command)
+    requires
+        local_cert(cfg, i, s, s_, l), slice_label(l), !(l.action is ReadKey),
+        label_of_cmd(cfg, l, cmd),
+        req_of(l) is Some,
+    ensures covers(cfg, cmd, req_of(l)->Some_0),
+{
+    reveal(req_of);
+    let m = req_of(l)->Some_0;
+    assert forall|f: MFact| #[trigger] req_facts(cfg, m, f) implies
+        exists|f0: Fact| #[trigger] cmd_facts(cfg, cmd, f0) && !(f0 is AboveSp) && mfact(f0) == f by {
+        match l.action {
+            Action::Prewrite { txn: t, .. } => {
+                assert(claimed(l, Fact::Begun(t)));
+                assert(cmd_facts(cfg, cmd, Fact::Begun(t)));
+            },
+            Action::CommitPrimary { txn: t } => {
+                let ts = l.ev.ticket->Some_0;
+                assert(claimed(l, Fact::Begun(t)));
+                assert(claimed(l, Fact::Ticket(t, ts)));
+                assert(cmd_facts(cfg, cmd, Fact::Begun(t)) && cmd_facts(cfg, cmd, Fact::Ticket(t, ts)));
+            },
+            Action::ResolveCommit { txn: t, .. } => {
+                let c = l.ev.commit->Some_0;
+                assert(claimed(l, Fact::Commit(t, c)));
+                assert(cmd_facts(cfg, cmd, Fact::Commit(t, c)));
+            },
+            Action::ObserveStatus { txn: t } => {
+                assert(claimed(l, Fact::Begun(t)));
+                assert(cmd_facts(cfg, cmd, Fact::Begun(t)));
+            },
+            _ => {},
+        }
+    }
+}
+
+/// The client node handed out, in a call that began before `at`, a command that carries everything `m` says.
+pub open spec fn client_sent(cfg: TCfg, runs: Seq<TRun>, y: int, w: int, m: Req, at: int) -> bool {
+    &&& handed_out(runs[cfg.n], y, w)
+    &&& runs[cfg.n].sent[y + 1][w] is Req
+    &&& covers(cfg, runs[cfg.n].sent[y + 1][w]->Req_0, m)
+    &&& runs[cfg.n].ts[y] < at
+}
+
+/// [M6b] EVERY `Recv` OF A STORE'S LOG IS A REQUEST THE CLIENT NODE SENT: a segment of a store's certified log whose
+/// label's evidence messages carry opens with the `Recv` of the label's request (the log's certificate), and the client
+/// node handed out, before the call that recorded the segment began, a command that carries everything the request
+/// says (the store's receive record, `rx_seg`; the network, `net_req`).
+pub proof fn theorem_recv_sent(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
+    requires
+        tcfg_ok(cfg), runs.len() == cfg.n + 1,
+        forall|j: int| 0 <= j < runs.len() ==> run_shape(#[trigger] runs[j]),
+        gc::certs_ok::<TikvP>(cfg, finals(runs)),
+        slice_run(cfg, finals(runs)),
+        0 <= i < cfg.n, rx_seg(cfg, runs[i]), net_req(cfg, runs),
+        0 <= k < gc::nsegs::<TikvP>(final_log(runs[i])),
+        req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some,
+        !(gc::seg_label::<TikvP>(final_log(runs[i]), k).action is ReadKey),
+    ensures ({
+        let fin = final_log(runs[i]);
+        let m = req_of(gc::seg_label::<TikvP>(fin, k))->Some_0;
+        &&& gc::seg_trig::<TikvP>(fin, k) matches Some(CEntry::Recv(_, m2)) && m2 == m
+        &&& exists|y: int, w: int| #[trigger] client_sent(cfg, runs, y, w, m, seg_stamp(runs[i], k))
+    }),
+{
+    let ri = runs[i];
+    let fin = final_log(ri);
+    let l = gc::seg_label::<TikvP>(fin, k);
+    let m = req_of(l)->Some_0;
+    assert(finals(runs)[i] == fin);
+    assert(gc::node_cert_from::<TikvP>(TikvP::init_of(cfg, i), finals(runs)[i], TikvP::consts(cfg, i)));
+    gc::lemma_seg_facts::<TikvP>(proj_init(), fin, (cfg, i), k);
+    let pre = gc::seg_pre_from::<TikvP>(proj_init(), fin, k);
+    let post = gc::seg_post_from::<TikvP>(proj_init(), fin, k);
+    assert(local_cert(cfg, i, pre, post, l));
+    assert(TikvP::label_compatible(l, gc::seg_trig::<TikvP>(fin, k)));
+    assert(slice_label(l));
+    assert(seg_served(cfg, ri, k));
+    let (x, u) = choose|x: int, u: int| #[trigger] handed_in(ri, x, u) && x < call_of(ri, first_pos::<TikvP>(fin, k))
+        && ri.recvd[x + 1][u] is Req
+        && forall|f2: Fact| #[trigger] claimed(gc::seg_label::<TikvP>(fin, k), f2) ==> cmd_facts(cfg, ri.recvd[x + 1][u]->Req_0, f2);
+    let cmd = ri.recvd[x + 1][u]->Req_0;
+    assert(label_of_cmd(cfg, l, cmd));
+    lemma_label_covers(cfg, i, pre, post, l, cmd);
+    let (y, w) = choose|y: int, w: int| #[trigger] handed_out(runs[cfg.n], y, w)
+        && runs[cfg.n].sent[y + 1][w] == ri.recvd[x + 1][u] && runs[cfg.n].ts[y] < ri.ts[x];
+    let z = call_of(ri, first_pos::<TikvP>(fin, k));
+    lemma_first_pos::<TikvP>(fin, k);
+    lemma_call_of_basic(ri, first_pos::<TikvP>(fin, k));
+    lemma_ts_mono(ri, x, z);
+    assert(client_sent(cfg, runs, y, w, m, seg_stamp(ri, k)));
 }
 
 } // verus!

@@ -166,7 +166,7 @@ client.
 | Network | a set of sent messages; delivery is a step | none; a request's content appears as evidence |
 | Cross-node fact used by a guard | proved from "the message was sent" by an invariant | premise of the step (`ev_ok`), discharged by the run theorem on the classic path |
 | Client | usually a node | folded into the environment node |
-| The log's records | `Recv`, `Set`, `Send`, `Close` | `Tick`, `Set`, `Close`; requests and replies are on I/O records beside the log |
+| The log's records | `Recv`, `Set`, `Send`, `Close` | `Recv` of the request (since M6b, for the actions whose evidence messages carry; `Tick` for the others), `Set`, `Close`; replies are marks, and what really crossed is on I/O records beside the log |
 
 Turning evidence into messages is the M line, §7.
 
@@ -247,7 +247,8 @@ Two reads of the system's state therefore remain in the message steps by design:
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
 | M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | open: as M3 |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
-| M6b | the code side, the logs: requests as `Recv` records in the node logs, so that a store's segment names its request; the run as a behaviour of `msg_spec.rs` | open |
+| M6b | the code side, the logs: a store's segment opens with the `Recv` of its request, and the log's certificate binds the label to it; every such `Recv` is a request the client node sent (§7.6) | done 2026-12-02 |
+| M6c | the run as a behaviour of `msg_spec.rs` (the client's sends scheduled among the segments); the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | open |
 
 ### 7.5 The run theorem on the specification's messages (M6a)
 
@@ -269,9 +270,38 @@ The client is still not verified. What changed is what is asked of it and of the
 premise is the one every message-passing case has (a delivered message was sent), and the client's is a
 guard over its own state, with no reference to a store's state or to time.
 
-Scope: the first slice, as the run theorem (`Prewrite` and `Commit` commands). The store side is unchanged:
-its logs still open segments with `Tick`, and the binding of a segment to its request is `rx_seg`
-(the receive record beside the log). M6b puts the request into the log.
+Scope: the first slice, as the run theorem (`Prewrite` and `Commit` commands).
+
+### 7.6 The request in the log (M6b)
+
+Until M6b a store's segment was `Tick`, the writes, `Close(label)`: the log said which action ran and with
+what evidence, and nothing about a request. Now:
+
+- `msgs::req_of(label)` is the request a label answers: the request that says exactly what the label
+  claims (a `Prewrite` label answers `Req::Prewrite`, a `CommitPrimary` with ticket `ts` answers
+  `Req::Commit{t, ts}`, a `ResolveCommit` answers `Req::CommitKey`, the status, push, rollback and fence at
+  the primary answer `Req::Status`, and so on). It is defined for the labels whose evidence messages carry
+  (`msg_label`, §7.3) and is `None` for the others and for the environment node's actions.
+- A segment for a label with a request opens with `Recv(client, req_of(label))`; any other opens with a
+  `Tick` (`ghost_log::opener`, used by `action_seg`, the one constructor of segments in the port).
+- The log's certificate says so: `TikvP::label_compatible`, which was `true`, now holds a label to its
+  opener in both directions. So in a certified log, a label whose evidence messages carry never stands on
+  a `Tick`, and what it claims is what its `Recv` says (`msgs::lemma_req_of`).
+
+The port's code did not change: the opener is chosen inside `action_seg`. Two definitions are opaque
+(`opener`, `req_of`) so that the proofs that unfold `action_seg` see one more uninterpreted record and no
+more; one assertion in `surface/onepc.rs` got a local proof block (ghost only).
+
+`theorem_recv_sent` (`surface/msg_run.rs`) is the receive half in the form the message-passing cases have:
+for a store's segment of the classic path whose label has a request `m`, the segment opens with `Recv(_, m)`,
+and the client node handed out, in a call that began before the call that recorded the segment, a command
+that carries everything `m` says (`covers`). It uses the log's certificate, the store's receive record
+(`rx_seg`) and the network's premise (`net_req`).
+
+What M6b does not do: the relation between the `Recv` and the command is at the level of facts (`covers`:
+the command carries what the request says), not of the command's kind, because that is what the store's
+receive record states (`rx_seg`); replies are still marks, not `Send` records; and the run is not yet
+exhibited as a behaviour of `msg_spec.rs` (M6c).
 
 ## 8. Records
 
@@ -280,3 +310,4 @@ its logs still open segments with `Tick`, and the binding of a segment to its re
 | 2026-12-02 | `dist_spec.rs`, this file §1–§6 | module 7/0; gate on `e28bcd6d` green, 10,750/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-e28bcd6d`) |
 | 2026-12-02 | M1, M2: `msg_spec.rs` | module 10/0 at the default rlimit, 0 trigger notes; gate on `96c111f7` green, 10,760/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-96c111f7`) |
 | 2026-12-02 | M6a: `surface/msg_run.rs` (`can_send_at` in `msg_spec.rs`) | the two modules 14/0 at the default rlimit, 0 trigger notes; negative controls 4/4 fail as they must (`scripts/tikv_msg_negative_controls.sh`: the network's reply premise dropped; the ticket dropped from the send guard; the ticket fact without its "below the floor" form; the client's send guard dropped) |
+| 2026-12-02 | M6b: `msgs.rs` (the vocabulary, `req_of`), `ghost_log.rs` (`opener`, `label_compatible`), `theorem_recv_sent` | whole crate 10,767/0 at the default rlimit, 0 trigger notes; negative controls 6/6 fail as they must (two new: the certificate not holding a label to its opener; a `Tick` opener whatever the label) |

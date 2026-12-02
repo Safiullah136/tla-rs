@@ -35,6 +35,7 @@
 //! prewrite that converts it. Which transactions are pessimistic is the client's choice (`TCfg::pessimistic`).
 use vstd::prelude::*;
 use super::model::*;
+use super::msgs::{Req, req_of};
 use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed,
     lemma_empty_log_refines_from};
 use crate::protocol::ghost_log_local::{LocalInv, group_ok_from, seg_state_from, seg_sends, seg_dsts_ok,
@@ -883,7 +884,7 @@ impl LogProtocol for TikvP {
     type Field = Field;
     type Value = Value;
     type Label = TLabel;
-    type Msg = ();
+    type Msg = Req;
     type Consts = (TCfg, int);
     type Mark = TMark;
     /// [A26-6] `Expose`: a reply handed to the client. `Confirm`: what arrives from the outside or is reported by it
@@ -893,7 +894,7 @@ impl LogProtocol for TikvP {
     open spec fn init() -> Proj { proj_init() }
     open spec fn apply(s: Proj, f: Field, v: Value) -> Proj { apply_set(s, f, v) }
     open spec fn enabled(s: Proj, e: CEntry<Self>) -> bool { true }
-    open spec fn action_holds(label: TLabel, s: Proj, s_: Proj, c: (TCfg, int), sent: Seq<()>) -> bool {
+    open spec fn action_holds(label: TLabel, s: Proj, s_: Proj, c: (TCfg, int), sent: Seq<Req>) -> bool {
         local_cert(c.0, c.1, s, s_, label)
     }
     open spec fn init_ok(s: Proj, c: (TCfg, int)) -> bool { s == proj_init() }
@@ -901,15 +902,23 @@ impl LogProtocol for TikvP {
         exists|label: TLabel| #[trigger] local_cert(c.0, c.1, s, s_, label)
     }
     proof fn lemma_init_ok(c: (TCfg, int)) {}
-    proof fn lemma_action_next(label: TLabel, s: Proj, s_: Proj, c: (TCfg, int), sent: Seq<()>) {
+    proof fn lemma_action_next(label: TLabel, s: Proj, s_: Proj, c: (TCfg, int), sent: Seq<Req>) {
         assert(local_cert(c.0, c.1, s, s_, label));
     }
 }
 
-/// The shape conditions are structural here: a segment opens with a `Tick`, its evidence is in the label,
-/// and nothing is sent (the stores do not message each other in the model; replies are marks).
+/// The shape conditions: a segment opens with the `Recv` of the request its label answers ([M6b], `msgs::req_of`) or,
+/// when no message carries its evidence, with a `Tick`; its evidence is in the label, and nothing is sent in the log
+/// (the stores do not message each other in the model; replies are marks).
 impl LocalInv for TikvP {
-    open spec fn label_compatible(label: TLabel, trigger: Option<CEntry<Self>>) -> bool { true }
+    /// [M6b] A segment whose label's evidence messages carry opens with the `Recv` of the label's request; any other
+    /// opens with a `Tick`.
+    open spec fn label_compatible(label: TLabel, trigger: Option<CEntry<Self>>) -> bool {
+        match trigger {
+            Some(CEntry::Recv(_, m)) => req_of(label) == Some(m),
+            _ => req_of(label) is None,
+        }
+    }
     open spec fn dst_ok(label: TLabel, trigger: Option<CEntry<Self>>, dst: int) -> bool { true }
 }
 
@@ -955,9 +964,29 @@ pub open spec fn push_sets(log: Seq<Entry>, fs: Seq<(Field, Value)>) -> Seq<Entr
     if fs.len() == 0 { log } else { push_sets(log, fs.drop_last()).push(Entry::Set(fs.last().0, fs.last().1)) }
 }
 
-/// The log after one segment for `label`: `Tick`, the action's writes, `Close(label)`.
+/// [M6b] The record that opens a segment for `label`: the request the label answers, received from the client node
+/// (`msgs::req_of`), or a `Tick` when no message carries the label's evidence.
+#[verifier::opaque]
+pub open spec fn opener(cfg: TCfg, label: TLabel) -> Entry {
+    match req_of(label) {
+        Some(m) => Entry::Recv(cfg.n, m),
+        None => Entry::Tick,
+    }
+}
+
+/// [M6b] The opener opens a group (it is a `Recv` or a `Tick`: no `Close`, no `Set`, no mark).
+pub proof fn lemma_opener(cfg: TCfg, label: TLabel)
+    ensures
+        crate::protocol::ghost_log_core::is_opener::<TikvP>(opener(cfg, label)),
+        !crate::protocol::ghost_log_core::is_close::<TikvP>(opener(cfg, label)),
+        opener(cfg, label) is Recv || opener(cfg, label) is Tick,
+{
+    reveal(opener);
+}
+
+/// The log after one segment for `label`: its opener, the action's writes, `Close(label)`.
 pub open spec fn action_seg(cfg: TCfg, log: Seq<Entry>, label: TLabel) -> Seq<Entry> {
-    push_sets(log.push(Entry::Tick), local_sets(cfg, replay(log), label)).push(Entry::Close(label))
+    push_sets(log.push(opener(cfg, label)), local_sets(cfg, replay(log), label)).push(Entry::Close(label))
 }
 
 proof fn lemma_push_sets(cfg: TCfg, i: int, log: Seq<Entry>, fs: Seq<(Field, Value)>)
@@ -968,6 +997,7 @@ proof fn lemma_push_sets(cfg: TCfg, i: int, log: Seq<Entry>, fs: Seq<(Field, Val
         replay(push_sets(log, fs)) == apply_sets(replay(log), fs),
         seg_state_from::<TikvP>(proj_init(), push_sets(log, fs)) == seg_state_from::<TikvP>(proj_init(), log),
         seg_sends::<TikvP>(push_sets(log, fs)) == seg_sends::<TikvP>(log),
+        crate::protocol::ghost_log_local::seg_trigger::<TikvP>(push_sets(log, fs)) == crate::protocol::ghost_log_local::seg_trigger::<TikvP>(log),
     decreases fs.len(),
 {
     if fs.len() > 0 {
@@ -1191,8 +1221,9 @@ pub proof fn lemma_action_seg(cfg: TCfg, i: int, log: Seq<Entry>, label: TLabel)
 {
     let s0 = proj_init();
     let c = (cfg, i);
-    let l1 = log.push(Entry::Tick);
-    lemma_group_open_from::<TikvP>(s0, log, Entry::Tick, c);
+    reveal(opener);
+    let l1 = log.push(opener(cfg, label));
+    lemma_group_open_from::<TikvP>(s0, log, opener(cfg, label), c);
     let fs = local_sets(cfg, replay(log), label);
     lemma_push_sets(cfg, i, l1, fs);
     let l2 = push_sets(l1, fs);
@@ -1244,8 +1275,9 @@ pub proof fn lemma_action_seg_decided(cfg: TCfg, i: int, log: Seq<Entry>, label:
 {
     let s0 = proj_init();
     let c = (cfg, i);
-    let l1 = log.push(Entry::Tick);
-    lemma_group_open_from::<TikvP>(s0, log, Entry::Tick, c);
+    reveal(opener);
+    let l1 = log.push(opener(cfg, label));
+    lemma_group_open_from::<TikvP>(s0, log, opener(cfg, label), c);
     let fs = local_sets(cfg, replay(log), label);
     lemma_push_sets(cfg, i, l1, fs);
     let l2 = push_sets(l1, fs);

@@ -10,6 +10,7 @@
 
 use crate::ports::tikv::surface::state_match::coupled;
 use vstd::prelude::*;
+use crate::protocol::TiKV::ghost_log::opener;
 use crate::protocol::TiKV::model::Action;
 use crate::protocol::TiKV::ghost_log::{Proj, TCfg, TLabel, Entry, local_guard, local_apply, local_cert, replay, log_inv, fully_closed,
     action_seg, lemma_action_seg, push_sets, local_sets, Field, Value as FValue};
@@ -268,7 +269,7 @@ pub proof fn lemma_action_seg_extends(cfg: TCfg, log: Seq<Entry>, label: TLabel)
     ensures extends(log, action_seg(cfg, log, label)),
 {
     lemma_action_seg_prefix(cfg, log, label);
-    lemma_push_sets_len(log.push(Entry::Tick), local_sets(cfg, replay(log), label));
+    lemma_push_sets_len(log.push(opener(cfg, label)), local_sets(cfg, replay(log), label));
 }
 
 // ---------------------------------------------------------------------------------------------------

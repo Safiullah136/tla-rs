@@ -38,50 +38,13 @@ use super::compose::*;
 use super::run::{Fact, lemma_step_keeps_fact};
 use super::safety::step_monotone;
 use super::dist_spec::*;
+pub use super::msgs::*;
 
 verus! {
 
 // ---------------------------------------------------------------------------------------------------
 // Messages
 // ---------------------------------------------------------------------------------------------------
-
-/// What a message can say of the rest of the system.
-pub enum MFact {
-    /// The transaction was begun (the TSO issued its start timestamp).
-    Begun(int),
-    /// The read timestamp was issued.
-    Snap(int),
-    /// The TSO issued this commit timestamp for the transaction.
-    Ticket(int, int),
-    /// The primary store told that the transaction committed at this timestamp.
-    Commit(int, int),
-    /// [M2] The transaction is decided against: its primary store told its abort, or its client cancelled it.
-    Against(int),
-}
-
-/// A request a client sends to a store.
-pub enum Req {
-    /// Prewrite `key` for `txn` (the request's `start_ts` is `txn`).
-    Prewrite { txn: int, key: int },
-    /// Commit `key` of `txn` at `ts` (the request's `commit_ts`).
-    Commit { txn: int, ts: int, key: int },
-    /// Read `key` at `ts`.
-    Read { ts: int, key: int },
-    /// Ask `txn`'s primary store about it: its status, a push of its floor, its rollback, a fence of a secondary.
-    Status { txn: int },
-    /// [M2] Roll `txn` back on `key` (a resolver's or the client's rollback of a secondary).
-    Rollback { txn: int, key: int },
-    /// [M2] Lock `key` pessimistically for `txn`.
-    Lock { txn: int, key: int },
-}
-
-/// A reply a store sends.
-pub enum Rep {
-    /// The primary store tells that `txn` committed at `ts`.
-    Committed { txn: int, ts: int },
-    /// [M2] The primary store tells that `txn` is aborted.
-    Aborted { txn: int },
-}
 
 /// The system with its network: the nodes' states, the requests sent and the replies sent. Messages are never
 /// removed: a message may be delayed, duplicated or never delivered.
@@ -95,100 +58,10 @@ pub open spec fn msg_init(cfg: TCfg) -> MsgState {
     MsgState { ds: dist_init(cfg), reqs: Set::empty(), reps: Set::empty() }
 }
 
-/// What a request says of the rest of the system.
-pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
-    match m {
-        Req::Prewrite { txn: t, .. } => f == MFact::Begun(t),
-        Req::Commit { txn: t, ts, key: k } => f == MFact::Begun(t) || f == MFact::Ticket(t, ts)
-            || (k != cfg.c[t].primary && f == MFact::Commit(t, ts)),
-        Req::Read { ts, .. } => f == MFact::Snap(ts),
-        Req::Status { txn: t } => f == MFact::Begun(t),
-        Req::Rollback { txn: t, .. } => f == MFact::Against(t),
-        Req::Lock { txn: t, .. } => f == MFact::Begun(t),
-    }
-}
-
-/// A client may send a request when it has what the request says: the timestamps from the TSO (the environment
-/// node's own state `e`), the primary's status from a reply it has (`has`). It reads nothing else: this is the client's
-/// own obligation, which the run model asks of the client at its own state (surface/msg_run.rs).
-pub open spec fn can_send_at(cfg: TCfg, e: NodeState, has: spec_fn(Rep) -> bool, m: Req) -> bool {
-    match m {
-        Req::Prewrite { txn: t, .. } => e.initial_floor.dom().contains(t),
-        Req::Commit { txn: t, ts, key: k } => {
-            &&& e.initial_floor.dom().contains(t)
-            &&& e.tickets.dom().contains(t) && e.tickets[t] == ts
-            &&& (k != cfg.c[t].primary ==> has(Rep::Committed { txn: t, ts }))
-        },
-        Req::Read { ts, .. } => e.snapshots.contains(ts),
-        Req::Status { txn: t } => e.initial_floor.dom().contains(t),
-        // [M2] the primary's abort reply, or the client's own cancellation (the environment node's state)
-        Req::Rollback { txn: t, .. } => has(Rep::Aborted { txn: t }) || e.cancelled.contains(t),
-        Req::Lock { txn: t, .. } => e.initial_floor.dom().contains(t),
-    }
-}
-
+/// A client may send a request at the system's state: `can_send_at`, at the environment node's state and the replies
+/// sent.
 pub open spec fn can_send(cfg: TCfg, ms: MsgState, m: Req) -> bool {
     can_send_at(cfg, ms.ds.env, |r: Rep| ms.reps.contains(r), m)
-}
-
-/// The actions a request asks a store for.
-pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
-    match m {
-        Req::Prewrite { txn: t, key: k } => (a matches Action::Prewrite { txn, key } && txn == t && key == k)
-            || (a matches Action::PrewriteAsync { txn, key, .. } && txn == t && key == k),
-        Req::Commit { txn: t, key: k, .. } =>
-            if k == cfg.c[t].primary {
-                (a matches Action::CommitPrimary { txn } && txn == t) || (a matches Action::ObserveStatus { txn } && txn == t)
-            } else {
-                a matches Action::ResolveCommit { txn, key } && txn == t && key == k
-            },
-        Req::Read { ts, key: k } => a matches Action::ReadKey { read } && read.ts == ts && read.key == k,
-        Req::Status { txn: t } => (a matches Action::ObserveStatus { txn } && txn == t)
-            || (a matches Action::PushMin { txn, .. } && txn == t)
-            || (a matches Action::AbortPrimary { txn } && txn == t)
-            || (a matches Action::FenceSecondary { txn, .. } && txn == t),
-        Req::Rollback { txn: t, key: k } => a matches Action::ResolveAbort { txn, key } && txn == t && key == k,
-        Req::Lock { txn: t, key: k } => a matches Action::AcquirePessimistic { txn, key, .. } && txn == t && key == k,
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------
-// The evidence a message can carry
-// ---------------------------------------------------------------------------------------------------
-
-/// The label's evidence is of the kinds M1 carries by messages: none of the other evidence fields the action reads
-/// is claimed.
-pub open spec fn msg_label(l: TLabel) -> bool {
-    match l.action {
-        Action::Prewrite { .. } => !l.ev.decided_against,
-        Action::PrewriteAsync { .. } => !l.ev.decided_against && !l.ev.fallen_back,
-        Action::CommitPrimary { .. } => true,
-        Action::ResolveCommit { .. } => true,
-        Action::ObserveStatus { .. } => true,
-        Action::ReadKey { .. } => true,
-        Action::AbortPrimary { .. } => !l.ev.not_all_mins && !l.ev.fenced,
-        Action::PushMin { .. } => true,
-        Action::FenceSecondary { .. } => true,
-        Action::ResolveAbort { .. } => true, // [M2]
-        Action::AcquirePessimistic { .. } => !l.ev.decided_against, // [M2]
-        _ => false,
-    }
-}
-
-/// The facts the label's evidence claims.
-pub open spec fn claims(l: TLabel, f: MFact) -> bool {
-    match l.action {
-        Action::Prewrite { txn: t, .. } | Action::PrewriteAsync { txn: t, .. } | Action::ObserveStatus { txn: t }
-        | Action::AbortPrimary { txn: t } | Action::PushMin { txn: t, .. } | Action::FenceSecondary { txn: t, .. }
-        | Action::AcquirePessimistic { txn: t, .. } =>
-            l.ev.begun && f == MFact::Begun(t),
-        Action::CommitPrimary { txn: t } => (l.ev.begun && f == MFact::Begun(t))
-            || (l.ev.ticket is Some && f == MFact::Ticket(t, l.ev.ticket->Some_0)),
-        Action::ResolveCommit { txn: t, .. } => l.ev.commit is Some && f == MFact::Commit(t, l.ev.commit->Some_0),
-        Action::ReadKey { read: r } => l.ev.snapshot && f == MFact::Snap(r.ts),
-        Action::ResolveAbort { txn: t, .. } => l.ev.decided_against && f == MFact::Against(t), // [M2]
-        _ => false,
-    }
 }
 
 /// The timestamp an action needs above the GC safe point, when it claims so.
@@ -382,7 +255,7 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
     let g = global(cfg, ms.ds);
     lemma_global_chars(cfg, ms.ds);
     match m {
-        Req::Commit { txn: t, ts, key: k } => {
+        Req::Commit { txn: t, ts } => {
             assert(g.lower.dom().contains(t));
             if f == MFact::Ticket(t, ts) {
                 assert(ms.ds.env.tickets.dom().contains(t));
@@ -390,10 +263,10 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
                 assert(g.tickets.dom().contains(t));
                 assert(g.tickets[t] == ts);
             }
-            if k != cfg.c[t].primary && f == MFact::Commit(t, ts) {
-                assert(ms.reps.contains(Rep::Committed { txn: t, ts }));
-                assert(rep_true(g, Rep::Committed { txn: t, ts }));
-            }
+        },
+        Req::CommitKey { txn: t, ts, .. } => {
+            assert(ms.reps.contains(Rep::Committed { txn: t, ts }));
+            assert(rep_true(g, Rep::Committed { txn: t, ts }));
         },
         Req::Prewrite { txn: t, .. } => { assert(g.lower.dom().contains(t)); },
         Req::Status { txn: t } => { assert(g.lower.dom().contains(t)); },

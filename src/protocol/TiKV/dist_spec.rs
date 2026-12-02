@@ -229,6 +229,39 @@ pub open spec fn log_labels(cfg: TCfg, logs: Seq<Seq<Entry>>, sched: Seq<int>) -
     Seq::new(sched.len() as nat, |k: int| log_label(cfg, logs, sched, k))
 }
 
+/// One scheduled segment is one step of the distributed specification.
+proof fn lemma_log_step(cfg: TCfg, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
+    requires
+        gc::certs_ok::<TikvP>(cfg, logs), gc::sched_ok::<TikvP>(cfg, logs, sched), gc::causal::<TikvP>(cfg, logs, sched),
+        0 <= k < sched.len(),
+    ensures
+        dist_step(cfg, gc::ds_at::<TikvP>(cfg, logs, sched, k), gc::ds_at::<TikvP>(cfg, logs, sched, k + 1), log_label(cfg, logs, sched, k)),
+{
+    let ds = gc::ds_at::<TikvP>(cfg, logs, sched, k);
+    let ds_ = gc::ds_at::<TikvP>(cfg, logs, sched, k + 1);
+    let i = sched[k];
+    let seg = gc::count(sched, i, k);
+    let log = logs[i];
+    assert(0 <= sched[k] < TikvP::n(cfg) && gc::count(sched, sched[k], k) < gc::nsegs::<TikvP>(logs[sched[k]]));
+    gc::lemma_count_nonneg(sched, i, k);
+    gc::lemma_ds_at_props::<TikvP>(cfg, logs, sched, k);
+    assert(gc::ds_props::<TikvP>(cfg, logs, sched, k, ds));
+    assert(gc::node_cert_from::<TikvP>(TikvP::init_of(cfg, i), log, TikvP::consts(cfg, i)));
+    let label = gc::seg_label::<TikvP>(log, seg);
+    let pre = gc::seg_pre_from::<TikvP>(proj_init(), log, seg);
+    let post = gc::seg_post_from::<TikvP>(proj_init(), log, seg);
+    assert(local_cert(cfg, i, pre, post, label)) by {
+        gc::lemma_seg_facts::<TikvP>(proj_init(), log, (cfg, i), seg);
+    }
+    assert(TikvP::node_of(ds, i) == pre);
+    assert(ds_ == update_node(ds, i, post));
+    assert(ds.stores.len() == cfg.n);
+    assert(node_at(ds_, i) == post);
+    assert(TLabel { action: label.action, ev: label.ev } == label);
+    assert(TikvP::admits(cfg, ds, sched[k], logs[sched[k]], gc::count(sched, sched[k], k)));
+    assert(log_label(cfg, logs, sched, k) == DistLabel { node: i, action: label.action, ev: label.ev });
+}
+
 /// FROM THE CODE'S LOGS: certified node logs (what the port's verification gives each node), interleaved by a schedule
 /// that admits every segment's evidence where it falls, are a behaviour of the distributed specification: each closed
 /// segment is one node action. With `theorem_dist_refines`, a behaviour of the transaction model.
@@ -238,30 +271,9 @@ pub proof fn theorem_logs_dist_behavior(cfg: TCfg, logs: Seq<Seq<Entry>>, sched:
 {
     let states = log_states(cfg, logs, sched);
     let labels = log_labels(cfg, logs, sched);
-    gc::theorem_compose::<TikvP>(cfg, logs, sched);
     assert(states[0] == dist_init(cfg));
     assert forall|k: int| 0 <= k < labels.len() implies dist_step(cfg, states[k], states[k + 1], #[trigger] labels[k]) by {
-        let ds = gc::ds_at::<TikvP>(cfg, logs, sched, k);
-        let ds_ = gc::ds_at::<TikvP>(cfg, logs, sched, k + 1);
-        let i = sched[k];
-        let seg = gc::count(sched, i, k);
-        let log = logs[i];
-        assert(0 <= sched[k] < TikvP::n(cfg) && gc::count(sched, sched[k], k) < gc::nsegs::<TikvP>(logs[sched[k]]));
-        gc::lemma_count_nonneg(sched, i, k);
-        assert(gc::ds_props::<TikvP>(cfg, logs, sched, k, ds));
-        assert(gc::node_cert_from::<TikvP>(TikvP::init_of(cfg, i), log, TikvP::consts(cfg, i)));
-        gc::lemma_seg_facts::<TikvP>(proj_init(), log, (cfg, i), seg);
-        let label = gc::seg_label::<TikvP>(log, seg);
-        let pre = gc::seg_pre_from::<TikvP>(proj_init(), log, seg);
-        let post = gc::seg_post_from::<TikvP>(proj_init(), log, seg);
-        assert(local_cert(cfg, i, pre, post, label));
-        assert(TikvP::node_of(ds, i) == pre);
-        assert(ds_ == update_node(ds, i, post));
-        assert(ds.stores.len() == cfg.n);
-        assert(node_at(ds_, i) == post);
-        assert(TLabel { action: label.action, ev: label.ev } == label);
-        assert(TikvP::admits(cfg, ds, sched[k], logs[sched[k]], gc::count(sched, sched[k], k)));
-        assert(labels[k] == DistLabel { node: i, action: label.action, ev: label.ev });
+        lemma_log_step(cfg, logs, sched, k);
     }
 }
 

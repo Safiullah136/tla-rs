@@ -110,7 +110,8 @@ pub proof fn lemma_action_seg_boundaries(cfg: TCfg, log: Seq<Entry>, label: TLab
         &&& seg.len() > log.len()
     }),
 {
-    let l1 = log.push(Entry::Tick);
+    crate::protocol::TiKV::ghost_log::lemma_opener(cfg, label);
+    let l1 = log.push(opener(cfg, label));
     assert(l1.drop_last() =~= log);
     assert(!is_close::<TikvP>(l1.last()));
     assert(boundaries::<TikvP>(l1) == boundaries::<TikvP>(log));
@@ -128,7 +129,8 @@ pub proof fn lemma_action_seg_prefix(cfg: TCfg, log: Seq<Entry>, label: TLabel)
     ensures forall|k: int| 0 <= k < log.len() ==> #[trigger] action_seg(cfg, log, label)[k] == log[k],
         action_seg(cfg, log, label).last() == Entry::Close(label),
 {
-    let l1 = log.push(Entry::Tick);
+    crate::protocol::TiKV::ghost_log::lemma_opener(cfg, label);
+    let l1 = log.push(opener(cfg, label));
     let fs = local_sets(cfg, replay(log), label);
     lemma_push_sets_prefix(l1, fs);
     let l2 = push_sets(l1, fs);

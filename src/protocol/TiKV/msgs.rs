@@ -1,0 +1,173 @@
+//! [DS-M] The messages of the TiKV specification (docs/ghost-log/tikv/dist-spec.md §7): the requests a client sends a
+//! store, the replies a store sends, what each says of the rest of the system, and the request a store's action
+//! answers. `ghost_log.rs` reads this file for the record that opens a store's segment (`Recv` of the request, M6b);
+//! `msg_spec.rs` builds the specification with messages on it.
+use vstd::prelude::*;
+use super::model::*;
+use super::ghost_log::{TCfg, TLabel, Proj};
+
+verus! {
+
+/// What a message can say of the rest of the system.
+pub enum MFact {
+    /// The transaction was begun (the TSO issued its start timestamp).
+    Begun(int),
+    /// The read timestamp was issued.
+    Snap(int),
+    /// The TSO issued this commit timestamp for the transaction.
+    Ticket(int, int),
+    /// The primary store told that the transaction committed at this timestamp.
+    Commit(int, int),
+    /// [M2] The transaction is decided against: its primary store told its abort, or its client cancelled it.
+    Against(int),
+}
+
+/// A request a client sends to a store.
+pub enum Req {
+    /// Prewrite `key` for `txn` (the request's `start_ts` is `txn`).
+    Prewrite { txn: int, key: int },
+    /// Commit `txn` at `ts` (the request's `commit_ts`), at its primary.
+    Commit { txn: int, ts: int },
+    /// Commit `key` of `txn` at `ts`, the primary having told the commit.
+    CommitKey { txn: int, ts: int, key: int },
+    /// Read `key` at `ts`.
+    Read { ts: int, key: int },
+    /// Ask `txn`'s primary store about it: its status, a push of its floor, its rollback, a fence of a secondary.
+    Status { txn: int },
+    /// [M2] Roll `txn` back on `key` (a resolver's or the client's rollback of a secondary).
+    Rollback { txn: int, key: int },
+    /// [M2] Lock `key` pessimistically for `txn`.
+    Lock { txn: int, key: int },
+}
+
+/// A reply a store sends.
+pub enum Rep {
+    /// The primary store tells that `txn` committed at `ts`.
+    Committed { txn: int, ts: int },
+    /// [M2] The primary store tells that `txn` is aborted.
+    Aborted { txn: int },
+}
+
+/// What a request says of the rest of the system.
+pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
+    match m {
+        Req::Prewrite { txn: t, .. } => f == MFact::Begun(t),
+        Req::Commit { txn: t, ts } => f == MFact::Begun(t) || f == MFact::Ticket(t, ts),
+        Req::CommitKey { txn: t, ts, .. } => f == MFact::Commit(t, ts),
+        Req::Read { ts, .. } => f == MFact::Snap(ts),
+        Req::Status { txn: t } => f == MFact::Begun(t),
+        Req::Rollback { txn: t, .. } => f == MFact::Against(t),
+        Req::Lock { txn: t, .. } => f == MFact::Begun(t),
+    }
+}
+
+/// A client may send a request when it has what the request says: the timestamps from the TSO (the environment
+/// node's own state `e`), the primary's status from a reply it has (`has`). It reads nothing else: this is the client's
+/// own obligation, which the run model asks of the client at its own state (surface/msg_run.rs).
+pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: Req) -> bool {
+    match m {
+        Req::Prewrite { txn: t, .. } => e.initial_floor.dom().contains(t),
+        Req::Commit { txn: t, ts } => e.initial_floor.dom().contains(t) && e.tickets.dom().contains(t) && e.tickets[t] == ts,
+        Req::CommitKey { txn: t, ts, .. } => has(Rep::Committed { txn: t, ts }),
+        Req::Read { ts, .. } => e.snapshots.contains(ts),
+        Req::Status { txn: t } => e.initial_floor.dom().contains(t),
+        // [M2] the primary's abort reply, or the client's own cancellation (the environment node's state)
+        Req::Rollback { txn: t, .. } => has(Rep::Aborted { txn: t }) || e.cancelled.contains(t),
+        Req::Lock { txn: t, .. } => e.initial_floor.dom().contains(t),
+    }
+}
+
+/// The actions a request asks a store for.
+pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
+    match m {
+        Req::Prewrite { txn: t, key: k } => (a matches Action::Prewrite { txn, key } && txn == t && key == k)
+            || (a matches Action::PrewriteAsync { txn, key, .. } && txn == t && key == k),
+        Req::Commit { txn: t, .. } => a matches Action::CommitPrimary { txn } && txn == t,
+        Req::CommitKey { txn: t, key: k, .. } => a matches Action::ResolveCommit { txn, key } && txn == t && key == k,
+        Req::Read { ts, key: k } => a matches Action::ReadKey { read } && read.ts == ts && read.key == k,
+        Req::Status { txn: t } => (a matches Action::ObserveStatus { txn } && txn == t)
+            || (a matches Action::PushMin { txn, .. } && txn == t)
+            || (a matches Action::AbortPrimary { txn } && txn == t)
+            || (a matches Action::FenceSecondary { txn, .. } && txn == t),
+        Req::Rollback { txn: t, key: k } => a matches Action::ResolveAbort { txn, key } && txn == t && key == k,
+        Req::Lock { txn: t, key: k } => a matches Action::AcquirePessimistic { txn, key, .. } && txn == t && key == k,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The evidence a message can carry
+// ---------------------------------------------------------------------------------------------------
+
+/// The label's evidence is of the kinds carried by messages: none of the other evidence fields the action reads is
+/// claimed.
+pub open spec fn msg_label(l: TLabel) -> bool {
+    match l.action {
+        Action::Prewrite { .. } => !l.ev.decided_against,
+        Action::PrewriteAsync { .. } => !l.ev.decided_against && !l.ev.fallen_back,
+        Action::CommitPrimary { .. } => true,
+        Action::ResolveCommit { .. } => true,
+        Action::ObserveStatus { .. } => true,
+        Action::ReadKey { .. } => true,
+        Action::AbortPrimary { .. } => !l.ev.not_all_mins && !l.ev.fenced,
+        Action::PushMin { .. } => true,
+        Action::FenceSecondary { .. } => true,
+        Action::ResolveAbort { .. } => true, // [M2]
+        Action::AcquirePessimistic { .. } => !l.ev.decided_against, // [M2]
+        _ => false,
+    }
+}
+
+/// The facts the label's evidence claims.
+pub open spec fn claims(l: TLabel, f: MFact) -> bool {
+    match l.action {
+        Action::Prewrite { txn: t, .. } | Action::PrewriteAsync { txn: t, .. } | Action::ObserveStatus { txn: t }
+        | Action::AbortPrimary { txn: t } | Action::PushMin { txn: t, .. } | Action::FenceSecondary { txn: t, .. }
+        | Action::AcquirePessimistic { txn: t, .. } =>
+            l.ev.begun && f == MFact::Begun(t),
+        Action::CommitPrimary { txn: t } => (l.ev.begun && f == MFact::Begun(t))
+            || (l.ev.ticket is Some && f == MFact::Ticket(t, l.ev.ticket->Some_0)),
+        Action::ResolveCommit { txn: t, .. } => l.ev.commit is Some && f == MFact::Commit(t, l.ev.commit->Some_0),
+        Action::ReadKey { read: r } => l.ev.snapshot && f == MFact::Snap(r.ts),
+        Action::ResolveAbort { txn: t, .. } => l.ev.decided_against && f == MFact::Against(t), // [M2]
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [M6b] The request a store's action answers
+// ---------------------------------------------------------------------------------------------------
+
+/// The request a label's action answers, when its evidence is of the kinds messages carry: the request that says
+/// exactly what the label claims. A store's segment for such a label opens with the `Recv` of this request
+/// (`ghost_log::opener`), and the log's certificate holds a label to it (`label_compatible`).
+#[verifier::opaque]
+pub open spec fn req_of(l: TLabel) -> Option<Req> {
+    if !msg_label(l) { None } else {
+        match l.action {
+            Action::Prewrite { txn, key } => Some(Req::Prewrite { txn, key }),
+            Action::PrewriteAsync { txn, key, .. } => Some(Req::Prewrite { txn, key }),
+            Action::CommitPrimary { txn } => if l.ev.ticket is Some { Some(Req::Commit { txn, ts: l.ev.ticket->Some_0 }) } else { None },
+            Action::ResolveCommit { txn, key } => if l.ev.commit is Some { Some(Req::CommitKey { txn, ts: l.ev.commit->Some_0, key }) } else { None },
+            Action::ObserveStatus { txn } => Some(Req::Status { txn }),
+            Action::PushMin { txn, .. } => Some(Req::Status { txn }),
+            Action::AbortPrimary { txn } => Some(Req::Status { txn }),
+            Action::FenceSecondary { txn, .. } => Some(Req::Status { txn }),
+            Action::ReadKey { read } => Some(Req::Read { ts: read.ts, key: read.key }),
+            Action::ResolveAbort { txn, key } => Some(Req::Rollback { txn, key }),
+            Action::AcquirePessimistic { txn, key, .. } => Some(Req::Lock { txn, key }),
+            _ => None,
+        }
+    }
+}
+
+/// The request of a label asks for the label's action and says everything the label claims.
+pub proof fn lemma_req_of(cfg: TCfg, l: TLabel)
+    requires req_of(l) is Some,
+    ensures
+        msg_label(l),
+        serves(cfg, req_of(l)->Some_0, l.action),
+        forall|f: MFact| #[trigger] claims(l, f) ==> req_facts(cfg, req_of(l)->Some_0, f),
+{    reveal(req_of);
+}
+
+} // verus!
