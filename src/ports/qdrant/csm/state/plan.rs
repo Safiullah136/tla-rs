@@ -1210,6 +1210,15 @@ impl ClusterState {
             // it touches neither the aliases nor the peers
             r is Ok <==> rs_accepts(view(*self), context.is_distributed, rs_op_view(resolve(*self, collection_name@)@, *op)),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
+            // [QD17] P1 for the start, the commits and the finish: what the plan does at any state (`rs_does`), and
+            // every crash point of it a state from which the replay is fine (`rs_traj`)
+            r is Ok ==> self.collections@.contains_key(resolve(*self, collection_name@)),
+            r is Ok && rs_p1_op(rs_op_view(resolve(*self, collection_name@)@, *op)) ==> ({
+                let c = resolve(*self, collection_name@);
+                let o = rs_op_view(c@, *op);
+                &&& rs_does(*self, c, o, r.unwrap()@)
+                &&& rs_traj(view(*self), c@, o, rs_eff(coll_view(self.collections@[c]), o), r.unwrap()@)
+            }),
     {
         proof { // [QD12-6]
             lemma_collections_view(self.collections@, resolve(*self, collection_name@));
@@ -1217,6 +1226,7 @@ impl ClusterState {
         }
         let collection = self.resolve_collection(collection_name)?;
         let ghost cs = collection;
+        let ghost g0p = view(*self); // [QD17]
 
         if !context.is_distributed {
             return Err(StorageError::service_error(
@@ -1254,6 +1264,10 @@ impl ClusterState {
             ),
         };
         proof {
+            if r is Ok && rs_p1_op(rs_op_view(cs@, *op)) { // [QD17] the sub-plan's
+                assert(rs_does(*self, cs, rs_op_view(cs@, *op), r.unwrap()@));
+                assert(rs_traj(g0p, cs@, rs_op_view(cs@, *op), rs_eff(coll_view(self.collections@[cs]), rs_op_view(cs@, *op)), r.unwrap()@));
+            }
             if gate(*self) { assert(gate_w(*self)); }
             if r is Ok && gate_w(*self) && qs::inv(view(*self)) && premises(*self, rs_op_view(cs@, *op)) {
                 // the abort's contract (`abort_refines`, nothing left out of the restore) is the operation's step

@@ -6,6 +6,7 @@ pub mod csm; // lib/storage/src/content_manager/consensus_state_machine
 pub mod couple; // [QD3] the view to the cluster-metadata model, the slice's gate, shared lemmas
 pub mod reshard; // [QD12-3] resharding: the operations, the premises, the shared lemmas
 pub mod replay; // [QD4-2] P1 at the code: Qdrant's replay property test, verified
+pub mod replay_rs; // [QD17] P1 for the resharding operations: the same test, by the plans' trajectories
 pub mod agree; // [QD5c-3] P3: the plans' determinism on the compared part
 pub mod host; // [QD5a] the host's driver of the CSM (consensus_manager/state_machine.rs), C1
 

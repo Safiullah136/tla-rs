@@ -756,3 +756,34 @@ peer; the public cluster API can issue the two operations. Upstream reported the
 (#11696, from the authors' proptest, on a state they call unreachable); W14 reaches it by accepted operations. So
 all three kinds of W13's bad points are known mechanisms, and none is a new finding of ours. `findings.md`, L13.
 
+## 17. QD17: P1 for resharding and moves, proved (2026-12-02, the user: prove it under the two premises)
+
+P1 (a replay after a crash converges) for the operations §14 left out. §16's probe says what it needs: no premise
+for the resharding's own five operations nor for a move's finish and abort; premises for a start of a move or of a
+transfer beside the other kind, and for a removal or a deactivation (no ordinary transfer while a resharding runs;
+no removal of a replica of the shard a scale-up fills).
+
+**The method: the trajectory, in the plan.** The first slice's proof (`replay.rs`) reads a plan as an exact list of
+model actions. The resharding plans state their effect, not their list (the abort's order follows a hash set), so
+P1 is proved where the list is built:
+
+- `reshard::rs_eff(coll, op)`: what an accepted plan does to its collection, a function of the view, at **any**
+  state. The states a crash leaves satisfy no invariant, and the model's step is too strict there (a start onto a
+  shard that exists is L10 for the model and exactly what a replay of a start needs), so the effect is the code's.
+- `rs_does(s, c, op, acts)`: the plan does that, on its collection only.
+- `rs_replay_ok(x, op, goal)`: from `x` the replay is fine: accepted, `rs_eff(x, op)` is the goal; rejected, `x` is
+  the goal. `rs_traj`: every crash point of the plan (the state after each prefix of its actions) is such an `x`.
+  `lemma_traj_start`, `lemma_traj_push`: one call where the plan pushes an action.
+- Each sub-plan ensures `rs_does` and `rs_traj`; `plan_resharding` hands them on for the operations done
+  (`rs_p1_op`).
+- `replay_rs.rs`: `replay_resharding`, Qdrant's `replay_after_crash_converges` verified for those operations, every
+  crash point, every state in the scope (`gate_w`: ordinary transfers and moves; **no invariant asked**).
+
+| Step | What | Status |
+|---|---|---|
+| QD17-1 | the method; the start, the two commits, the finish | **done 2026-12-02.** `plan_start_resharding` (a start replays onto the shard it created), `plan_commit_read_resharding`, `plan_commit_write_resharding`, `plan_finish_resharding` (`lemma_drop_again`: a shard half dropped drops to the same). No premise. No executable line changed. Verified: the four plans, `plan_resharding`, `reshard` (40), `replay_rs` (3), 0 errors. Controls, five, each rejected: the start's effect adding no shard; the finish's keeping the shard; a replay asked to find the goal reached; a crash point of the finish not shown; a start rejected at a shard that exists |
+| QD17-2 | the abort | open. Its proof stands under P2 and R2 (`ok`), which the states a crash leaves do not satisfy (after the drop of the new shard its moves still name it). To redo under the scope alone: the related moves' loop, the drop, the restore of a scale-down, each with its "again" lemma |
+| QD17-3 | a move's start, finish, abort | open |
+| QD17-4 | the removal, the deactivation, the start of a transfer, with moves: under the two premises | open |
+| QD17-5 | the host's P1 scope (`replay::p1_scope`) | open |
+

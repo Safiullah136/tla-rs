@@ -1,0 +1,105 @@
+//! [QD17] P1, replay safety, for the resharding operations (roadmap.md §17). The same test as `replay.rs` verifies
+//! for the first slice (Qdrant's `replay_after_crash_converges`): plan an operation, execute its actions up to a
+//! crash, plan it again on the state the crash left, execute the replay. The proof is by the trajectory: each plan
+//! states what it does at any state (`reshard::rs_does`: the states a crash leaves are no states of the invariant)
+//! and that each of its crash points is a state from which the replay is fine (`reshard::rs_traj`). Port-owned.
+#![allow(unused_imports)]
+use vstd::prelude::*;
+
+use crate::protocol::Qdrant::types as m;
+use crate::protocol::Qdrant::actions as qa;
+use crate::protocol::Qdrant::model as qm;
+use crate::ports::qdrant::couple::*;
+use crate::ports::qdrant::reshard::*;
+use crate::ports::qdrant::replay::keeps_aliases_and_peers;
+use crate::ports::qdrant::csm::action::Action;
+use crate::ports::qdrant::csm::state::ClusterState;
+use crate::ports::qdrant::csm::NodeContext;
+use crate::ports::qdrant::ops::ReshardingOperation;
+
+verus! {
+
+/// Apply the first `n` actions, with moves in the scope (`replay::apply_prefix` in the wide scope).
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn apply_prefix_w(state: &mut ClusterState, actions: &Vec<Action>, n: usize)
+    requires n <= actions.len(),
+    ensures
+        gate_w(*old(state)) && in_slice_w(actions@) ==> gate_w(*final(state))
+            && view(*final(state)) == qa::apply_all(view(*old(state)), acts_view_w(actions@.take(n as int))),
+        keeps_aliases_and_peers(actions@) ==> final(state).aliases == old(state).aliases
+            && final(state).peer_address_by_id == old(state).peer_address_by_id
+            && final(state).peer_metadata_by_id == old(state).peer_metadata_by_id,
+        n == 0 ==> *final(state) == *old(state),
+{
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            0 <= i <= n <= actions.len(),
+            i == 0 ==> *state == *old(state),
+            gate_w(*old(state)) && in_slice_w(actions@) ==> gate_w(*state)
+                && view(*state) == qa::apply_all(view(*old(state)), acts_view_w(actions@.take(i as int))),
+            keeps_aliases_and_peers(actions@) ==> state.aliases == old(state).aliases
+                && state.peer_address_by_id == old(state).peer_address_by_id
+                && state.peer_metadata_by_id == old(state).peer_metadata_by_id,
+        decreases n - i,
+    {
+        proof {
+            if gate_w(*old(state)) && in_slice_w(actions@) {
+                assert(act_view_w(actions@[i as int]) is Some);
+                lemma_acts_take_w(view(*old(state)), actions@, i as int);
+            }
+        }
+        state.apply_action(&actions[i]);
+        i += 1;
+    }
+}
+
+/// `replay_after_crash_converges` for the resharding operations whose plans carry the trajectory (the start, the two
+/// commits, the finish): every crash point, every state in the scope (ordinary transfers and moves; no invariant is
+/// asked: the states a crash leaves satisfy none). States are compared through the view.
+pub fn replay_resharding(state: &ClusterState, context: &NodeContext, name: &str, operation: &ReshardingOperation, crash_after: usize)
+    requires
+        gate_w(*state),
+        rs_p1_op(rs_op_view(resolve(*state, name@)@, *operation)),
+{
+    let ghost cs = resolve(*state, name@);
+    let ghost c = cs@;
+    let ghost o = rs_op_view(c, *operation);
+    let ghost s0 = view(*state);
+    let Ok(actions) = state.plan_resharding(context, name, operation) else {
+        return;
+    };
+    let ghost goalc = rs_eff(coll_view(state.collections@[cs]), o);
+    let mut goal = state.clone();
+    apply_prefix_w(&mut goal, &actions, actions.len());
+    if crash_after > actions.len() {
+        return;
+    }
+    let mut crashed = state.clone();
+    apply_prefix_w(&mut crashed, &actions, crash_after);
+    let ghost at_crash = view(crashed);
+    let ghost x = at_crash.collections[c];
+    proof {
+        assert(actions@.take(actions@.len() as int) =~= actions@);
+        assert(view(goal) == qa::on_coll(s0, c, goalc));
+        assert(rs_point(s0, c, o, goalc, actions@, crash_after as int)); // the crash point is on the trajectory
+        assert(at_crash == qa::on_coll(s0, c, x) && rs_replay_ok(x, o, goalc));
+        assert(resolve(crashed, name@) == cs);
+        lemma_on_coll_twice(s0, c, x, goalc);
+    }
+    match crashed.plan_resharding(context, name, operation) {
+        Ok(again) => {
+            proof { lemma_view_coll(crashed, cs); }
+            apply_prefix_w(&mut crashed, &again, again.len());
+            proof {
+                assert(again@.take(again@.len() as int) =~= again@);
+            }
+            assert(view(crashed) == view(goal));
+        },
+        Err(_) => {
+            assert(at_crash == view(goal));
+        },
+    }
+}
+
+} // verus!
