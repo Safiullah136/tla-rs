@@ -207,43 +207,50 @@ The argument has two halves, both stated in the specification:
 | `theorem_msg_step` | a `Send` moves no node; every other step is a `dist_step` of §4 (so a step of the transaction model); the invariant `msg_inv` (every sent message says what is true) is kept |
 | `theorem_msg_refines` | every behaviour of the specification with messages is a behaviour of the transaction model (a send is a stutter); the safety invariant holds at every state |
 
-### 7.3 Scope of M1, and what is left
+### 7.3 Scope, and what is left
 
-M1 carries four facts: begun, snapshot issued, commit timestamp issued, commit told by the primary.
+Five facts are carried by messages (`MFact`): begun, snapshot issued, commit timestamp issued, commit told
+by the primary (M1); decided against, by the primary's `Aborted` reply or the client's cancellation (M2).
 
-| Store action | By message in M1 | Left under `Assumed` |
+| Store action | By message | Left under `Assumed` |
 |---|---|---|
 | `Prewrite`, `PrewriteAsync` | yes | over a rollback record (`decided_against`); after a fallback (`fallen_back`) |
 | `CommitPrimary`, `ResolveCommit`, `ObserveStatus`, `ReadKey`, `PushMin`, `FenceSecondary` | yes | |
 | `AbortPrimary` | the plain case | of an async-locked primary (`not_all_mins`, `fenced`) |
-| `ResolveAbort` | | all (`decided_against`) |
-| `DecideAsync` | | all (the aggregate of the prewrite replies) |
+| `ResolveAbort` | on the primary's abort reply or the client's cancellation | justified by a fence alone |
+| `AcquirePessimistic` | yes | over a rollback record |
+| `DecideAsync` | | all |
 | `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | | all (the safe point's value) |
-| `AcquirePessimistic`, `PrewritePessimisticAsync` after a fallback | | all |
-| `Collapse`, `PrewritePessimistic`, `PessimisticRollback`, `PrewritePessimisticAsync` | `Local`: no evidence | |
+| `Collapse`, `PrewritePessimistic`, `PessimisticRollback`, `PrewritePessimisticAsync` (no fallback) | `Local`: no evidence | |
 
-Two reads of the system's state remain by design, not for lack of a step:
+**The evidence fields fall into three kinds**, and only the first is what a message can carry as it stands:
 
-- **`sp_promise`**: the action's timestamp is above the GC safe point. No message can carry it: a request in
-  flight says nothing about a safe point that advances later. It is the clients' promise P-GC1 / P-GC2, a
-  timing assumption in TiKV itself (a transaction is done before the safe point passes its start).
+| Kind | Fields | Why | State |
+|---|---|---|---|
+| A fact that stays true once made | `begun`, `snapshot`, `ticket` (in the form "the ticket, or below the floor"), `commit`, `decided_against` | made by one node, monotone | by message: M1, M2 |
+| The GC safe point | `above_sp`; `safe_point = v` | `above_sp` can be undone by a later advance: it is the clients' timing promise P-GC1 / P-GC2, kept as the guard `sp_promise`. The value is monotone, but `ev_ok` asks for the current value: a collection under an older safe point is a different action of the model (a `GcDelete` under the old one can be a `GcVersion` under the new) | M4: needs `ev_ok` and the composition lemma of the four collections restated for "at least `v`" |
+| A claim about several stores at once | `pending`, `all_locked`, `all_mins`, `max_min`, `fallen_back`, `not_all_mins`, `no_mins`, `fenced`, `locks_above`, `cp_ok`, ... | true at the moment the client or the resolver collected the replies, not stable afterwards (a lock can be resolved away). The model's guard reads them at the action's own moment, so the action has to be scheduled at the moment the replies describe, before the later steps that undo the claim. That is a scheduling argument, not an invariant over messages | M3, M5: open; the environment contract and `Assumed` until then |
+
+Two reads of the system's state therefore remain in the message steps by design:
+
+- **`sp_promise`** in `Handle` (above);
 - **`Env`**: the environment node's own claims when it issues a commit timestamp, cancels or advances the
-  safe point (`pending`, `all_locked`, ...). They are the environment contract of §5 until M5.
+  safe point. They are of the third kind.
 
 ### 7.4 Plan
 
 | Step | Content | State |
 |---|---|---|
 | M1 | the network, `Send` / `Handle`, four facts, the refinement | done 2026-12-02 |
-| M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`, the prewrite over a rollback record | |
-| M3 | the async-commit facts: prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | |
-| M4 | the GC safe point by message (its value is monotone: a collection under an older safe point); the four collections | |
-| M5 | the environment node's claims from replies: `IssueCommit` and `Cancel` from the prewrite replies | |
-| M6 | the code side: requests as `Recv` records in the node logs, the I/O records (`ins`, `outs`) bound to `reqs` and `reps`; `req_ok` of the run theorem replaced by `can_send` | |
+| M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
+| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | open: needs the scheduling argument |
+| M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
+| M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | open: as M3 |
+| M6 | the code side: requests as `Recv` records in the node logs, the I/O records (`ins`, `outs`) bound to `reqs` and `reps`; `req_ok` of the run theorem replaced by `can_send` | open |
 
 ## 8. Records
 
 | Date | What | Check |
 |---|---|---|
 | 2026-12-02 | `dist_spec.rs`, this file §1–§6 | module 7/0; gate on `e28bcd6d` green, 10,750/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-e28bcd6d`) |
-| 2026-12-02 | M1: `msg_spec.rs` | module 9/0 at the default rlimit, 0 trigger notes |
+| 2026-12-02 | M1, M2: `msg_spec.rs` | module 10/0 at the default rlimit, 0 trigger notes |
