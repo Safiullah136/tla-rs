@@ -2257,6 +2257,22 @@ impl ClusterState {
             // [QD13-3] for P3, with moves registered: when an operation on an ordinary transfer is accepted
             gate_w(*self) && transfer_in_scope(*op) ==>
                 (r is Ok <==> context.is_distributed && transfer_accepts_w(view(*self), resolve(*self, collection_name@)@, *op)),
+            // [QD17-3] P1 for the operations on a move, at any state of the scope (no invariant: a crash leaves none).
+            // When one is accepted, on the view, where a shard is under one key; what its plan does, and every crash
+            // point of the plan a state from which the replay is fine
+            r is Ok ==> self.collections@.contains_key(resolve(*self, collection_name@)),
+            gate_w(*self) && move_op_view(*self, collection_name@, *op) is Some
+                && (self.collections@.contains_key(resolve(*self, collection_name@))
+                    ==> keys_single(coll_view(self.collections@[resolve(*self, collection_name@)]))) ==>
+                (r is Ok <==> mv_accepts(view(*self), context.is_distributed, move_op_view(*self, collection_name@, *op).unwrap())),
+            r is Ok && gate_w(*self) && move_op_view(*self, collection_name@, *op) is Some
+                && mv_p1_op(move_op_view(*self, collection_name@, *op).unwrap())
+                && mv_pre(coll_view(self.collections@[resolve(*self, collection_name@)]), move_op_view(*self, collection_name@, *op).unwrap()) ==> ({
+                let c = resolve(*self, collection_name@);
+                let o = move_op_view(*self, collection_name@, *op).unwrap();
+                &&& mv_does(*self, c, o, r.unwrap()@)
+                &&& mv_traj(view(*self), c@, self.peer_address_by_id@.dom(), o, mv_eff(coll_view(self.collections@[c]), o), r.unwrap()@)
+            }),
     {
         // TODO: Validate transfer keys and operations.
         //
@@ -2339,6 +2355,21 @@ impl ClusterState {
                 let st = self.collections@[cs];
                 crate::protocol::Qdrant::p2::lemma_inv_colls(view(*self));
                 lemma_keys_unique(st);
+                if *op is Start {
+                    lemma_validate_mv_view(st, self.peer_address_by_id@, op->Start_0);
+                } else if *op is Finish {
+                    let t = op->Finish_0;
+                    lemma_move_registered(st, spec_key(t));
+                    assert(mkey_view(spec_key(t)) == move_view(t));
+                } else if *op is Abort {
+                    lemma_move_registered(st, op->Abort_transfer);
+                }
+            }
+        }
+        proof { // [QD17-3] a move's acceptance, on the view, from the keys alone
+            if gate_w(*self) && move_op_view(*self, collection_name@, *op) is Some && keys_single(coll_view(self.collections@[cs])) {
+                let st = self.collections@[cs];
+                lemma_keys_unique2(st);
                 if *op is Start {
                     lemma_validate_mv_view(st, self.peer_address_by_id@, op->Start_0);
                 } else if *op is Finish {

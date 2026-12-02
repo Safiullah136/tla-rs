@@ -15,7 +15,7 @@ use crate::ports::qdrant::replay::keeps_aliases_and_peers;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::csm::NodeContext;
-use crate::ports::qdrant::ops::ReshardingOperation;
+use crate::ports::qdrant::ops::{ReshardingOperation, ShardTransferOperations};
 
 verus! {
 
@@ -91,6 +91,60 @@ pub fn replay_resharding(state: &ClusterState, context: &NodeContext, name: &str
         lemma_on_coll_twice(s0, c, x, goalc);
     }
     match crashed.plan_resharding(context, name, operation) {
+        Ok(again) => {
+            proof { lemma_view_coll(crashed, cs); }
+            apply_prefix_w(&mut crashed, &again, again.len());
+            proof {
+                assert(again@.take(again@.len() as int) =~= again@);
+            }
+            assert(view(crashed) == view(goal));
+        },
+        Err(_) => {
+            assert(at_crash == view(goal));
+        },
+    }
+}
+
+/// [QD17-3] `replay_after_crash_converges` for the operations on a move whose plans carry the trajectory (the start,
+/// the finish): every crash point, every state in the scope, under the premise `reshard::mv_pre` (a shard under one
+/// key; for a start, the destination replica in no other transfer's state). No invariant is asked.
+pub fn replay_move(state: &ClusterState, context: &NodeContext, name: &str, operation: &ShardTransferOperations, crash_after: usize)
+    requires
+        gate_w(*state),
+        move_op_view(*state, name@, *operation) is Some,
+        mv_p1_op(move_op_view(*state, name@, *operation).unwrap()),
+        state.collections@.contains_key(resolve(*state, name@)) ==>
+            mv_pre(coll_view(state.collections@[resolve(*state, name@)]), move_op_view(*state, name@, *operation).unwrap()),
+{
+    let ghost cs = resolve(*state, name@);
+    let ghost c = cs@;
+    let ghost o = move_op_view(*state, name@, *operation).unwrap();
+    let ghost s0 = view(*state);
+    let ghost peers = state.peer_address_by_id@.dom();
+    let Ok(actions) = state.plan_transfer(context, name, operation) else {
+        return;
+    };
+    let ghost goalc = mv_eff(coll_view(state.collections@[cs]), o);
+    let mut goal = state.clone();
+    apply_prefix_w(&mut goal, &actions, actions.len());
+    if crash_after > actions.len() {
+        return;
+    }
+    let mut crashed = state.clone();
+    apply_prefix_w(&mut crashed, &actions, crash_after);
+    let ghost at_crash = view(crashed);
+    let ghost x = at_crash.collections[c];
+    proof {
+        assert(actions@.take(actions@.len() as int) =~= actions@);
+        assert(view(goal) == qa::on_coll(s0, c, goalc));
+        assert(pt(s0, c, actions@, crash_after as int, mv_good(peers, o, goalc))); // the crash point is on the trajectory
+        assert(at_crash == qa::on_coll(s0, c, x) && mv_replay_ok(x, peers, o, goalc) && mv_pre(x, o));
+        assert(resolve(crashed, name@) == cs);
+        assert(move_op_view(crashed, name@, *operation) == Some(o));
+        lemma_on_coll_twice(s0, c, x, goalc);
+        lemma_collections_view(crashed.collections@, cs);
+    }
+    match crashed.plan_transfer(context, name, operation) {
         Ok(again) => {
             proof { lemma_view_coll(crashed, cs); }
             apply_prefix_w(&mut crashed, &again, again.len());
