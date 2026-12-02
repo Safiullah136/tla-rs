@@ -1,0 +1,34 @@
+W14 (a) second replica by a move 0@42->2@43; remove 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Resharding] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: InvalidateCleanLocalShards { collection: "alpha", shard_ids: [2] }
+W14   action 2: RevertHashRing { collection: "alpha", key: ReshardKey { uuid: 00000000-0000-0000-0000-000000000000, direction: Up, peer_id: 42, shard_id: 2, shard_key
+W14   action 3: SetShardNumber { collection: "alpha", shard_number: 2 }
+W14   action 4: DropShard { collection: "alpha", shard_id: 2 }
+W14   action 5: SetReshardingState { collection: "alpha", state: None }
+W14   action 6: StopTransferDriver { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 } }
+W14   action 7: RevertProxyShard { collection: "alpha", shard_id: 0 }
+W14   action 8: UnregisterTransfer { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 }, outcome: Abort }
+W14   action 9: RemoveReplica { collection: "alpha", shard_id: 2, peer_id: 43 }
+W14   goal: shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+W14   crash after 4 of 9: replay REJECTED (Bad request: Shard 2 of alpha not found); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 2
+W14   crash after 5 of 9: replay REJECTED (Bad request: Shard 2 of alpha not found); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 6 of 9: replay REJECTED (Bad request: Shard 2 of alpha not found); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 7 of 9: replay REJECTED (Bad request: Shard 2 of alpha not found); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14 (a') the same state; remove 2@42 (the resharding's own replica)
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Resharding] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: RemoveReplica { collection: "alpha", shard_id: 2, peer_id: 42 }
+W14   goal: shards 0[42:Active] 1[42:Active] 2[43:Resharding] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14 (b) a transfer of the new shard is not accepted during the scale-up: Bad request: Shard 2 is not active on peer 42
+W14 (d, migrating points) replicating the new shard 2@42->43 is not accepted: Bad request: Shard 2 is not active on peer 42
+W14   at: shards 0[42:Active] 1[42:Active] 2[42:Resharding] | transfers [] | resharding Up/MigratingPoints | shard_number 3
+W14 (d, read committed) replicating the new shard 2@42->43 is not accepted: Bad request: Shard 2 is not active on peer 42
+W14   at: shards 0[42:Active] 1[42:Active] 2[42:Resharding] | transfers [] | resharding Up/ReadHashRingCommitted | shard_number 3
+W14 (d, write committed) replicating the new shard 2@42->43 is not accepted: Bad request: Shard 2 is not active on peer 42
+W14   at: shards 0[42:Active] 1[42:Active] 2[42:Resharding] | transfers [] | resharding Up/WriteHashRingCommitted | shard_number 3
+W14 (c) the natural move 0@43->2@42 only; remove 2@42
+W14   before: shards 0[42:Active,43:Active] 1[42:Active,43:Active] 2[42:Resharding] | transfers [0@43->2@42] | resharding Up/MigratingPoints | shard_number 3
+W14   not accepted: Bad request: Shard 2 must have at least one active replica after removing 42

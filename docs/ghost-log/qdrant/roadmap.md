@@ -731,7 +731,7 @@ with the goal.
 
 | Bad points | The replay is rejected with | Needs | Reading |
 |---|---|---|---|
-| 1,884 | "Shard 2 of alpha not found", at a removal of a replica of the shard a scale-up is filling | the new shard has a second replica (a move or a transfer into it on another peer) | **new** (L13, `findings.md`): the removal's plan aborts the resharding, the abort drops the new shard, and the replay looks for the shard |
+| 1,884 | "Shard 2 of alpha not found", at a removal of a replica of the shard a scale-up is filling | the new shard has a second replica (a move or a transfer into it on another peer) | L13 (`findings.md`), known upstream since 2026-11-24 (#11696): the removal's plan aborts the resharding, the abort drops the new shard, and the replay looks for the shard |
 | 820 | "Shard N is already involved in transfer A -> B", at the start of an ordinary transfer or of a move | an ordinary transfer and a move that meet at one destination replica | L9's mechanism by a new route: the destination is in a transfer state because the other kind of transfer put it there (with K4: a move starts onto any shard's replica) |
 | 128 | "Cannot deactivate the last active replica" / "must have at least one active replica after removing" | an ordinary transfer and a move together, a scale-down | E1 and E1b's mechanism with a move in the picture |
 
@@ -748,4 +748,11 @@ three peers, three shards, one resharding.
 
 **Not decided here:** whether to prove P1 under those premises. The premises are the finding; the proof would
 confirm that nothing else is needed.
+
+**L13 followed up (2026-12-02, the user).** Witness W14 (`witness/w14_remove_filled_replica.rs`): the plan's nine
+actions, the window (a crash after 4 to 7), and what the peer is left with (a registered move naming the dropped
+shard; the resharding's state too after a crash at 4). The second replica can only come from a move onto another
+peer; the public cluster API can issue the two operations. Upstream reported the same failure eight days earlier
+(#11696, from the authors' proptest, on a state they call unreachable); W14 reaches it by accepted operations. So
+all three kinds of W13's bad points are known mechanisms, and none is a new finding of ours. `findings.md`, L13.
 
