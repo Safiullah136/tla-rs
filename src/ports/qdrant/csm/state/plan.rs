@@ -2389,6 +2389,13 @@ impl ClusterState {
                 (r is Ok <==> validate_mv_ok(*transfer, self.peer_address_by_id@, self.collections@[collection])
                     && self.collections@[collection].resharding is Some),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
+            // [QD17-3] a move's start at any state of the scope, under P1's premise: what the plan does, and every
+            // crash point of it a state from which the replay is fine
+            r is Ok && gate_w(*self) && rmove(*transfer) && mv_pre(coll_view(self.collections@[collection]), qm::Op::StartMove { c: collection@, mv: move_view(*transfer) }) ==> {
+                &&& mv_does(*self, collection, qm::Op::StartMove { c: collection@, mv: move_view(*transfer) }, r.unwrap()@)
+                &&& mv_traj(view(*self), collection@, self.peer_address_by_id@.dom(), qm::Op::StartMove { c: collection@, mv: move_view(*transfer) },
+                        mv_eff(coll_view(self.collections@[collection]), qm::Op::StartMove { c: collection@, mv: move_view(*transfer) }), r.unwrap()@)
+            },
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -2399,6 +2406,14 @@ impl ClusterState {
         let ghost mw = gate_w(*self) && rmove(*transfer);
         let ghost collw = coll_view(self.collections@[collection]);
         let ghost mut cur = collw;
+        // [QD17-3] the actions and the collection after each push, for the trajectory
+        let ghost mut a_reg: Seq<Action> = Seq::empty();
+        let ghost mut a_init: Seq<Action> = Seq::empty();
+        let ghost mut a_set: Seq<Action> = Seq::empty();
+        let ghost mut c_reg = collw;
+        let ghost mut c_set = collw;
+        let ghost mut init_pushed = false;
+        let ghost mut spawn_pushed = false;
         proof {
             lemma_view_coll(*self, cs);
             reveal(rs_free);
@@ -2443,6 +2458,7 @@ impl ClusterState {
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                 cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
             }
+            a_reg = actions@; a_init = actions@; c_reg = cur; // [QD17-3]
         }
 
         let destination_shard = transfer.to_shard_id.unwrap_or(transfer.shard_id);
@@ -2459,6 +2475,7 @@ impl ClusterState {
                 lemma_pushed_strip(before, actions@, actions@.last());
                 lemma_keeps_push(before, actions@, actions@.last());
                 if mw { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); }
+                a_init = actions@; init_pushed = true; // [QD17-3]
             }
         }
 
@@ -2480,6 +2497,7 @@ impl ClusterState {
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                 cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
             }
+            a_set = actions@; c_set = cur; // [QD17-3]
         }
 
         if context.peer_id == transfer.from {
@@ -2493,11 +2511,31 @@ impl ClusterState {
                 lemma_pushed_strip(before, actions@, actions@.last());
                 lemma_keeps_push(before, actions@, actions@.last());
                 if mw { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); }
+                spawn_pushed = true; // [QD17-3]
             }
         }
 
         proof {
             let mop = qm::Op::StartMove { c: cs@, mv: move_view(t0) };
+            if mw && mv_pre(collw, mop) { // [QD17-3] the accepted start on the view; its three states; the trajectory
+                let st = self.collections@[cs];
+                let mv = move_view(t0);
+                let peers = self.peer_address_by_id@.dom();
+                lemma_keys_unique2(st);
+                lemma_validate_mv_view(st, self.peer_address_by_id@, t0);
+                assert(mv_start_accepts(collw, peers, mv));
+                lemma_start_move_points(collw, peers, mv, cs@);
+                let q = mv_good(peers, mop, mv_eff(collw, mop));
+                assert(rstate_view(initial_state) == qm::move_state(collw));
+                assert(c_reg == registered(collw, mv));
+                assert(c_set == mv_eff(collw, mop));
+                let e = Seq::<Action>::empty();
+                lemma_by_start(g0, cs@, e, q);
+                lemma_by_push(g0, cs@, q, c_reg, e, a_reg, a_reg.last());
+                if init_pushed { lemma_by_push(g0, cs@, q, c_reg, a_reg, a_init, a_init.last()); }
+                lemma_by_push(g0, cs@, q, c_set, a_init, a_set, a_set.last());
+                if spawn_pushed { lemma_by_push(g0, cs@, q, c_set, a_set, actions@, actions@.last()); }
+            }
             if mw && rs_free(g0, mop) { // [QD12-5]
                 assert(rstate_view(initial_state) == qm::move_state(collw));
                 assert(cur == qm::start_move_after(collw, move_view(t0)));
@@ -2693,6 +2731,13 @@ impl ClusterState {
                     transfer_view(*transfer))
                 && keeps_aliases_and_peers(r.unwrap()@),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
+            // [QD17-3] a move's finish at any state of the scope: what the plan does, and every crash point of it a
+            // state from which the replay is fine
+            r is Ok && gate_w(*self) && rmove(*transfer) && mv_pre(coll_view(self.collections@[collection]), qm::Op::FinishMove { c: collection@, mv: move_view(*transfer) }) ==> {
+                &&& mv_does(*self, collection, qm::Op::FinishMove { c: collection@, mv: move_view(*transfer) }, r.unwrap()@)
+                &&& mv_traj(view(*self), collection@, self.peer_address_by_id@.dom(), qm::Op::FinishMove { c: collection@, mv: move_view(*transfer) },
+                        mv_eff(coll_view(self.collections@[collection]), qm::Op::FinishMove { c: collection@, mv: move_view(*transfer) }), r.unwrap()@)
+            },
             // [QD13-1] for P3: accepted exactly when the name is registered
             r is Ok <==> (exists|e: ShardTransfer| #[trigger] self.collections@[collection].transfers@.contains(e) && spec_key(e) == spec_key(*transfer)),
     {
@@ -2704,6 +2749,13 @@ impl ClusterState {
         let ghost mw = gate_w(*self) && rmove(*transfer);
         let ghost collw = coll_view(self.collections@[collection]);
         let ghost mut cur = collw;
+        // [QD17-3] the actions and the collection after each push, for the trajectory
+        let ghost mut a_stop: Seq<Action> = Seq::empty();
+        let ghost mut a_set: Seq<Action> = Seq::empty();
+        let ghost mut a_unp: Seq<Action> = Seq::empty();
+        let ghost mut c_set = collw;
+        let ghost mut set_pushed = false;
+        let ghost mut unp_pushed = false;
         proof {
             lemma_view_coll(*self, cs);
             reveal(rs_free);
@@ -2732,6 +2784,7 @@ impl ClusterState {
                 lemma_start2(g0, cs@, Seq::<Action>::empty());
                 lemma_step2(g0, cs@, cur, Seq::<Action>::empty(), actions@, actions@[0]);
             }
+            a_stop = actions@; a_set = actions@; a_unp = actions@; // [QD17-3]
         }
 
         let is_resharding = transfer.is_resharding();
@@ -2769,6 +2822,7 @@ impl ClusterState {
                         lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                         cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
                     }
+                    a_set = actions@; a_unp = actions@; c_set = cur; set_pushed = true; // [QD17-3]
                 }
 
                 is_destination_active = replica_state == ReplicaState::Active;
@@ -2787,6 +2841,7 @@ impl ClusterState {
             proof {
                 lemma_pushed(g0, before, actions@, actions@.last());
                 if mw { lemma_step2(g0, cs@, cur, before, actions@, actions@.last()); }
+                a_unp = actions@; unp_pushed = true; // [QD17-3]
             }
         }
 
@@ -2820,7 +2875,7 @@ impl ClusterState {
         });
         proof {
             let mop = qm::Op::FinishMove { c: cs@, mv: move_view(*transfer) };
-            if mw && rs_free(g0, mop) { // [QD12-5] the registered move unregistered
+            if mw { // [QD12-5] the registered move unregistered
                 let st = self.collections@[cs];
                 let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == key;
                 assert(rmove(e));
@@ -2828,7 +2883,24 @@ impl ClusterState {
                 lemma_step2(g0, cs@, cur, before, actions@, actions@.last());
                 cur = coll_apply(cur, act_view_w(actions@.last()).unwrap());
                 assert(cur == qm::finish_move_after(collw, move_view(*transfer)));
-                assert(qm::move_step(collw, mop) == Some(cur));
+            }
+            if mw && rs_free(g0, mop) { assert(qm::move_step(collw, mop) == Some(cur)); }
+            if mw && mv_pre(collw, mop) { // [QD17-3] the registered move on the view; its three states; the trajectory
+                let st = self.collections@[cs];
+                let mv = move_view(*transfer);
+                let peers = self.peer_address_by_id@.dom();
+                lemma_move_registered(st, key);
+                assert(mkey_view(key) == mv);
+                lemma_finish_move_points(collw, peers, mv, cs@);
+                let q = mv_good(peers, mop, mv_eff(collw, mop));
+                assert(c_set == landed(collw, mv));
+                assert(cur == mv_eff(collw, mop));
+                let e0 = Seq::<Action>::empty();
+                lemma_by_start(g0, cs@, e0, q);
+                lemma_by_push(g0, cs@, q, collw, e0, a_stop, a_stop[0]);
+                if set_pushed { lemma_by_push(g0, cs@, q, c_set, a_stop, a_set, a_set.last()); }
+                if unp_pushed { lemma_by_push(g0, cs@, q, c_set, a_set, a_unp, a_unp.last()); }
+                lemma_by_push(g0, cs@, q, cur, a_unp, actions@, actions@.last());
             }
             let tv = transfer_view(*transfer);
             let op = qm::Op::FinishTransfer { c: cs@, t: tv };

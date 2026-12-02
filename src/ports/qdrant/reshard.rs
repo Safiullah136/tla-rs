@@ -1452,6 +1452,152 @@ pub proof fn lemma_restore_traj(g0: m::CState, c: m::CId, st: State, key: Reshar
 }
 
 // ---------------------------------------------------------------------------------------------
+// [QD17-3] P1 for the operations on a move
+// ---------------------------------------------------------------------------------------------
+
+/// A shard is listed under one key at most (the half of P2's `coll_keys_ok` that reads the keys alone, so that it
+/// holds at every crash point of an operation that leaves the keys).
+pub open spec fn keys_single(coll: m::Coll) -> bool {
+    forall|k: m::SKey, j: m::SKey, sh: ShardId| #![trigger coll.keys[k].contains(sh), coll.keys[j].contains(sh)]
+        coll.keys.contains_key(k) && coll.keys.contains_key(j) && coll.keys[k].contains(sh) && coll.keys[j].contains(sh)
+            ==> k == j
+}
+
+pub proof fn lemma_keys_unique2(st: State)
+    requires keys_single(coll_view(st)),
+    ensures keys_unique(st),
+{
+    broadcast use crate::ports::qdrant::support_specs::axiom_skey;
+    let km = st.shards_key_mapping.shard_key_to_shard_ids@;
+    let coll = coll_view(st);
+    assert forall|k: ShardKey, j: ShardKey, sh: ShardId| #![trigger km[k]@.contains(sh), km[j]@.contains(sh)]
+        km.contains_key(k) && km.contains_key(j) && km[k]@.contains(sh) && km[j]@.contains(sh) implies k == j by {
+        lemma_keys_view(km, k);
+        lemma_keys_view(km, j);
+        assert(coll.keys[skey_id(k)].contains(sh) && coll.keys[skey_id(j)].contains(sh));
+        assert(skey_id(k) == skey_id(j));
+        assert(skey_of(skey_id(k)) == k && skey_of(skey_id(j)) == j);
+    }
+}
+
+/// What an accepted operation on a move does to its collection, at any state of the scope (the model's step
+/// without its guard). The abort of a move is not covered yet.
+pub open spec fn mv_eff(coll: m::Coll, op: qm::Op) -> m::Coll {
+    match op {
+        qm::Op::StartMove { c: _, mv } => qm::start_move_after(coll, mv),
+        qm::Op::FinishMove { c: _, mv } => qm::finish_move_after(coll, mv),
+        _ => coll,
+    }
+}
+
+pub open spec fn mv_does(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>) -> bool {
+    &&& in_slice_w(acts)
+    &&& qa::apply_all(view(s), acts_view_w(acts)) == qa::on_coll(view(s), c@, mv_eff(coll_view(s.collections@[c]), op))
+}
+
+/// The operations on a move whose plans carry the trajectory.
+pub open spec fn mv_p1_op(op: qm::Op) -> bool {
+    op is StartMove || op is FinishMove
+}
+
+/// The premise of P1 for an operation on a move. A shard under one key (what the acceptance on the view reads).
+/// For a start: the destination replica, if it is in a transfer state, is in this resharding's (QD16: not in the
+/// state another transfer gave it; L9's premise for a move).
+pub open spec fn mv_pre(coll: m::Coll, op: qm::Op) -> bool {
+    &&& keys_single(coll)
+    &&& match op {
+        qm::Op::StartMove { c: _, mv } =>
+            coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to)
+                && crate::ports::qdrant::replay::partial_like(coll.shards[mv.to_shard][mv.to])
+                ==> coll.shards[mv.to_shard][mv.to] == qm::move_state(coll),
+        _ => true,
+    }
+}
+
+pub open spec fn mv_replay_ok(x: m::Coll, peers: Set<PeerId>, op: qm::Op, goal: m::Coll) -> bool {
+    if mv_coll_accepts(x, peers, op) { mv_eff(x, op) == goal } else { x == goal }
+}
+
+pub open spec fn mv_good(peers: Set<PeerId>, op: qm::Op, goal: m::Coll) -> spec_fn(m::Coll) -> bool {
+    |x: m::Coll| mv_replay_ok(x, peers, op, goal) && mv_pre(x, op)
+}
+
+/// Every crash point of the plan of an operation on a move is fine.
+pub open spec fn mv_traj(g0: m::CState, c: m::CId, peers: Set<PeerId>, op: qm::Op, goal: m::Coll, acts: Seq<Action>) -> bool {
+    traj_by(g0, c, acts, mv_good(peers, op, goal))
+}
+
+/// The collection with move `mv` registered and nothing else done.
+pub open spec fn registered(coll: m::Coll, mv: m::Move) -> m::Coll {
+    m::Coll { moves: coll.moves.insert(mv), ..coll }
+}
+
+/// The three states a start of a move passes: the start, the move registered, the destination set.
+pub proof fn lemma_start_move_points(coll: m::Coll, peers: Set<PeerId>, mv: m::Move, c: m::CId)
+    requires mv_start_accepts(coll, peers, mv), mv_pre(coll, qm::Op::StartMove { c, mv }),
+    ensures ({
+        let op = qm::Op::StartMove { c, mv };
+        let q = mv_good(peers, op, mv_eff(coll, op));
+        &&& q(coll) && q(registered(coll, mv)) && q(mv_eff(coll, op))
+        &&& mv_eff(coll, op) == qm::set_replica(registered(coll, mv), mv.to_shard, mv.to, qm::move_state(coll))
+    }),
+{
+    let op = qm::Op::StartMove { c, mv };
+    let goal = qm::start_move_after(coll, mv);
+    let x1 = registered(coll, mv);
+    let ms = qm::move_state(coll);
+    // the move registered: the replay sets the destination, or it is rejected and the destination is set already
+    assert(qm::start_move_after(x1, mv).moves =~= goal.moves);
+    assert(qm::start_move_after(x1, mv) == goal);
+    if !mv_start_accepts(x1, peers, mv) {
+        assert(coll.shards[mv.to_shard].contains_key(mv.to));
+        assert(coll.shards[mv.to_shard][mv.to] == ms);
+        assert(coll.shards[mv.to_shard].insert(mv.to, ms) =~= coll.shards[mv.to_shard]);
+        assert(qm::set_replica(coll, mv.to_shard, mv.to, ms).shards =~= coll.shards);
+        assert(x1 == goal);
+    }
+    // the goal: a replay does the same again
+    assert(qm::start_move_after(goal, mv).moves =~= goal.moves);
+    assert(qm::move_state(goal) == ms);
+    assert(goal.shards[mv.to_shard].insert(mv.to, ms) =~= goal.shards[mv.to_shard]);
+    assert(goal.shards.insert(mv.to_shard, goal.shards[mv.to_shard]) =~= goal.shards);
+    assert(qm::start_move_after(goal, mv).shards =~= goal.shards);
+    assert(qm::start_move_after(goal, mv) == goal);
+    assert(goal == qm::set_replica(x1, mv.to_shard, mv.to, ms));
+}
+
+/// The collection with the destination replica of a finishing move set, if it exists, and nothing else done.
+pub open spec fn landed(coll: m::Coll, mv: m::Move) -> m::Coll {
+    if coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to) {
+        qm::set_replica(coll, mv.to_shard, mv.to, qm::move_state(coll))
+    } else {
+        coll
+    }
+}
+
+/// The three states a finish of a move passes: the start, the destination set, the move unregistered.
+pub proof fn lemma_finish_move_points(coll: m::Coll, peers: Set<PeerId>, mv: m::Move, c: m::CId)
+    requires coll.moves.contains(mv), keys_single(coll),
+    ensures ({
+        let op = qm::Op::FinishMove { c, mv };
+        let q = mv_good(peers, op, mv_eff(coll, op));
+        &&& q(coll) && q(landed(coll, mv)) && q(mv_eff(coll, op))
+        &&& mv_eff(coll, op) == m::Coll { moves: landed(coll, mv).moves.remove(mv), ..landed(coll, mv) }
+    }),
+{
+    let goal = qm::finish_move_after(coll, mv);
+    let x1 = landed(coll, mv);
+    let ms = qm::move_state(coll);
+    assert(qm::move_state(x1) == ms);
+    if coll.shards.contains_key(mv.to_shard) && coll.shards[mv.to_shard].contains_key(mv.to) {
+        assert(x1.shards[mv.to_shard].insert(mv.to, ms) =~= x1.shards[mv.to_shard]);
+        assert(x1.shards.insert(mv.to_shard, x1.shards[mv.to_shard]) =~= x1.shards);
+    }
+    assert(qm::finish_move_after(x1, mv).shards =~= goal.shards);
+    assert(qm::finish_move_after(x1, mv) == goal);
+}
+
+// ---------------------------------------------------------------------------------------------
 // The abort of a scale-down: the replicas given back
 // ---------------------------------------------------------------------------------------------
 
