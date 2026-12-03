@@ -646,7 +646,7 @@ is gone (no restriction on the labels, the safe point may advance, async decisio
 | Step | Content | State |
 |---|---|---|
 | W1 | the core, `theorem_stamp_msg` | done 2026-12-03 |
-| W2 | the hosts' runs in W1's terms for what they have already: the sends from the client node's record (`SendEv` per request a command stands for, `cmd_reqs` widened), `rx_sent` from the receive record and the network, `told` from `tx_ok`; the first slice re-derived through W1 as the check that the premises fit | open |
+| W2 | W1 on the run records (`surface/wide_run.rs`, `theorem_exec_tikv_wide`): the sends read off the run, `rx_sent` and `sends_ok` from the stores' records, the network and the client's send guard (below) | done 2026-12-03 |
 | W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | open |
 | W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | open |
 | W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}` (`CHost`) | open |
@@ -656,6 +656,57 @@ is gone (no restriction on the labels, the safe point may advance, async decisio
 
 Not in this line: GC in the hosts (no host path collects), the environment node's cancel and safe-point
 hooks, and the client itself (its send guard stays a premise, now `send_ok`).
+
+**W2, on the run records (done).** `src/ports/tikv/surface/wide_run.rs`, `theorem_exec_tikv_wide`: W1's
+conclusion for the nodes' runs (`run_model::TRun`: each node's log, what it was handed and what it handed
+out at every call boundary), with W1's `rx_sent` and `sends_ok` derived. The send of the request that a
+segment answers is placed at the start of the client call that handed the command out. The premises:
+
+| Premise | Party | Says |
+|---|---|---|
+| `rx_req` | each store | a segment that answers a request was recorded for a command handed in at an earlier call, and the request is one the command asks for (`cmd_asks`) |
+| `tx_wide` | each store | a reply handed out says only what a segment of the store's log by then tells (`msg_spec::reps_after`; `out_says` reads a reply record as the specification's replies) |
+| `seg_wide` | each store | W1's `nodes_wide`, unchanged (W4) |
+| `net_req`, `net_rep` | the network | what is handed in was handed out, in a call that began earlier (as in §7.5) |
+| `client_all` | the clients | a command is handed out only when every request it asks for may be sent (`may_send`): `can_send_at` on the client node's own state and the replies it was handed before; for the async decision and the rollback after a fallback, the prewrite acknowledgements it holds (`req_sendable`); and it never cancels a transaction it asks an async prewrite for |
+| `env_admitted`, `sp_admitted` | the environment node, the clients | W1's, unchanged |
+
+`cmd_asks` maps a command to the requests of the specification that its segments answer: a prewrite to
+`Prewrite` (and `PrewriteAsync`, `Status` for the push of a fallback, when the command allows an async
+commit); a commit to `Commit`, `CommitKey` and the `Status` the primary tells after it; a rollback, a
+cleanup, a status check and a secondary-lock check to `Status`, `RollbackFenced` and `Rollback`; a resolve
+to one or the other by each lock's status; a pessimistic lock to `Lock`.
+
+Two points of the statement that the survey did not foresee:
+
+* **The joint premise.** `client_all` asks for every request a command may stand for. Some commands stand
+  for different requests at different store states: a rollback of a primary claims a fence when the
+  primary's lock is async, and nothing but the transaction's start when it is classic. A client that holds
+  no fence reply cannot promise the first, and need not: the store claims it only in the first state. So
+  the theorem is stated on the weaker `backed`: for each segment that answers a request, some command
+  handed in earlier asks for it, the client node handed that command out before, and could send that one
+  request then. `lemma_backed` derives `backed` from `rx_req`, `net_req` and `client_all`; a run whose
+  client is not that strong keeps `backed` as one premise of the store's record, the network and the
+  client together (the form `req_ok` had in §5, now in the specification's send guards).
+* **A reply the client relies on is read from the record, not from the result.** `has_before` reads the
+  reply records (`Out::rep`) the client node was handed. W5 and W6 add the records for the prewrite
+  acknowledgements, the abort and the fence; until then `out_says` knows the commit status only, and a
+  run in which a client sends on one of the others does not satisfy the client's premise.
+
+**Found while stating W2 (open, to be settled in W3–W7):**
+
+1. *Segments that use an authority made in the same call.* A one-phase commit records the async
+   prewrites, the decision and the commits of one transaction in one call; a commit command at a decided
+   transaction's primary records `ResolveCommit` under the store's own decision. Their requests
+   (`Decide`, `CommitKey`) are sent, in the specification, on replies (`PrewrittenAsync`, `Committed`)
+   that no earlier call told. The store has the facts itself (its own locks, its own `commit_auth`). The
+   specification's `Send` does not say who sends, so a store that sends to itself on its own state is a
+   behaviour of it once `can_send` admits it; that is a change to `msg_spec.rs` (an own-state send), not
+   to the hosts. Until it is made, such segments are not `backed`.
+2. *Reads.* A point read is not a `Command`, and the hosts' receive record holds commands only. A
+   `ReadKey` segment's request (`Read`) therefore has no hand-in to be backed by. It needs either a
+   receive record for reads in the hosts or a premise of its own (the read's timestamp was issued before
+   the read).
 
 ## 8. Records
 
@@ -681,3 +732,4 @@ hooks, and the client itself (its send guard stays a premise, now `send_ok`).
 | 2026-12-03 | gate on `168aeb2f` (M3-c to M3-f, the `req_of` binding, M4, M6c first half) | green, 10,803/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-168aeb2f`) |
 | 2026-12-03 | merge gate on `0ccbf295` (`origin/main` merged in: the Qdrant QD16/QD17 line) | green, 10,862/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-merge-0ccbf295`); merged into `main` |
 | 2026-12-03 | W1 (§7.16): `msg_stamp.rs`, `theorem_stamp_msg` (the run theorem's core on the specification with messages, every store action); the survey of the hosts and the plan W2–W8 | `msg_stamp` 17/0 at the default rlimit; negative controls 6/6 fail as they must (`w1-rx`, `w1-cancel`, `w1-told`, `w1-sp`, `w1-local`, `w1-late`: a segment whose request nobody sent; an async prewrite of a cancelled transaction; a decision without every acknowledgement; the safe-point promise dropped; the store's own check dropped; a reply from a segment stamped after the send) |
+| 2026-12-03 | W2 (§7.16): `surface/wide_run.rs`, `theorem_exec_tikv_wide` (W1 on the run records: `cmd_asks`, `rx_req`, `tx_wide`, `may_send`, the joint premise `backed` and `lemma_backed`) | `wide_run` 15/0 at the default rlimit; negative controls 6/6 fail as they must (`w2-early`, `w2-net`, `w2-client`, `w2-tx`, `w2-cancel`, `w2-got`: the command handed in after the segment's call; handed out after it was handed in; the client's send guard dropped; the store's send record dropped; an async prewrite of a transaction the client cancels; a reply handed to the client after its send) |

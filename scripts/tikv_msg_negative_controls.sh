@@ -93,6 +93,18 @@ run w1-sp protocol/TiKV/msg_stamp.rs "a='    &&& sp_admitted(cfg, logs, sched)\n
 run w1-local protocol/TiKV/msg_stamp.rs "a='    &&& req_of(l) is Some ==> handle_local(cfg, pre(logs, i, e), l.action, l.ev)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_stamp"
 # [W1] a reply the client relies on sent by a segment stamped after the send
 run w1-late protocol/TiKV/msg_stamp.rs "a='    exists|j: int, e: int| #[trigger] produces(cfg, logs, j, e, r) && stamp[j][e] < tau\n'; assert s.count(a)==1; s=s.replace(a,'    exists|j: int, e: int| #[trigger] produces(cfg, logs, j, e, r)\n')" "--verify-module protocol::TiKV::msg_stamp"
+# [W2] the command handed in after the call that recorded the segment
+run w2-early ports/tikv/surface/wide_run.rs "a='    &&& handed_in(ri, x, u) && x < call_of(ri, first_pos::<TikvP>(final_log(ri), k)) && ri.recvd[x + 1][u] is Req\n'; assert s.count(a)==1; s=s.replace(a,'    &&& handed_in(ri, x, u) && ri.recvd[x + 1][u] is Req\n')" "--verify-module ports::tikv::surface::wide_run"
+# [W2] the network hands a store a command the client handed out later
+run w2-net ports/tikv/surface/wide_run.rs "a='re.sent[y + 1][w] == ri.recvd[x + 1][u] && re.ts[y] < ri.ts[x]\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'re.sent[y + 1][w] == ri.recvd[x + 1][u]\n    &&& exists')" "--verify-module ports::tikv::surface::wide_run"
+# [W2] the client hands a command out without being able to send the request a store answers
+run w2-client ports/tikv/surface/wide_run.rs "a='    &&& exists|e1: int| #[trigger] may_send(cfg, runs, y, e1, m)\n}'; assert s.count(a)==1; s=s.replace(a,'}')" "--verify-module ports::tikv::surface::wide_run"
+# [W2] a store hands out a reply no segment of its log tells
+run w2-tx ports/tikv/surface/wide_run.rs "a='    &&& forall|j: int| 0 <= j < cfg.n ==> tx_wide(#[trigger] runs[j])\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::surface::wide_run"
+# [W2] the client cancels a transaction it asked an async prewrite for
+run w2-cancel ports/tikv/surface/wide_run.rs "a='    &&& (m matches Req::PrewriteAsync { txn, .. } ==> never_cancelled(cfg, finals(runs), txn))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::surface::wide_run"
+# [W2] a reply the client holds was handed to it in a later call
+run w2-got ports/tikv/surface/wide_run.rs "a='    handed_in(r, y1, u) && y1 < y && r.recvd[y1 + 1][u] is Rep'; assert s.count(a)==1; s=s.replace(a,'    handed_in(r, y1, u) && r.recvd[y1 + 1][u] is Rep')" "--verify-module ports::tikv::surface::wide_run"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B
