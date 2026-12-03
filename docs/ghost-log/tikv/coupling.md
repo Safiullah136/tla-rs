@@ -2361,3 +2361,5 @@ clause (`cio-slice`); the message run theorem without the client's send guard (`
 
 **Verified** at the default rlimit: `sched_store` 29, `sched_ghost` 40, `scheduler` 133, 0 errors, no trigger notes.
 No executable line changed.
+
+**Gate.** `4c416509`: six jobs pass, 10,774 verified, 0 errors, 0 trigger notes. Logs: `~/gate-logs/tikv-dist-spec-4c416509`.
