@@ -170,7 +170,10 @@ pub fn replay_set(state: &ClusterState, context: &NodeContext, op: &SetShardRepl
     requires
         gate_w(*state),
         state.collections@.contains_key(resolve(*state, op.collection_name@)) ==>
-            set_pre(coll_view(state.collections@[resolve(*state, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state)),
+            set_pre(coll_view(state.collections@[resolve(*state, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+            // [QD17-4c] the cancellation fix on every peer, where a move names the deactivated replica
+            && (set_needs_fix(coll_view(state.collections@[resolve(*state, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+                ==> cancellation_fixed(*state)),
 {
     let ghost cs = resolve(*state, op.collection_name@);
     let ghost c = cs@;
@@ -195,7 +198,8 @@ pub fn replay_set(state: &ClusterState, context: &NodeContext, op: &SetShardRepl
     proof {
         assert(actions@.take(actions@.len() as int) =~= actions@);
         assert(view(goal) == qa::on_coll(s0, c, goalc));
-        assert(pt(s0, c, actions@, crash_after as int, set_good(s0, c, op.shard_id, op.peer_id, st, from, goalc)));
+        assert(pt(s0, c, actions@, crash_after as int, set_good(s0, c, op.shard_id, op.peer_id, st, from, cancellation_fixed(*state), goalc)));
+        assert(cancellation_fixed(crashed) == cancellation_fixed(*state)); // the plan's actions leave the peers
         assert(at_crash == qa::on_coll(s0, c, x) && set_pre(x, op.shard_id, op.peer_id, st)
             && set_eff(x, op.shard_id, op.peer_id, st) == goalc);
         assert(x == goalc || set_sure(at_crash, c, op.shard_id, op.peer_id, st, from));

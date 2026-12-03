@@ -1635,15 +1635,58 @@ pub open spec fn mv_eff(coll: m::Coll, op: qm::Op) -> m::Coll {
     match op {
         qm::Op::StartMove { c: _, mv } => qm::start_move_after(coll, mv),
         qm::Op::FinishMove { c: _, mv } => qm::finish_move_after(coll, mv),
-        qm::Op::AbortMove { c: _, mv } => {
-            let c1 = match coll.resharding {
-                Some(r) => abort_eff(coll, r.k),
-                None => coll,
-            };
-            m::Coll { moves: c1.moves.remove(mv), ..c1 }
-        },
+        qm::Op::AbortMove { c: _, mv } => mv_abort_eff(coll, mv),
         _ => coll,
     }
+}
+
+/// What the abort of move `mv` does: the resharding in progress, if any, aborted; the move unregistered.
+pub open spec fn mv_abort_eff(coll: m::Coll, mv: m::Move) -> m::Coll {
+    let c1 = match coll.resharding {
+        Some(r) => abort_eff(coll, r.k),
+        None => coll,
+    };
+    m::Coll { moves: c1.moves.remove(mv), ..c1 }
+}
+
+/// [QD17-4c] The crash points of the abort of move `mv`, as they are (a deactivation that aborts the move reads
+/// them): those of the resharding's abort that leaves the move, or the start where no resharding is in progress;
+/// then the move unregistered.
+pub open spec fn mv_abort_pt(coll: m::Coll, mv: m::Move) -> spec_fn(m::Coll) -> bool {
+    |x: m::Coll| x == mv_abort_eff(coll, mv) || match coll.resharding {
+        Some(r) => abort_pt(coll, r.k, None, Some(mv))(x),
+        None => x == coll,
+    }
+}
+
+/// [QD17-4c] The abort of a move, from what the resharding's abort left: the move unregistered.
+pub proof fn lemma_mv_abort_eff(coll: m::Coll, mv: m::Move)
+    ensures
+        coll.resharding is None ==> mv_abort_eff(coll, mv) == (m::Coll { moves: coll.moves.remove(mv), ..coll }),
+        coll.resharding is Some ==> ({
+            let a = abort_keep_eff(coll, coll.resharding.unwrap().k, None, Some(mv));
+            mv_abort_eff(coll, mv) == (m::Coll { moves: a.moves.remove(mv), ..a })
+        }),
+{
+    if coll.resharding is Some {
+        let k = coll.resharding.unwrap().k;
+        let c1 = qm::unrelated(coll, k, Some(mv));
+        let c0 = qm::unrelated(coll, k, None);
+        assert(c1.moves.remove(mv) =~= c0.moves.remove(mv));
+        assert forall|sh: ShardId| m::belongs(c1, sh, k.key) == m::belongs(c0, sh, k.key) by {}
+        if k.dir is Down { assert(qm::restore(c1, k, None).shards =~= qm::restore(c0, k, None).shards); }
+    }
+}
+
+/// [QD17-4c] The crash points of the resharding's abort that leaves the move are crash points of the move's abort.
+pub proof fn lemma_mv_abort_raw(g0: m::CState, c: m::CId, coll: m::Coll, mv: m::Move, acts: Seq<Action>)
+    requires coll.resharding is Some, traj_by(g0, c, acts, abort_pt(coll, coll.resharding.unwrap().k, None, Some(mv))),
+    ensures traj_by(g0, c, acts, mv_abort_pt(coll, mv)),
+{
+    let p = abort_pt(coll, coll.resharding.unwrap().k, None, Some(mv));
+    let q = mv_abort_pt(coll, mv);
+    assert forall|x: m::Coll| #[trigger] p(x) implies q(x) by {}
+    lemma_by_weaken(g0, c, acts, p, q);
 }
 
 pub open spec fn mv_does(s: ClusterState, c: String, op: qm::Op, acts: Seq<Action>) -> bool {
@@ -1859,10 +1902,30 @@ pub open spec fn fit(coll: m::Coll) -> bool {
     coll.resharding is Some && coll.resharding.unwrap().k.key is Some ==> !coll.auto
 }
 
+/// [QD17-4c] The replica takes part in exactly one registered move, which its deactivation aborts (with the
+/// resharding in progress, whose key fits); and that abort does not drop the replica's shard (the second premise,
+/// for a deactivation: the shard is not the one a scale-up fills; lead L14).
+pub open spec fn set_one(coll: m::Coll, shard: ShardId, peer: PeerId) -> bool {
+    &&& qm::touched(coll, shard, peer)
+    &&& forall|mv: m::Move| #![trigger coll.moves.contains(mv)] coll.moves.contains(mv) && qm::touches(mv, shard, peer)
+            ==> mv == qm::touching(coll, shard, peer)
+    &&& fit(coll)
+    &&& !(coll.resharding is Some && coll.resharding.unwrap().k.dir is Up && coll.resharding.unwrap().k.shard == shard)
+}
+
+/// [QD17-4c] Where the proof needs the cancellation fix on every peer (`cancellation_fixed`): a deactivation that
+/// does not abort the resharding first, of a replica some move names in one of the three ways Qdrant's two filters
+/// read. With the fix the filter lists the moves the replica takes part in; without it, others.
+pub open spec fn set_needs_fix(coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState) -> bool {
+    st is Dead && coll.shards.contains_key(shard) && !qm::deactivates_resharding(coll, shard, peer, st)
+        && !mv_untouched(coll, shard, peer)
+}
+
 /// The premise of P1 for a replica-state change in this scope: no ordinary transfer; and for a deactivation, by
 /// what it aborts first. At a missing shard the resharding names: the resharding, whose key fits. Of a replica in a
 /// resharding state with a resharding in progress: the resharding, whose key fits, and the replica's moves are the
-/// resharding's (`touch_related`: the abort unregisters them). Otherwise nothing: the replica takes part in no move.
+/// resharding's (`touch_related`: the abort unregisters them). Otherwise the replica takes part in no move and
+/// nothing is aborted, or in one move, which is aborted (`set_one`).
 pub open spec fn set_pre(coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState) -> bool {
     &&& no_transfers(coll)
     &&& st is Dead ==> {
@@ -1871,7 +1934,7 @@ pub open spec fn set_pre(coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RSt
         } else if qm::deactivates_resharding(coll, shard, peer, st) {
             fit(coll) && touch_related(coll, shard, peer)
         } else {
-            mv_untouched(coll, shard, peer)
+            !qm::touched(coll, shard, peer) || set_one(coll, shard, peer)
         }
     }
 }
@@ -1883,6 +1946,8 @@ pub open spec fn set_eff(coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RSt
     } else if qm::deactivates_resharding(coll, shard, peer, st) {
         let a = abort_keep_eff(coll, coll.resharding.unwrap().k, Some((shard, peer)), None);
         if a.shards.contains_key(shard) { qm::set_replica(a, shard, peer, st) } else { a }
+    } else if st is Dead && qm::touched(coll, shard, peer) {
+        qm::set_replica(mv_abort_eff(coll, qm::touching(coll, shard, peer)), shard, peer, st)
     } else {
         qm::set_replica(coll, shard, peer, st)
     }
@@ -1894,28 +1959,35 @@ pub open spec fn set_sure(s: m::CState, c: m::CId, shard: ShardId, peer: PeerId,
     if !coll.shards.contains_key(shard) {
         s.collections.contains_key(c) && set_missing(coll, shard, st) && crate::ports::qdrant::replay::stage_ok(coll)
     } else {
-        crate::ports::qdrant::replay::set_accepts_w(s, c, shard, peer, st, from)
+        &&& crate::ports::qdrant::replay::set_accepts_w(s, c, shard, peer, st, from)
+        // the abort of the replica's move aborts the resharding in progress
+        &&& st is Dead && !qm::deactivates_resharding(coll, shard, peer, st) && qm::touched(coll, shard, peer)
+                ==> crate::ports::qdrant::replay::stage_ok(coll)
     }
 }
 
 /// A crash point of a replica-state change from which the replay is fine: the plan's effect from it is the goal,
 /// and it is the goal already or the plan is accepted there.
 pub open spec fn set_good(g0: m::CState, c: m::CId, shard: ShardId, peer: PeerId, st: m::RState, from: Option<m::RState>,
-    goal: m::Coll) -> spec_fn(m::Coll) -> bool {
+    fixed: bool, goal: m::Coll) -> spec_fn(m::Coll) -> bool {
     |x: m::Coll| set_pre(x, shard, peer, st) && set_eff(x, shard, peer, st) == goal
         && (x == goal || set_sure(qa::on_coll(g0, c, x), c, shard, peer, st, from))
+        && (set_needs_fix(x, shard, peer, st) ==> fixed)
 }
 
 /// The two states of a change that aborts nothing: the start, the replica's state set.
-pub proof fn lemma_set_points(g0: m::CState, c: m::CId, coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState, from: Option<m::RState>)
+pub proof fn lemma_set_points(g0: m::CState, c: m::CId, coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState, from: Option<m::RState>,
+    fixed: bool)
     requires
         g0.collections.contains_key(c), g0.collections[c] == coll,
         set_pre(coll, shard, peer, st),
         coll.shards.contains_key(shard), !qm::deactivates_resharding(coll, shard, peer, st),
+        !(st is Dead && qm::touched(coll, shard, peer)),
+        set_needs_fix(coll, shard, peer, st) ==> fixed,
         set_sure(g0, c, shard, peer, st, from),
     ensures ({
         let goal = set_eff(coll, shard, peer, st);
-        let q = set_good(g0, c, shard, peer, st, from, goal);
+        let q = set_good(g0, c, shard, peer, st, from, fixed, goal);
         q(coll) && q(goal)
     }),
 {
@@ -1924,6 +1996,15 @@ pub proof fn lemma_set_points(g0: m::CState, c: m::CId, coll: m::Coll, shard: Sh
     assert(goal.shards[shard].insert(peer, st) =~= goal.shards[shard]);
     assert(goal.shards.insert(shard, goal.shards[shard]) =~= goal.shards);
     assert(qm::set_replica(goal, shard, peer, st) == goal);
+    assert(goal.moves == coll.moves);
+    if st is Dead {
+        assert(!qm::touched(goal, shard, peer)) by {
+            if qm::touched(goal, shard, peer) {
+                let mv = choose|mv: m::Move| #![trigger goal.moves.contains(mv)] goal.moves.contains(mv) && qm::touches(mv, shard, peer);
+                assert(coll.moves.contains(mv));
+            }
+        }
+    }
 }
 
 /// [QD17-4b] A replica that is not the last source of truth is not one after other replicas turned active.
@@ -1952,7 +2033,7 @@ pub proof fn lemma_not_last(r: m::Replicas, r2: m::Replicas, p: PeerId)
 
 /// [QD17-4b] The deactivation at a missing shard: the crash points of the resharding's abort are good.
 pub proof fn lemma_set_missing_traj(g0: m::CState, c: m::CId, coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState,
-    from: Option<m::RState>, acts: Seq<Action>)
+    from: Option<m::RState>, fixed: bool, acts: Seq<Action>)
     requires
         g0.collections.contains_key(c), g0.collections[c] == coll,
         set_pre(coll, shard, peer, st), set_missing(coll, shard, st),
@@ -1960,12 +2041,12 @@ pub proof fn lemma_set_missing_traj(g0: m::CState, c: m::CId, coll: m::Coll, sha
         traj_by(g0, c, acts, abort_pt(coll, coll.resharding.unwrap().k, None, None)),
     ensures
         set_eff(coll, shard, peer, st) == abort_eff(coll, coll.resharding.unwrap().k),
-        traj_by(g0, c, acts, set_good(g0, c, shard, peer, st, from, set_eff(coll, shard, peer, st))),
+        traj_by(g0, c, acts, set_good(g0, c, shard, peer, st, from, fixed, set_eff(coll, shard, peer, st))),
 {
     let k = coll.resharding.unwrap().k;
     let goal = abort_eff(coll, k);
     let p = abort_pt(coll, k, None, None);
-    let q = set_good(g0, c, shard, peer, st, from, goal);
+    let q = set_good(g0, c, shard, peer, st, from, fixed, goal);
     assert forall|x: m::Coll| #[trigger] p(x) implies q(x) by {
         if x != goal {
             if k.dir is Up {
@@ -1986,7 +2067,7 @@ pub proof fn lemma_set_missing_traj(g0: m::CState, c: m::CId, coll: m::Coll, sha
 /// does not give the replica back are good; so is the goal; and what the abort leaves, where the shard is still
 /// there, has no move of the replica.
 pub proof fn lemma_set_abort_traj(g0: m::CState, c: m::CId, coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState,
-    from: Option<m::RState>, acts: Seq<Action>)
+    from: Option<m::RState>, fixed: bool, acts: Seq<Action>)
     requires
         g0.collections.contains_key(c), g0.collections[c] == coll,
         set_pre(coll, shard, peer, st), coll.shards.contains_key(shard),
@@ -1997,7 +2078,7 @@ pub proof fn lemma_set_abort_traj(g0: m::CState, c: m::CId, coll: m::Coll, shard
     ensures ({
         let a = abort_keep_eff(coll, coll.resharding.unwrap().k, Some((shard, peer)), None);
         let goal = set_eff(coll, shard, peer, st);
-        let q = set_good(g0, c, shard, peer, st, from, goal);
+        let q = set_good(g0, c, shard, peer, st, from, fixed, goal);
         &&& traj_by(g0, c, acts, q) && q(goal)
         &&& no_transfers(a) && mv_untouched(a, shard, peer)
         &&& goal == if a.shards.contains_key(shard) { qm::set_replica(a, shard, peer, st) } else { a }
@@ -2008,7 +2089,7 @@ pub proof fn lemma_set_abort_traj(g0: m::CState, c: m::CId, coll: m::Coll, shard
     let a = abort_keep_eff(coll, k, skip, None);
     let goal = set_eff(coll, shard, peer, st);
     let p = abort_pt(coll, k, skip, None);
-    let q = set_good(g0, c, shard, peer, st, from, goal);
+    let q = set_good(g0, c, shard, peer, st, from, fixed, goal);
     let r = coll.shards[shard];
     lemma_on_coll_same(g0, c);
     assert(!crate::ports::qdrant::replay::last_source(r, peer));
@@ -2017,8 +2098,20 @@ pub proof fn lemma_set_abort_traj(g0: m::CState, c: m::CId, coll: m::Coll, shard
         !((mv.from == peer && mv.shard == shard) || (mv.to == peer && mv.to_shard == shard) || (mv.shard == shard && mv.to == peer)) by {
         assert(coll.moves.contains(mv));
     }
+    assert(!qm::touched(a, shard, peer)) by {
+        if qm::touched(a, shard, peer) {
+            let mv = choose|mv: m::Move| #![trigger a.moves.contains(mv)] a.moves.contains(mv) && qm::touches(mv, shard, peer);
+        }
+    }
     // the goal
     if a.shards.contains_key(shard) {
+        assert(goal.moves == a.moves);
+        assert(!qm::touched(goal, shard, peer)) by {
+            if qm::touched(goal, shard, peer) {
+                let mv = choose|mv: m::Move| #![trigger goal.moves.contains(mv)] goal.moves.contains(mv) && qm::touches(mv, shard, peer);
+                assert(a.moves.contains(mv));
+            }
+        }
         assert(goal.shards[shard].insert(peer, st) =~= goal.shards[shard]);
         assert(goal.shards.insert(shard, goal.shards[shard]) =~= goal.shards);
         assert(qm::set_replica(goal, shard, peer, st) == goal);
@@ -2054,6 +2147,178 @@ pub proof fn lemma_set_abort_traj(g0: m::CState, c: m::CId, coll: m::Coll, shard
                 }
             }
             lemma_up_again(coll, x, k);
+        }
+    }
+    lemma_by_weaken(g0, c, acts, p, q);
+}
+
+/// [QD17-4c] No ordinary transfer and no move of the replica: Qdrant's filter lists nothing. With the fix the filter
+/// reads the moves the replica takes part in; without it, any of the three ways counts.
+pub proof fn lemma_none_listed(st: State, shard: ShardId, peer: PeerId, fixed: bool, list: Seq<ShardTransferKey>)
+    requires
+        coll_gate_w(st), no_transfers(coll_view(st)),
+        mv_untouched(coll_view(st), shard, peer) || (fixed && !qm::touched(coll_view(st), shard, peer)),
+        forall|i: int| #![trigger list[i]] 0 <= i < list.len() ==> crate::ports::qdrant::support_specs::replica_key(st.transfers@, list[i], peer, shard, fixed),
+    ensures list.len() == 0,
+{
+    if list.len() > 0 {
+        let t = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == list[0]
+            && crate::ports::qdrant::support_specs::replica_filter(t, peer, shard, fixed);
+        if ordinary(t) {
+            lemma_transfer_in_view(st, t);
+        } else {
+            assert(rmove(t));
+            lemma_move_in_view(st, t);
+            assert(coll_view(st).moves.contains(move_view(t)));
+            if fixed { assert(qm::touches(move_view(t), shard, peer)); }
+        }
+        assert(false);
+    }
+}
+
+/// [QD17-4c] No ordinary transfer: two listed transfers of one name are one (what the trusted listing needs to list
+/// each name once).
+pub proof fn lemma_names_once(st: State, shard: ShardId, peer: PeerId, fixed: bool)
+    requires coll_gate_w(st), no_transfers(coll_view(st)),
+    ensures
+        forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger st.transfers@.contains(t1), st.transfers@.contains(t2)]
+            st.transfers@.contains(t1) && st.transfers@.contains(t2)
+                && crate::ports::qdrant::support_specs::replica_filter(t1, peer, shard, fixed) && crate::ports::qdrant::support_specs::replica_filter(t2, peer, shard, fixed)
+                && spec_key(t1) == spec_key(t2) ==> t1 == t2,
+{
+    assert forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger st.transfers@.contains(t1), st.transfers@.contains(t2)]
+        st.transfers@.contains(t1) && st.transfers@.contains(t2)
+            && crate::ports::qdrant::support_specs::replica_filter(t1, peer, shard, fixed) && crate::ports::qdrant::support_specs::replica_filter(t2, peer, shard, fixed)
+            && spec_key(t1) == spec_key(t2) implies t1 == t2 by {
+        if ordinary(t1) { lemma_transfer_in_view(st, t1); }
+        if ordinary(t2) { lemma_transfer_in_view(st, t2); }
+        lemma_move_name(t1, t2);
+    }
+}
+
+/// [QD17-4c] No ordinary transfer and the replica in one move, with the fix: the filter lists that move's name, once.
+pub proof fn lemma_one_listed(st: State, shard: ShardId, peer: PeerId, list: Seq<ShardTransferKey>)
+    requires
+        coll_gate_w(st), no_transfers(coll_view(st)), set_one(coll_view(st), shard, peer),
+        forall|i: int| #![trigger list[i]] 0 <= i < list.len() ==> crate::ports::qdrant::support_specs::replica_key(st.transfers@, list[i], peer, shard, true),
+        forall|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && crate::ports::qdrant::support_specs::replica_filter(t, peer, shard, true)
+            ==> list.contains(spec_key(t)),
+        list.no_duplicates(),
+    ensures
+        list.len() == 1, list[0].to_shard_id is Some,
+        mkey_view(list[0]) == qm::touching(coll_view(st), shard, peer),
+        exists|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == list[0],
+{
+    let coll = coll_view(st);
+    let mv = qm::touching(coll, shard, peer);
+    lemma_move_pre(st.transfers@, mv);
+    let tm = move_pre(st.transfers@, mv);
+    lemma_move_in_view(st, tm);
+    assert(crate::ports::qdrant::support_specs::replica_filter(tm, peer, shard, true));
+    assert(list.contains(spec_key(tm)));
+    assert forall|i: int| 0 <= i < list.len() implies #[trigger] list[i] == spec_key(tm) by {
+        let t = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == list[i]
+            && crate::ports::qdrant::support_specs::replica_filter(t, peer, shard, true);
+        if ordinary(t) {
+            lemma_transfer_in_view(st, t);
+            assert(false);
+        }
+        assert(rmove(t));
+        lemma_move_in_view(st, t);
+        assert(qm::touches(move_view(t), shard, peer));
+        assert(move_view(t) == mv);
+    }
+    if list.len() > 1 {
+        assert(list[0] == list[1]);
+        assert(false);
+    }
+}
+
+/// [QD17-4c] The deactivation of a replica in one move: the crash points of the move's abort are good; so is the
+/// goal; what the abort leaves has the shard and no move of the replica.
+pub proof fn lemma_set_move_traj(g0: m::CState, c: m::CId, coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState,
+    from: Option<m::RState>, acts: Seq<Action>)
+    requires
+        g0.collections.contains_key(c), g0.collections[c] == coll, st is Dead,
+        set_pre(coll, shard, peer, st), coll.shards.contains_key(shard),
+        !qm::deactivates_resharding(coll, shard, peer, st), set_one(coll, shard, peer),
+        coll.resharding is Some ==> abort_live(coll, coll.resharding.unwrap().k),
+        set_sure(g0, c, shard, peer, st, from),
+        traj_by(g0, c, acts, mv_abort_pt(coll, qm::touching(coll, shard, peer))),
+    ensures ({
+        let c1 = mv_abort_eff(coll, qm::touching(coll, shard, peer));
+        let goal = set_eff(coll, shard, peer, st);
+        let q = set_good(g0, c, shard, peer, st, from, true, goal);
+        &&& traj_by(g0, c, acts, q) && q(goal)
+        &&& c1.shards.contains_key(shard) && goal == qm::set_replica(c1, shard, peer, st)
+    }),
+{
+    let mv = qm::touching(coll, shard, peer);
+    let c1 = mv_abort_eff(coll, mv);
+    let goal = set_eff(coll, shard, peer, st);
+    let p = mv_abort_pt(coll, mv);
+    let q = set_good(g0, c, shard, peer, st, from, true, goal);
+    let r = coll.shards[shard];
+    lemma_on_coll_same(g0, c);
+    lemma_mv_abort_eff(coll, mv);
+    assert(coll.moves.contains(mv) && qm::touches(mv, shard, peer));
+    assert(!crate::ports::qdrant::replay::last_source(r, peer));
+    // a collection whose moves are among `coll`'s, with `mv` among them: the replica is in that one move
+    assert forall|x: m::Coll| x.moves.contains(mv) && (forall|w: m::Move| #[trigger] x.moves.contains(w) ==> coll.moves.contains(w))
+        implies qm::touched(x, shard, peer) && #[trigger] qm::touching(x, shard, peer) == mv by {
+        let w = qm::touching(x, shard, peer);
+        assert(x.moves.contains(w) && qm::touches(w, shard, peer));
+    }
+    // a collection whose moves are among `coll`'s, without `mv`: the replica is in no move
+    assert forall|x: m::Coll| !x.moves.contains(mv) && (forall|w: m::Move| #[trigger] x.moves.contains(w) ==> coll.moves.contains(w))
+        implies !#[trigger] qm::touched(x, shard, peer) by {
+        if qm::touched(x, shard, peer) {
+            let w = choose|w: m::Move| #![trigger x.moves.contains(w)] x.moves.contains(w) && qm::touches(w, shard, peer);
+            assert(coll.moves.contains(w));
+        }
+    }
+    // the shard's replicas after the abort: as they were, or turned active; the replica itself as it was
+    assert(c1.shards.contains_key(shard));
+    assert(c1.shards[shard].dom() == r.dom());
+    assert forall|q2: PeerId| #![trigger c1.shards[shard][q2]] r.contains_key(q2) implies
+        c1.shards[shard][q2] == r[q2] || c1.shards[shard][q2] is Active by {}
+    if r.contains_key(peer) { lemma_not_last(r, c1.shards[shard], peer); }
+    assert(!qm::touched(c1, shard, peer));
+    assert(goal == qm::set_replica(c1, shard, peer, st));
+    assert(goal.moves == c1.moves);
+    assert(!qm::touched(goal, shard, peer));
+    assert(goal.shards[shard].insert(peer, st) =~= goal.shards[shard]);
+    assert(goal.shards.insert(shard, goal.shards[shard]) =~= goal.shards);
+    assert(qm::set_replica(goal, shard, peer, st) == goal);
+    assert(q(goal));
+    assert forall|x: m::Coll| #[trigger] p(x) implies q(x) by {
+        let sx = qa::on_coll(g0, c, x);
+        assert(sx.collections[c] == x && sx.peers == g0.peers);
+        if x == c1 {
+        } else if coll.resharding is None {
+            assert(x == coll);
+        } else {
+            let k = coll.resharding.unwrap().k;
+            let a = abort_keep_eff(coll, k, None, Some(mv));
+            if x == a {
+                assert(a.moves.contains(mv));
+                assert(a.shards == c1.shards);
+                assert(mv_abort_eff(a, mv) == c1);
+            } else {
+                if k.dir is Up {
+                    lemma_up_again(coll, x, k);
+                    let (u, d) = choose|u: bool, d: bool| #![trigger part_drop(coll, k.shard, k.key, u, d)]
+                        x.shards == part_drop(coll, k.shard, k.key, u, d).shards && x.keys == part_drop(coll, k.shard, k.key, u, d).keys;
+                    assert(x.shards.contains_key(shard) && x.shards[shard] == r);
+                } else {
+                    lemma_down_again(coll, x, k);
+                    assert forall|q2: PeerId| #![trigger x.shards[shard][q2]] r.contains_key(q2) implies
+                        x.shards[shard][q2] == r[q2] || x.shards[shard][q2] is Active by {}
+                    if r.contains_key(peer) { lemma_not_last(r, x.shards[shard], peer); }
+                }
+                assert(x.moves.contains(mv));
+                assert(mv_abort_eff(x, mv) == c1);
+            }
         }
     }
     lemma_by_weaken(g0, c, acts, p, q);

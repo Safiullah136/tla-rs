@@ -3095,6 +3095,16 @@ impl ClusterState {
                 &&& mv_traj(view(*self), collection@, self.peer_address_by_id@.dom(), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) },
                         mv_eff(coll_view(self.collections@[collection]), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) }), r.unwrap()@)
             },
+            // [QD17-4c] the same abort, its crash points as they are (for a deactivation that aborts the move), where
+            // the key of the resharding in progress fits
+            r is Ok && gate_w(*self) && key.to_shard_id is Some && fit(coll_view(self.collections@[collection])) ==> {
+                let coll = coll_view(self.collections@[collection]);
+                &&& coll.moves.contains(mkey_view(key))
+                &&& coll.resharding is Some ==> abort_live(coll, coll.resharding.unwrap().k)
+                &&& in_slice_w(r.unwrap()@)
+                &&& qa::apply_all(view(*self), acts_view_w(r.unwrap()@)) == qa::on_coll(view(*self), collection@, mv_abort_eff(coll, mkey_view(key)))
+                &&& traj_by(view(*self), collection@, r.unwrap()@, mv_abort_pt(coll, mkey_view(key)))
+            },
     {
         // [port, QT16] `AbortTransferScope::default()`: its one field written out
         self.plan_abort_transfer_scoped(context, collection, key, AbortTransferScope { skip_replica: None })
@@ -3145,6 +3155,16 @@ impl ClusterState {
                 &&& mv_traj(view(*self), collection@, self.peer_address_by_id@.dom(), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) },
                         mv_eff(coll_view(self.collections@[collection]), qm::Op::AbortMove { c: collection@, mv: mkey_view(key) }), r.unwrap()@)
             },
+            // [QD17-4c] the same abort, its crash points as they are (for a deactivation that aborts the move), where
+            // the key of the resharding in progress fits
+            r is Ok && gate_w(*self) && key.to_shard_id is Some && fit(coll_view(self.collections@[collection])) ==> {
+                let coll = coll_view(self.collections@[collection]);
+                &&& coll.moves.contains(mkey_view(key))
+                &&& coll.resharding is Some ==> abort_live(coll, coll.resharding.unwrap().k)
+                &&& in_slice_w(r.unwrap()@)
+                &&& qa::apply_all(view(*self), acts_view_w(r.unwrap()@)) == qa::on_coll(view(*self), collection@, mv_abort_eff(coll, mkey_view(key)))
+                &&& traj_by(view(*self), collection@, r.unwrap()@, mv_abort_pt(coll, mkey_view(key)))
+            },
     {
         let ghost cs = collection;
         let ghost g0 = view(*self);
@@ -3160,6 +3180,9 @@ impl ClusterState {
         let ghost peers = self.peer_address_by_id@.dom();
         let ghost q2 = mv_good(peers, mop, mv_eff(collw, mop));
         let ghost mut cur2 = collw;
+        // [QD17-4c] the same with the crash points as they are
+        let ghost mpr = gate_w(*self) && key.to_shard_id is Some && fit(collw);
+        let ghost pr = mv_abort_pt(collw, mv);
         proof {
             lemma_view_coll(*self, cs);
             reveal(rs_free);
@@ -3172,7 +3195,7 @@ impl ClusterState {
         };
         proof {
             assert(self.collections@[cs].transfers@.contains(transfer) && spec_key(transfer) == key);
-            if mw || mp { // [QD12-5] the registered transfer of that name is a move
+            if mw || mp || mpr { // [QD12-5] the registered transfer of that name is a move
                 assert(rmove(transfer));
                 lemma_move_in_view(st, transfer);
             }
@@ -3180,6 +3203,7 @@ impl ClusterState {
                 lemma_abort_move_plain(collw, peers, mv, cs@);
                 lemma_by_start(g0, cs@, Seq::<Action>::empty(), q2);
             }
+            if mpr && collw.resharding is None { lemma_by_start(g0, cs@, Seq::<Action>::empty(), pr); } // [QD17-4c]
         }
 
         let mut actions = Actions::new();
@@ -3187,7 +3211,7 @@ impl ClusterState {
         if transfer.is_resharding() { // [port, QT10] a let chain, nested
             if let Some(resharding) = &state.resharding {
                 proof { // [QD12-5] the resharding in progress, whatever it is
-                    if mw || mp { lemma_rkey_view(spec_rkey(*resharding), spec_rkey(*resharding)); }
+                    if mw || mp || mpr { lemma_rkey_view(spec_rkey(*resharding), spec_rkey(*resharding)); }
                 }
                 let abort = self.plan_abort_resharding(
                     context,
@@ -3218,6 +3242,14 @@ impl ClusterState {
                         lemma_abort_move_traj(g0, cs@, collw, peers, mv, ab);
                         cur2 = abort_keep_eff(collw, k, None, Some(mv));
                     }
+                    if mpr { // [QD17-4c]
+                        assert(actions@ =~= ab);
+                        assert(keep_view(Some(key)) == Some(mv));
+                        let k = collw.resharding.unwrap().k;
+                        assert(k == rkey_view(spec_rkey(*resharding)));
+                        lemma_mv_abort_raw(g0, cs@, collw, mv, ab);
+                        cur2 = abort_keep_eff(collw, k, None, Some(mv));
+                    }
                 }
             }
         }
@@ -3237,6 +3269,12 @@ impl ClusterState {
                 lemma_unreg_shape(g0, cs@, cur2, before, recs, mv);
                 assert(actions@ =~= before + recs);
                 assert(mv_eff(collw, mop) == qt::Coll { moves: cur2.moves.remove(mv), ..cur2 });
+            }
+            if mpr { // [QD17-4c] the record, from what the resharding's abort left
+                lemma_mv_abort_eff(collw, mv);
+                lemma_unreg_traj(g0, cs@, cur2, before, recs, mv, pr);
+                lemma_unreg_shape(g0, cs@, cur2, before, recs, mv);
+                assert(actions@ =~= before + recs);
             }
             if gate_w(*self) && key.to_shard_id is None && qs::coll_transfers_ok(coll_view(self.collections@[cs])) {
                 assert(ordinary(transfer));
@@ -3420,10 +3458,13 @@ impl ClusterState {
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
             r is Ok ==> self.collections@.contains_key(resolve(*self, op.collection_name@)), // [QD17-4]
             // [QD17-4] P1 with moves registered, under its premise (no ordinary transfer; a deactivation aborts nothing,
-            // or the resharding in progress): when it is accepted, what the plan does, and every crash point a state
-            // from which the replay is fine
+            // the resharding in progress, or [QD17-4c] the one move of the replica, with the cancellation fix where a
+            // move names the replica): when it is accepted, what the plan does, and every crash point a state from
+            // which the replay is fine
             gate_w(*self) && self.collections@.contains_key(resolve(*self, op.collection_name@))
-                && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state)) ==> ({
+                && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+                && (set_needs_fix(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+                    ==> cancellation_fixed(*self)) ==> ({
                 let c = resolve(*self, op.collection_name@)@;
                 let st = rstate_view(op.state);
                 let goal = set_eff(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, st);
@@ -3431,7 +3472,7 @@ impl ClusterState {
                 &&& r is Ok ==> in_slice_w(r.unwrap()@)
                     && qa::apply_all(view(*self), acts_view_w(r.unwrap()@)) == qa::on_coll(view(*self), c, goal)
                     && traj_by(view(*self), c, r.unwrap()@,
-                        set_good(view(*self), c, op.shard_id, op.peer_id, st, opt_rstate_view(op.from_state), goal))
+                        set_good(view(*self), c, op.shard_id, op.peer_id, st, opt_rstate_view(op.from_state), cancellation_fixed(*self), goal))
             }),
     {
         let ghost g0 = view(*self);
@@ -3440,7 +3481,12 @@ impl ClusterState {
         let ghost mut c4 = coll_view(self.collections@[resolve(*self, op.collection_name@)]);
         let ghost mut acts4 = Seq::<Action>::empty();
         let ghost p4 = gate_w(*self) && self.collections@.contains_key(resolve(*self, op.collection_name@))
-            && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state));
+            && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+            && (set_needs_fix(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+                ==> cancellation_fixed(*self));
+        // [QD17-4c] the deactivated replica takes part in one move (`set_one`), which is aborted; `acts5` is that abort
+        let ghost mut one4 = false;
+        let ghost mut acts5 = Seq::<Action>::empty();
         // [QD12-4] P1's scope: no resharding is in progress when the replica is deactivated (`quiet_for`)
         let ghost quiet = quiet_for(view(*self), resolve(*self, op.collection_name@)@, rstate_view(op.state));
         // [QD12-4b] the refinement's two cases: the deactivation aborts a resharding first (`rs`, from the collection
@@ -3522,7 +3568,7 @@ impl ClusterState {
                                 assert(set_missing(coll0, shard_id, rstate_view(new_state)));
                                 assert(keep_view(None) == None::<qt::Move>);
                                 lemma_set_missing_traj(g0, cs@, coll0, shard_id, peer_id, rstate_view(new_state),
-                                    opt_rstate_view(op.from_state), abort@);
+                                    opt_rstate_view(op.from_state), cancellation_fixed(*self), abort@);
                             }
                         }
 
@@ -3582,7 +3628,7 @@ impl ClusterState {
                                 assert(keep_view(None) == None::<qt::Move>);
                                 assert(set_sure(g0, cs@, shard_id, peer_id, rstate_view(new_state), opt_rstate_view(op.from_state)));
                                 lemma_set_abort_traj(g0, cs@, coll0, shard_id, peer_id, rstate_view(new_state),
-                                    opt_rstate_view(op.from_state), ab);
+                                    opt_rstate_view(op.from_state), cancellation_fixed(*self), ab);
                                 c4 = abort_keep_eff(coll0, coll0.resharding.unwrap().k, Some((shard_id, peer_id)), None);
                                 lemma_view_coll(planned, cs);
                                 assert(coll_view(planned.collections@[cs]) == c4);
@@ -3648,23 +3694,26 @@ impl ClusterState {
             // [port, QT8] `.transfers.iter().filter(..).map(ShardTransfer::key).collect()`
             let mut transfers: Vec<_> = transfers_of_replica(&planned_collection.transfers, peer_id, shard_id, fixed_cancellation);
             let ghost unsorted = transfers@;
-            proof { // [QD17-4] no ordinary transfer, the replica in no move: nothing is listed
+            proof { // [QD17-4] no ordinary transfer: nothing is listed where the replica is in no move; [QD17-4c] one name
+                // where it is in one
                 if p4 {
                     acts4 = actions@;
                     if !took { lemma_start2(g0, cs@, actions@); }
                     let st0 = planned.collections@[cs];
                     lemma_view_coll(planned, cs);
                     assert(coll_view(st0) == c4 && coll_gate_w(st0));
-                    if unsorted.len() > 0 {
-                        let t = choose|t: ShardTransfer| #[trigger] st0.transfers@.contains(t)
-                            && spec_key(t) == unsorted[0] && replica_filter(t, peer_id, shard_id, fixed_cancellation);
-                        if ordinary(t) {
-                            lemma_transfer_in_view(st0, t);
-                        } else {
-                            assert(rmove(t));
-                            lemma_move_in_view(st0, t);
-                        }
-                        assert(false);
+                    one4 = !took && qm::touched(coll0, shard_id, peer_id);
+                    if one4 {
+                        let mv = qm::touching(coll0, shard_id, peer_id);
+                        assert(coll0.moves.contains(mv) && qm::touches(mv, shard_id, peer_id));
+                        assert(set_needs_fix(coll0, shard_id, peer_id, qt::RState::Dead));
+                        assert(cancellation_fixed(*self) && fixed_cancellation);
+                        assert(set_one(coll0, shard_id, peer_id));
+                        lemma_names_once(st0, shard_id, peer_id, fixed_cancellation);
+                        lemma_one_listed(st0, shard_id, peer_id, unsorted);
+                        c4 = mv_abort_eff(coll0, mv);
+                    } else {
+                        lemma_none_listed(st0, shard_id, peer_id, fixed_cancellation, unsorted);
                     }
                 }
             }
@@ -3745,6 +3794,14 @@ impl ClusterState {
                 }
             }
 
+            proof { // [QD17-4c] sorting keeps the one name
+                if p4 && one4 {
+                    assert(unsorted.contains(unsorted[0]));
+                    assert(transfers@.contains(unsorted[0]));
+                    let j = choose|j: int| 0 <= j < transfers@.len() && transfers@[j] == unsorted[0];
+                    assert(transfers@[0] == unsorted[0]);
+                }
+            }
             proof { // [QD12-5e] sorting keeps the names
                 if tm {
                     let st0 = self.collections@[cs];
@@ -3784,8 +3841,23 @@ impl ClusterState {
                     keeps_aliases_and_peers(actions@), new_state is Dead, // [QD13-3]
                     // [QD17-4] nothing listed in P1's wide case
                     p4 == (gate_w(*self) && self.collections@.contains_key(resolve(*self, op.collection_name@))
-                        && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))),
-                    p4 ==> transfers@.len() == 0 && actions@ == acts4,
+                        && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+                        && (set_needs_fix(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))
+                            ==> cancellation_fixed(*self))),
+                    p4 && !one4 ==> transfers@.len() == 0 && actions@ == acts4,
+                    // [QD17-4c] the replica in one move: its name is the one listed; after its abort, the crash points
+                    p4 && one4 ==> !took && transfers@.len() == 1 && transfers@[0].to_shard_id is Some
+                        && mkey_view(transfers@[0]) == qm::touching(coll0, shard_id, peer_id)
+                        && (exists|t: ShardTransfer| #[trigger] self.collections@[cs].transfers@.contains(t) && spec_key(t) == transfers@[0])
+                        && set_one(coll0, shard_id, peer_id) && coll0.shards.contains_key(shard_id)
+                        && !qm::deactivates_resharding(coll0, shard_id, peer_id, qt::RState::Dead)
+                        && set_accepts_w(g0, cs@, shard_id, peer_id, qt::RState::Dead, opt_rstate_view(op.from_state)),
+                    p4 && one4 && i == 0 ==> planned == *self && actions@.len() == 0,
+                    p4 && one4 && i == 1 ==> actions@ == acts5 && in_slice_w(acts5)
+                        && qa::apply_all(g0, acts_view_w(acts5)) == qa::on_coll(g0, cs@, mv_abort_eff(coll0, qm::touching(coll0, shard_id, peer_id)))
+                        && (coll0.resharding is Some ==> abort_live(coll0, coll0.resharding.unwrap().k))
+                        && crate::ports::qdrant::replay::stage_ok(coll0)
+                        && traj_by(g0, cs@, acts5, mv_abort_pt(coll0, qm::touching(coll0, shard_id, peer_id))),
                     shard_id == op.shard_id && peer_id == op.peer_id, // [QD13-3b]
                     w3d == (gate_w(*self) && qs::inv(g0) && op_premises(g0, set_op_view(*self, *op))
                             && dead_plain(g0, cs@, shard_id, peer_id)),
@@ -3843,6 +3915,15 @@ impl ClusterState {
                         assert(ordinary(t) && key.to_shard_id is None); // [QD12-5d]
                         lemma_view_coll(planned, cs);
                     }
+                    if p4 && one4 { // [QD17-4c] the move's abort is rejected exactly where the resharding cannot be aborted
+                        lemma_view_coll(planned, cs);
+                        let mv = qm::touching(coll0, shard_id, peer_id);
+                        assert(coll0.moves.contains(mv) && qm::touches(mv, shard_id, peer_id));
+                        assert(fit(coll0) && key == transfers@[0]);
+                        if coll0.resharding is Some {
+                            assert(coll0.resharding.unwrap().k == rkey_view(spec_rkey(self.collections@[cs].resharding.unwrap())));
+                        }
+                    }
                 }
                 let abort = planned.plan_abort_transfer(context, collection.clone(), key)?;
                 proof {
@@ -3894,6 +3975,13 @@ impl ClusterState {
                 apply_actions(&mut planned, &abort);
                 extend_vec(&mut actions, abort); // [port, QT16] `actions.extend(abort)`
                 proof { lemma_keeps_extend(before, abt); assert(actions@ =~= before + abt); } // [QD13-3]
+                proof { // [QD17-4c] the move's abort: its crash points as they are
+                    if p4 && one4 {
+                        assert(actions@ =~= abt);
+                        acts5 = actions@;
+                        assert(crate::ports::qdrant::replay::stage_ok(coll0));
+                    }
+                }
                 proof {
                     if sr || rs {
                         lemma_at(bst, shard_id, peer_id); // [QD12-5d]
@@ -3983,16 +4071,23 @@ impl ClusterState {
                 assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));
                 lemma_coll_refines_w(*self, cs, opv, actions@);
             }
-            if p4 { // [QD17-4] nothing aborted: the one action; its two states
+            if p4 { // [QD17-4] the one action after what was aborted, if anything
                 let st = rstate_view(new_state);
+                let from = opt_rstate_view(op.from_state);
                 let goal = set_eff(coll0, shard_id, peer_id, st);
-                let q = set_good(g0, cs@, shard_id, peer_id, st, opt_rstate_view(op.from_state), goal);
-                assert(before == acts4);
-                if !took { // nothing aborted: the start, then the one action
-                    assert(before.len() == 0 && c4 == coll0);
-                    lemma_start2(g0, cs@, before);
-                    lemma_set_points(g0, cs@, coll0, shard_id, peer_id, st, opt_rstate_view(op.from_state));
-                    lemma_by_start(g0, cs@, before, q);
+                let q = set_good(g0, cs@, shard_id, peer_id, st, from, cancellation_fixed(*self), goal);
+                if st is Dead && one4 { // [QD17-4c] the replica's move aborted: the crash points of that abort
+                    assert(before == acts5);
+                    assert(set_sure(g0, cs@, shard_id, peer_id, st, from));
+                    lemma_set_move_traj(g0, cs@, coll0, shard_id, peer_id, st, from, before);
+                } else {
+                    assert(before == acts4);
+                    if !took { // nothing aborted: the start, then the one action
+                        assert(before.len() == 0 && c4 == coll0);
+                        lemma_start2(g0, cs@, before);
+                        lemma_set_points(g0, cs@, coll0, shard_id, peer_id, st, from, cancellation_fixed(*self));
+                        lemma_by_start(g0, cs@, before, q);
+                    }
                 }
                 lemma_step2(g0, cs@, c4, before, actions@, actions@.last());
                 assert(coll_apply(c4, act_view_w(actions@.last()).unwrap()) == goal);
