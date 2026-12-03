@@ -1,0 +1,123 @@
+W14 W15 (0) 2@43 still Resharding; deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Resharding] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: InvalidateCleanLocalShards { collection: "alpha", shard_ids: [2] }
+W14   action 2: RevertHashRing { collection: "alpha", key: ReshardKey { uuid: 00000000-0000-0000-0000-000000000000, direction: Up, peer_id: 42, shard_id: 2, shard_key
+W14   action 3: SetShardNumber { collection: "alpha", shard_number: 2 }
+W14   action 4: DropShard { collection: "alpha", shard_id: 2 }
+W14   action 5: StopTransferDriver { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 } }
+W14   action 6: RevertProxyShard { collection: "alpha", shard_id: 0 }
+W14   action 7: UnregisterTransfer { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 }, outcome: Abort }
+W14   action 8: SetReshardingState { collection: "alpha", state: None }
+W14   goal: shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+W15 [Active] setting 2@43 to Active is accepted, 1 action(s)
+W14 W15 [Active] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Active] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   not accepted: Wrong input: Cannot deactivate the last active replica 43 of shard 2
+W15 [Partial] setting 2@43 to Partial is accepted, 1 action(s)
+W14 W15 [Partial] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Partial] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: InvalidateCleanLocalShards { collection: "alpha", shard_ids: [2] }
+W14   action 2: RevertHashRing { collection: "alpha", key: ReshardKey { uuid: 00000000-0000-0000-0000-000000000000, direction: Up, peer_id: 42, shard_id: 2, shard_key
+W14   action 3: SetShardNumber { collection: "alpha", shard_number: 2 }
+W14   action 4: DropShard { collection: "alpha", shard_id: 2 }
+W14   action 5: SetReshardingState { collection: "alpha", state: None }
+W14   action 6: StopTransferDriver { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 } }
+W14   action 7: RevertProxyShard { collection: "alpha", shard_id: 0 }
+W14   action 8: UnregisterTransfer { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 }, outcome: Abort }
+W14   action 9: SetReplicaState { collection: "alpha", shard_id: 2, peer_id: 43, state: Dead }
+W14   goal: shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+W14   crash after 5 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 6 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 7 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W15 [Initializing] setting 2@43 to Initializing is accepted, 1 action(s)
+W14 W15 [Initializing] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Initializing] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   not accepted: Wrong input: Cannot deactivate the last active replica 43 of shard 2
+W15 [Listener] setting 2@43 to Listener is accepted, 1 action(s)
+W14 W15 [Listener] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Listener] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   not accepted: Wrong input: Cannot deactivate the last active replica 43 of shard 2
+W15 [PartialSnapshot] setting 2@43 to PartialSnapshot is accepted, 1 action(s)
+W14 W15 [PartialSnapshot] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:PartialSnapshot] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: InvalidateCleanLocalShards { collection: "alpha", shard_ids: [2] }
+W14   action 2: RevertHashRing { collection: "alpha", key: ReshardKey { uuid: 00000000-0000-0000-0000-000000000000, direction: Up, peer_id: 42, shard_id: 2, shard_key
+W14   action 3: SetShardNumber { collection: "alpha", shard_number: 2 }
+W14   action 4: DropShard { collection: "alpha", shard_id: 2 }
+W14   action 5: SetReshardingState { collection: "alpha", state: None }
+W14   action 6: StopTransferDriver { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 } }
+W14   action 7: RevertProxyShard { collection: "alpha", shard_id: 0 }
+W14   action 8: UnregisterTransfer { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 }, outcome: Abort }
+W14   action 9: SetReplicaState { collection: "alpha", shard_id: 2, peer_id: 43, state: Dead }
+W14   goal: shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+W14   crash after 5 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 6 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 7 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W15 [Recovery] setting 2@43 to Recovery is accepted, 1 action(s)
+W14 W15 [Recovery] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Recovery] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: InvalidateCleanLocalShards { collection: "alpha", shard_ids: [2] }
+W14   action 2: RevertHashRing { collection: "alpha", key: ReshardKey { uuid: 00000000-0000-0000-0000-000000000000, direction: Up, peer_id: 42, shard_id: 2, shard_key
+W14   action 3: SetShardNumber { collection: "alpha", shard_number: 2 }
+W14   action 4: DropShard { collection: "alpha", shard_id: 2 }
+W14   action 5: SetReshardingState { collection: "alpha", state: None }
+W14   action 6: StopTransferDriver { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 } }
+W14   action 7: RevertProxyShard { collection: "alpha", shard_id: 0 }
+W14   action 8: UnregisterTransfer { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 }, outcome: Abort }
+W14   action 9: SetReplicaState { collection: "alpha", shard_id: 2, peer_id: 43, state: Dead }
+W14   goal: shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+W14   crash after 5 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 6 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 7 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W15 [ReshardingScaleDown] setting 2@43 to ReshardingScaleDown is accepted, 1 action(s)
+W14 W15 [ReshardingScaleDown] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:ReshardingScaleDown] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   not accepted: Wrong input: Cannot deactivate the last active replica 43 of shard 2
+W15 [ActiveRead] setting 2@43 to ActiveRead is accepted, 1 action(s)
+W14 W15 [ActiveRead] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:ActiveRead] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: InvalidateCleanLocalShards { collection: "alpha", shard_ids: [2] }
+W14   action 2: RevertHashRing { collection: "alpha", key: ReshardKey { uuid: 00000000-0000-0000-0000-000000000000, direction: Up, peer_id: 42, shard_id: 2, shard_key
+W14   action 3: SetShardNumber { collection: "alpha", shard_number: 2 }
+W14   action 4: DropShard { collection: "alpha", shard_id: 2 }
+W14   action 5: SetReshardingState { collection: "alpha", state: None }
+W14   action 6: StopTransferDriver { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 } }
+W14   action 7: RevertProxyShard { collection: "alpha", shard_id: 0 }
+W14   action 8: UnregisterTransfer { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 }, outcome: Abort }
+W14   action 9: SetReplicaState { collection: "alpha", shard_id: 2, peer_id: 43, state: Dead }
+W14   goal: shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+W14   crash after 5 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 6 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 7 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W15 [ManualRecovery] setting 2@43 to ManualRecovery is accepted, 1 action(s)
+W14 W15 [ManualRecovery] then deactivate 2@43
+W14   before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:ManualRecovery] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+W14   action 1: InvalidateCleanLocalShards { collection: "alpha", shard_ids: [2] }
+W14   action 2: RevertHashRing { collection: "alpha", key: ReshardKey { uuid: 00000000-0000-0000-0000-000000000000, direction: Up, peer_id: 42, shard_id: 2, shard_key
+W14   action 3: SetShardNumber { collection: "alpha", shard_number: 2 }
+W14   action 4: DropShard { collection: "alpha", shard_id: 2 }
+W14   action 5: SetReshardingState { collection: "alpha", state: None }
+W14   action 6: StopTransferDriver { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 } }
+W14   action 7: RevertProxyShard { collection: "alpha", shard_id: 0 }
+W14   action 8: UnregisterTransfer { collection: "alpha", key: ShardTransferKey { shard_id: 0, to_shard_id: Some(2), from: 42, to: 43 }, outcome: Abort }
+W14   action 9: SetReplicaState { collection: "alpha", shard_id: 2, peer_id: 43, state: Dead }
+W14   goal: shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+W14   crash after 5 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 6 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+W14   crash after 7 of 9: replay REJECTED (Not found: shard 2); the peer is left with:
+W14   left: shards 0[42:Active] 1[42:Active] | transfers [0@42->2@43] | resharding none | shard_number 2
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 228 filtered out; finished in 0.01s

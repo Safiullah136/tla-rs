@@ -20,7 +20,7 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | K5 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5; witnessed at the CSM level (W11); a premise of the refinement |
 | L12 | availability (a deactivation rejected) | the pin | not searched yet | from QD12-5g; read, no witness; needs a move left over from an earlier resharding (K3, K5); low priority |
 | L13 | P1 (a partially applied operation is never rejected) | the pin | #11696, opened 2026-11-24 (the authors' proptest, on a state they say a real cluster cannot reach) | known upstream; from QD16 (the widened probe W13, 1,884 crash points) eight days later; W14 reaches it by accepted operations only |
-| L14 | P1 (a partially applied operation is never rejected) | the pin | not searched yet (same mechanism as #11696) | from QD17-4c (the proof's premise `set_one`); read, not run; L13's mechanism through `SetShardReplicaState` |
+| L14 | P1 (a partially applied operation is never rejected) | the pin | not searched yet (same mechanism as #11696) | from QD17-4c (the proof's premise `set_one`); **witnessed 2026-12-03 (W15)**: rejected on replay after 5, 6, 7 of 9 actions ("Not found: shard 2"); L13's mechanism through `SetShardReplicaState` |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
 
@@ -462,7 +462,7 @@ Read, not followed up.
 
 `roadmap.md` §17.
 
-### L14: deactivating a replica of the shard a scale-up is filling, where the replica is in a move (read, not run)
+### L14: deactivating a replica of the shard a scale-up is filling, where the replica is in a move
 
 L13's mechanism reached through `SetShardReplicaState` instead of a removal. A deactivation aborts the resharding
 first only when the replica **is in a resharding state**. A replica of the new shard that a move names and that is
@@ -477,6 +477,34 @@ Where it shows in the proof: QD17-4c proves a deactivation that aborts the repli
 replica's shard is not the one a scale-up fills (`set_one`, last clause). Without the clause the crash points after
 the drop do not satisfy `set_good`. This is the second premise (no removal of a replica of the shard a scale-up
 fills) stated for a deactivation.
+
+**Witness W15** (`witness/w15_deactivate_filled_replica.rs`, on the pin; output in
+`evidence/qd17-w15-deactivate-filled-replica.txt`). A scale-up started, `move start 0@42->2@43` (the new shard's
+second replica, in `Resharding`), one state change of that replica that aborts nothing, then `deactivate 2@43`. The
+state change was tried with every replica state; each is accepted with a one-action plan.
+
+```
+before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Partial] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+action 1: InvalidateCleanLocalShards    action 2: RevertHashRing    action 3: SetShardNumber 2
+action 4: DropShard 2                   action 5: SetReshardingState None
+action 6: StopTransferDriver            action 7: RevertProxyShard 0
+action 8: UnregisterTransfer (Abort)    action 9: SetReplicaState 2@43 Dead
+goal:   shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+crash after 5, 6, 7: REJECTED (Not found: shard 2); left: shards 0 1 | transfers [0@42->2@43] | resharding none | shard_number 2
+```
+
+- **Bad with the replica in** `Partial`, `PartialSnapshot`, `Recovery`, `ActiveRead`, `ManualRecovery`: three crash
+  points each, the same plan and the same leftover as L13 (a registered move that names a dropped shard).
+- **Not accepted with the replica in** `Active`, `Initializing`, `Listener`, `ReshardingScaleDown`: "Cannot
+  deactivate the last active replica 43 of shard 2" (the resharding's own replica, in `Resharding`, does not count
+  as a source of truth). Nothing to replay.
+- **Control, the replica still in** `Resharding`: the deactivation aborts the resharding first (eight actions,
+  `SetReshardingState None` last); no crash point is bad.
+- **One crash point fewer than L13.** After action 4 the shard is gone and the resharding still names it; the
+  deactivation has a branch for exactly that (shard missing, new state `Dead`, the resharding in progress fills the
+  shard: replan the abort), so the replay is accepted. A removal has no such branch (W14: bad after 4 as well).
+  After action 5 the resharding is gone too and the branch no longer applies.
+- Action 9 sets the state of a replica of the shard action 4 dropped.
 
 Not run on the pin; no upstream search beyond #11696, which covers the removal.
 
