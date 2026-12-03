@@ -407,6 +407,7 @@ pub proof fn lemma_pa_async_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, v
         no_protected_rb_from(v, kb, r.unwrap().0.0 as int),
         cfg.c[start_ts.0 as int].data_keys.contains(kid(kb)) ==>
             (forall|rd: Read| #[trigger] replay(l).reads.contains(rd) && rd.key == kid(kb) ==> r.unwrap().0.0 as int > rd.ts) || fb,
+        fb ==> pa_fb_held(cfg, replay(l), start_ts.0 as int), // [DS-W4] the fallback's witness, the store's own
     ensures ({
         let t = start_ts.0 as int;
         let min = r.unwrap().0.0 as int;
@@ -464,6 +465,10 @@ pub proof fn lemma_pa_async_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, v
         lemma_conversion_async_cert(cfg, i, vj, s, kb, lk, b, fb);
         let label = prewrite_pess_async_label(k, t, min, fb);
         let s1 = local_apply(cfg, s, prewrite_pess_async_ev(fb), Action::PrewritePessimisticAsync { txn: t, key: k, min });
+        if fb { // [DS-W4]
+            let kw = choose|kw: int| #[trigger] cfg.c[t].keys.contains(kw) && pa_fb_witness(s, kw, t);
+            assert(s.locks.dom().contains(kw) && s.locks[kw] == t && !s.mins.dom().contains(kw) && !s.pess.dom().contains(kw));
+        }
         lemma_action_seg(cfg, i, l, label);
         let l1 = action_seg(cfg, l, label);
         assert(pa_async_log(cfg, l, v, kb, t, min, fb) == l1);
@@ -488,6 +493,11 @@ pub proof fn lemma_pa_async_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, v
         lemma_action_seg_extends(cfg, l, label1);
         let label2 = prewrite_pess_async_label(k, t, min, fb);
         let s2 = local_apply(cfg, s1, prewrite_pess_async_ev(fb), Action::PrewritePessimisticAsync { txn: t, key: k, min });
+        if fb { // [DS-W4] the witness is another key: this one was free
+            let kw = choose|kw: int| #[trigger] cfg.c[t].keys.contains(kw) && pa_fb_witness(s, kw, t);
+            assert(kw != k);
+            assert(s1.locks.dom().contains(kw) && s1.locks[kw] == t && !s1.mins.dom().contains(kw) && !s1.pess.dom().contains(kw));
+        }
         lemma_action_seg(cfg, i, l1, label2);
         let l2 = action_seg(cfg, l1, label2);
         assert(pa_async_log(cfg, l, v, kb, t, min, fb) == l2);
@@ -526,6 +536,12 @@ pub open spec fn pa_classic_writes(v: MvccView, ms: Seq<Mutation>, start_ts: Tim
 /// [T4d-3b] The fallback's witness in the projection (`fallen_back`): the key locked by the transaction without a minimum
 /// and without the pessimistic mark.
 pub open spec fn pa_fb_witness(s: Proj, k: int, t: int) -> bool { fb_witness(s, k, t) && !s.pess.dom().contains(k) }
+
+/// [DS-W4] The witness as the store checks it on its own state (`msg_spec::handle_local`): some key of the transaction
+/// it holds with neither a minimum nor the pessimistic mark.
+pub open spec fn pa_fb_held(cfg: TCfg, s: Proj, t: int) -> bool {
+    exists|kw: int| #[trigger] cfg.c[t].keys.contains(kw) && pa_fb_witness(s, kw, t)
+}
 
 /// [T4d-3b] The log before the chain's steps: the fallback step's two-phase record, if it wrote one.
 pub open spec fn pa_log_base(cfg: TCfg, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, fb: int,
@@ -814,6 +830,9 @@ proof fn lemma_pa_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms
         }
     }
     assert(sec == Some(sec.unwrap()));
+    if fbf { // [DS-W4] the fallback step's classic lock, a key of the transaction
+        assert(cfg.c[t].keys.contains(kid(ms[fb].spec_key().0@)) && pa_fb_witness(s, kid(ms[fb].spec_key().0@), t));
+    }
     lemma_pa_async_rec(cfg, i, l, v, vj, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sec.unwrap(), old, new, r, fbf);
     let min = r.unwrap().0.0 as int;
     let b = new[new.len() - 1]->Put_2@;

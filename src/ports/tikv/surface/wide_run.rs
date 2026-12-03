@@ -9,7 +9,6 @@
 //! |---|---|---|
 //! | `rx_req` | each store | a segment that answers a request was recorded for a command handed in at an earlier call, and the request is one the command asks for (`cmd_asks`) |
 //! | `tx_wide` | each store | a reply handed out says only what a segment of the store's log by then tells (`msg_spec::reps_after`) |
-//! | `seg_wide` | each store | W1's `nodes_wide`, unchanged |
 //! | `net_req`, `net_rep` | the network | what is handed in was handed out, in a call that began earlier |
 //! | `client_all` | the clients | a command is handed out only when every request it asks for may be sent (`may_send`): on the client node's own state and the replies it was handed before |
 //! | `env_admitted`, `sp_admitted` | the environment node, the clients | W1's, unchanged |
@@ -141,8 +140,6 @@ pub open spec fn wide_run_premises(cfg: TCfg, runs: Seq<TRun>) -> bool {
     &&& forall|i: int| 0 <= i < runs.len() ==> run_shape(#[trigger] runs[i])
     &&& gc::certs_ok::<TikvP>(cfg, logs)
     &&& runs[cfg.n].logs[0].len() == 0
-    // each store, on its own log
-    &&& forall|i: int, k: int| 0 <= i < cfg.n && 0 <= k < nsegs(logs, i) ==> #[trigger] seg_wide(cfg, logs, i, k)
     // each store's receive record, the network, the client
     &&& forall|i: int, k: int| 0 <= i < cfg.n && 0 <= k < nsegs(logs, i) && req_of(lab(logs, i, k)) is Some ==> #[trigger] backed(cfg, runs, i, k)
     // each store's send record, and the network's replies

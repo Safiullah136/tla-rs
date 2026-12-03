@@ -2322,6 +2322,7 @@ pub proof fn lemma_prewrite_segments_async(cfg: TCfg, i: int, log: Seq<Entry>, v
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
+        !cfg.pessimistic.contains(start_ts.0 as int), // [DS-W4] nor a pessimistic one: the fallback's classic lock is no pessimistic lock
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -2417,6 +2418,7 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
+        !cfg.pessimistic.contains(start_ts.0 as int), // [DS-W4] nor a pessimistic one: the fallback's classic lock is no pessimistic lock
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -2468,6 +2470,7 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
+        !cfg.pessimistic.contains(start_ts.0 as int), // [DS-W4] nor a pessimistic one: the fallback's classic lock is no pessimistic lock
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -2561,6 +2564,13 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         let a = Action::PrewriteAsync { txn: t, key: k, min: min.0 as int };
         let s_ = local_apply(cfg, s, prewrite_async_ev(fbf), a);
         assert(local_cert(cfg, i, s, s_, label));
+        // [DS-W4] the store's own check: after a fallback, the fallback step's classic lock stands (`fb_witness`), a key
+        // of the transaction, and no pessimistic lock (an optimistic transaction's: `store_facts`)
+        if fbf {
+            let kw = kid(ms[fb].spec_key().0@);
+            assert(fb_witness(s, kw, t) && cfg.c[t].keys.contains(kw));
+            assert(s.locks.dom().contains(kw) && s.locks[kw] == t && !s.mins.dom().contains(kw) && !s.pess.dom().contains(kw));
+        }
         lemma_action_seg(cfg, i, l, label);
         let l2 = action_seg(cfg, l, label);
         assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == l2);

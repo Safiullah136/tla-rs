@@ -16,7 +16,10 @@
 //! | Premise | Party | Says |
 //! |---|---|---|
 //! | `rx_sent` | the stores and the network | a segment's request was sent before the segment's stamp |
-//! | `nodes_wide` | each store, on its own log | the store's own check (`handle_local`) holds before a segment with a request; a segment without one has no evidence |
+//!
+//! No premise, since [DS-W4]: the store's own check (`handle_local`) holds before a segment with a request, and a
+//! segment without one has no evidence (`seg_wide`). The log's certificate holds it (`ghost_log::own_ok`,
+//! `lemma_seg_wide`).
 //! | `sends_ok` | the clients | a request is sent only on what the client has by then: the environment node's state after a segment stamped no later, replies that stores' segments stamped earlier produced, its own earlier sends; and a transaction with an async prewrite request is never cancelled |
 //! | `sp_admitted` | the clients (P-GC1 / P-GC2) | a timestamp claimed above the safe point is above it where the segment falls |
 //! | `env_admitted` | the environment node | its segments' claims hold where they fall |
@@ -193,6 +196,16 @@ pub open spec fn seg_wide(cfg: TCfg, logs: Seq<Seq<Entry>>, i: int, e: int) -> b
     &&& req_of(l) is None ==> l.ev == no_ev() && !(l.action is PrewritePessimistic) && !(l.action is PrewritePessimisticAsync)
 }
 
+/// [DS-W4] `seg_wide` is the certificate's: a store's certified segment holds the store's own check (`own_ok`).
+pub proof fn lemma_seg_wide(cfg: TCfg, logs: Seq<Seq<Entry>>, i: int, e: int)
+    requires gc::certs_ok::<TikvP>(cfg, logs), 0 <= i < cfg.n, 0 <= e < nsegs(logs, i),
+    ensures seg_wide(cfg, logs, i, e),
+{
+    assert(gc::node_cert_from::<TikvP>(TikvP::init_of(cfg, i), logs[i], TikvP::consts(cfg, i)));
+    gc::lemma_seg_facts::<TikvP>(proj_init(), logs[i], (cfg, i), e);
+    lemma_own_ok(cfg, i, pre(logs, i, e), post(logs, i, e), lab(logs, i, e));
+}
+
 /// The request of a store's segment was sent before the segment's stamp.
 pub open spec fn seg_sent(logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>, sends: Seq<SendEv>, i: int, e: int) -> bool {
     exists|x: int| 0 <= x < sends.len() && sent_before(#[trigger] sends[x], req_of(lab(logs, i, e))->Some_0, stamp[i][e])
@@ -221,8 +234,6 @@ pub open spec fn wide_premises(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<
     &&& stamps_ok(nseg_seq::<TikvP>(cfg, logs), stamp)
     &&& env_admitted(cfg, logs, sched)
     &&& sp_admitted(cfg, logs, sched)
-    // nodes_wide
-    &&& forall|i: int, e: int| 0 <= i < cfg.n && 0 <= e < nsegs(logs, i) ==> #[trigger] seg_wide(cfg, logs, i, e)
     // rx_sent
     &&& forall|i: int, e: int| 0 <= i < cfg.n && 0 <= e < nsegs(logs, i) && req_of(lab(logs, i, e)) is Some ==>
         #[trigger] seg_sent(logs, stamp, sends, i, e)
@@ -696,7 +707,7 @@ proof fn lemma_msg_entry(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>,
         assert(end.issued == issued_after(mid.issued, a));
         assert(msg_step(cfg, mid, end, ml));
     } else {
-        assert(seg_wide(cfg, logs, i, seg));
+        lemma_seg_wide(cfg, logs, i, seg); // [DS-W4]
         assert(sp_promise(global(cfg, ds), l));
         assert(end.issued == mid.issued);
         assert(end.reps == reps_after(mid.reps, a, node_at(ds_, i)));

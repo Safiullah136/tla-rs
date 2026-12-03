@@ -786,6 +786,7 @@ pub open spec fn other_step_ok(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Ent
     &&& 0 <= j < cfg.n && j != si
     &&& crate::protocol::TiKV::ghost_log::supported(label.action) && !(label.action is GcFence)
     &&& local_guard(cfg, j, replay(store_log(cfg, si, log, others, j)), label.ev, label.action)
+    &&& crate::protocol::TiKV::ghost_log::own_ok(cfg, j, replay(store_log(cfg, si, log, others, j)), label) // [DS-W4]
     &&& ev_ok(cfg, global(cfg, run_state(cfg, si, log, env, others, sched)), label)
 }
 

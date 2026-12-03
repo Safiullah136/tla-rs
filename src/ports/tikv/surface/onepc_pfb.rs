@@ -518,6 +518,7 @@ pub proof fn lemma_pa_virt_rec_fb(cfg: TCfg, i: int, l: Seq<Entry>, vj: MvccView
             && lock_floor(lk) > lock_at(vj, kb).unwrap().for_update_ts.0,
         lock_at(vj, kb) is None ==> (forall|c: int| #[trigger] has_version(vj, kb, c) ==> c < lk.ts.0)
             && cfg.c[lk.ts.0 as int].lockable.contains(kid(kb)) && cfg.pessimistic.contains(lk.ts.0 as int),
+        crate::ports::tikv::surface::pess_async::pa_fb_held(cfg, replay(l), lk.ts.0 as int), // [DS-W4] the fallback's witness, the store's own
     ensures ({
         let t = lk.ts.0 as int;
         let min = lock_floor(lk);
@@ -547,6 +548,8 @@ pub proof fn lemma_pa_virt_rec_fb(cfg: TCfg, i: int, l: Seq<Entry>, vj: MvccView
         lemma_conversion_async_cert(cfg, i, vj, s, kb, lk, b, true);
         let label = prewrite_pess_async_label(k, t, min, true);
         let s1 = local_apply(cfg, s, prewrite_pess_async_ev(true), Action::PrewritePessimisticAsync { txn: t, key: k, min });
+        let kw = choose|kw: int| #[trigger] cfg.c[t].keys.contains(kw) && crate::ports::tikv::surface::pess_async::pa_fb_witness(s, kw, t); // [DS-W4]
+        assert(s.locks.dom().contains(kw) && s.locks[kw] == t && !s.mins.dom().contains(kw) && !s.pess.dom().contains(kw));
         lemma_action_seg(cfg, i, l, label);
         let l1 = action_seg(cfg, l, label);
         assert(pa_async_log(cfg, l, vj, kb, t, min, true) == l1);
@@ -567,6 +570,9 @@ pub proof fn lemma_pa_virt_rec_fb(cfg: TCfg, i: int, l: Seq<Entry>, vj: MvccView
         lemma_action_seg_extends(cfg, l, label1);
         let label2 = prewrite_pess_async_label(k, t, min, true);
         let s2 = local_apply(cfg, s1, prewrite_pess_async_ev(true), Action::PrewritePessimisticAsync { txn: t, key: k, min });
+        let kw = choose|kw: int| #[trigger] cfg.c[t].keys.contains(kw) && crate::ports::tikv::surface::pess_async::pa_fb_witness(s, kw, t); // [DS-W4] another key: this one was free
+        assert(kw != k);
+        assert(s1.locks.dom().contains(kw) && s1.locks[kw] == t && !s1.mins.dom().contains(kw) && !s1.pess.dom().contains(kw));
         lemma_action_seg(cfg, i, l1, label2);
         let l2 = action_seg(cfg, l1, label2);
         assert(pa_async_log(cfg, l, vj, kb, t, min, true) == l2);
@@ -713,6 +719,7 @@ pub open spec fn pfb_pre(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, b: Seq
     &&& view_ok(v) && couple(cfg, i, v, replay(log)) && store_facts(cfg, i, replay(log))
     &&& pfb_batch_ok(cfg, i, v, b, ms, ms.len() as int, start_ts, primary)
     &&& tx_known(cfg, t) && start_ts.0 > 0 && cfg.one_pc.contains(t) && cfg.pessimistic.contains(t)
+    &&& cfg.c[t].keys.contains(cfg.c[t].primary) // [DS-W4] the primary is a key of the transaction (`config_ok`)
     &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
     &&& kid(enc_key(primary)) == cfg.c[t].primary && mine(cfg, i, cfg.c[t].primary)
     &&& has_prim(cfg, b, t) || (own_classic(v, kof(cfg.c[t].primary), start_ts)
@@ -1006,6 +1013,8 @@ pub proof fn lemma_pfb_fstep_seg(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
                 assert(has_version(v, kb, c));
             }
         }
+        // [DS-W4] the store's own check: the primary's classic lock stands (`prim_held_p`)
+        assert(cfg.c[t].keys.contains(cfg.c[t].primary) && crate::ports::tikv::surface::pess_async::pa_fb_witness(replay(l), cfg.c[t].primary, t));
         lemma_pa_virt_rec_fb(cfg, i, l, w, kb, lv, lock_enc(lv), primary);
         assert(raised_classic(cfg, k, lk));
         let l2 = pa_async_log(cfg, l, w, kb, t, lock_floor(lk), true);

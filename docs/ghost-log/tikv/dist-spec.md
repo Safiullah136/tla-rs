@@ -648,7 +648,7 @@ is gone (no restriction on the labels, the safe point may advance, async decisio
 | W1 | the core, `theorem_stamp_msg` | done 2026-12-03 |
 | W2 | W1 on the run records (`surface/wide_run.rs`, `theorem_exec_tikv_wide`): the sends read off the run, `rx_sent` and `sends_ok` from the stores' records, the network and the client's send guard (below) | done 2026-12-03 |
 | W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | done 2026-12-03 (below); the concurrent host's two updates that name no hand-in are left to W7 and the reads |
-| W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | open |
+| W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | done 2026-12-03 (below): the log's certificate holds the store's own check, so the premise is gone from W1 and W2 |
 | W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}` (`CHost`) | open |
 | W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | open |
 | W7 | the async decision as a store's step on `Req::Decide` in `CHost` (today a trusted hook) | open |
@@ -720,6 +720,33 @@ What W3 does not cover, by construction: the concurrent host has two updates tha
 read's segment and the async decision recorded by the engine's hook. `named_updates` excludes them; they
 are point 2 below and W7.
 
+**W4, the store's own check in the certificate (done).** W1 asked each store, as a premise, that before
+a segment with a request its own check holds (`msg_spec::handle_local`: the rollback record a prewrite
+goes over, a classic lock of the transaction when an async prewrite claims a fallback, the primary lock's
+minimum under an async decision), and that a segment with no request carries no evidence. The local guard
+does not give these: it mirrors the model's guard, where the fallback and the floor are evidence checked
+on the composed state. They are facts of the store's own state all the same, and the port has them where
+it certifies the segment. So the certificate holds them:
+
+* `ghost_log.rs`: `own_ok(cfg, i, s, label)` (`handle_local`, and `no_req_ok`: a collapse and a
+  pessimistic rollback carry no evidence, a primary's rollback not both grounds, a pessimistic lock no
+  decision against). The log protocol's `action_holds` is `local_cert && own_ok`; `local_cert`, the
+  local guard and the node's step of §3 are unchanged, so nothing proved about the specification moves.
+  `lemma_action_seg` (a certified segment appended) requires `own_ok` at the projection the log has
+  reached.
+* The port: of the calls of `lemma_action_seg`, all but seven discharge the new premise by the label
+  alone. The seven are the ones the check is about: an async prewrite after a fallback, optimistic
+  (`segments.rs`, the fallback step's classic lock; the one-phase fallback, `onepc_fb.rs`, the primary's)
+  and pessimistic (`pess_async.rs`, `onepc_pfb.rs`: `pa_fb_held`), each from the witness its proof
+  already carried; and the async decision (`lemma_decide_composed` already asked for the primary lock's
+  minimum). Two client contracts are now stated where they were only used above: an async or a one-phase
+  optimistic prewrite is of a transaction that is not pessimistic (`!cfg.pessimistic.contains(t)`; the
+  composition lemmas had it).
+* `other_step_ok` (another store's step, as this store's host relays it) asks `own_ok` of that step, as
+  it asks the local guard.
+* `msg_stamp.rs`: `lemma_seg_wide` reads `seg_wide` off `certs_ok`; `wide_premises` and
+  `wide_run_premises` no longer have the clause.
+
 **Found while stating W2 (open, to be settled in W3–W7):**
 
 1. *Segments that use an authority made in the same call.* A one-phase commit records the async
@@ -761,3 +788,4 @@ are point 2 below and W7.
 | 2026-12-03 | W1 (§7.16): `msg_stamp.rs`, `theorem_stamp_msg` (the run theorem's core on the specification with messages, every store action); the survey of the hosts and the plan W2–W8 | `msg_stamp` 17/0 at the default rlimit; negative controls 6/6 fail as they must (`w1-rx`, `w1-cancel`, `w1-told`, `w1-sp`, `w1-local`, `w1-late`: a segment whose request nobody sent; an async prewrite of a cancelled transaction; a decision without every acknowledgement; the safe-point promise dropped; the store's own check dropped; a reply from a segment stamped after the send) |
 | 2026-12-03 | W2 (§7.16): `surface/wide_run.rs`, `theorem_exec_tikv_wide` (W1 on the run records: `cmd_asks`, `rx_req`, `tx_wide`, `may_send`, the joint premise `backed` and `lemma_backed`) | `wide_run` 15/0 at the default rlimit; negative controls 6/6 fail as they must (`w2-early`, `w2-net`, `w2-client`, `w2-tx`, `w2-cancel`, `w2-got`: the command handed in after the segment's call; handed out after it was handed in; the client's send guard dropped; the store's send record dropped; an async prewrite of a transaction the client cancels; a reply handed to the client after its send) |
 | 2026-12-03 | W3 (§7.16): `surface/asks.rs` (`segs_ask`, one lemma per log builder), `effect_ok` per request, `host_call` / `recv_ok` per request, `lemma_host_rx_req`, `lemma_chost_rx_req` (`rx_req` from both hosts' runs, every command) | `asks`, `effects`, `resumed`, `pess_async`, `onepc_pess_host` 86/0; `scheduler`, `sched_ghost`, `sched_store`, `replies`, `wide_run` 226/0, at the default rlimit; negative controls 6/6 fail as they must (`w3-cmd`, `w3-push`, `w3-effect`, `w3-recv`, `w3-named`, `w3-call`: a commit that does not ask for its keys' commits; a segment appended whatever its label; the concurrent effect step without the clause; the concurrent run's step record without it; a run with updates that name no hand-in; the sequential call contract without it) |
+| 2026-12-03 | W4 (§7.16): `ghost_log.rs` `own_ok` in the log protocol's `action_holds` (the store's own check and no evidence without a request), `lemma_action_seg` requires it; the seven port sites that needed proof; `msg_stamp::lemma_seg_wide`; the store premise removed from `wide_premises` and `wide_run_premises` | `ghost_log`, `t0_instance`, `dist_spec`, `run`, `msg_logs`, `compose` 100/0 and `msg_stamp` 17/0; the port modules that certify segments or use the changed premises (`segments`, `onepc`, `onepc_fb`, `onepc_pfb`, `onepc_pess`, `pess_async`, `mem_table`, `resumed`, `abort`, `replies`, `store`, `drivers`, `effects`, `compose_bridge`, `wide_run`) 0 errors, at the default rlimit; negative controls 5/5 fail as they must (`w4-cert`, `w4-noreq`, `w4-witness`, `w4-decide`, and `w1-local` again: the certificate without the own check; a collapse or pessimistic rollback with evidence; a fallback claimed with no classic lock at the store; a decision whatever the primary lock's minimum; `seg_wide` without the own check) |

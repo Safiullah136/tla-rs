@@ -117,6 +117,14 @@ run w3-recv ports/tikv/storage/txn/sched_store.rs "a='        &&& crate::ports::
 run w3-named ports/tikv/storage/txn/sched_store.rs "a='        crun_base(cfg, x), named_updates(x.hist), 0 <= k <'; assert s.count(a)==1; s=s.replace(a,'        crun_base(cfg, x), 0 <= k <')" "--verify-module ports::tikv::storage::txn::sched_store"
 # [W3] the sequential host's call contract without the per-request clause: the run's receive record must fail
 run w3-call ports/tikv/storage/txn/scheduler.rs "a='\n            && crate::ports::tikv::surface::asks::segs_ask(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd))'; assert s.count(a)==1; s=s.replace(a,')')" "--verify-only-module ports::tikv::storage::txn::scheduler --verify-function lemma_seg_who"
+# [W4] the log's certificate without the store's own check: the run theorem's core must fail
+run w4-cert protocol/TiKV/ghost_log.rs "a='        local_cert(c.0, c.1, s, s_, label) && own_ok(c.0, c.1, s, label) // [DS-W4]'; assert s.count(a)==1; s=s.replace(a,'        local_cert(c.0, c.1, s, s_, label)')" "--verify-module protocol::TiKV::msg_stamp"
+# [W4] a collapse or a pessimistic rollback with evidence: a segment with no request must carry none
+run w4-noreq protocol/TiKV/ghost_log.rs "a='        Action::Collapse { .. } | Action::PessimisticRollback { .. } => label.ev == no_ev(),\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-only-module protocol::TiKV::ghost_log --verify-function lemma_own_ok"
+# [W4] an async prewrite of a pessimistic lock claims a fallback with no classic lock of the transaction at the store
+run w4-witness ports/tikv/surface/pess_async.rs "a='        fb ==> pa_fb_held(cfg, replay(l), start_ts.0 as int), // [DS-W4] the fallback\'s witness, the store\'s own\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-only-module ports::tikv::surface::pess_async --verify-function lemma_pa_async_rec"
+# [W4] an async decision recorded whatever the primary lock's minimum
+run w4-decide ports/tikv/surface/onepc.rs "a='        replay(log).lock_min.dom().contains(cfg.c[t].primary) && replay(log).lock_min[cfg.c[t].primary] <= ts,\n    ensures\n        log_inv(cfg, i, action_seg(cfg, log, decide_label(t, ts))), fully_closed'; assert s.count(a)==1; s=s.replace(a,'    ensures\n        log_inv(cfg, i, action_seg(cfg, log, decide_label(t, ts))), fully_closed')" "--verify-only-module ports::tikv::surface::onepc --verify-function lemma_onepc_decide"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B
