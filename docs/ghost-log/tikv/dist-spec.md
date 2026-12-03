@@ -595,6 +595,68 @@ Items 1 and 2 are a change of the hosts' log format; item 3 is outside what the 
 What it would buy is uniformity (one run theorem for all cases); the statement about TiKV's runs is
 already the one above.
 
+### 7.16 The run theorem past the first slice (W line, started 2026-12-03)
+
+The run theorems (§5, §7.5, §7.15) are for the first slice: `Prewrite` and `Commit` commands on the classic
+path. The specification with messages covers every store action since M4. This line brings the run side
+up to it.
+
+**Why the slice's method does not extend.** `run.rs` proves a store segment's evidence true where it falls
+because every claimed fact was made by one earlier segment and stays true (`Fact`, `made`, `holds`). The
+other actions claim things about several stores at once (every key locked with a minimum, a fallback, a
+fence). `msg_spec.rs` proves those from the requests and the replies together (`msg_inv`). So the
+induction along the stamps' schedule has to carry `msg_inv`, and the run has to say which requests were
+sent and which replies the stores sent.
+
+**W1, the core (done).** `src/protocol/TiKV/msg_stamp.rs`, `theorem_stamp_msg`: the nodes' logs, ordered
+by the stamps of the calls that recorded them, form a composed run of the specification (the conclusion of
+`theorem_stamp_causal`), for every store action, and `msg_inv` holds along it. A store's segment whose
+label answers a request is a `Handle` step, one without evidence a `Local` step, the environment node's
+an `Env` step. Before the segment at stamp `sigma` runs, every request sent before `sigma` is in the
+network (they are added together, `lemma_bulk`: a behaviour of `msg_spec.rs` up to the order of sends
+between two segments). The premises, each of one party:
+
+| Premise | Party | Says |
+|---|---|---|
+| `rx_sent` | the stores and the network | the request a segment answers (`req_of`) was sent before the segment's stamp |
+| `nodes_wide` | each store, on its own log | the store's own check (`handle_local`) holds before a segment with a request; a segment without a request has no evidence |
+| `sends_ok` | the clients | a request is sent only on what the client has by then (`send_ok`, which is `can_send` read at the time of the send): the environment node's state after one of its segments stamped no later; replies that stores' segments stamped earlier sent (`told`); its own earlier sends; and a transaction with an async prewrite request is never cancelled |
+| `sp_admitted` | the clients | P-GC1 / P-GC2 on the run: a timestamp claimed above the safe point is above it where the segment falls |
+| `env_admitted` | the environment node | its segments' claims hold where they fall (as in §5) |
+
+Against the first slice's premises: `evidence_earlier` is replaced by `rx_sent` and `sends_ok`; `slice_run`
+is gone (no restriction on the labels, the safe point may advance, async decisions are store segments on
+`Req::Decide`); `sp_admitted` is new as a stated premise (the slice had the safe point at its start).
+
+**What the hosts give today** (survey 2026-12-03, of `src/ports/tikv` at `c6641b57`):
+
+| Piece | State in the hosts |
+|---|---|
+| Commands run | `Host` admits no prewrite (`cmd_ready`): its runs are commits, rollbacks, status checks, resolves, pessimistic locks. `CHost` adds the prewrites (classic, async, one-phase, pessimistic) |
+| Labels | built with their evidence fields for all of these (`commit_label`, `prewrite_async_label`, `abort_label`, `fence_label`, `push_label`, `decide_label`, ...); no host path records a GC collection |
+| Where non-slice evidence comes from | readiness premises at arrival (`cmd_ready`, `cmd_stable`), which read a ghost copy of the other stores' logs: a premise of the host's caller, not derived from a message |
+| The receive record | a segment is tied to the request that it serves only for slice effects (`slice_eff`, `slice_updates`, `seg_served`) |
+| Replies | only the commit status and the point read are recorded (`Reply::{Status, Read}`, `reply_matched`, `tx_ok`). A prewrite's answer (with `min_commit_ts`), `CheckTxnStatus`'s, `CheckSecondaryLocks`'s and the pessimistic lock's go out unrecorded |
+| The async decision | recorded through a trusted engine hook (`Engine::decide_async`, premise `decide_fresh`), not as a store's step on a request |
+| The environment node | hooks for begin, snapshot, issue; none for cancel, the safe point's advance or GC |
+| The client model | `client/lock_resolver.rs`, `client/gc_safe_point.rs` are verified on their own premises and not connected to a run theorem |
+
+**Plan.** Each step is one of the premises of W1 discharged by the hosts, for one family of commands.
+
+| Step | Content | State |
+|---|---|---|
+| W1 | the core, `theorem_stamp_msg` | done 2026-12-03 |
+| W2 | the hosts' runs in W1's terms for what they have already: the sends from the client node's record (`SendEv` per request a command stands for, `cmd_reqs` widened), `rx_sent` from the receive record and the network, `told` from `tx_ok`; the first slice re-derived through W1 as the check that the premises fit | open |
+| W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | open |
+| W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | open |
+| W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}` (`CHost`) | open |
+| W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | open |
+| W7 | the async decision as a store's step on `Req::Decide` in `CHost` (today a trusted hook) | open |
+| W8 | the assembled run theorems for both hosts; the readiness premises that W3–W7 make redundant removed from the hosts' callers | open |
+
+Not in this line: GC in the hosts (no host path collects), the environment node's cancel and safe-point
+hooks, and the client itself (its send guard stays a premise, now `send_ok`).
+
 ## 8. Records
 
 | Date | What | Check |
@@ -618,3 +680,4 @@ already the one above.
 | 2026-12-03 | M6c, first half (§7.15): `msg_logs.rs` (`theorem_logs_msg_behavior`), `theorem_exec_tikv_msg_behavior`, `theorem_chosts_tikv_msg_behavior` | `msg_logs` 6/0; whole crate 10,803/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative control `m6c-told` fails as it must (a told commit not known to be in a reply: the secondary's commit request cannot be sent) |
 | 2026-12-03 | gate on `168aeb2f` (M3-c to M3-f, the `req_of` binding, M4, M6c first half) | green, 10,803/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-168aeb2f`) |
 | 2026-12-03 | merge gate on `0ccbf295` (`origin/main` merged in: the Qdrant QD16/QD17 line) | green, 10,862/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-merge-0ccbf295`); merged into `main` |
+| 2026-12-03 | W1 (§7.16): `msg_stamp.rs`, `theorem_stamp_msg` (the run theorem's core on the specification with messages, every store action); the survey of the hosts and the plan W2–W8 | `msg_stamp` 17/0 at the default rlimit; negative controls 6/6 fail as they must (`w1-rx`, `w1-cancel`, `w1-told`, `w1-sp`, `w1-local`, `w1-late`: a segment whose request nobody sent; an async prewrite of a cancelled transaction; a decision without every acknowledgement; the safe-point promise dropped; the store's own check dropped; a reply from a segment stamped after the send) |

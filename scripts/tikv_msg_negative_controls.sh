@@ -81,6 +81,18 @@ run m4-sp protocol/TiKV/msgs.rs "a='        Req::Gc { sp } => e.safe_point >= sp
 run m4-stale protocol/TiKV/model.rs "a='&& u != t ==> s.commits[u] > s.commits[t]),'; assert s.count(a)==1; s=s.replace(a,'&& u != t ==> s.commits[u] > s.safe_point),')" "--verify-module protocol::TiKV::compose"
 # [M6c] a commit told by the primary not known to be in a reply: the commit request of a secondary cannot be sent
 run m6c-told protocol/TiKV/msg_logs.rs "a='    &&& forall|t: int| #[trigger] abs(cfg, ms.ds).commit_auth.dom().contains(t) ==>\n        ms.reps.contains(Rep::Committed { txn: t, ts: abs(cfg, ms.ds).commit_auth[t] })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_logs"
+# [W1] a store's segment whose request nobody sent before its stamp
+run w1-rx protocol/TiKV/msg_stamp.rs "a='    &&& forall|i: int, e: int| 0 <= i < cfg.n && 0 <= e < nsegs(logs, i) && req_of(lab(logs, i, e)) is Some ==>\n        #[trigger] seg_sent(logs, stamp, sends, i, e)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_stamp"
+# [W1] an async prewrite requested for a transaction the client cancels
+run w1-cancel protocol/TiKV/msg_stamp.rs "a='begun_by(cfg, logs, stamp, tau, t) && never_cancelled(cfg, logs, t),'; assert s.count(a)==1; s=s.replace(a,'begun_by(cfg, logs, stamp, tau, t),')" "--verify-module protocol::TiKV::msg_stamp"
+# [W1] a decision sent without every key's async prewrite acknowledged before it
+run w1-told protocol/TiKV/msg_stamp.rs "a='            &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> told_le(cfg, logs, stamp, tau, t, k, ts)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_stamp"
+# [W1] the clients' promise on the safe point dropped
+run w1-sp protocol/TiKV/msg_stamp.rs "a='    &&& sp_admitted(cfg, logs, sched)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_stamp"
+# [W1] the store's own check before it acts on a request dropped
+run w1-local protocol/TiKV/msg_stamp.rs "a='    &&& req_of(l) is Some ==> handle_local(cfg, pre(logs, i, e), l.action, l.ev)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_stamp"
+# [W1] a reply the client relies on sent by a segment stamped after the send
+run w1-late protocol/TiKV/msg_stamp.rs "a='    exists|j: int, e: int| #[trigger] produces(cfg, logs, j, e, r) && stamp[j][e] < tau\n'; assert s.count(a)==1; s=s.replace(a,'    exists|j: int, e: int| #[trigger] produces(cfg, logs, j, e, r)\n')" "--verify-module protocol::TiKV::msg_stamp"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

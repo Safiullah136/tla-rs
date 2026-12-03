@@ -14,3 +14,4 @@ pub mod dist_spec; // [DS] the distributed specification in one place: node stat
 pub mod msg_locks; // [DS-M5] what the prewrite replies and the issued commit timestamps say, in the form that stays true
 pub mod msg_spec; // [DS-M1] the distributed specification with messages: requests and replies carry the evidence; it refines dist_spec.rs
 pub mod msg_logs; // [DS-M6c] certified logs under an admitted schedule are a behaviour of msg_spec.rs (first slice)
+pub mod msg_stamp; // [DS-W1] the run theorem's core on msg_spec.rs, for every store action
