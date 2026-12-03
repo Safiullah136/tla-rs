@@ -19,6 +19,8 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | K4 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5 (moves); witnessed at the CSM level (W10); a premise of the refinement |
 | K5 | P2 (every shard has a source of truth) | the pin | not searched yet | from QD12-5; witnessed at the CSM level (W11); a premise of the refinement |
 | L12 | availability (a deactivation rejected) | the pin | not searched yet | from QD12-5g; read, no witness; needs a move left over from an earlier resharding (K3, K5); low priority |
+| L13 | P1 (a partially applied operation is never rejected) | the pin | #11696, opened 2026-11-24 (the authors' proptest, on a state they say a real cluster cannot reach) | known upstream; from QD16 (the widened probe W13, 1,884 crash points) eight days later; W14 reaches it by accepted operations only |
+| L14 | P1 (a partially applied operation is never rejected) | the pin | not searched yet (same mechanism as #11696) | from QD17-4c (the proof's premise `set_one`); **witnessed 2026-12-03 (W15)**: rejected on replay after 5, 6, 7 of 9 actions ("Not found: shard 2"); L13's mechanism through `SetShardReplicaState` |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
 
@@ -381,3 +383,131 @@ deactivation aborts the resharding before the list is made. The rejection theref
 of the resharding in progress, before a listed move that is: a move left registered by an earlier resharding (K3,
 K5). Not witnessed. The model accepts the deactivation (it aborts all the moves, in no order); the refinement is
 stated for accepted plans, so this lead is no premise of it.
+
+## Findings from the widened replay probe (QD16, 2026-12-02)
+
+`roadmap.md` §16; output in `evidence/qd16-p1-wide.txt`.
+
+### L13: removing a replica of the shard a scale-up is filling is rejected on replay
+
+P1 again: a partially applied operation is never rejected on replay. During a scale-up the new shard can have a
+second replica (a move or a transfer into it on a peer other than the resharding's). Removing one of its replicas
+(`UpdateCollection` with a `Remove` change) is accepted; the plan has nine actions: it aborts what the replica takes
+part in, and with it the resharding, and the abort of a scale-up drops the new shard. After a crash past that action
+and before the plan's end (after 4 to 7 of the 9 actions), the replay looks the shard up, does not find it, and is
+rejected: "Shard 2 of alpha not found". The rest of the plan is never applied on that peer.
+
+Smallest context W13 reports: a scale-up started; `move start 0@42->2@43`; then `remove 2@43`.
+
+```
+W13 [one replica, auto, up]: in [start; move start 0@42->2@43] op [remove 2@43]: crash after 4 of 9: REJECTED (Bad request: Shard 2 of alpha not found) | crash after 5 of 9: ... | crash after 6 of 9: ... | crash after 7 of 9: ...
+```
+
+It is E1's shape (a replica removal that undoes its own guard) with another guard: the shard's existence, not the
+last source of truth.
+
+**Witness W14** (`witness/w14_remove_filled_replica.rs`, on the pin; output in
+`evidence/qd16-w14-remove-filled-replica.txt`). The plan, and what the peer holds after each rejected replay:
+
+```
+before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Resharding] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+action 1: InvalidateCleanLocalShards    action 2: RevertHashRing    action 3: SetShardNumber 2
+action 4: DropShard 2                   action 5: SetReshardingState None
+action 6: StopTransferDriver            action 7: RevertProxyShard 0
+action 8: UnregisterTransfer (Abort)    action 9: RemoveReplica 2@43
+goal:   shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+crash after 4: REJECTED; left: shards 0 1 | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 2
+crash after 5, 6, 7: REJECTED; left: shards 0 1 | transfers [0@42->2@43] | resharding none | shard_number 2
+```
+
+So the peer keeps a registered move that names a shard it dropped (K3's state), after a crash at 4 the resharding's
+state too, and up to action 7 the proxy on the move's source shard. The other peers reach the goal: the peer that
+crashed disagrees with them (P3) until some later operation clears it.
+
+**How the new shard gets a second replica.** Only by a move into it on another peer. During a scale-up the new
+shard's replica stays `Resharding` through all three stages, and an ordinary transfer of the new shard is rejected
+("Shard 2 is not active on peer 42") at each of them (W14, case d). A move whose destination peer has no replica of
+the new shard creates one, in `Resharding`. With only the resharding's own replica, the removal is rejected at the
+start ("must have at least one active replica"; case c), so there is nothing to replay.
+
+**Who can issue it.** Two calls of the public cluster API (`src/common/collections.rs`, `do_update_collection_cluster`):
+`replicate_shard` with `to_shard_id` and the resharding method (checked there: the shard and the two peers exist),
+then `drop_replica` (checked there: the shard and the peer exist). The start of a resharding is behind
+`is_resharding_enabled`. What Qdrant's own orchestration of a resharding issues is not in the open tree at the pin
+(the driver is not there), so whether it ever fills a second replica of the new shard was not determined.
+
+**Upstream.** #11696, "Consensus replay rejected after resharding-up abort drops the shard during replica removal",
+opened 2026-11-24 by a maintainer from a seed of `replay_after_crash_converges`: the same plan (eight actions there,
+no proxy to revert), the same crash point, the same message, the same leftover. The issue says its generated state
+cannot occur in a real cluster (a resharding transfer with no target shard) and that "a valid resharding transfer"
+could reach the same path; W14's case (a) is one, built from accepted operations. It proposes to refuse the removal
+of a replica of the shard a scale-up targets (A), or to tolerate the missing shard on replay (B), and says the open
+#11679 does not cover the case. Found there eight days before this probe: it counts as known, not as ours.
+
+One more thing W14 shows, not a P1 matter: with the second replica present, removing the resharding's **own** replica
+(`remove 2@42`) is accepted with a one-action plan and does not abort the resharding, which goes on naming peer 42.
+Read, not followed up.
+
+### L9 and E1b by new routes
+
+- **L9** (a start whose destination already is in a transfer state is rejected on replay): the destination needs no
+  snapshot recovery to be in a transfer state. A move into a replica, then an ordinary transfer to the same replica
+  (or the other way round), does it: 820 bad crash points, e.g. `move start 0@42->1@43` then `transfer start
+  1@42->43`, rejected after 1 of 3 actions with "Shard 1 is already involved in transfer 42 -> 43".
+- **E1 / E1b** (a replayed removal or deactivation of a transfer's source is rejected): with a move beside the
+  ordinary transfer in a scale-down, 128 bad crash points, e.g. `transfer start 0@42->43; move start 1@42->0@43` then
+  `deactivate 0@42`, rejected after 2 to 4 of 5 actions.
+
+## Findings from the proof of P1 with moves registered (QD17, 2026-12-03)
+
+`roadmap.md` §17.
+
+### L14: deactivating a replica of the shard a scale-up is filling, where the replica is in a move
+
+L13's mechanism reached through `SetShardReplicaState` instead of a removal. A deactivation aborts the resharding
+first only when the replica **is in a resharding state**. A replica of the new shard that a move names and that is
+in another state (for example the move's destination after a later state change that aborts nothing) is deactivated
+by the other path: Qdrant lists the replica's transfers and aborts each; the move's abort aborts the resharding in
+progress, and the abort of a scale-up drops the new shard, the replica's own. After a crash past the drop and the
+`SetReshardingState None` action and before the plan's end, the replay finds neither the shard nor a resharding that
+names it, and is rejected ("Shard ... not found"), as in L13. The plan's last action, which sets the replica's
+state, also names a shard the plan itself dropped.
+
+Where it shows in the proof: QD17-4c proves a deactivation that aborts the replica's one move only where the
+replica's shard is not the one a scale-up fills (`set_one`, last clause). Without the clause the crash points after
+the drop do not satisfy `set_good`. This is the second premise (no removal of a replica of the shard a scale-up
+fills) stated for a deactivation.
+
+**Witness W15** (`witness/w15_deactivate_filled_replica.rs`, on the pin; output in
+`evidence/qd17-w15-deactivate-filled-replica.txt`). A scale-up started, `move start 0@42->2@43` (the new shard's
+second replica, in `Resharding`), one state change of that replica that aborts nothing, then `deactivate 2@43`. The
+state change was tried with every replica state; each is accepted with a one-action plan.
+
+```
+before: shards 0[42:Active] 1[42:Active] 2[42:Resharding,43:Partial] | transfers [0@42->2@43] | resharding Up/MigratingPoints | shard_number 3
+action 1: InvalidateCleanLocalShards    action 2: RevertHashRing    action 3: SetShardNumber 2
+action 4: DropShard 2                   action 5: SetReshardingState None
+action 6: StopTransferDriver            action 7: RevertProxyShard 0
+action 8: UnregisterTransfer (Abort)    action 9: SetReplicaState 2@43 Dead
+goal:   shards 0[42:Active] 1[42:Active] | transfers [] | resharding none | shard_number 2
+crash after 5, 6, 7: REJECTED (Not found: shard 2); left: shards 0 1 | transfers [0@42->2@43] | resharding none | shard_number 2
+```
+
+- **Bad with the replica in** `Partial`, `PartialSnapshot`, `Recovery`, `ActiveRead`, `ManualRecovery`: three crash
+  points each, the same plan and the same leftover as L13 (a registered move that names a dropped shard).
+- **Not accepted with the replica in** `Active`, `Initializing`, `Listener`, `ReshardingScaleDown`: "Cannot
+  deactivate the last active replica 43 of shard 2" (the resharding's own replica, in `Resharding`, does not count
+  as a source of truth). Nothing to replay.
+- **Control, the replica still in** `Resharding`: the deactivation aborts the resharding first (eight actions,
+  `SetReshardingState None` last); no crash point is bad.
+- **One crash point fewer than L13.** After action 4 the shard is gone and the resharding still names it; the
+  deactivation has a branch for exactly that (shard missing, new state `Dead`, the resharding in progress fills the
+  shard: replan the abort), so the replay is accepted. A removal has no such branch (W14: bad after 4 as well).
+  After action 5 the resharding is gone too and the branch no longer applies.
+- Action 9 sets the state of a replica of the shard action 4 dropped.
+
+Not run on the pin; no upstream search beyond #11696, which covers the removal.
+
+A separate note, not a P1 matter: a deactivation of a replica in **two** registered moves is always rejected where a
+resharding is in progress. The first move's abort aborts the resharding, which unregisters the second move; the
+second listed name is then not found (L12's mechanism, here on every order). QD17-4c's premise is one move.

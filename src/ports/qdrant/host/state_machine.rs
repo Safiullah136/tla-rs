@@ -17,6 +17,7 @@ use crate::protocol::Qdrant::model as qm;
 use crate::protocol::Qdrant::safety as qs;
 use crate::ports::qdrant::replay as rp;
 use crate::ports::qdrant::agree;
+use crate::ports::qdrant::wide; // [QD17-5]
 use super::events;
 use super::events::{Event, EnvOp};
 
@@ -48,6 +49,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 && (old(self).host_inv() ==> final(self).host_inv()),
             applied_one(*old(self), *final(self), *operation, r), // [QD5a-1]
             retried_one(*old(self), *final(self), *operation, r), // [QD5a-2]
+            retried_w(*old(self), *final(self), *operation, r), // [QD17-5]
             stuttered_one(*old(self), *final(self), *operation, r), // [QD5a-3]
             p3_one(*old(self), *final(self), *operation, r), // [QD5c-3]
     {
@@ -57,6 +59,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         let ghost pre = self.host_inv() && qs::inv(view(s0)) && op is Some && premises_w(s0, op.unwrap());
         let ghost pre2 = self.host_inv() && rp::p1_scope(s0, ctx, *operation);
         let ghost pre3 = self.host_inv() && local_op(*operation);
+        let ghost pre4 = self.host_inv() && wide::w_scope(s0, ctx, *operation); // [QD17-5]
 
         let plan = self.plan_operation(operation)?;
 
@@ -82,6 +85,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre == (old(self).host_inv() && qs::inv(view(s0)) && op is Some && premises_w(s0, op.unwrap())),
                 pre2 == (old(self).host_inv() && rp::p1_scope(s0, ctx, *operation)),
                 pre3 == (old(self).host_inv() && local_op(*operation)),
+                pre4 == (old(self).host_inv() && wide::w_scope(s0, ctx, *operation)), // [QD17-5]
+                pre4 ==> wide::w_ok(s0, ctx, *operation) && in_slice_w(plan.actions@)
+                    && qa::apply_all(view(s0), acts_view_w(plan.actions@)) == qa::on_coll(view(s0), wide::w_view(s0, *operation).unwrap().0, wide::w_goal(s0, *operation))
+                    && crate::ports::qdrant::reshard::traj_by(view(s0), wide::w_view(s0, *operation).unwrap().0, plan.actions@, wide::w_pts(s0, ctx, *operation))
+                    && rp::keeps_aliases_and_peers(plan.actions@),
                 pre3 ==> all_local(plan.actions@),
                 pre2 || pre3 ==> hsteps(hview(s0), plan.actions@) == agree::p3_next(s0, ctx, *operation), // [QD5c-3]
                 self.state_machine == sm,
@@ -101,7 +109,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre2 ==> rp::p1_accepts(s0, ctx, *operation) && in_slice_w(plan.actions@)
                     && rp::strip(acts_view_w(plan.actions@)) == rp::p1_acts(s0, *operation)
                     && rp::p1_keeps(*operation, plan.actions@),
-                pre || pre2 || pre3 ==> in_slice_w(plan.actions@) && coupled(cache, s0) && sm.machine.spec_state() == cache
+                pre || pre2 || pre3 || pre4 ==> in_slice_w(plan.actions@) && coupled(cache, s0) && sm.machine.spec_state() == cache
                     && sm.machine.spec_context() == ctx
                     && on_trajectory(s0, plan.actions@, i as int, self.storage()),
             decreases plan.actions.len() - i,
@@ -110,7 +118,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             let ghost before = self.storage();
             let ghost m_before = *self;
             proof {
-                if pre || pre2 || pre3 {
+                if pre || pre2 || pre3 || pre4 {
                     assert(act_view_w(plan.actions@[i as int]) is Some);
                     lemma_hsteps_take(hview(s0), plan.actions@, i as int);
                 }
@@ -124,12 +132,15 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 // An action may have persisted only part of its work. Retry from applied state.
                 self.invalidate_state_machine();
                 proof {
-                    if pre || pre2 || pre3 {
+                    if pre || pre2 || pre3 || pre4 {
                         let s1 = self.storage();
                         let k = if hview(s1) == hview(before) { i as int } else { i as int + 1 };
                         assert(on_trajectory(s0, plan.actions@, k, s1));
                         if pre2 {
                             rp::lemma_crash_point(s0, s1, plan.actions@, k, *operation);
+                        }
+                        if pre4 { // [QD17-5] a crash point of the plan
+                            wide::lemma_w_crash(s0, s1, ctx, *operation, plan.actions@, k);
                         }
                         if pre3 { // [QD5a-3] local actions: the view stays
                             lemma_all_local(view(s0), plan.actions@, k);
@@ -149,7 +160,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         }
 
         proof {
-            if pre || pre2 || pre3 {
+            if pre || pre2 || pre3 || pre4 {
                 assert(plans_in_slice(seq![plan])) by { assert(seq![plan][0] == plan); }
                 // [QD5d] storage is where the plan's actions lead from the cache
                 let acts = plan.actions@;
@@ -163,7 +174,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         }
         self.finish_state_machine(std::slice::from_ref(operation), std::slice::from_ref(&plan));
         proof {
-            if pre || pre2 || pre3 {
+            if pre || pre2 || pre3 || pre4 {
                 let acts = plan.actions@;
                 assert(acts.take(acts.len() as int) =~= acts);
                 assert(seq![plan].drop_last() =~= Seq::<Plan>::empty());
@@ -173,6 +184,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 lemma_hsteps_view(hview(s0), acts);
                 if pre2 {
                     rp::lemma_crash_point(s0, self.storage(), acts, acts.len() as int, *operation);
+                }
+                if pre4 { // [QD17-5] the whole plan
+                    wide::lemma_w_crash(s0, self.storage(), ctx, *operation, acts, acts.len() as int);
                 }
                 if pre3 {
                     lemma_all_local(view(s0), acts, acts.len() as int);
@@ -209,6 +223,14 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     && rp::strip(acts_view_w(r.unwrap().actions@)) == rp::p1_acts(old(self).storage(), *operation)
                     && rp::p1_keeps(*operation, r.unwrap().actions@)
             },
+            // [QD17-5] P1 with moves registered (`ConsensusStateMachine::plan`), carried from the cache to storage
+            old(self).host_inv() && wide::w_scope(old(self).storage(), old(self).toc.spec_node_context(), *operation) ==> {
+                &&& r is Ok <==> wide::w_ok(old(self).storage(), old(self).toc.spec_node_context(), *operation)
+                &&& r is Ok ==> in_slice_w(r.unwrap().actions@)
+                    && qa::apply_all(view(old(self).storage()), acts_view_w(r.unwrap().actions@)) == qa::on_coll(view(old(self).storage()), wide::w_view(old(self).storage(), *operation).unwrap().0, wide::w_goal(old(self).storage(), *operation))
+                    && crate::ports::qdrant::reshard::traj_by(view(old(self).storage()), wide::w_view(old(self).storage(), *operation).unwrap().0, r.unwrap().actions@, wide::w_pts(old(self).storage(), old(self).toc.spec_node_context(), *operation))
+                    && rp::keeps_aliases_and_peers(r.unwrap().actions@)
+            },
             local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@), // [QD5a-3]
             // [QD5c-3] P3's determinism (`ConsensusStateMachine::plan`), carried from the cache to storage
             old(self).host_inv() && agree::p3_scope(old(self).storage(), old(self).toc.spec_node_context(), *operation) ==> {
@@ -223,6 +245,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             if old(self).host_inv() {
                 rp::lemma_p1_same_hview(self.cache(), self.storage(), self.toc.spec_node_context(), *operation);
                 agree::lemma_p3_same_hview(self.cache(), self.storage(), self.toc.spec_node_context(), *operation); // [QD5c-3]
+                wide::lemma_w_same_hview(self.cache(), self.storage(), self.toc.spec_node_context(), *operation); // [QD17-5]
             }
         }
         log::debug!("Consensus state machine operation {operation:?}: {plan:?}");

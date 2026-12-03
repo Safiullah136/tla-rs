@@ -464,6 +464,21 @@ Contracts QD12 adds (gate-condition taxonomy):
 | a removed or deactivated replica takes part in no move, or in moves (with or without an ordinary transfer, QD12-5h), on a cluster with the cancellation fix; or it is deactivated in a resharding state and its moves all belong to the resharding in progress (QD12-5g; QD12-5e/5f: exactly one move; QD12-5d: in none; before: no move registered at all) | 3a | `couple.rs` (`touch_free`, `touch_ok`, `touch_related`, `touched_dead`) |
 | P1's scope: no move is registered | 3a | `replay.rs` (`meta_p1_scope`, `calm`) |
 | `transfers_of_replica` (trusted): its no-repeat clause is stated of the matching transfers (two moves may share a name) | 1b | `support_specs.rs` |
-| `plan_set_shard_replica_state` verifies with `rlimit(40)` | — | `plan.rs` |
+| `plan_set_shard_replica_state` verifies with `rlimit(80)` (40 until QD17-4a: a fourth case in the loop's invariant) | — | `plan.rs` |
 | `apply_entries_impl` verifies with `rlimit(60)` | — | `host/entry.rs` |
 | `set_keeps`, `rs_free` (premises) and `rs_next` (agreement) are opaque: only the plans' proofs reveal them, so the host's proofs do not unfold the resharding steps | — | `couple.rs`, `agree.rs` |
+
+**QD17 (2026-12-02/03): P1 for resharding and moves.** No ported line changed. The plans gained contracts and proof
+blocks only: the five resharding plans, `plan_transfer` and the abort plans, `plan_set_shard_replica_state`,
+`plan_replica_changes`, `plan_update_collection`; `ConsensusStateMachine::plan` and `plan_collection_meta` state the
+four kinds in one form; `plan_operation` and `apply_with_state_machine` carry it to storage (`retried_w`). New
+port-owned files: `replay_rs.rs` (the replay tests by trajectory), `wide.rs` (the one form, the retry lemma); new
+port-owned function: `host/retry.rs`, `apply_until_done_w`. No new trusted code and no new trusted contract.
+
+| scope or premise added | category | where |
+|---|---|---|
+| `rmove`: a resharding transfer has `sync: true`, as Qdrant builds it (`src/common/collections.rs`); then a move's name determines its transfer (QD17-4a) | 3a | `couple.rs` (`rmove`, `lemma_move_name`) |
+| P1 with moves registered, a resharding's abort and a move's abort: the resharding's key fits the sharding method (a clause of P2 no action of an abort touches) | premise | `reshard.rs` (`rs_pre`, `mv_pre`, `fit`) |
+| the same, an operation on a move: a shard is under one key; a start's destination, if in a transfer state, is in this resharding's (L9 for a move) | premise | `reshard.rs` (`mv_pre`) |
+| the same, a deactivation or a removal: no ordinary transfer in the collection (the first premise); the replica in at most one move, which is aborted, and then not on the shard a scale-up fills (the second premise; L13, L14); the cancellation fix on every peer where a move names the replica (always, for a removal) | premise, 3a | `reshard.rs` (`set_pre`, `set_one`, `set_needs_fix`, `rm_pre`) |
+| the same, a removal that aborts a move: the abort does not make the removed replica its shard's last source of truth (fails only at a state P2 excludes) | premise | `reshard.rs` (`rm_stable`) |

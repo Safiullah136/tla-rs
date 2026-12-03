@@ -16,6 +16,7 @@ use crate::protocol::Qdrant::types as m;
 use crate::protocol::Qdrant::safety as qs;
 use crate::protocol::Qdrant::actions as qa;
 use crate::ports::qdrant::replay as rp;
+use crate::ports::qdrant::wide; // [QD17-5]
 
 pub mod action_applier;
 pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
@@ -267,6 +268,33 @@ pub open(crate) spec fn retried_one<C: CollectionContainer>(
         &&& r is Err ==> (s1 == s0 && !rp::p1_accepts(s0, ctx, o) && !m1.state_machine.needs_reload)
             || (m1.state_machine.needs_reload && rp::p1_accepts(s0, ctx, o)
                 && rp::traj_point(view(s0), acts, view(s1)) && rp::p1_kept(s0, s1, o))
+    }
+}
+
+/// [QD17-5] One attempt at an operation of the wide scope (`wide.rs`, `w_scope`: a resharding operation, an operation
+/// on a move, a replica-state change, one replica removal, with moves registered, under the operation's premise),
+/// from any state where the driver's invariant holds, a retry after a crash included:
+/// - the invariant holds again;
+/// - on success, the plan was accepted and storage's collection is where the plan leads;
+/// - on failure, either the plan was rejected, storage is unchanged and the cache is not marked; or an action failed,
+///   the cache is marked for reloading, and storage stopped at a crash point of the plan (`w_at`: a state from which
+///   the replay is fine).
+/// A success and a crash keep the aliases and the peers.
+pub open(crate) spec fn retried_w<C: CollectionContainer>(
+    m0: ConsensusManager<C>,
+    m1: ConsensusManager<C>,
+    o: ConsensusOperations,
+    r: StorageResult<bool>,
+) -> bool {
+    let s0 = m0.storage();
+    let s1 = m1.storage();
+    let ctx = m0.toc.spec_node_context();
+    m0.host_inv() && wide::w_scope(s0, ctx, o) ==> {
+        &&& m1.host_inv()
+        &&& r is Ok ==> wide::w_ok(s0, ctx, o) && view(s1) == wide::w_end(s0, ctx, o) && wide::w_kept(s0, s1)
+        &&& r is Err ==> (s1 == s0 && !wide::w_ok(s0, ctx, o) && !m1.state_machine.needs_reload)
+            || (m1.state_machine.needs_reload && wide::w_ok(s0, ctx, o)
+                && wide::w_at(s0, ctx, o, view(s1)) && wide::w_kept(s0, s1))
     }
 }
 
