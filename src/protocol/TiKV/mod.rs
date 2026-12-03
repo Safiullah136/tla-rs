@@ -11,4 +11,5 @@ pub mod t3a_instance; // [T3a] a positive witness: one behaviour through Prewrit
 pub mod run; // [TIO-5] the run theorem's spec-level core: the facts evidence claims, kept by the spec's steps
 pub mod gc_instance; // [GC-2] a positive witness: one behaviour through AdvanceSafePoint / GcVersion / GcNeutral / GcDelete / GcFence
 pub mod dist_spec; // [DS] the distributed specification in one place: node state, node action, the system's step; it refines model.rs (docs/ghost-log/tikv/dist-spec.md)
+pub mod msg_locks; // [DS-M5] what the prewrite replies and the issued commit timestamps say, in the form that stays true
 pub mod msg_spec; // [DS-M1] the distributed specification with messages: requests and replies carry the evidence; it refines dist_spec.rs

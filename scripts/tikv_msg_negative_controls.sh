@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Negative controls for the TiKV message specification (docs/ghost-log/tikv/dist-spec.md 7): each mutation removes a
 # premise or a clause, and verification of the module must then fail (1 errors). Runs them in parallel on copies of src/.
+#   scripts/tikv_msg_negative_controls.sh [CONTROL ...]     (no argument: all of them)
 W=$(cd "$(dirname "$0")/.." && pwd)
 VERUS=${VERUS:-$HOME/.local/verus-shim/verus-1018}
 B=${TMPDIR:-/dev/shm}/tikv-msg-nc-$$
 rm -rf $B; mkdir -p $B
+WANT=" $* "; RAN=""
 run() { # name file python-mutation modules
+  if [ "$WANT" != "  " ] && [ "${WANT#* $1 }" = "$WANT" ]; then return; fi
+  RAN="$RAN $1"
   d=$B/$1; mkdir -p $d; cp -r $W/src $d/src
   python3 - "$d/src/$2" <<PY
 import sys
@@ -17,12 +21,22 @@ PY
 }
 run nc1 ports/tikv/surface/msg_run.rs "a='        net_req(cfg, runs), net_rep(cfg, runs), client_ok(cfg, runs[cfg.n]),\n    ensures req_ok(cfg, runs),'; assert s.count(a)==1; s=s.replace(a,'        net_req(cfg, runs), client_ok(cfg, runs[cfg.n]),\n    ensures req_ok(cfg, runs),')" "--verify-module ports::tikv::surface::msg_run"
 run nc2 protocol/TiKV/msgs.rs "a='e.initial_floor.dom().contains(t) && e.tickets.dom().contains(t) && e.tickets[t] == ts,'; assert s.count(a)==1; s=s.replace(a,'e.initial_floor.dom().contains(t),')" "--verify-module protocol::TiKV::msg_spec"
-run nc3 protocol/TiKV/msg_spec.rs "a='            && (s.tickets[t] == ts || ts < s.lower[t]),'; assert s.count(a)==1; s=s.replace(a,'            && s.tickets[t] == ts,')" "--verify-module protocol::TiKV::msg_spec"
+run nc3 protocol/TiKV/msg_locks.rs "a='    &&& ((s.tickets.dom().contains(t) && s.tickets[t] == ts) || ts < s.lower[t]\n'; assert s.count(a)==1; s=s.replace(a,'    &&& ((s.tickets.dom().contains(t) && s.tickets[t] == ts)\n')" "--verify-module protocol::TiKV::msg_locks"
 run nc4 ports/tikv/surface/msg_run.rs "a='        &&& (cmd is Commit || cmd is Prewrite ==> exists|e1: int| #[trigger] sendable(cfg, r, y, e1, cmd))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::surface::msg_run"
 # [M6b] the log's certificate no longer holds a label to its opener: the Recv theorem must fail
 run nc5 protocol/TiKV/ghost_log.rs "a='            Some(CEntry::Recv(_, m)) => req_of(label) == Some(m),\n            _ => req_of(label) is None,'; assert s.count(a)==1; s=s.replace(a,'            _ => true,')" "--verify-module ports::tikv::surface::msg_run"
 # [M6b] a segment opens with a Tick whatever its label: the segment lemma must fail
 run nc6 protocol/TiKV/ghost_log.rs "a='        Some(m) => Entry::Recv(cfg.n, m),'; assert s.count(a)==1; s=s.replace(a,'        Some(m) => Entry::Tick,')" "--verify-module protocol::TiKV::ghost_log"
+# [M5] the client is issued a commit timestamp without every key's prewrite acknowledged
+run m5-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k })\n}'; assert s.count(a)==1; s=s.replace(a,'}')" "--verify-module protocol::TiKV::msg_locks"
+# [M5] a client asks for a second commit timestamp while its first may be the ticket
+run m5-twice protocol/TiKV/msg_locks.rs "a='    &&& forall|ts0: int| !#[trigger] issued.contains((t, ts0))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
+# [M5] an issued commit timestamp said to be the ticket whatever became of the transaction (a resolver aborted it)
+run m5-aborted protocol/TiKV/msg_locks.rs "a='        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'        || s.commits.dom().contains(t) || t <= s.safe_point)')" "--verify-module protocol::TiKV::msg_locks"
+# [M5] the acknowledged locks said to stand whatever fence an unacknowledged key carries
+run m5-fence protocol/TiKV/msg_locks.rs "a='    settled(s, t) || fenced_unlocked(s, reps, t)\n        || forall'; assert s.count(a)==1; s=s.replace(a,'    settled(s, t)\n        || forall')" "--verify-module protocol::TiKV::msg_locks"
+# [M5] an escape the primary store cannot refute on its own state (the client's cancellation)
+run m5-escape protocol/TiKV/msg_locks.rs "a='        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point || s.cancelled.contains(t))')" "--verify-module protocol::TiKV::msg_spec"
 wait
-for n in nc1 nc2 nc3 nc4 nc5 nc6; do echo "$n: $(cat $B/$n/result)"; done
+for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

@@ -46,6 +46,8 @@ pub enum Rep {
     Committed { txn: int, ts: int },
     /// [M2] The primary store tells that `txn` is aborted.
     Aborted { txn: int },
+    /// [M5] A store acknowledges the classic prewrite of `key` for `txn`: it left the transaction's lock there.
+    Prewritten { txn: int, key: int },
 }
 
 /// What a request says of the rest of the system.

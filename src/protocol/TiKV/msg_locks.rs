@@ -1,0 +1,250 @@
+//! [DS-M5] What the prewrite replies and the issued commit timestamps say of the system, in the form that stays true
+//! (docs/ghost-log/tikv/dist-spec.md §7.8). Stated on the transaction model's state and the network's two records;
+//! `msg_spec.rs` carries them in its invariant.
+//!
+//! The model's `IssueCommit` reads, at the moment the timestamp is issued, that every key of the transaction is locked
+//! by it. No single reply says so: a store knows its own keys, and a lock that stood when its store replied can be
+//! gone later. What the replies do say, together, is `locks_kept`: of the keys whose prewrite was acknowledged, all
+//! are still held as they were acknowledged, unless the transaction is settled (aborted, committed, cancelled, or
+//! below the safe point) or a key not yet acknowledged carries a fence. With every key acknowledged the fence case is
+//! empty, so a client holding all the acknowledgements knows: the locks all stand, or the transaction is settled.
+//! A timestamp issued to a settled transaction is useless for good (`ticket_good`'s escapes), and the primary store
+//! refutes each escape on its own state before it commits.
+use vstd::prelude::*;
+use super::model::*;
+use super::msgs::Rep;
+
+verus! {
+
+/// The transaction can no longer be committed by a timestamp issued now: decided, cancelled, or collected past.
+pub open spec fn settled(s: State, t: int) -> bool {
+    s.aborted.contains(t) || s.commits.dom().contains(t) || s.cancelled.contains(t) || t <= s.safe_point
+}
+
+/// The lock a classic prewrite leaves, as it left it: the transaction's, not pessimistic, no async minimum, no
+/// conflict point of its own (an optimistic write's conflict point is the start).
+pub open spec fn held(s: State, t: int, k: int) -> bool {
+    owns(s, t, k) && !s.pess.dom().contains(k) && !s.mins.dom().contains(k) && !s.cp.dom().contains((t, k))
+}
+
+/// A key of `t` whose prewrite no reply acknowledged carries a fence.
+pub open spec fn fenced_unlocked(s: State, reps: Set<Rep>, t: int) -> bool {
+    exists|k: int| #[trigger] s.fence.contains((t, k)) && !reps.contains(Rep::Prewritten { txn: t, key: k })
+}
+
+/// WHAT THE PREWRITE REPLIES SAY, TOGETHER.
+pub open spec fn locks_kept(s: State, reps: Set<Rep>, t: int) -> bool {
+    settled(s, t) || fenced_unlocked(s, reps, t)
+        || forall|k: int| #[trigger] reps.contains(Rep::Prewritten { txn: t, key: k }) ==> held(s, t, k)
+}
+
+/// Every action of the transaction model keeps it.
+pub proof fn lemma_locks_kept_stable(c: Config, s: State, a: Action, reps: Set<Rep>, t: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), locks_kept(s, reps, t),
+    ensures locks_kept(apply(c, s, a), reps, t),
+{
+    let n = apply(c, s, a);
+    if settled(s, t) {
+        super::safety::step_monotone(c, s, a);
+        assert(n.safe_point >= s.safe_point);
+        if s.commits.dom().contains(t) { assert(n.commits.dom().contains(t)); }
+        assert(settled(n, t));
+    } else if fenced_unlocked(s, reps, t) {
+        let k2 = choose|k: int| #[trigger] s.fence.contains((t, k)) && !reps.contains(Rep::Prewritten { txn: t, key: k });
+        // a fence goes only by its collection, below the safe point
+        assert(n.fence.contains((t, k2)));
+    } else {
+        // every acknowledged key held; no fence on a key of `t` at all (a fenced key is not owned)
+        assert forall|k: int| #[trigger] reps.contains(Rep::Prewritten { txn: t, key: k }) implies held(s, t, k) by {}
+        if !settled(n, t) {
+            assert forall|k: int| #[trigger] reps.contains(Rep::Prewritten { txn: t, key: k }) implies held(n, t, k) by {
+                assert(held(s, t, k));
+                assert(s.locks.dom().contains(k) && s.locks[k] == t);
+                match a {
+                    Action::ResolveAbort { txn: u, key: k2 } => {
+                        if u == t && k2 == k {
+                            // the rollback's ground is a fence: on a key not acknowledged
+                            assert(!s.abort_auth.contains(t));
+                            assert(fenced(c, s, t));
+                            let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
+                            assert(!owns(s, t, kf));
+                            assert(!reps.contains(Rep::Prewritten { txn: t, key: kf }));
+                            assert(fenced_unlocked(s, reps, t));
+                        }
+                    },
+                    Action::ResolveCommit { txn: u, key: k2 } => {
+                        if k2 == k { assert(u == t); assert(s.commits.dom().contains(t)); }
+                    },
+                    Action::CommitPrimary { txn: u } => {
+                        if c[u].primary == k { assert(u == t); }
+                    },
+                    Action::AbortPrimary { txn: u } => {
+                        if c[u].primary == k && owns(s, u, k) { assert(u == t); }
+                    },
+                    _ => {},
+                }
+            }
+        }
+    }
+}
+
+/// A classic prewrite's reply joins the acknowledgements: the lock it left is held, and a fence that stood stands on
+/// another key (a prewrite never writes over a fence).
+pub proof fn lemma_locks_kept_reply(c: Config, s: State, reps: Set<Rep>, t: int, k: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, Action::Prewrite { txn: t, key: k }), locks_kept(s, reps, t),
+    ensures locks_kept(apply(c, s, Action::Prewrite { txn: t, key: k }), reps.insert(Rep::Prewritten { txn: t, key: k }), t),
+{
+    let a = Action::Prewrite { txn: t, key: k };
+    let n = apply(c, s, a);
+    let reps2 = reps.insert(Rep::Prewritten { txn: t, key: k });
+    lemma_locks_kept_stable(c, s, a, reps, t);
+    assert(!s.fence.contains((t, k)));
+    if settled(n, t) {
+    } else if fenced_unlocked(n, reps, t) {
+        let k2 = choose|k2: int| #[trigger] n.fence.contains((t, k2)) && !reps.contains(Rep::Prewritten { txn: t, key: k2 });
+        assert(k2 != k);
+        assert(n.fence.contains((t, k2)) && !reps2.contains(Rep::Prewritten { txn: t, key: k2 }));
+    } else {
+        assert forall|k2: int| #[trigger] reps2.contains(Rep::Prewritten { txn: t, key: k2 }) implies held(n, t, k2) by {
+            if k2 == k {
+                assert(!s.locks.dom().contains(k));
+                assert(!s.pess.dom().contains(k));
+                assert(!s.mins.dom().contains(k));
+            } else {
+                assert(reps.contains(Rep::Prewritten { txn: t, key: k2 }));
+            }
+        }
+    }
+}
+
+/// A reply that is not an acknowledgement of `t`'s prewrite changes nothing for `t`.
+pub proof fn lemma_locks_kept_other(s: State, reps: Set<Rep>, r: Rep, t: int)
+    requires locks_kept(s, reps, t), !(r matches Rep::Prewritten { txn, .. } && txn == t),
+    ensures locks_kept(s, reps.insert(r), t),
+{
+    let reps2 = reps.insert(r);
+    if settled(s, t) {
+    } else if fenced_unlocked(s, reps, t) {
+        let k2 = choose|k2: int| #[trigger] s.fence.contains((t, k2)) && !reps.contains(Rep::Prewritten { txn: t, key: k2 });
+        assert(s.fence.contains((t, k2)) && !reps2.contains(Rep::Prewritten { txn: t, key: k2 }));
+    } else {
+        assert forall|k2: int| #[trigger] reps2.contains(Rep::Prewritten { txn: t, key: k2 }) implies held(s, t, k2) by {
+            assert(reps.contains(Rep::Prewritten { txn: t, key: k2 }));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The commit timestamps a client was issued
+// ---------------------------------------------------------------------------------------------------
+
+/// WHAT AN ISSUED COMMIT TIMESTAMP SAYS, in the form that stays true: it is the transaction's ticket, or it can never
+/// commit the transaction — it is below the transaction's floor (the floor never comes back), or the transaction is
+/// aborted, committed already, or below the safe point. The primary store refutes each of the four on its own state
+/// before it commits (its lock carries the floor and stands above the safe point; the status is its own).
+pub open spec fn ticket_good(s: State, t: int, ts: int) -> bool {
+    &&& s.lower.dom().contains(t)
+    &&& ((s.tickets.dom().contains(t) && s.tickets[t] == ts) || ts < s.lower[t]
+        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point)
+}
+
+pub proof fn lemma_ticket_good_stable(c: Config, s: State, a: Action, t: int, ts: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), ticket_good(s, t, ts),
+    ensures ticket_good(apply(c, s, a), t, ts),
+{
+    let n = apply(c, s, a);
+    super::safety::step_monotone(c, s, a);
+    assert(n.safe_point >= s.safe_point);
+    assert(s.lower.dom().contains(t) ==> t <= s.clock);
+    match a {
+        Action::Begin { txn } => { assert(txn != t); },
+        Action::PrewriteAsync { txn, key, min } => {
+            if key == c[txn].primary && txn == t { assert(n.lower[t] == raise(s.lower[t], min)); }
+        },
+        Action::PrewritePessimisticAsync { txn, key, min } => {
+            if key == c[txn].primary && txn == t { assert(n.lower[t] == raise(s.lower[t], min)); }
+        },
+        _ => {},
+    }
+    assert(n.lower.dom().contains(t) && n.lower[t] >= s.lower[t]);
+    if s.commits.dom().contains(t) { assert(n.commits.dom().contains(t)); }
+}
+
+/// The tickets the TSO issued (not the async decisions) are among the timestamps the clients were issued.
+pub open spec fn tickets_issued(s: State, issued: Set<(int, int)>) -> bool {
+    forall|t: int| #[trigger] s.tickets.dom().contains(t) && !s.async_decided.contains(t) ==> issued.contains((t, s.tickets[t]))
+}
+
+/// Kept by every action; `IssueCommit` adds its pair.
+pub proof fn lemma_tickets_issued_stable(c: Config, s: State, a: Action, issued: Set<(int, int)>)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), tickets_issued(s, issued),
+    ensures tickets_issued(apply(c, s, a), match a { Action::IssueCommit { txn, ts } => issued.insert((txn, ts)), _ => issued }),
+{
+    let n = apply(c, s, a);
+    let issued2 = match a { Action::IssueCommit { txn, ts } => issued.insert((txn, ts)), _ => issued };
+    assert forall|t: int| #[trigger] n.tickets.dom().contains(t) && !n.async_decided.contains(t) implies issued2.contains((t, n.tickets[t])) by {
+        match a {
+            Action::IssueCommit { txn, ts } => { if txn != t { assert(s.tickets.dom().contains(t)); } },
+            Action::DecideAsync { txn, ts } => { assert(txn != t); assert(s.tickets.dom().contains(t)); },
+            _ => { assert(s.tickets.dom().contains(t)); },
+        }
+    }
+}
+
+/// What the client reads before it asks for a commit timestamp, on the model's state: the transaction begun and not
+/// cancelled by it, no timestamp issued to it for the transaction yet, every key's prewrite acknowledged.
+pub open spec fn issue_ready(c: Config, s: State, reps: Set<Rep>, issued: Set<(int, int)>, t: int, ts: int) -> bool {
+    &&& c.dom().contains(t)
+    &&& s.lower.dom().contains(t)
+    &&& ts > s.clock
+    &&& !s.cancelled.contains(t)
+    &&& forall|ts0: int| !#[trigger] issued.contains((t, ts0))
+    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k })
+}
+
+/// THE CLIENT'S COMMIT TIMESTAMP IS GOOD EITHER WAY: a client that holds every key's acknowledgement and asks once
+/// either meets the model's guard (`IssueCommit` is enabled: the timestamp becomes the ticket), or the timestamp can
+/// never commit the transaction. There is no third case: a transaction that could still commit has all its locks.
+pub proof fn lemma_issue_void(c: Config, s: State, reps: Set<Rep>, issued: Set<(int, int)>, t: int, ts: int)
+    requires
+        config_ok(c), inv(c, s), locks_kept(s, reps, t), tickets_issued(s, issued),
+        issue_ready(c, s, reps, issued, t, ts),
+        !enabled(c, s, Action::IssueCommit { txn: t, ts }),
+    ensures ticket_good(s, t, ts),
+{
+    if !ticket_good(s, t, ts) {
+        assert(pending(s, t));
+        assert(!settled(s, t));
+        // no ticket: a TSO ticket would be one the client was issued, an async decision is a commit
+        if s.tickets.dom().contains(t) {
+            if s.async_decided.contains(t) { assert(s.commits.dom().contains(t)); }
+            else { assert(issued.contains((t, s.tickets[t]))); }
+            assert(false);
+        }
+        // no fence on an unacknowledged key: every key is acknowledged
+        if fenced_unlocked(s, reps, t) {
+            let k2 = choose|k: int| #[trigger] s.fence.contains((t, k)) && !reps.contains(Rep::Prewritten { txn: t, key: k });
+            assert(c[t].keys.contains(k2));
+            assert(false);
+        }
+        assert forall|k: int| #[trigger] c[t].keys.contains(k) implies held(s, t, k) by {
+            assert(reps.contains(Rep::Prewritten { txn: t, key: k }));
+        }
+        assert(all_locked(c, s, t));
+        assert(held(s, t, c[t].primary));
+        assert(!all_mins(c, s, t)) by { assert(c[t].keys.contains(c[t].primary)); }
+        assert forall|k: int| #![trigger s.mins.dom().contains(k)] owns(s, t, k) && s.mins.dom().contains(k) implies ts >= s.mins[k] by {
+            assert(s.locks.dom().contains(k));
+            if c[t].keys.contains(k) { assert(held(s, t, k)); } else { assert(s.pess.dom().contains(k)); }
+            assert(false);
+        }
+        assert forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) implies !s.pess.dom().contains(k) && ts > cpt(s, t, k) by {
+            assert(held(s, t, k));
+            assert(t <= s.clock);
+        }
+        assert(enabled(c, s, Action::IssueCommit { txn: t, ts }));
+        assert(false);
+    }
+}
+
+} // verus!

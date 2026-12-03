@@ -245,7 +245,7 @@ Two reads of the system's state therefore remain in the message steps by design:
 | M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
 | M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | open: needs the scheduling argument |
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
-| M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | open: as M3 |
+| M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); `Cancel` and the mixed (fallback, pessimistic) cases open |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
 | M6b | the code side, the logs: a store's segment opens with the `Recv` of its request, and the log's certificate binds the label to it; every such `Recv` is a request the client node sent (§7.6) | done 2026-12-02 |
 | M6c | the run as a behaviour of `msg_spec.rs` (the client's sends scheduled among the segments); the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | open |
@@ -319,6 +319,52 @@ M6a and M6b were stated for runs given as `TRun`s with the store-side premises (
 Both are one call into `msg_run.rs` after `lemma_chosts_runs`. The same change set gives the concurrent
 host IOMatch at an atomic step in the library's forms (`coupling.md` §4.51).
 
+### 7.8 The client's commit timestamp from the prewrite replies (M5-a)
+
+§7.3 put `IssueCommit`'s claims in the third kind and said they need a scheduling argument. They do not. Two
+observations replace it.
+
+**What the replies say together is an invariant.** The model's guard reads "every key of `t` is locked by
+`t`" at the moment the timestamp is issued. No one reply says that, and a lock that stood when its store
+replied can be gone later. But a lock of `t` goes only in four ways: `t` is committed, `t` is aborted, its
+client cancelled it, or a fence stands on a key of `t` — and a fence is written only on a key `t` does not
+hold, and a prewrite never writes over one. So (`msg_locks::locks_kept`), for the keys whose classic prewrite
+a reply acknowledged (`Rep::Prewritten`):
+
+> all of them are still held as acknowledged, or `t` is settled (aborted, committed, cancelled, below the
+> safe point), or a key *not* acknowledged carries a fence.
+
+Every action of the model keeps it (`lemma_locks_kept_stable`), and a new acknowledgement joins it
+(`lemma_locks_kept_reply`). With every key acknowledged the third case is empty.
+
+**The model's action is not always enabled, and need not be.** A client that holds every acknowledgement
+still cannot know that `t` is pending: a resolver may have rolled its primary back a moment ago. In TiKV the
+client asks the TSO anyway, and the timestamp it gets is useless. So the client's step is one guard
+(`issue_guard`: the environment node's own state, the client's own record `issued`, the replies) and two
+outcomes that are not the client's to choose (`lemma_issue_always`):
+
+| Step | When | The model's action |
+|---|---|---|
+| `Issue{t, ts}` | the model's guard holds of the system | `IssueCommit{t, ts}` |
+| `IssueVoid{t, ts}` | it does not | a stutter: the client has `ts`, no ticket was issued |
+
+Either way the client may send `Commit{t, ts}`. What the request says of the timestamp is now
+`msg_locks::ticket_good`: it is `t`'s ticket, or it can never commit `t` — it is below `t`'s floor, or `t` is
+aborted, committed, or below the safe point. Each of those four is refuted by the primary store on its own
+state before it commits (the status is its own; its lock carries the floor and stands above the safe point):
+`lemma_handle_ev_ok`. And `lemma_issue_void` is the content: a client that holds every acknowledgement and
+asks once *either* meets the model's guard *or* holds a timestamp of that useless kind. There is no third
+case — a transaction that could still commit has all its locks.
+
+So for a transaction prewritten classically, the commit path needs no claim of the environment about the
+stores: `Send(Prewrite)`, `Handle` (acknowledged), `Issue` / `IssueVoid`, `Send(Commit)`, `Handle`.
+
+**Scope.** The acknowledgement is of the classic `Prewrite` action. A transaction with an async-prewritten
+key (the fallback) or a key converted from a pessimistic lock gets its timestamp by `Env{IssueCommit}` as
+before; that step now adds its pair to `issued` too. A client asks once: a second timestamp after the
+primary reported the first one below the floor (`CommitTsExpired`) needs that report as a reply, not done.
+`Cancel` is M5-b.
+
 ## 8. Records
 
 | Date | What | Check |
@@ -330,3 +376,4 @@ host IOMatch at an atomic step in the library's forms (`coupling.md` §4.51).
 | 2026-12-02 | gate on `c95bba3e` (M6a, M6b) | green, 10,769/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-c95bba3e`) |
 | 2026-12-02 | CIO-1, CIO-2: the concurrent host — IOMatch at an atomic step (`theorem_chost_step_sent`, `theorem_chost_step`; `coupling.md` §4.51), `theorem_chosts_tikv_msg`, `theorem_chost_recv_sent` | `sched_store` 29/0, `sched_ghost` 40/0, `scheduler` 133/0 at the default rlimit, 0 trigger notes; negative controls 5/5 fail as they must (`scripts/tikv/negative_controls.py cio-*`) |
 | 2026-12-03 | gate on `4c416509` (CIO-1, CIO-2) | green, six jobs, 10,774/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-4c416509`) |
+| 2026-12-03 | M5-a: `msg_locks.rs` (`locks_kept`, `ticket_good`, `lemma_issue_void`), `Issue` / `IssueVoid` and `Rep::Prewritten` in `msg_spec.rs` | `msg_locks` 6/0, `msg_spec` 11/0, `msg_run` unchanged, at the default rlimit, 0 trigger notes; negative controls 7/7 fail as they must (`scripts/tikv_msg_negative_controls.sh nc2 nc3 m5-partial m5-twice m5-aborted m5-fence m5-escape`: a timestamp issued without every acknowledgement; a second timestamp; the ticket claimed whatever became of the transaction; the locks claimed whatever fence stands; an escape the primary cannot refute) |
