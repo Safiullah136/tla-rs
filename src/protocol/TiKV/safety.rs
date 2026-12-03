@@ -628,7 +628,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         && !n.tickets.dom().contains(t) && !n.commits.dom().contains(t) by {
         match a {
             Action::Cancel { txn } if txn == t => {
-                assert(pending(s, t));
+                assert(s.lower.dom().contains(t) && !s.commits.dom().contains(t));
                 assert(!s.tickets.dom().contains(t));
             },
             _ => {

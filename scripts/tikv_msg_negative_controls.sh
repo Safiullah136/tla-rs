@@ -37,6 +37,12 @@ run m5-aborted protocol/TiKV/msg_locks.rs "a='        || s.aborted.contains(t) |
 run m5-fence protocol/TiKV/msg_locks.rs "a='    settled(s, t) || fenced_unlocked(s, reps, t)\n        || forall'; assert s.count(a)==1; s=s.replace(a,'    settled(s, t)\n        || forall')" "--verify-module protocol::TiKV::msg_locks"
 # [M5] an escape the primary store cannot refute on its own state (the client's cancellation)
 run m5-escape protocol/TiKV/msg_locks.rs "a='        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point || s.cancelled.contains(t))')" "--verify-module protocol::TiKV::msg_spec"
+# [M5-b] the client cancels a transaction it requested an async prewrite for
+run m5b-async protocol/TiKV/msg_spec.rs "a='    &&& !async_req(ms.reqs, t)\n}'; assert s.count(a)==1; s=s.replace(a,'}')" "--verify-module protocol::TiKV::msg_spec"
+# [M5-b] the client cancels a transaction it was issued a commit timestamp for
+run m5b-issued protocol/TiKV/msg_spec.rs "a='    &&& forall|ts0: int| !#[trigger] ms.issued.contains((t, ts0))\n    &&& !async_req(ms.reqs, t)'; assert s.count(a)==1; s=s.replace(a,'    &&& !async_req(ms.reqs, t)')" "--verify-module protocol::TiKV::msg_spec"
+# [M5-b] a store prewrites a key as an async commit with no request for it
+run m5b-origin protocol/TiKV/msg_spec.rs "a='            &&& assumed_req(ms.reqs, dl.action) // [M5-b]\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

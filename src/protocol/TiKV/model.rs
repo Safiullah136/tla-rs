@@ -307,7 +307,9 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             && (!(s.mins.dom().contains(c[t].primary) && owns(s, t, c[t].primary))
                 || fenced(c, s, t) || !all_mins(c, s, t)),
         // [T3a] only a transaction without minima; an async abandonment is a fence or the primary's rollback
-        Action::Cancel { txn: t } => pending(s, t) && !s.tickets.dom().contains(t)
+        // [DS-M5] an uncommitted transaction, not only a pending one: the client cannot know that a resolver rolled the
+        // primary back a moment ago, and cancelling an aborted transaction changes nothing that can still commit
+        Action::Cancel { txn: t } => s.lower.dom().contains(t) && !s.commits.dom().contains(t) && !s.tickets.dom().contains(t)
             && (forall|k: int| !(owns(s, t, k) && #[trigger] s.mins.dom().contains(k))),
         Action::ResolveCommit { txn: t, key: k } => s.commit_auth.dom().contains(t)
             && c[t].keys.contains(k) && owns(s, t, k)

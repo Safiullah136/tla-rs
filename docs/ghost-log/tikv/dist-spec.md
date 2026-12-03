@@ -63,7 +63,7 @@ node's ghost log is certified against (`lemma_node_next_is_log_next`).
 | `Begin{t}` | `t` above the clock | none | clock to `t`; `t` begun with its initial floor; snapshot at `t` |
 | `Snapshot{ts}` | `ts` above the clock and the safe point | none | clock to `ts`; snapshot at `ts` |
 | `IssueCommit{t, ts}` | `ts` above the clock; `t` not cancelled | `t` pending; all its keys locked; `ts` at or above its floor and its recorded minima; no live ticket; (pessimistic) `ts` above its conflict points | clock to `ts`; ticket `t ↦ ts` |
-| `Cancel{t}` | `t` has no ticket | `t` pending; no minimum recorded for it | `t` cancelled |
+| `Cancel{t}` | `t` has no ticket | `t` begun and not committed (an aborted transaction may be cancelled, §7.9); no minimum recorded for it | `t` cancelled |
 | `AdvanceSafePoint{sp}` | `sp` not below the safe point | no lock at or below `sp` stands | safe point to `sp` |
 
 **A store's actions on a key it hosts**
@@ -245,7 +245,7 @@ Two reads of the system's state therefore remain in the message steps by design:
 | M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
 | M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | open: needs the scheduling argument |
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
-| M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); `Cancel` and the mixed (fallback, pessimistic) cases open |
+| M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed (fallback, pessimistic) cases open |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
 | M6b | the code side, the logs: a store's segment opens with the `Recv` of its request, and the log's certificate binds the label to it; every such `Recv` is a request the client node sent (§7.6) | done 2026-12-02 |
 | M6c | the run as a behaviour of `msg_spec.rs` (the client's sends scheduled among the segments); the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | open |
@@ -363,7 +363,36 @@ stores: `Send(Prewrite)`, `Handle` (acknowledged), `Issue` / `IssueVoid`, `Send(
 key (the fallback) or a key converted from a pessimistic lock gets its timestamp by `Env{IssueCommit}` as
 before; that step now adds its pair to `issued` too. A client asks once: a second timestamp after the
 primary reported the first one below the floor (`CommitTsExpired`) needs that report as a reply, not done.
-`Cancel` is M5-b.
+`Cancel` is §7.9.
+
+### 7.9 The client's cancellation (M5-b)
+
+`Cancel{t}` claims two things of the stores: `t` is not decided, and no store recorded a minimum for `t`. The
+client can know neither from a reply, and needs neither.
+
+**No minimum: by the client's own discipline.** A store records a minimum for `t` only in an async prewrite,
+and it prewrites only on a request. So the request is split: `Req::Prewrite` asks for the classic action only,
+`Req::PrewriteAsync` for the async one, and the client's rule is two-sided — it does not send `PrewriteAsync`
+for a transaction it cancelled (`can_send_at`), and it does not cancel a transaction it sent one for
+(`abandon_guard`). The invariant that carries it is `async_ok`: nothing async is recorded for `t`
+(`msg_locks::async_free`) unless a `PrewriteAsync` of `t` was sent, or `t` is pessimistic (the conversion of a
+pessimistic lock is the store's own step; such a transaction is cancelled by `Env{Cancel}` as before). An
+`Assumed` prewrite needs its request too (`assumed_req`), or the invariant would have a hole there.
+
+**Not decided: the model's guard was stronger than any theorem needs.** The model asked that `t` be pending. A
+client cannot know that a resolver has not rolled its primary back a moment ago, and a cancellation of an
+aborted transaction changes nothing that can still commit. So the model's `Cancel` now asks that `t` is begun
+and not committed (`model.rs`; the safety proof is unchanged but for one assertion). That `t` is not committed
+is the client's own: a commit needs a ticket or an async decision, the client was issued no timestamp for `t`
+(`tickets_issued`), and nothing async of `t` exists.
+
+So `Abandon{t}` is a step of the client alone: its guard reads the environment node's own state, its own
+record `issued` and the requests it sent, and the model's `Cancel` is enabled whenever it holds
+(`lemma_abandon_enabled`). Unlike `Issue` there is one outcome.
+
+**Scope.** A transaction the client was issued a timestamp for, or sent an async prewrite for, is not
+cancelled by `Abandon`; in TiKV those end by a commit, or by the primary's rollback through `Status` (the
+async case is M3).
 
 ## 8. Records
 
@@ -377,3 +406,4 @@ primary reported the first one below the floor (`CommitTsExpired`) needs that re
 | 2026-12-02 | CIO-1, CIO-2: the concurrent host — IOMatch at an atomic step (`theorem_chost_step_sent`, `theorem_chost_step`; `coupling.md` §4.51), `theorem_chosts_tikv_msg`, `theorem_chost_recv_sent` | `sched_store` 29/0, `sched_ghost` 40/0, `scheduler` 133/0 at the default rlimit, 0 trigger notes; negative controls 5/5 fail as they must (`scripts/tikv/negative_controls.py cio-*`) |
 | 2026-12-03 | gate on `4c416509` (CIO-1, CIO-2) | green, six jobs, 10,774/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-4c416509`) |
 | 2026-12-03 | M5-a: `msg_locks.rs` (`locks_kept`, `ticket_good`, `lemma_issue_void`), `Issue` / `IssueVoid` and `Rep::Prewritten` in `msg_spec.rs` | `msg_locks` 6/0, `msg_spec` 11/0, `msg_run` unchanged, at the default rlimit, 0 trigger notes; negative controls 7/7 fail as they must (`scripts/tikv_msg_negative_controls.sh nc2 nc3 m5-partial m5-twice m5-aborted m5-fence m5-escape`: a timestamp issued without every acknowledgement; a second timestamp; the ticket claimed whatever became of the transaction; the locks claimed whatever fence stands; an escape the primary cannot refute) |
+| 2026-12-03 | M5-b: `Abandon` (the client's `Cancel`), `Req::PrewriteAsync` apart from `Req::Prewrite`, `async_ok`; the model's `Cancel` guard widened to "begun and not committed" | `msg_locks` 8/0, `msg_spec` 11/0, `safety` 37/0; whole crate 10,783/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 3/3 fail as they must (`m5b-async`, `m5b-issued`, `m5b-origin`: cancelling after an async prewrite request; cancelling after a timestamp was issued; an async prewrite with no request) |

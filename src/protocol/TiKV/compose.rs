@@ -408,7 +408,8 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
             &&& (ev.max_min ==> max_min(cfg.c, g, t, ts))
             &&& (ev.lower_ok ==> g.lower.dom().contains(t) && ts >= g.lower[t])
         },
-        Action::Cancel { txn: t } => (ev.pending ==> pending(g, t))
+        // [DS-M5] the claim is "begun and not committed" (the model's guard: an aborted transaction may be cancelled)
+        Action::Cancel { txn: t } => (ev.pending ==> g.lower.dom().contains(t) && !g.commits.dom().contains(t))
             && (ev.no_mins ==> forall|k: int| !(owns(g, t, k) && #[trigger] g.mins.dom().contains(k))), // [T3b]
         // [GC] the advance's claim (the GC worker's resolve phase: no standing lock at or below the new safe point); a
         // collection's reading of the environment's safe point

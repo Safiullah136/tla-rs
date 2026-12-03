@@ -12,7 +12,7 @@
 //! refutes each escape on its own state before it commits.
 use vstd::prelude::*;
 use super::model::*;
-use super::msgs::Rep;
+use super::msgs::{Rep, Req};
 
 verus! {
 
@@ -245,6 +245,63 @@ pub proof fn lemma_issue_void(c: Config, s: State, reps: Set<Rep>, issued: Set<(
         assert(enabled(c, s, Action::IssueCommit { txn: t, ts }));
         assert(false);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [M5-b] A transaction with nothing async, and the client's cancellation
+// ---------------------------------------------------------------------------------------------------
+
+/// Nothing async of `t` in the system: no lock of it carries a minimum, no decision was made from minima.
+pub open spec fn async_free(s: State, t: int) -> bool {
+    !s.async_decided.contains(t) && forall|k: int| !(owns(s, t, k) && #[trigger] s.mins.dom().contains(k))
+}
+
+/// It stays so until a store prewrites a key of `t` as an async commit.
+pub proof fn lemma_async_free_stable(c: Config, s: State, a: Action, t: int)
+    requires
+        config_ok(c), inv(c, s), enabled(c, s, a), async_free(s, t),
+        !(a matches Action::PrewriteAsync { txn, .. } && txn == t),
+        !(a matches Action::PrewritePessimisticAsync { txn, .. } && txn == t),
+    ensures async_free(apply(c, s, a), t),
+{
+    let n = apply(c, s, a);
+    match a {
+        Action::DecideAsync { txn, .. } => {
+            if txn == t {
+                assert(c[t].keys.contains(c[t].primary));
+                assert(owns(s, t, c[t].primary) && s.mins.dom().contains(c[t].primary));
+                assert(false);
+            }
+        },
+        _ => {},
+    }
+    assert forall|k: int| !(owns(n, t, k) && #[trigger] n.mins.dom().contains(k)) by {
+        if owns(n, t, k) && n.mins.dom().contains(k) {
+            if owns(s, t, k) { assert(!s.mins.dom().contains(k)); } else { assert(!s.locks.dom().contains(k) || s.pess.dom().contains(k)); }
+        }
+    }
+}
+
+/// A request for an async prewrite of a key of `t` was sent.
+pub open spec fn async_req(reqs: Set<Req>, t: int) -> bool {
+    exists|k: int| #[trigger] reqs.contains(Req::PrewriteAsync { txn: t, key: k })
+}
+
+/// What the client reads before it gives a transaction up, on the model's state: begun, no commit timestamp issued
+/// to it, nothing async of it (which the client knows from its own sends, `msg_spec::async_ok`).
+pub open spec fn abandon_ready(c: Config, s: State, issued: Set<(int, int)>, t: int) -> bool {
+    &&& c.dom().contains(t)
+    &&& s.lower.dom().contains(t)
+    &&& forall|ts0: int| !#[trigger] issued.contains((t, ts0))
+    &&& async_free(s, t)
+}
+
+/// THE CLIENT'S CANCELLATION IS ALWAYS THE MODEL'S: no ticket (it would be one the client was issued), so no commit.
+pub proof fn lemma_abandon_enabled(c: Config, s: State, issued: Set<(int, int)>, t: int)
+    requires config_ok(c), inv(c, s), tickets_issued(s, issued), abandon_ready(c, s, issued, t),
+    ensures enabled(c, s, Action::Cancel { txn: t }),
+{
+    if s.tickets.dom().contains(t) { assert(issued.contains((t, s.tickets[t]))); }
 }
 
 } // verus!

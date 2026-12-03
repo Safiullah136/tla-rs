@@ -38,6 +38,9 @@ pub enum Req {
     Rollback { txn: int, key: int },
     /// [M2] Lock `key` pessimistically for `txn`.
     Lock { txn: int, key: int },
+    /// [M5] Prewrite `key` for `txn` as an async commit (the request carries the secondaries): the store may record a
+    /// minimum on the lock. A client that sent one for `txn` does not cancel `txn`.
+    PrewriteAsync { txn: int, key: int },
 }
 
 /// A reply a store sends.
@@ -60,6 +63,7 @@ pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
         Req::Status { txn: t } => f == MFact::Begun(t),
         Req::Rollback { txn: t, .. } => f == MFact::Against(t),
         Req::Lock { txn: t, .. } => f == MFact::Begun(t),
+        Req::PrewriteAsync { txn: t, .. } => f == MFact::Begun(t),
     }
 }
 
@@ -76,14 +80,16 @@ pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: R
         // [M2] the primary's abort reply, or the client's own cancellation (the environment node's state)
         Req::Rollback { txn: t, .. } => has(Rep::Aborted { txn: t }) || e.cancelled.contains(t),
         Req::Lock { txn: t, .. } => e.initial_floor.dom().contains(t),
+        // [M5] not for a transaction the client cancelled
+        Req::PrewriteAsync { txn: t, .. } => e.initial_floor.dom().contains(t) && !e.cancelled.contains(t),
     }
 }
 
 /// The actions a request asks a store for.
 pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
     match m {
-        Req::Prewrite { txn: t, key: k } => (a matches Action::Prewrite { txn, key } && txn == t && key == k)
-            || (a matches Action::PrewriteAsync { txn, key, .. } && txn == t && key == k),
+        Req::Prewrite { txn: t, key: k } => a matches Action::Prewrite { txn, key } && txn == t && key == k,
+        Req::PrewriteAsync { txn: t, key: k } => a matches Action::PrewriteAsync { txn, key, .. } && txn == t && key == k,
         Req::Commit { txn: t, .. } => a matches Action::CommitPrimary { txn } && txn == t,
         Req::CommitKey { txn: t, key: k, .. } => a matches Action::ResolveCommit { txn, key } && txn == t && key == k,
         Req::Read { ts, key: k } => a matches Action::ReadKey { read } && read.ts == ts && read.key == k,
@@ -147,7 +153,7 @@ pub open spec fn req_of(l: TLabel) -> Option<Req> {
     if !msg_label(l) { None } else {
         match l.action {
             Action::Prewrite { txn, key } => Some(Req::Prewrite { txn, key }),
-            Action::PrewriteAsync { txn, key, .. } => Some(Req::Prewrite { txn, key }),
+            Action::PrewriteAsync { txn, key, .. } => Some(Req::PrewriteAsync { txn, key }),
             Action::CommitPrimary { txn } => if l.ev.ticket is Some { Some(Req::Commit { txn, ts: l.ev.ticket->Some_0 }) } else { None },
             Action::ResolveCommit { txn, key } => if l.ev.commit is Some { Some(Req::CommitKey { txn, ts: l.ev.commit->Some_0, key }) } else { None },
             Action::ObserveStatus { txn } => Some(Req::Status { txn }),
