@@ -3387,7 +3387,7 @@ impl ClusterState {
         actions
     }
 
-    #[verifier::rlimit(40)] // [QD12-5d] three cases share the loop's invariant: the default is not enough
+    #[verifier::rlimit(80)] // [QD12-5d] three cases share the loop's invariant: the default is not enough; [QD17-4] a fourth
     pub fn plan_set_shard_replica_state(
         &self,
         context: &NodeContext,
@@ -3417,8 +3417,25 @@ impl ClusterState {
                 (r is Ok <==> set_accepts_w(view(*self), resolve(*self, op.collection_name@)@, op.shard_id, op.peer_id,
                     rstate_view(op.state), opt_rstate_view(op.from_state))),
             r is Ok ==> keeps_aliases_and_peers(r.unwrap()@),
+            r is Ok ==> self.collections@.contains_key(resolve(*self, op.collection_name@)), // [QD17-4]
+            // [QD17-4] P1 with moves registered, under its premise (no ordinary transfer; the change aborts nothing):
+            // when it is accepted, what the plan does, and every crash point a state from which the replay is fine
+            gate_w(*self) && self.collections@.contains_key(resolve(*self, op.collection_name@))
+                && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state)) ==> ({
+                let c = resolve(*self, op.collection_name@)@;
+                let st = rstate_view(op.state);
+                let goal = set_eff(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, st);
+                &&& r is Ok <==> set_accepts(view(*self), c, op.shard_id, op.peer_id, st, opt_rstate_view(op.from_state))
+                &&& r is Ok ==> in_slice_w(r.unwrap()@)
+                    && qa::apply_all(view(*self), acts_view_w(r.unwrap()@)) == qa::on_coll(view(*self), c, goal)
+                    && traj_by(view(*self), c, r.unwrap()@,
+                        set_good(view(*self), c, op.shard_id, op.peer_id, st, opt_rstate_view(op.from_state), goal))
+            }),
     {
         let ghost g0 = view(*self);
+        // [QD17-4] P1's wide case: no ordinary transfer, nothing to abort
+        let ghost p4 = gate_w(*self) && self.collections@.contains_key(resolve(*self, op.collection_name@))
+            && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state));
         // [QD12-4] P1's scope: no resharding is in progress when the replica is deactivated (`quiet_for`)
         let ghost quiet = quiet_for(view(*self), resolve(*self, op.collection_name@)@, rstate_view(op.state));
         // [QD12-4b] the refinement's two cases: the deactivation aborts a resharding first (`rs`, from the collection
@@ -3529,6 +3546,7 @@ impl ClusterState {
                         proof { // [QD13-3b] the abort is rejected exactly where the resharding cannot be aborted any more
                             assert(coll0.resharding.unwrap().k == rkey_view(spec_rkey(state.resharding.unwrap())));
                             assert(qm::deactivates_resharding(coll0, shard_id, peer_id, qt::RState::Dead));
+                            assert(!p4); // [QD17-4] not this case
                         }
                         let abort = self.plan_abort_resharding(
                             context,
@@ -3606,6 +3624,23 @@ impl ClusterState {
             // [port, QT8] `.transfers.iter().filter(..).map(ShardTransfer::key).collect()`
             let mut transfers: Vec<_> = transfers_of_replica(&planned_collection.transfers, peer_id, shard_id, fixed_cancellation);
             let ghost unsorted = transfers@;
+            proof { // [QD17-4] no ordinary transfer, the replica in no move: nothing is listed
+                if p4 {
+                    assert(planned == *self);
+                    let st0 = self.collections@[cs];
+                    if unsorted.len() > 0 {
+                        let t = choose|t: ShardTransfer| #[trigger] st0.transfers@.contains(t)
+                            && spec_key(t) == unsorted[0] && replica_filter(t, peer_id, shard_id, fixed_cancellation);
+                        if ordinary(t) {
+                            lemma_transfer_in_view(st0, t);
+                        } else {
+                            assert(rmove(t));
+                            lemma_move_in_view(st0, t);
+                        }
+                        assert(false);
+                    }
+                }
+            }
             proof { // [QD12-5e] the case of one move
                 let opv = set_op_view(*self, *op);
                 tm = gate_w(*self) && qs::inv(g0) && op_premises(g0, opv) && !took && touch_ok(coll0, shard_id, peer_id)
@@ -3720,6 +3755,10 @@ impl ClusterState {
                     0 <= i <= transfers.len(),
                     planned.collections@.contains_key(collection),
                     keeps_aliases_and_peers(actions@), new_state is Dead, // [QD13-3]
+                    // [QD17-4] nothing listed in P1's wide case
+                    p4 == (gate_w(*self) && self.collections@.contains_key(resolve(*self, op.collection_name@))
+                        && set_pre(coll_view(self.collections@[resolve(*self, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state))),
+                    p4 ==> transfers@.len() == 0 && actions@.len() == 0,
                     shard_id == op.shard_id && peer_id == op.peer_id, // [QD13-3b]
                     w3d == (gate_w(*self) && qs::inv(g0) && op_premises(g0, set_op_view(*self, *op))
                             && dead_plain(g0, cs@, shard_id, peer_id)),
@@ -3916,6 +3955,18 @@ impl ClusterState {
                 assert(coll_apply(c2m, act_view_w(actions@.last()).unwrap()) == fin);
                 assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));
                 lemma_coll_refines_w(*self, cs, opv, actions@);
+            }
+            if p4 { // [QD17-4] nothing aborted: the one action; its two states
+                let st = rstate_view(new_state);
+                let goal = set_eff(coll0, shard_id, peer_id, st);
+                let q = set_good(g0, cs@, shard_id, peer_id, st, opt_rstate_view(op.from_state), goal);
+                assert(before.len() == 0);
+                lemma_start2(g0, cs@, before);
+                lemma_step2(g0, cs@, coll0, before, actions@, actions@.last());
+                assert(coll_apply(coll0, act_view_w(actions@.last()).unwrap()) == goal);
+                lemma_set_points(g0, cs@, coll0, shard_id, peer_id, st, opt_rstate_view(op.from_state));
+                lemma_by_start(g0, cs@, before, q);
+                lemma_by_push(g0, cs@, q, goal, before, actions@, actions@.last());
             }
             if rs { // [QD12-4b] the resharding aborted, then the deactivation from what the abort left
                 let st = rstate_view(new_state);

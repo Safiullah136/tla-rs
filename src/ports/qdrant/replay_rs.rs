@@ -11,7 +11,8 @@ use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::model as qm;
 use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::reshard::*;
-use crate::ports::qdrant::replay::keeps_aliases_and_peers;
+use crate::ports::qdrant::replay::{keeps_aliases_and_peers, set_accepts};
+use crate::ports::qdrant::ops::SetShardReplicaState;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::csm::NodeContext;
@@ -148,6 +149,62 @@ pub fn replay_move(state: &ClusterState, context: &NodeContext, name: &str, oper
     match crashed.plan_transfer(context, name, operation) {
         Ok(again) => {
             proof { lemma_view_coll(crashed, cs); }
+            apply_prefix_w(&mut crashed, &again, again.len());
+            proof {
+                assert(again@.take(again@.len() as int) =~= again@);
+            }
+            assert(view(crashed) == view(goal));
+        },
+        Err(_) => {
+            assert(at_crash == view(goal));
+        },
+    }
+}
+
+/// [QD17-4] `replay_after_crash_converges` for a replica-state change with moves registered, under the premise
+/// `reshard::set_pre`: no ordinary transfer in the collection, the shard exists, and the change aborts nothing (it is
+/// no deactivation, or the replica takes part in no move and is not in a resharding state with a resharding in
+/// progress). Every crash point, every state in the scope.
+pub fn replay_set(state: &ClusterState, context: &NodeContext, op: &SetShardReplicaState, crash_after: usize)
+    requires
+        gate_w(*state),
+        state.collections@.contains_key(resolve(*state, op.collection_name@)) ==>
+            set_pre(coll_view(state.collections@[resolve(*state, op.collection_name@)]), op.shard_id, op.peer_id, rstate_view(op.state)),
+{
+    let ghost cs = resolve(*state, op.collection_name@);
+    let ghost c = cs@;
+    let ghost s0 = view(*state);
+    let ghost st = rstate_view(op.state);
+    let ghost from = opt_rstate_view(op.from_state);
+    proof { lemma_collections_view(state.collections@, cs); }
+    let Ok(actions) = state.plan_set_shard_replica_state(context, op) else {
+        return;
+    };
+    proof { assert(state.collections@.contains_key(cs)); }
+    let ghost goalc = set_eff(coll_view(state.collections@[cs]), op.shard_id, op.peer_id, st);
+    let mut goal = state.clone();
+    apply_prefix_w(&mut goal, &actions, actions.len());
+    if crash_after > actions.len() {
+        return;
+    }
+    let mut crashed = state.clone();
+    apply_prefix_w(&mut crashed, &actions, crash_after);
+    let ghost at_crash = view(crashed);
+    let ghost x = at_crash.collections[c];
+    proof {
+        assert(actions@.take(actions@.len() as int) =~= actions@);
+        assert(view(goal) == qa::on_coll(s0, c, goalc));
+        assert(pt(s0, c, actions@, crash_after as int, set_good(s0, c, op.shard_id, op.peer_id, st, from, goalc)));
+        assert(at_crash == qa::on_coll(s0, c, x) && set_pre(x, op.shard_id, op.peer_id, st)
+            && set_eff(x, op.shard_id, op.peer_id, st) == goalc);
+        assert(x == goalc || set_accepts(at_crash, c, op.shard_id, op.peer_id, st, from));
+        assert(resolve(crashed, op.collection_name@) == cs);
+        lemma_on_coll_twice(s0, c, x, goalc);
+        lemma_collections_view(crashed.collections@, cs);
+        lemma_view_coll(crashed, cs);
+    }
+    match crashed.plan_set_shard_replica_state(context, op) {
+        Ok(again) => {
             apply_prefix_w(&mut crashed, &again, again.len());
             proof {
                 assert(again@.take(again@.len() as int) =~= again@);

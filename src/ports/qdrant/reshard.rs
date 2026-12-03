@@ -1796,6 +1796,61 @@ pub proof fn lemma_abort_move_traj(g0: m::CState, c: m::CId, coll: m::Coll, peer
 }
 
 // ---------------------------------------------------------------------------------------------
+// [QD17-4] P1 for a replica-state change, with moves registered
+// ---------------------------------------------------------------------------------------------
+
+/// The first premise, for the whole collection: no ordinary transfer is registered (beside the resharding and the
+/// moves this scope is about; without them the first slice's proof applies).
+pub open spec fn no_transfers(coll: m::Coll) -> bool {
+    forall|t: m::Transfer| !#[trigger] coll.transfers.contains(t)
+}
+
+/// The change aborts nothing: it is no deactivation, or the replica takes part in no move and is not in a
+/// resharding state with a resharding in progress.
+pub open spec fn set_plain(coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState) -> bool {
+    st is Dead ==> mv_untouched(coll, shard, peer) && !qm::deactivates_resharding(coll, shard, peer, st)
+}
+
+/// The premise of P1 for a replica-state change in this scope.
+pub open spec fn set_pre(coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState) -> bool {
+    &&& no_transfers(coll)
+    &&& coll.shards.contains_key(shard) // a deactivation at a missing shard can abort the resharding that names it
+    &&& set_plain(coll, shard, peer, st)
+}
+
+/// What an accepted change does to its collection, under the premise.
+pub open spec fn set_eff(coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState) -> m::Coll {
+    qm::set_replica(coll, shard, peer, st)
+}
+
+/// A crash point of a replica-state change from which the replay is fine: the plan's effect from it is the goal,
+/// and it is the goal already or the plan is accepted there.
+pub open spec fn set_good(g0: m::CState, c: m::CId, shard: ShardId, peer: PeerId, st: m::RState, from: Option<m::RState>,
+    goal: m::Coll) -> spec_fn(m::Coll) -> bool {
+    |x: m::Coll| set_pre(x, shard, peer, st) && set_eff(x, shard, peer, st) == goal
+        && (x == goal || crate::ports::qdrant::replay::set_accepts(qa::on_coll(g0, c, x), c, shard, peer, st, from))
+}
+
+/// The two states of a change that aborts nothing: the start, the replica's state set.
+pub proof fn lemma_set_points(g0: m::CState, c: m::CId, coll: m::Coll, shard: ShardId, peer: PeerId, st: m::RState, from: Option<m::RState>)
+    requires
+        g0.collections.contains_key(c), g0.collections[c] == coll,
+        set_pre(coll, shard, peer, st),
+        crate::ports::qdrant::replay::set_accepts(g0, c, shard, peer, st, from),
+    ensures ({
+        let goal = set_eff(coll, shard, peer, st);
+        let q = set_good(g0, c, shard, peer, st, from, goal);
+        q(coll) && q(goal)
+    }),
+{
+    let goal = set_eff(coll, shard, peer, st);
+    lemma_on_coll_same(g0, c);
+    assert(goal.shards[shard].insert(peer, st) =~= goal.shards[shard]);
+    assert(goal.shards.insert(shard, goal.shards[shard]) =~= goal.shards);
+    assert(set_eff(goal, shard, peer, st) == goal);
+}
+
+// ---------------------------------------------------------------------------------------------
 // The abort of a scale-down: the replicas given back
 // ---------------------------------------------------------------------------------------------
 

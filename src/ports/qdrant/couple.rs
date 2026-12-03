@@ -98,6 +98,14 @@ pub open spec fn rmove(t: ShardTransfer) -> bool {
     &&& t.to_shard_id is Some
     &&& t.filter is None
     &&& t.method == Some(ShardTransferMethod::ReshardingStreamRecords)
+    &&& t.sync // [QD17-4] as Qdrant builds it; then a move's name determines its transfer (`lemma_move_name`)
+}
+
+/// [QD17-4] Two moves of one name are one transfer.
+pub proof fn lemma_move_name(t1: ShardTransfer, t2: ShardTransfer)
+    requires rmove(t1), rmove(t2), spec_key(t1) == spec_key(t2),
+    ensures t1 == t2,
+{
 }
 
 pub open spec fn move_view(t: ShardTransfer) -> m::Move {
