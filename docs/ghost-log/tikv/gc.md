@@ -204,8 +204,10 @@ value: the one piece of the request the spec did not need before).
 
 **The actions.** `AdvanceSafePoint { sp }`: `sp >= safe_point` and no standing lock at or below `sp` (P-GC3 as the
 event's guard). `GcVersion { t, k }`: an installed data version at or below the safe point with a newer installed
-data version at or below it. `GcDelete { t, k }`: an installed `Delete` at or below the safe point, the only
-installed data version at or below it (the bottommost case: nothing older is left). `GcNeutral { t, k }`: a
+data version at or below it. `GcDelete { t, k }`: an installed `Delete` at or below the safe point, the oldest
+installed data version of the key (the bottommost case: nothing older is left; until 2026-12-03 the guard read "the
+only one at or below the safe point", which a store cannot establish from an old reading of the safe point:
+dist-spec.md §7.14). `GcNeutral { t, k }`: a
 neutral (`Lock`-mutation) record at or below the safe point, unconditionally. `GcFence { t, k }`: a fence at or
 below the safe point. The plain rollback's collection is `Collapse`, already there and unguarded.
 
