@@ -11,7 +11,7 @@ use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::model as qm;
 use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::reshard::*;
-use crate::ports::qdrant::replay::{keeps_aliases_and_peers, set_accepts};
+use crate::ports::qdrant::replay::keeps_aliases_and_peers;
 use crate::ports::qdrant::ops::SetShardReplicaState;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::csm::state::ClusterState;
@@ -162,9 +162,10 @@ pub fn replay_move(state: &ClusterState, context: &NodeContext, name: &str, oper
 }
 
 /// [QD17-4] `replay_after_crash_converges` for a replica-state change with moves registered, under the premise
-/// `reshard::set_pre`: no ordinary transfer in the collection, the shard exists, and the change aborts nothing (it is
-/// no deactivation, or the replica takes part in no move and is not in a resharding state with a resharding in
-/// progress). Every crash point, every state in the scope.
+/// `reshard::set_pre`: no ordinary transfer in the collection; and a deactivation aborts nothing (the replica takes
+/// part in no move) or aborts the resharding in progress first (the replica is in a resharding state and its moves
+/// are the resharding's, or its shard is missing and the resharding names it). Every crash point, every state in
+/// the scope.
 pub fn replay_set(state: &ClusterState, context: &NodeContext, op: &SetShardReplicaState, crash_after: usize)
     requires
         gate_w(*state),
@@ -197,7 +198,7 @@ pub fn replay_set(state: &ClusterState, context: &NodeContext, op: &SetShardRepl
         assert(pt(s0, c, actions@, crash_after as int, set_good(s0, c, op.shard_id, op.peer_id, st, from, goalc)));
         assert(at_crash == qa::on_coll(s0, c, x) && set_pre(x, op.shard_id, op.peer_id, st)
             && set_eff(x, op.shard_id, op.peer_id, st) == goalc);
-        assert(x == goalc || set_accepts(at_crash, c, op.shard_id, op.peer_id, st, from));
+        assert(x == goalc || set_sure(at_crash, c, op.shard_id, op.peer_id, st, from));
         assert(resolve(crashed, op.collection_name@) == cs);
         lemma_on_coll_twice(s0, c, x, goalc);
         lemma_collections_view(crashed.collections@, cs);
