@@ -72,6 +72,9 @@ pub enum Rep {
     PrewrittenAsync { txn: int, key: int, min: int },
     /// [M3-b] A store wrote a fence on a secondary of `txn`.
     Fenced { txn: int },
+    /// [M3-f] A store acknowledges the classic prewrite of `txn`'s pessimistic lock on `key`: the lock is a prewrite
+    /// lock now, and `cp` is the conflict point it carries (the lock's `for_update_ts`).
+    PrewrittenAt { txn: int, key: int, cp: int },
 }
 
 /// What a request says of the rest of the system.
@@ -119,8 +122,11 @@ pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: R
 /// The actions a request asks a store for.
 pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
     match m {
-        Req::Prewrite { txn: t, key: k } => a matches Action::Prewrite { txn, key } && txn == t && key == k,
-        Req::PrewriteAsync { txn: t, key: k } => a matches Action::PrewriteAsync { txn, key, .. } && txn == t && key == k,
+        // [M3-f] also of a key the transaction locked pessimistically
+        Req::Prewrite { txn: t, key: k } => (a matches Action::Prewrite { txn, key } && txn == t && key == k)
+            || (a matches Action::PrewritePessimistic { txn, key } && txn == t && key == k),
+        Req::PrewriteAsync { txn: t, key: k } => (a matches Action::PrewriteAsync { txn, key, .. } && txn == t && key == k)
+            || (a matches Action::PrewritePessimisticAsync { txn, key, .. } && txn == t && key == k),
         Req::Commit { txn: t, .. } => a matches Action::CommitPrimary { txn } && txn == t,
         Req::CommitKey { txn: t, key: k, .. } => a matches Action::ResolveCommit { txn, key } && txn == t && key == k,
         Req::Read { ts, key: k } => a matches Action::ReadKey { read } && read.ts == ts && read.key == k,
@@ -158,6 +164,9 @@ pub open spec fn msg_label(l: TLabel) -> bool {
         Action::ResolveAbort { .. } => true, // [M2]
         Action::AcquirePessimistic { .. } => !l.ev.decided_against, // [M2]
         Action::DecideAsync { .. } => true, // [M3]
+        // [M3-f] the prewrite of a pessimistic lock: no claim (the lock is the store's own)
+        Action::PrewritePessimistic { .. } => true,
+        Action::PrewritePessimisticAsync { .. } => true,
         _ => false,
     }
 }
@@ -213,6 +222,8 @@ pub open spec fn req_of(l: TLabel) -> Option<Req> {
             Action::ResolveAbort { txn, key } => Some(Req::Rollback { txn, key }),
             Action::AcquirePessimistic { txn, key, .. } => Some(Req::Lock { txn, key }),
             Action::DecideAsync { txn, ts } => Some(Req::Decide { txn, ts }), // [M3]
+            Action::PrewritePessimistic { txn, key } => Some(Req::Prewrite { txn, key }), // [M3-f]
+            Action::PrewritePessimisticAsync { txn, key, .. } => Some(Req::PrewriteAsync { txn, key }),
             _ => None,
         }
     }

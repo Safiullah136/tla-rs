@@ -27,10 +27,26 @@ pub open spec fn held(s: State, t: int, k: int) -> bool {
     owns(s, t, k) && !s.pess.dom().contains(k) && !s.mins.dom().contains(k) && !s.cp.dom().contains((t, k))
 }
 
-/// The lock an async prewrite leaves, as it was acknowledged: the transaction's, with that minimum, no conflict point
-/// of its own.
+/// The lock an async prewrite leaves, as it was acknowledged: the transaction's, with that minimum (which is above
+/// the conflict point, if the lock was a pessimistic one: `pess_wf`).
 pub open spec fn held_async(s: State, t: int, k: int, m: int) -> bool {
-    owns(s, t, k) && s.mins.dom().contains(k) && s.mins[k] == m && !s.cp.dom().contains((t, k))
+    owns(s, t, k) && s.mins.dom().contains(k) && s.mins[k] == m
+}
+
+/// [M3-f] The lock the classic prewrite of a pessimistic lock leaves, as it was acknowledged: the transaction's, not
+/// pessimistic any more, no minimum, with the conflict point the pessimistic lock had.
+pub open spec fn held_at(s: State, t: int, k: int, p: int) -> bool {
+    owns(s, t, k) && !s.pess.dom().contains(k) && !s.mins.dom().contains(k) && s.cp.dom().contains((t, k)) && s.cp[(t, k)] == p
+}
+
+/// Some reply acknowledged the classic prewrite of `t`'s pessimistic lock on `k`.
+pub open spec fn acked_at(reps: Set<Rep>, t: int, k: int) -> bool {
+    exists|p: int| #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p })
+}
+
+/// Some reply acknowledged a classic prewrite of `k` for `t`, of an unlocked key or of a pessimistic lock.
+pub open spec fn acked_classic(reps: Set<Rep>, t: int, k: int) -> bool {
+    reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_at(reps, t, k)
 }
 
 /// Some reply acknowledged the async prewrite of `k` for `t`.
@@ -40,7 +56,7 @@ pub open spec fn acked_async(reps: Set<Rep>, t: int, k: int) -> bool {
 
 /// Some reply acknowledged a prewrite of `k` for `t`, classic or async.
 pub open spec fn acked(reps: Set<Rep>, t: int, k: int) -> bool {
-    reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_async(reps, t, k)
+    acked_classic(reps, t, k) || acked_async(reps, t, k)
 }
 
 /// A key of `t` whose prewrite no reply acknowledged carries a fence.
@@ -52,6 +68,7 @@ pub open spec fn fenced_unacked(s: State, reps: Set<Rep>, t: int) -> bool {
 pub open spec fn all_held(s: State, reps: Set<Rep>, t: int) -> bool {
     &&& forall|k: int| #[trigger] reps.contains(Rep::Prewritten { txn: t, key: k }) ==> held(s, t, k)
     &&& forall|k: int, m: int| #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m }) ==> held_async(s, t, k, m)
+    &&& forall|k: int, p: int| #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p }) ==> held_at(s, t, k, p)
 }
 
 /// WHAT THE PREWRITE REPLIES SAY, TOGETHER: the acknowledged locks all stand as acknowledged (a classic one without a
@@ -72,6 +89,7 @@ proof fn lemma_held_step(c: Config, s: State, a: Action, reps: Set<Rep>, t: int,
         apply(c, s, a).mins.dom().contains(k) == s.mins.dom().contains(k),
         s.mins.dom().contains(k) ==> apply(c, s, a).mins[k] == s.mins[k],
         apply(c, s, a).cp.dom().contains((t, k)) == s.cp.dom().contains((t, k)),
+        s.cp.dom().contains((t, k)) ==> apply(c, s, a).cp[(t, k)] == s.cp[(t, k)],
 {
     assert(s.locks.dom().contains(k) && s.locks[k] == t);
     match a {
@@ -82,6 +100,10 @@ proof fn lemma_held_step(c: Config, s: State, a: Action, reps: Set<Rep>, t: int,
                 let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
                 assert(!owns(s, t, kf));
                 if reps.contains(Rep::Prewritten { txn: t, key: kf }) { assert(held(s, t, kf)); }
+                if acked_at(reps, t, kf) {
+                    let pf = choose|pf: int| #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: kf, cp: pf });
+                    assert(held_at(s, t, kf, pf));
+                }
                 if acked_async(reps, t, kf) {
                     let mf = choose|mf: int| #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: kf, min: mf });
                     assert(held_async(s, t, kf, mf));
@@ -128,6 +150,10 @@ pub proof fn lemma_acks_kept_stable(c: Config, s: State, a: Action, reps: Set<Re
             assert(!s.pess.dom().contains(k));
             lemma_held_step(c, s, a, reps, t, k);
         }
+        assert forall|k: int, p: int| #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p }) implies held_at(n, t, k, p) by {
+            assert(held_at(s, t, k, p));
+            lemma_held_step(c, s, a, reps, t, k);
+        }
     }
 }
 
@@ -135,7 +161,8 @@ pub proof fn lemma_acks_kept_stable(c: Config, s: State, a: Action, reps: Set<Re
 proof fn lemma_fence_other(s: State, reps: Set<Rep>, r: Rep, t: int)
     requires fenced_unacked(s, reps, t),
         forall|k: int| #[trigger] s.fence.contains((t, k)) ==> !(r == Rep::Prewritten { txn: t, key: k })
-            && !(r matches Rep::PrewrittenAsync { txn, key, .. } && txn == t && key == k),
+            && !(r matches Rep::PrewrittenAsync { txn, key, .. } && txn == t && key == k)
+            && !(r matches Rep::PrewrittenAt { txn, key, .. } && txn == t && key == k),
     ensures fenced_unacked(s, reps.insert(r), t),
 {
     let reps2 = reps.insert(r);
@@ -143,6 +170,10 @@ proof fn lemma_fence_other(s: State, reps: Set<Rep>, r: Rep, t: int)
     if acked_async(reps2, t, k2) {
         let m2 = choose|m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 });
         assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
+    }
+    if acked_at(reps2, t, k2) {
+        let p2 = choose|p2: int| #[trigger] reps2.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 });
+        assert(reps.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }));
     }
     assert(s.fence.contains((t, k2)) && !acked(reps2, t, k2));
 }
@@ -175,19 +206,23 @@ pub proof fn lemma_acks_kept_reply(c: Config, s: State, reps: Set<Rep>, t: int, 
         assert forall|k2: int, m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) implies held_async(n, t, k2, m2) by {
             assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
         }
+        assert forall|k2: int, p2: int| #[trigger] reps2.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }) implies held_at(n, t, k2, p2) by {
+            assert(reps.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }));
+        }
     }
 }
 
-/// An async prewrite's reply joins them the same way.
-pub proof fn lemma_acks_kept_reply_async(c: Config, s: State, reps: Set<Rep>, t: int, k: int, min: int)
-    requires config_ok(c), inv(c, s), enabled(c, s, Action::PrewriteAsync { txn: t, key: k, min }), acks_kept(s, reps, t),
-    ensures acks_kept(apply(c, s, Action::PrewriteAsync { txn: t, key: k, min }), reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min }), t),
+/// An async prewrite's reply joins them the same way; [M3-f] so does the async prewrite of a pessimistic lock.
+pub proof fn lemma_acks_kept_reply_async(c: Config, s: State, a: Action, reps: Set<Rep>, t: int, k: int, min: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), acks_kept(s, reps, t),
+        a == (Action::PrewriteAsync { txn: t, key: k, min }) || a == (Action::PrewritePessimisticAsync { txn: t, key: k, min }),
+    ensures acks_kept(apply(c, s, a), reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min }), t),
 {
-    let a = Action::PrewriteAsync { txn: t, key: k, min };
     let n = apply(c, s, a);
     let r = Rep::PrewrittenAsync { txn: t, key: k, min };
     let reps2 = reps.insert(r);
     lemma_acks_kept_stable(c, s, a, reps, t);
+    // not over a fence: an unlocked key's prewrite refuses one, a locked key carries none
     assert(!s.fence.contains((t, k)));
     if settled(n, t) {
     } else if fenced_unacked(n, reps, t) {
@@ -195,6 +230,9 @@ pub proof fn lemma_acks_kept_reply_async(c: Config, s: State, reps: Set<Rep>, t:
     } else {
         assert forall|k2: int| #[trigger] reps2.contains(Rep::Prewritten { txn: t, key: k2 }) implies held(n, t, k2) by {
             assert(reps.contains(Rep::Prewritten { txn: t, key: k2 }));
+        }
+        assert forall|k2: int, p2: int| #[trigger] reps2.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }) implies held_at(n, t, k2, p2) by {
+            assert(reps.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }));
         }
         assert forall|k2: int, m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) implies held_async(n, t, k2, m2) by {
             if reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) {
@@ -206,10 +244,47 @@ pub proof fn lemma_acks_kept_reply_async(c: Config, s: State, reps: Set<Rep>, t:
     }
 }
 
+/// [M3-f] The classic prewrite of a pessimistic lock is acknowledged with the lock's conflict point.
+pub proof fn lemma_acks_kept_reply_at(c: Config, s: State, reps: Set<Rep>, t: int, k: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, Action::PrewritePessimistic { txn: t, key: k }), acks_kept(s, reps, t),
+    ensures ({
+        let n = apply(c, s, Action::PrewritePessimistic { txn: t, key: k });
+        n.cp.dom().contains((t, k)) && acks_kept(n, reps.insert(Rep::PrewrittenAt { txn: t, key: k, cp: n.cp[(t, k)] }), t)
+    }),
+{
+    let a = Action::PrewritePessimistic { txn: t, key: k };
+    let n = apply(c, s, a);
+    assert(s.pess.dom().contains(k) && s.locks[k] == t);
+    assert(s.cp.dom().contains((t, k)) && !s.mins.dom().contains(k));
+    let r = Rep::PrewrittenAt { txn: t, key: k, cp: n.cp[(t, k)] };
+    let reps2 = reps.insert(r);
+    lemma_acks_kept_stable(c, s, a, reps, t);
+    assert(!s.fence.contains((t, k)));
+    if settled(n, t) {
+    } else if fenced_unacked(n, reps, t) {
+        lemma_fence_other(n, reps, r, t);
+    } else {
+        assert forall|k2: int| #[trigger] reps2.contains(Rep::Prewritten { txn: t, key: k2 }) implies held(n, t, k2) by {
+            assert(reps.contains(Rep::Prewritten { txn: t, key: k2 }));
+        }
+        assert forall|k2: int, m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) implies held_async(n, t, k2, m2) by {
+            assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
+        }
+        assert forall|k2: int, p2: int| #[trigger] reps2.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }) implies held_at(n, t, k2, p2) by {
+            if reps.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }) {
+                assert(held_at(n, t, k2, p2));
+            } else {
+                assert(k2 == k && p2 == n.cp[(t, k)]);
+            }
+        }
+    }
+}
+
 /// A reply that is not an acknowledgement of `t`'s prewrite changes nothing for `t`.
 pub proof fn lemma_acks_kept_other(s: State, reps: Set<Rep>, r: Rep, t: int)
     requires acks_kept(s, reps, t),
         !(r matches Rep::Prewritten { txn, .. } && txn == t), !(r matches Rep::PrewrittenAsync { txn, .. } && txn == t),
+        !(r matches Rep::PrewrittenAt { txn, .. } && txn == t),
     ensures acks_kept(s, reps.insert(r), t),
 {
     let reps2 = reps.insert(r);
@@ -222,6 +297,9 @@ pub proof fn lemma_acks_kept_other(s: State, reps: Set<Rep>, r: Rep, t: int)
         }
         assert forall|k2: int, m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) implies held_async(s, t, k2, m2) by {
             assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
+        }
+        assert forall|k2: int, p2: int| #[trigger] reps2.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }) implies held_at(s, t, k2, p2) by {
+            assert(reps.contains(Rep::PrewrittenAt { txn: t, key: k2, cp: p2 }));
         }
     }
 }
@@ -283,18 +361,24 @@ pub proof fn lemma_tickets_issued_stable(c: Config, s: State, a: Action, issued:
     }
 }
 
+/// [M3-f] Acknowledged as the classic prewrite of a pessimistic lock, with a conflict point below `ts`.
+pub open spec fn acked_at_lt(reps: Set<Rep>, t: int, k: int, ts: int) -> bool {
+    exists|p: int| p < ts && #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p })
+}
+
 /// What the client reads before it asks for a commit timestamp, on the model's state: the transaction begun and not
 /// cancelled by it, no timestamp issued to it for the transaction yet, every key's prewrite acknowledged — classic,
-/// or [M3-b] async with a minimum the timestamp covers — and one of them classic (all async: the decision is from the
-/// minima, no timestamp is asked for).
+/// or [M3-b] async with a minimum the timestamp covers, or [M3-f] the classic prewrite of a pessimistic lock with its
+/// conflict point below the timestamp — and one of them classic (all async: the decision is from the minima, no
+/// timestamp is asked for).
 pub open spec fn issue_ready(c: Config, s: State, reps: Set<Rep>, issued: Set<(int, int)>, t: int, ts: int) -> bool {
     &&& c.dom().contains(t)
     &&& s.lower.dom().contains(t)
     &&& ts > s.clock
     &&& !s.cancelled.contains(t)
     &&& forall|ts0: int| !#[trigger] issued.contains((t, ts0))
-    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts)
-    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::Prewritten { txn: t, key: k })
+    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts) || acked_at_lt(reps, t, k, ts)
+    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && acked_classic(reps, t, k)
 }
 
 /// With every key acknowledged, an unsettled transaction's locks all stand as acknowledged.
@@ -331,37 +415,51 @@ pub proof fn lemma_issue_void(c: Config, s: State, reps: Set<Rep>, issued: Set<(
             assert(false);
         }
         assert forall|k: int| #[trigger] c[t].keys.contains(k) implies acked(reps, t, k) by {
-            if !reps.contains(Rep::Prewritten { txn: t, key: k }) {
-                assert(acked_le(reps, t, k, ts));
+            if reps.contains(Rep::Prewritten { txn: t, key: k }) {
+            } else if acked_le(reps, t, k, ts) {
                 let m = choose|m: int| m <= ts && #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m });
                 assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m }));
+            } else {
+                assert(acked_at_lt(reps, t, k, ts));
+                let p = choose|p: int| p < ts && #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p });
+                assert(reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p }));
             }
         }
         lemma_all_acked(c, s, reps, t);
-        // every key: held as a classic lock, or as an async one with a minimum the timestamp covers
+        assert(t <= s.clock);
+        // every key: held, not pessimistic, a minimum covered, the conflict point below the timestamp
         assert forall|k: int| #[trigger] c[t].keys.contains(k) implies owns(s, t, k) && !s.pess.dom().contains(k)
-            && !s.cp.dom().contains((t, k)) && (s.mins.dom().contains(k) ==> s.mins[k] <= ts) by {
+            && ts > cpt(s, t, k) && (s.mins.dom().contains(k) ==> s.mins[k] <= ts) by {
             if reps.contains(Rep::Prewritten { txn: t, key: k }) {
                 assert(held(s, t, k));
-            } else {
-                assert(acked_le(reps, t, k, ts));
+            } else if acked_le(reps, t, k, ts) {
                 let m = choose|m: int| m <= ts && #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m });
                 assert(held_async(s, t, k, m));
                 assert(!s.pess.dom().contains(k));
+                // a minimum is above the conflict point
+                assert(s.locks[k] == t);
+                if s.cp.dom().contains((t, k)) { assert(s.mins[k] > s.cp[(s.locks[k], k)]); }
+            } else {
+                let p = choose|p: int| p < ts && #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p });
+                assert(held_at(s, t, k, p));
             }
         }
         assert(all_locked(c, s, t));
-        let kc = choose|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::Prewritten { txn: t, key: k });
-        assert(held(s, t, kc));
+        let kc = choose|k: int| #[trigger] c[t].keys.contains(k) && acked_classic(reps, t, k);
+        assert(!s.mins.dom().contains(kc)) by {
+            if reps.contains(Rep::Prewritten { txn: t, key: kc }) { assert(held(s, t, kc)); }
+            else {
+                let p = choose|p: int| #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: kc, cp: p });
+                assert(held_at(s, t, kc, p));
+            }
+        }
         assert(!all_mins(c, s, t)) by { assert(c[t].keys.contains(kc)); }
         assert forall|k: int| #![trigger s.mins.dom().contains(k)] owns(s, t, k) && s.mins.dom().contains(k) implies ts >= s.mins[k] by {
             assert(s.locks.dom().contains(k));
             assert(!s.pess.dom().contains(k));
             assert(c[t].keys.contains(k));
         }
-        assert forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) implies !s.pess.dom().contains(k) && ts > cpt(s, t, k) by {
-            assert(t <= s.clock);
-        }
+        assert forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) implies !s.pess.dom().contains(k) && ts > cpt(s, t, k) by {}
         assert(enabled(c, s, Action::IssueCommit { txn: t, ts }));
         assert(false);
     }
@@ -602,7 +700,12 @@ pub proof fn lemma_fence_told_stable(c: Config, s: State, a: Action, t: int)
 /// classic lock, or a fence stands on one — either way not every key carries a minimum — or `t` is settled.
 pub open spec fn fell_back_told(c: Config, s: State, t: int) -> bool {
     s.lower.dom().contains(t)
-        && (settled(s, t) || fenced(c, s, t) || exists|k: int| c[t].keys.contains(k) && #[trigger] held(s, t, k))
+        && (settled(s, t) || fenced(c, s, t) || exists|k: int| c[t].keys.contains(k) && #[trigger] plain(s, t, k))
+}
+
+/// A lock of `t` that is neither pessimistic nor async.
+pub open spec fn plain(s: State, t: int, k: int) -> bool {
+    owns(s, t, k) && !s.pess.dom().contains(k) && !s.mins.dom().contains(k)
 }
 
 pub proof fn lemma_fell_back_told_stable(c: Config, s: State, a: Action, t: int)
@@ -621,7 +724,7 @@ pub proof fn lemma_fell_back_told_stable(c: Config, s: State, a: Action, t: int)
             let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
             assert(n.fence.contains((t, kf)));
         } else {
-            let k = choose|k: int| c[t].keys.contains(k) && #[trigger] held(s, t, k);
+            let k = choose|k: int| c[t].keys.contains(k) && #[trigger] plain(s, t, k);
             assert(s.locks.dom().contains(k) && s.locks[k] == t);
             match a {
                 Action::ResolveAbort { txn: u, key: k2 } => {
@@ -638,14 +741,14 @@ pub proof fn lemma_fell_back_told_stable(c: Config, s: State, a: Action, t: int)
                 },
                 _ => {},
             }
-            assert(held(n, t, k));
+            assert(plain(n, t, k));
         }
     }
 }
 
 /// A client that holds a classic acknowledgement of `t` knows it.
 pub proof fn lemma_fell_back(c: Config, s: State, reps: Set<Rep>, t: int, k: int)
-    requires config_ok(c), inv(c, s), acks_kept(s, reps, t), reps.contains(Rep::Prewritten { txn: t, key: k }), s.lower.dom().contains(t),
+    requires config_ok(c), inv(c, s), acks_kept(s, reps, t), acked_classic(reps, t, k), s.lower.dom().contains(t),
     ensures fell_back_told(c, s, t),
 {
     if !settled(s, t) {
@@ -653,7 +756,12 @@ pub proof fn lemma_fell_back(c: Config, s: State, reps: Set<Rep>, t: int, k: int
             let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf)) && !acked(reps, t, kf);
             assert(fenced(c, s, t));
         } else {
-            assert(held(s, t, k));
+            if reps.contains(Rep::Prewritten { txn: t, key: k }) { assert(held(s, t, k)); }
+            else {
+                let p = choose|p: int| #[trigger] reps.contains(Rep::PrewrittenAt { txn: t, key: k, cp: p });
+                assert(held_at(s, t, k, p));
+            }
+            assert(plain(s, t, k));
             assert(s.locks.dom().contains(k));
             assert(c[t].keys.contains(k));
         }
@@ -669,7 +777,7 @@ pub proof fn lemma_fell_back_no_mins(c: Config, s: State, t: int)
         let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
         assert(c[t].keys.contains(kf) && !owns(s, t, kf));
     } else {
-        let k = choose|k: int| c[t].keys.contains(k) && #[trigger] held(s, t, k);
+        let k = choose|k: int| c[t].keys.contains(k) && #[trigger] plain(s, t, k);
         assert(c[t].keys.contains(k) && !s.mins.dom().contains(k));
     }
 }

@@ -219,9 +219,10 @@ by the primary (M1); decided against, by the primary's `Aborted` reply or the cl
 | `AbortPrimary` | the plain case; of an async-locked primary under a fence (§7.11) or after a fallback (§7.12) | |
 | `ResolveAbort` | on the primary's abort reply, the client's cancellation or a fence's reply (§7.12) | |
 | `AcquirePessimistic` | yes (a fresh lock is refused over a rollback record: no such evidence arises) | |
-| `DecideAsync` | yes, for async prewrites acknowledged by message (§7.10) | a pessimistic lock's conversion among the keys |
+| `DecideAsync` | yes (§7.10) | |
 | `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | | all (the safe point's value) |
-| `Collapse`, `PrewritePessimistic`, `PessimisticRollback`, `PrewritePessimisticAsync` (no fallback) | `Local`: no evidence | |
+| `PrewritePessimistic`, `PrewritePessimisticAsync` | yes: on the prewrite request, acknowledged (§7.13) | |
+| `Collapse`, `PessimisticRollback` | `Local`: no evidence | |
 
 **The evidence fields fall into three kinds**, and only the first is what a message can carry as it stands:
 
@@ -243,9 +244,9 @@ Two reads of the system's state therefore remain in the message steps by design:
 |---|---|---|
 | M1 | the network, `Send` / `Handle`, four facts, the refinement | done 2026-12-02 |
 | M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
-| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); M3-b done 2026-12-03: the commit timestamp after a fallback, the fence and the rollback of an async-locked primary under it (§7.11). No scheduling argument was needed. M3-c, M3-d, M3-e done 2026-12-03 (§7.12): a secondary's rollback on a fence alone, a prewrite over a rollback record or after a fallback, the primary's rollback after a fallback. Open: the pessimistic conversions' acknowledgements |
+| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); M3-b done 2026-12-03: the commit timestamp after a fallback, the fence and the rollback of an async-locked primary under it (§7.11). No scheduling argument was needed. M3-c, M3-d, M3-e done 2026-12-03 (§7.12): a secondary's rollback on a fence alone, a prewrite over a rollback record or after a fallback, the primary's rollback after a fallback. M3-f done 2026-12-03 (§7.13): the prewrites of a pessimistic lock on request and acknowledged |
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
-| M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed (fallback, pessimistic) cases open |
+| M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed cases with M3 (§7.11 the fallback, §7.13 pessimistic) |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
 | M6b | the code side, the logs: a store's segment opens with the `Recv` of its request, and the log's certificate binds the label to it; every such `Recv` is a request the client node sent (§7.6) | done 2026-12-02 |
 | M6c | the run as a behaviour of `msg_spec.rs` (the client's sends scheduled among the segments); the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | open |
@@ -359,9 +360,9 @@ case — a transaction that could still commit has all its locks.
 So for a transaction prewritten classically, the commit path needs no claim of the environment about the
 stores: `Send(Prewrite)`, `Handle` (acknowledged), `Issue` / `IssueVoid`, `Send(Commit)`, `Handle`.
 
-**Scope.** The acknowledgement is of the classic `Prewrite` action. A transaction with an async-prewritten
-key (the fallback) or a key converted from a pessimistic lock gets its timestamp by `Env{IssueCommit}` as
-before; that step now adds its pair to `issued` too. A client asks once: a second timestamp after the
+**Scope.** As first done (M5-a) the acknowledgement was of the classic `Prewrite` action only; the fallback is
+§7.11 and the prewrite of a pessimistic lock §7.13. `Env{IssueCommit}` stays as the environment's own step and
+adds its pair to `issued` too. A client asks once: a second timestamp after the
 primary reported the first one below the floor (`CommitTsExpired`) needs that report as a reply, not done.
 `Cancel` is §7.9.
 
@@ -375,8 +376,8 @@ and it prewrites only on a request. So the request is split: `Req::Prewrite` ask
 `Req::PrewriteAsync` for the async one, and the client's rule is two-sided — it does not send `PrewriteAsync`
 for a transaction it cancelled (`can_send_at`), and it does not cancel a transaction it sent one for
 (`abandon_guard`). The invariant that carries it is `async_ok`: nothing async is recorded for `t`
-(`msg_locks::async_free`) unless a `PrewriteAsync` of `t` was sent, or `t` is pessimistic (the conversion of a
-pessimistic lock is the store's own step; such a transaction is cancelled by `Env{Cancel}` as before). An
+(`msg_locks::async_free`) unless a `PrewriteAsync` of `t` was sent (as first done, with an exception for pessimistic transactions, whose
+locks a store prewrote on its own; §7.13 removed it). An
 `Assumed` prewrite needs its request too (`assumed_req`), or the invariant would have a hole there.
 
 **Not decided: the model's guard was stronger than any theorem needs.** The model asked that `t` be pending. A
@@ -440,9 +441,8 @@ acknowledged the other way satisfies both. So `msg_locks::acks_kept` is one stat
 stands as acknowledged — a classic one without a minimum, an async one with the minimum acknowledged — or the
 transaction is settled, or a key acknowledged *neither* way carries a fence.
 
-**Scope.** The acknowledgement is of the `PrewriteAsync` action: a key converted from a pessimistic lock
-(`PrewritePessimisticAsync`, a store's own step here) is not acknowledged, so a transaction with one is
-decided under `Assumed` as before. On the code side (§7.6) the decision's segment opens with the `Recv` of its
+**Scope.** As first done the acknowledgement was of the `PrewriteAsync` action only; the async prewrite of a
+pessimistic lock is acknowledged the same way since §7.13. On the code side (§7.6) the decision's segment opens with the `Recv` of its
 `Decide` since `req_of` names it (§7.12, last paragraph).
 
 ### 7.11 The fallback's commit timestamp, and the fence (M3-b)
@@ -503,9 +503,27 @@ built from `req_of` (`ghost_log::opener`), so the stores' logs open these segmen
 request with no change to the port or its proofs. The run theorem's "every `Recv` was sent" (§7.6) is stated
 for the classic slice the run model covers, as before.
 
-**What is left under `Assumed`** after M3: the collections (M4), and a pessimistic lock's async conversion
-after a fallback. The pessimistic conversions are `Local` and are not acknowledged: a pessimistic transaction's commit timestamp, decision and
-cancellation are still the environment's (`Env`).
+### 7.13 Pessimistic transactions (M3-f)
+
+A pessimistic lock becomes a prewrite lock by the transaction's prewrite request, classic
+(`PrewritePessimistic`) or async (`PrewritePessimisticAsync`). The specification let a store take that step
+on its own (`Local`), so it was not acknowledged, and a pessimistic transaction's commit timestamp, decision
+and cancellation stayed the environment's. Now:
+
+- **The step is on a request.** `Prewrite{t, k}` asks for `Prewrite` or `PrewritePessimistic`,
+  `PrewriteAsync{t, k}` for `PrewriteAsync` or `PrewritePessimisticAsync`; `Local` no longer takes the two
+  conversions, and `Assumed` asks for the request. So `async_ok` (§7.9) holds without its exception, and
+  `Abandon` and `RollbackSync` are for every transaction.
+- **The async one is acknowledged as any async prewrite** (`PrewrittenAsync` with its minimum). A commit
+  timestamp must be above the lock's conflict point, and the minimum already is (`pess_wf`), so nothing more
+  is carried.
+- **The classic one is acknowledged with the conflict point** (`Rep::PrewrittenAt{t, k, cp}`: the lock's
+  `for_update_ts`, raised under fair locking, which the model does not bound by the clock). `acks_kept` has
+  its clause (`held_at`), and `issue_guard` takes such an acknowledgement when the timestamp is above the
+  conflict point: that is the evidence `cp_ok` of `IssueCommit`.
+- The fallback claim of the async conversion is the store's own, as for `PrewriteAsync` (§7.12).
+
+**What is left under `Assumed`** after M3: the collections (M4).
 
 ## 8. Records
 
@@ -525,3 +543,4 @@ cancellation are still the environment's (`Env`).
 | 2026-12-03 | gate on `e44194a4` (M5-a, M5-b, M3-a, M3-b) | green, six jobs, 10,791/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-e44194a4`) |
 | 2026-12-03 | M3-c, M3-d, M3-e (§7.12): `Rollback` on a `Fenced` reply; prewrites over a rollback record and after a fallback by `handle_local`; `Req::RollbackSync` / `fell_back_told`. Model: `ResolveAbort` also of an uncommitted transaction below the safe point; a prewrite over a rollback record also of a fenced transaction | `safety` and `compose` 81/0, `msg_locks` 19/0, `msg_spec` 11/0; whole crate 10,794/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 7/7 fail as they must (`m3b-fence-sp`, `m3c-commit`, `m3d-record`, `m3d-fallback`, `m3e-ack`, `m3e-aborted`, `m3e-pess`) |
 | 2026-12-03 | `req_of` names the request of the M3 labels (`Decide`, `RollbackFenced`, `RollbackSync`, the prewrites over a rollback record / after a fallback): the hosts' segments open with its `Recv` | whole crate 10,794/0 at the default rlimit, 0 trigger notes; no change to the port |
+| 2026-12-03 | M3-f (§7.13): the prewrites of a pessimistic lock on request (`Local` no longer takes them), acknowledged (`PrewrittenAsync`; `Rep::PrewrittenAt` with the conflict point, `held_at`); `async_ok`, `Abandon`, `RollbackSync` without the pessimistic exception | `msg_locks` 20/0, `msg_spec` 11/0; whole crate 10,795/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 8/8 fail as they must (six re-run on the changed definitions; `m3f-cp`, `m3f-local`: a timestamp not above an acknowledged conflict point; a pessimistic lock prewritten with no request) |

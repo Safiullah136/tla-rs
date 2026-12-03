@@ -78,11 +78,10 @@ pub open spec fn can_send(cfg: TCfg, ms: MsgState, m: Req) -> bool {
 }
 
 /// [M3-e] What a client reads before it rolls its transaction's primary back after a fallback: the environment node's
-/// own state (begun), the transaction's kind (optimistic) and the replies (a classic prewrite acknowledgement).
+/// own state (begun) and the replies (a classic prewrite acknowledgement).
 pub open spec fn sync_guard(cfg: TCfg, ms: MsgState, t: int) -> bool {
     &&& ms.ds.env.initial_floor.dom().contains(t)
-    &&& !cfg.pessimistic.contains(t)
-    &&& exists|k: int| #[trigger] ms.reps.contains(Rep::Prewritten { txn: t, key: k })
+    &&& exists|k: int| #[trigger] acked_classic(ms.reps, t, k)
 }
 
 /// [M3] What a client reads before it sends the async decision: the environment node's own state (the transaction
@@ -106,6 +105,11 @@ pub open spec fn handle_local(cfg: TCfg, s: NodeState, a: Action, ev: Ev) -> boo
             &&& (ev.fallen_back ==> exists|k2: int| #[trigger] s.locks.dom().contains(k2) && s.locks[k2] == t
                 && !s.mins.dom().contains(k2) && !s.pess.dom().contains(k2) && cfg.c[t].keys.contains(k2))
         },
+        // [M3-f] the same for the async prewrite of a pessimistic lock
+        Action::PrewritePessimisticAsync { txn: t, .. } => {
+            ev.fallen_back ==> exists|k2: int| #[trigger] s.locks.dom().contains(k2) && s.locks[k2] == t
+                && !s.mins.dom().contains(k2) && !s.pess.dom().contains(k2) && cfg.c[t].keys.contains(k2)
+        },
         // [M3-e] a rollback of the primary on the fallback: of a transaction the store has not aborted yet
         Action::AbortPrimary { txn: t } => ev.not_all_mins ==> !s.aborted.contains(t),
         Action::DecideAsync { txn: t, ts } => {
@@ -126,16 +130,17 @@ pub open spec fn issue_guard(cfg: TCfg, ms: MsgState, t: int, ts: int) -> bool {
     &&& ts > e.clock
     &&& !e.cancelled.contains(t)
     &&& forall|ts0: int| !#[trigger] ms.issued.contains((t, ts0))
-    // [M3-b] classic, or async with a minimum the timestamp covers; one of them classic (the fallback)
-    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> ms.reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(ms.reps, t, k, ts)
-    &&& exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && ms.reps.contains(Rep::Prewritten { txn: t, key: k })
+    // [M3-b] classic, or async with a minimum the timestamp covers, or [M3-f] the classic prewrite of a pessimistic lock
+    // with its conflict point below the timestamp; one of them classic (the fallback)
+    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> ms.reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(ms.reps, t, k, ts) || acked_at_lt(ms.reps, t, k, ts)
+    &&& exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && acked_classic(ms.reps, t, k)
 }
 
 /// [M5-b] What a client reads before it gives a transaction up (`Cancel`): the environment node's own state (begun),
 /// its own record (no commit timestamp issued to it) and its own sends (no async prewrite requested). Nothing of a
-/// store's state. Optimistic transactions: a pessimistic lock is converted by a prewrite the store takes on its own.
+/// store's state.
 pub open spec fn abandon_guard(cfg: TCfg, ms: MsgState, t: int) -> bool {
-    &&& cfg.c.dom().contains(t) && !cfg.pessimistic.contains(t)
+    &&& cfg.c.dom().contains(t)
     &&& ms.ds.env.initial_floor.dom().contains(t)
     &&& forall|ts0: int| !#[trigger] ms.issued.contains((t, ts0))
     &&& !async_req(ms.reqs, t)
@@ -146,10 +151,10 @@ pub open spec fn abandon_ev() -> Ev {
     Ev { pending: true, no_mins: true, ..no_ev() }
 }
 
-/// [M5-b] Nothing async of `t` unless a request for it was sent (or `t` is pessimistic: the conversion of a
-/// pessimistic lock is the store's own step).
+/// [M5-b] Nothing async of `t` unless a request for it was sent ([M3-f] a pessimistic lock too is prewritten on a
+/// request only).
 pub open spec fn async_ok(cfg: TCfg, g: State, reqs: Set<Req>, t: int) -> bool {
-    async_free(g, t) || cfg.pessimistic.contains(t) || async_req(reqs, t)
+    async_free(g, t) || async_req(reqs, t)
 }
 
 /// [M5-b] A store prewrites on a prewrite request, also when its evidence is not yet carried by one (`Assumed`).
@@ -157,6 +162,9 @@ pub open spec fn assumed_req(reqs: Set<Req>, a: Action) -> bool {
     match a {
         Action::Prewrite { txn, key } => reqs.contains(Req::Prewrite { txn, key }),
         Action::PrewriteAsync { txn, key, .. } => reqs.contains(Req::PrewriteAsync { txn, key }),
+        // [M3-f]
+        Action::PrewritePessimistic { txn, key } => reqs.contains(Req::Prewrite { txn, key }),
+        Action::PrewritePessimisticAsync { txn, key, .. } => reqs.contains(Req::PrewriteAsync { txn, key }),
         _ => true,
     }
 }
@@ -245,6 +253,7 @@ pub open spec fn rep_true(c: Config, s: State, r: Rep) -> bool {
         // [M3] the same: together they say `acks_kept`
         Rep::PrewrittenAsync { .. } => true,
         Rep::Fenced { txn: t } => good(c, s, MFact::Fenced(t)), // [M3-b]
+        Rep::PrewrittenAt { .. } => true, // [M3-f] with the others: `acks_kept`
     }
 }
 
@@ -286,6 +295,9 @@ pub open spec fn reps_after(reps: Set<Rep>, a: Action, post: NodeState) -> Set<R
         Action::PrewriteAsync { txn: t, key: k, min } => reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min }),
         // [M3-b] a fence is told
         Action::FenceSecondary { txn: t, .. } => reps.insert(Rep::Fenced { txn: t }),
+        // [M3-f] the prewrite of a pessimistic lock is acknowledged: classic, with the conflict point; async, as any
+        Action::PrewritePessimistic { txn: t, key: k } => reps.insert(Rep::PrewrittenAt { txn: t, key: k, cp: post.cp[(t, k)] }),
+        Action::PrewritePessimisticAsync { txn: t, key: k, min } => reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min }),
         _ => reps,
     }
 }
@@ -333,6 +345,7 @@ pub open spec fn msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabel) -
         },
         MsgLabel::Local { node: i, action: a } => {
             &&& is_store(cfg, i)
+            &&& !(a is PrewritePessimistic) && !(a is PrewritePessimisticAsync) // [M3-f] a prewrite is on a request
             &&& node_action(cfg, i, node_at(ms.ds, i), node_at(ms_.ds, i), a, no_ev())
             &&& ms_.ds == update_node(ms.ds, i, node_at(ms_.ds, i))
             &&& ms_.reqs == ms.reqs && ms_.reps == ms.reps && ms_.issued == ms.issued
@@ -411,8 +424,6 @@ pub open spec fn msg_inv(cfg: TCfg, ms: MsgState) -> bool {
     // [M3] a cancelled transaction has no async prewrite request; a decision request is of a transaction with one
     &&& forall|t: int| #[trigger] abs(cfg, ms.ds).cancelled.contains(t) ==> !async_req(ms.reqs, t)
     &&& forall|t: int, ts: int| #[trigger] ms.reqs.contains(Req::Decide { txn: t, ts }) ==> async_req(ms.reqs, t)
-    // [M3-e] a rollback on the fallback is of an optimistic transaction
-    &&& forall|t: int| #[trigger] ms.reqs.contains(Req::RollbackSync { txn: t }) ==> !cfg.pessimistic.contains(t)
 }
 
 /// A request a client may send says what is true.
@@ -456,7 +467,7 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
         Req::RollbackSync { txn: t } => {
             assert(sync_guard(cfg, ms, t));
             assert(g.lower.dom().contains(t));
-            let k = choose|k: int| #[trigger] ms.reps.contains(Rep::Prewritten { txn: t, key: k });
+            let k = choose|k: int| #[trigger] acked_classic(ms.reps, t, k);
             assert(acks_kept(g, ms.reps, t));
             lemma_fell_back(cfg.c, g, ms.reps, t, k);
         },
@@ -573,6 +584,22 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
             assert(t > g.safe_point);
             assert(g.tickets.dom().contains(t) && g.tickets[t] == ts);
         },
+        // [M3-f] the fallback claim of a pessimistic lock's async prewrite: the store's own classic lock
+        Action::PrewritePessimisticAsync { txn: t, .. } => {
+            if l.ev.fallen_back {
+                let k2 = choose|k2: int| #[trigger] s.locks.dom().contains(k2) && s.locks[k2] == t
+                    && !s.mins.dom().contains(k2) && !s.pess.dom().contains(k2) && cfg.c[t].keys.contains(k2);
+                assert(hosted(cfg, k2) && home_of(cfg, k2) == i);
+                assert(ds.stores[home_of(cfg, k2)] == s);
+                assert(ds.stores[home_of(cfg, k2)].locks.dom().contains(k2));
+                assert(g.locks.dom().contains(k2));
+                assert(g.locks[k2] == ds.stores[home_of(cfg, k2)].locks[k2]);
+                assert(g.locks[k2] == t);
+                assert(owns(g, t, k2));
+                assert(!g.mins.dom().contains(k2) && !g.pess.dom().contains(k2));
+                assert(fallen_back(cfg.c, g, t));
+            }
+        },
         // [M3] the decision: the request says `async_ready`; the primary refutes its escapes on its own state
         Action::DecideAsync { txn: t, ts } => {
             assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t)));
@@ -622,6 +649,7 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
     requires tcfg_ok(cfg), msg_inv(cfg, ms), dist_step(cfg, ms.ds, ds_, dl),
         dl.action matches Action::PrewriteAsync { txn, key, .. } ==> ms.reqs.contains(Req::PrewriteAsync { txn, key }),
         dl.action matches Action::Cancel { txn } ==> !async_req(ms.reqs, txn),
+        dl.action matches Action::PrewritePessimisticAsync { txn, key, .. } ==> ms.reqs.contains(Req::PrewriteAsync { txn, key }),
     ensures
         forall|t: int| #[trigger] abs(cfg, ds_).cancelled.contains(t) ==> !async_req(ms.reqs, t),
         forall|t: int| #[trigger] async_ok(cfg, abs(cfg, ds_), ms.reqs, t),
@@ -656,8 +684,7 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
                 else if async_free(g, t) { lemma_async_free_stable(cfg.c, g, dl.action, t); }
             },
             Action::PrewritePessimisticAsync { txn, key, .. } => {
-                // the lock converted is a pessimistic one: its transaction is pessimistic
-                if txn == t { assert(g.pess.dom().contains(key) && g.locks[key] == t); assert(cfg.pessimistic.contains(t)); }
+                if txn == t { assert(ms.reqs.contains(Req::PrewriteAsync { txn: t, key })); assert(async_req(ms.reqs, t)); }
                 else if async_free(g, t) { lemma_async_free_stable(cfg.c, g, dl.action, t); }
             },
             _ => { if async_free(g, t) { lemma_async_free_stable(cfg.c, g, dl.action, t); } },
@@ -674,6 +701,7 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
             Rep::Prewritten { .. } => {},
             Rep::PrewrittenAsync { .. } => {},
             Rep::Fenced { txn: t } => { lemma_good_stable(cfg.c, g, dl.action, MFact::Fenced(t)); },
+            Rep::PrewrittenAt { .. } => {},
         }
     }
 }
@@ -710,9 +738,7 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                 lemma_async_req_sent(ms.reqs, m, t);
                 if !ms.reqs.contains(Req::Decide { txn: t, ts }) { assert(decide_guard(cfg, ms, t, ts)); }
             }
-            assert forall|t: int| #[trigger] ms_.reqs.contains(Req::RollbackSync { txn: t }) implies !cfg.pessimistic.contains(t) by {
-                if !ms.reqs.contains(Req::RollbackSync { txn: t }) { assert(sync_guard(cfg, ms, t)); }
-            }
+
         },
         MsgLabel::Issue { txn: t, ts } => {
             let a = Action::IssueCommit { txn: t, ts };
@@ -778,7 +804,6 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
             if a is AbortPrimary && ev.not_all_mins {
                 let t = a->AbortPrimary_txn;
                 assert(claims(lab, MFact::FellBack(t)));
-                assert(m == Req::RollbackSync { txn: t });
                 assert(async_ok(cfg, abs(cfg, ms.ds), ms.reqs, t));
             }
             lemma_handle_ev_ok(cfg, ms.ds, i, lab, post);
@@ -802,9 +827,33 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                     Action::PrewriteAsync { txn: u, key: k, min } => {
                         if u == t {
                             assert(acks_kept(abs(cfg, ms.ds), ms.reps, t));
-                            lemma_acks_kept_reply_async(cfg.c, abs(cfg, ms.ds), ms.reps, t, k, min);
+                            lemma_acks_kept_reply_async(cfg.c, abs(cfg, ms.ds), a, ms.reps, t, k, min);
                         } else {
                             lemma_acks_kept_other(g_, ms.reps, Rep::PrewrittenAsync { txn: u, key: k, min }, t);
+                        }
+                    },
+                    // [M3-f] the prewrites of a pessimistic lock
+                    Action::PrewritePessimisticAsync { txn: u, key: k, min } => {
+                        if u == t {
+                            assert(acks_kept(abs(cfg, ms.ds), ms.reps, t));
+                            lemma_acks_kept_reply_async(cfg.c, abs(cfg, ms.ds), a, ms.reps, t, k, min);
+                        } else {
+                            lemma_acks_kept_other(g_, ms.reps, Rep::PrewrittenAsync { txn: u, key: k, min }, t);
+                        }
+                    },
+                    Action::PrewritePessimistic { txn: u, key: k } => {
+                        if u == t {
+                            assert(acks_kept(abs(cfg, ms.ds), ms.reps, t));
+                            lemma_acks_kept_reply_at(cfg.c, abs(cfg, ms.ds), ms.reps, t, k);
+                            // the conflict point in the reply is the store's, which is the system's
+                            lemma_global_chars(cfg, ms_.ds);
+                            assert(ms.ds.stores.len() == cfg.n);
+                            assert(ms_.ds.stores[i] == post);
+                            assert(hosted(cfg, k) && home_of(cfg, k) == i);
+                            assert(g_.cp.dom().contains((t, k)));
+                            assert(g_.cp[(t, k)] == post.cp[(t, k)]);
+                        } else {
+                            lemma_acks_kept_other(g_, ms.reps, Rep::PrewrittenAt { txn: u, key: k, cp: post.cp[(u, k)] }, t);
                         }
                     },
                     Action::ObserveStatus { txn: u } => {
@@ -839,6 +888,8 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                         },
                         Action::Prewrite { .. } => {},
                         Action::PrewriteAsync { .. } => {},
+                        Action::PrewritePessimistic { .. } => {},
+                        Action::PrewritePessimisticAsync { .. } => {},
                         // [M3-b] the fence the step wrote stands
                         Action::FenceSecondary { txn: t, key: k } => {
                             assert(r == Rep::Fenced { txn: t });

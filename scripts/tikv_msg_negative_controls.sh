@@ -28,7 +28,7 @@ run nc5 protocol/TiKV/ghost_log.rs "a='            Some(CEntry::Recv(_, m)) => r
 # [M6b] a segment opens with a Tick whatever its label: the segment lemma must fail
 run nc6 protocol/TiKV/ghost_log.rs "a='        Some(m) => Entry::Recv(cfg.n, m),'; assert s.count(a)==1; s=s.replace(a,'        Some(m) => Entry::Tick,')" "--verify-module protocol::TiKV::ghost_log"
 # [M5] the client is issued a commit timestamp without every key's prewrite acknowledged
-run m5-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
+run m5-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts) || acked_at_lt(reps, t, k, ts)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
 # [M5] a client asks for a second commit timestamp while its first may be the ticket
 run m5-twice protocol/TiKV/msg_locks.rs "a='    &&& forall|ts0: int| !#[trigger] issued.contains((t, ts0))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
 # [M5] an issued commit timestamp said to be the ticket whatever became of the transaction (a resolver aborted it)
@@ -54,9 +54,9 @@ run m3-floor protocol/TiKV/msg_spec.rs "a='            &&& handle_local(cfg, nod
 # [M3] the decision is sent by a client that asked for no async prewrite (it may have cancelled)
 run m3-origin protocol/TiKV/msg_spec.rs "a='    &&& async_req(ms.reqs, t)\n    &&& decide_ready'; assert s.count(a)==1; s=s.replace(a,'    &&& decide_ready')" "--verify-module protocol::TiKV::msg_spec"
 # [M3-b] a commit timestamp issued after a fallback without covering an acknowledged minimum
-run m3b-mins protocol/TiKV/msg_locks.rs "a='reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts + 1)\n    &&& exists')" "--verify-module protocol::TiKV::msg_locks"
+run m3b-mins protocol/TiKV/msg_locks.rs "a='reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts) || acked_at_lt'; assert s.count(a)==1; s=s.replace(a,'reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts + 1) || acked_at_lt')" "--verify-module protocol::TiKV::msg_locks"
 # [M3-b] a commit timestamp issued for a transaction whose keys were all async-prewritten (no fallback)
-run m3b-allasync protocol/TiKV/msg_locks.rs "a='    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::Prewritten { txn: t, key: k })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
+run m3b-allasync protocol/TiKV/msg_locks.rs "a='    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && acked_classic(reps, t, k)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
 # [M3-b] the fence's reply claimed to stand whatever the safe point collected
 run m3b-fence-sp protocol/TiKV/msg_locks.rs "a='    s.lower.dom().contains(t) && !s.commits.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'    s.lower.dom().contains(t) && !s.commits.dom().contains(t) && fenced(c, s, t)')" "--verify-module protocol::TiKV::msg_locks"
 # [M3-b] the primary's rollback under a fence requested without the fence's reply
@@ -68,11 +68,13 @@ run m3d-record protocol/TiKV/msg_spec.rs "a='        Action::Prewrite { txn: t, 
 # [M3-d] an async prewrite claims the fallback with no classic lock of the transaction at the store
 run m3d-fallback protocol/TiKV/msg_spec.rs "a='            &&& (ev.fallen_back ==> exists|k2: int| #[trigger] s.locks.dom().contains(k2) && s.locks[k2] == t\n                && !s.mins.dom().contains(k2) && !s.pess.dom().contains(k2) && cfg.c[t].keys.contains(k2))'; assert s.count(a)==1; s=s.replace(a,'            &&& true')" "--verify-module protocol::TiKV::msg_spec"
 # [M3-e] the primary's rollback on the fallback requested without a classic acknowledgement
-run m3e-ack protocol/TiKV/msg_spec.rs "a='    &&& exists|k: int| #[trigger] ms.reps.contains(Rep::Prewritten { txn: t, key: k })\n}'; assert s.count(a)==1; s=s.replace(a,'}')" "--verify-module protocol::TiKV::msg_spec"
+run m3e-ack protocol/TiKV/msg_spec.rs "a='    &&& exists|k: int| #[trigger] acked_classic(ms.reps, t, k)\n}'; assert s.count(a)==1; s=s.replace(a,'}')" "--verify-module protocol::TiKV::msg_spec"
 # [M3-e] the primary store rolls back on the fallback a transaction it has aborted already
 run m3e-aborted protocol/TiKV/msg_spec.rs "a='        Action::AbortPrimary { txn: t } => ev.not_all_mins ==> !s.aborted.contains(t),'; assert s.count(a)==1; s=s.replace(a,'        Action::AbortPrimary { txn: t } => true,')" "--verify-module protocol::TiKV::msg_spec"
-# [M3-e] the same request for a pessimistic transaction (its async locks need no request: it may be cancelled)
-run m3e-pess protocol/TiKV/msg_spec.rs "a='    &&& !cfg.pessimistic.contains(t)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'    &&& exists')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-f] a commit timestamp issued without clearing an acknowledged conflict point
+run m3f-cp protocol/TiKV/msg_locks.rs "a='|| acked_at_lt(reps, t, k, ts)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'|| acked_at(reps, t, k)\n    &&& exists')" "--verify-module protocol::TiKV::msg_locks"
+# [M3-f] a store prewrites a pessimistic lock on its own, with no request
+run m3f-local protocol/TiKV/msg_spec.rs "a='            &&& !(a is PrewritePessimistic) && !(a is PrewritePessimisticAsync) // [M3-f] a prewrite is on a request\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B
