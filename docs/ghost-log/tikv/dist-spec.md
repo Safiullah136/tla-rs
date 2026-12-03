@@ -216,8 +216,8 @@ by the primary (M1); decided against, by the primary's `Aborted` reply or the cl
 |---|---|---|
 | `Prewrite`, `PrewriteAsync` | yes | over a rollback record (`decided_against`); after a fallback (`fallen_back`) |
 | `CommitPrimary`, `ResolveCommit`, `ObserveStatus`, `ReadKey`, `PushMin`, `FenceSecondary` | yes | |
-| `AbortPrimary` | the plain case | of an async-locked primary (`not_all_mins`, `fenced`) |
-| `ResolveAbort` | on the primary's abort reply or the client's cancellation | justified by a fence alone |
+| `AbortPrimary` | the plain case; of an async-locked primary under a fence (§7.11) | of an async-locked primary after a fallback (`not_all_mins`) |
+| `ResolveAbort` | on the primary's abort reply or the client's cancellation | justified by a fence alone (before the primary's rollback; after it the primary's `Aborted` reply carries it) |
 | `AcquirePessimistic` | yes | over a rollback record |
 | `DecideAsync` | yes, for async prewrites acknowledged by message (§7.10) | a pessimistic lock's conversion among the keys |
 | `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | | all (the safe point's value) |
@@ -229,7 +229,7 @@ by the primary (M1); decided against, by the primary's `Aborted` reply or the cl
 |---|---|---|---|
 | A fact that stays true once made | `begun`, `snapshot`, `ticket` (in the form "the ticket, or below the floor"), `commit`, `decided_against` | made by one node, monotone | by message: M1, M2 |
 | The GC safe point | `above_sp`; `safe_point = v` | `above_sp` can be undone by a later advance: it is the clients' timing promise P-GC1 / P-GC2, kept as the guard `sp_promise`. The value is monotone, but `ev_ok` asks for the current value: a collection under an older safe point is a different action of the model (a `GcDelete` under the old one can be a `GcVersion` under the new) | M4: needs `ev_ok` and the composition lemma of the four collections restated for "at least `v`" |
-| A claim about several stores at once | `pending`, `all_locked`, `all_mins`, `max_min`, `fallen_back`, `not_all_mins`, `no_mins`, `fenced`, `locks_above`, `cp_ok`, ... | true at the moment the client or the resolver collected the replies, not stable afterwards (a lock can be resolved away). The model's guard reads them at the action's own moment, so the action has to be scheduled at the moment the replies describe, before the later steps that undo the claim. That is a scheduling argument, not an invariant over messages | M3, M5: open; the environment contract and `Assumed` until then |
+| A claim about several stores at once | `pending`, `all_locked`, `all_mins`, `max_min`, `fallen_back`, `not_all_mins`, `no_mins`, `fenced`, `locks_above`, `cp_ok`, ... | true at the moment the client or the resolver collected the replies, not stable afterwards (a lock can be resolved away). As first written here this called for a scheduling argument. It does not: each claim has a form that stays true ("..., or the transaction is settled"), the replies say it together as an invariant, and the acting node refutes the escapes on its own state (§7.8–§7.11) | M5, M3: done for `IssueCommit`, `Cancel`, `DecideAsync`, `AbortPrimary` under a fence; the rest as listed in §7.4 |
 
 Two reads of the system's state therefore remain in the message steps by design:
 
@@ -243,7 +243,7 @@ Two reads of the system's state therefore remain in the message steps by design:
 |---|---|---|
 | M1 | the network, `Send` / `Handle`, four facts, the refinement | done 2026-12-02 |
 | M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
-| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); no scheduling argument was needed |
+| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); M3-b done 2026-12-03: the commit timestamp after a fallback, the fence and the rollback of an async-locked primary under it (§7.11). No scheduling argument was needed. Open: a prewrite over a rollback record or after a fallback, a secondary's rollback on a fence alone, the primary's rollback after a fallback, the pessimistic conversions |
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
 | M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed (fallback, pessimistic) cases open |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
@@ -328,14 +328,14 @@ observations replace it.
 `t`" at the moment the timestamp is issued. No one reply says that, and a lock that stood when its store
 replied can be gone later. But a lock of `t` goes only in four ways: `t` is committed, `t` is aborted, its
 client cancelled it, or a fence stands on a key of `t` — and a fence is written only on a key `t` does not
-hold, and a prewrite never writes over one. So (`msg_locks::locks_kept`), for the keys whose classic prewrite
+hold, and a prewrite never writes over one. So (`msg_locks::acks_kept`, called `locks_kept` until M3-b merged it with the async one, §7.10), for the keys whose classic prewrite
 a reply acknowledged (`Rep::Prewritten`):
 
 > all of them are still held as acknowledged, or `t` is settled (aborted, committed, cancelled, below the
 > safe point), or a key *not* acknowledged carries a fence.
 
-Every action of the model keeps it (`lemma_locks_kept_stable`), and a new acknowledgement joins it
-(`lemma_locks_kept_reply`). With every key acknowledged the third case is empty.
+Every action of the model keeps it (`lemma_acks_kept_stable`), and a new acknowledgement joins it
+(`lemma_acks_kept_reply`). With every key acknowledged the third case is empty.
 
 **The model's action is not always enabled, and need not be.** A client that holds every acknowledgement
 still cannot know that `t` is pending: a resolver may have rolled its primary back a moment ago. In TiKV the
@@ -401,9 +401,9 @@ them, that `t` is not cancelled and that `ts` is at or above `t`'s floor. The sa
 carry it, and the decision needs no step of the environment at all: the client computes `ts` from the replies.
 
 **The replies.** A store acknowledges an async prewrite with the minimum it recorded
-(`Rep::PrewrittenAsync{t, k, min}`). Together the acknowledgements say `msg_locks::mins_kept`: the acknowledged
+(`Rep::PrewrittenAsync{t, k, min}`). Together the acknowledgements say (`msg_locks::acks_kept`): the acknowledged
 locks all stand with the minima acknowledged, or `t` is settled, or a key *not* acknowledged carries a fence.
-Kept by every action (`lemma_mins_kept_stable`); a new acknowledgement joins (`lemma_mins_kept_reply`).
+Kept by every action (`lemma_acks_kept_stable`); a new acknowledgement joins (`lemma_acks_kept_reply_async`).
 
 **The request.** A client that holds an acknowledgement for every key, `ts` the largest minimum among them
 (`decide_guard`: the replies, and its own sends), sends `Decide{t, ts}`. What the request says is
@@ -434,10 +434,40 @@ So an async commit is by message end to end: `Send(PrewriteAsync)`, `Handle` (ac
 minimum), `Send(Decide)`, `Handle` (`DecideAsync` at the primary), then the status and the commits of the
 keys as for any transaction (`Status`, `Committed`, `CommitKey`).
 
+**One invariant for both kinds of acknowledgement** (M3-b). A transaction can have keys of both kinds (the
+fallback), and two separate invariants, each with its own fence case, say nothing then: a fence on a key
+acknowledged the other way satisfies both. So `msg_locks::acks_kept` is one statement: every acknowledged lock
+stands as acknowledged — a classic one without a minimum, an async one with the minimum acknowledged — or the
+transaction is settled, or a key acknowledged *neither* way carries a fence.
+
 **Scope.** The acknowledgement is of the `PrewriteAsync` action: a key converted from a pessimistic lock
 (`PrewritePessimisticAsync`, a store's own step here) is not acknowledged, so a transaction with one is
 decided under `Assumed` as before. On the code side the decision's segment still opens as before (`req_of`
 gives no request for `DecideAsync`): binding it to the `Recv` of a `Decide` is M6b's work for one more label.
+
+### 7.11 The fallback's commit timestamp, and the fence (M3-b)
+
+**The commit timestamp after a fallback.** `issue_guard` (§7.8) now takes either acknowledgement for a key: a
+classic one, or an async one whose minimum the timestamp covers; and asks that one key at least was
+acknowledged classically (with all of them async the client decides from the minima and asks the TSO for
+nothing: §7.10). `lemma_issue_void` is the same statement over `acks_kept`: the model's `IssueCommit` is
+enabled — the classic key gives `not_all_mins`, the covered minima `mins_ok` — or the timestamp can never
+commit the transaction.
+
+**The fence.** A store that writes a fence on a secondary (`FenceSecondary`, on a `Status` request) tells it
+(`Rep::Fenced{t}`). What the reply says in the form that stays true is `msg_locks::fence_told`: a secondary of
+`t` carries a fence, or `t` is below the safe point (a fence goes only by its collection there). A resolver
+that holds the reply sends `RollbackFenced{t}` to the primary; the primary store, asked above the safe point
+(`sp_promise`, as for every rollback), has the fence, and rolls back its async-locked primary
+(`AbortPrimary` with the evidence `fenced`). From there the rollback is M2's: the primary tells `Aborted`,
+and the secondaries are rolled back on that reply.
+
+**Scope.** A secondary rolled back on the fence alone, before the primary, stays under `Assumed`: the
+evidence of `ResolveAbort` is one field for three grounds, and the escape "below the safe point" cannot be
+refuted at a secondary that holds no lock of the transaction. The model's guard could take that case (an
+uncommitted transaction below the safe point can be rolled back freely), which would close it; not done.
+The primary's rollback after a fallback (`not_all_mins`) is the client's own and needs the client's knowledge
+of its fallback as a request; not done. As in §7.10, `RollbackFenced` is not in the hosts' logs yet.
 
 ## 8. Records
 
@@ -453,3 +483,4 @@ gives no request for `DecideAsync`): binding it to the `Recv` of a `Decide` is M
 | 2026-12-03 | M5-a: `msg_locks.rs` (`locks_kept`, `ticket_good`, `lemma_issue_void`), `Issue` / `IssueVoid` and `Rep::Prewritten` in `msg_spec.rs` | `msg_locks` 6/0, `msg_spec` 11/0, `msg_run` unchanged, at the default rlimit, 0 trigger notes; negative controls 7/7 fail as they must (`scripts/tikv_msg_negative_controls.sh nc2 nc3 m5-partial m5-twice m5-aborted m5-fence m5-escape`: a timestamp issued without every acknowledgement; a second timestamp; the ticket claimed whatever became of the transaction; the locks claimed whatever fence stands; an escape the primary cannot refute) |
 | 2026-12-03 | M5-b: `Abandon` (the client's `Cancel`), `Req::PrewriteAsync` apart from `Req::Prewrite`, `async_ok`; the model's `Cancel` guard widened to "begun and not committed" | `msg_locks` 8/0, `msg_spec` 11/0, `safety` 37/0; whole crate 10,783/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 3/3 fail as they must (`m5b-async`, `m5b-issued`, `m5b-origin`: cancelling after an async prewrite request; cancelling after a timestamp was issued; an async prewrite with no request) |
 | 2026-12-03 | M3-a: `Rep::PrewrittenAsync`, `mins_kept`, `Req::Decide` / `async_ready`, `handle_local`, the guard on `Env{Cancel}` | `msg_locks` 14/0, `msg_spec` 11/0 at the default rlimit, 0 trigger notes; negative controls 6/6 fail as they must (`m3-partial`, `m3-max`, `m3-fence`, `m3-cancel`, `m3-floor`, `m3-origin`: a decision without every acknowledgement; a timestamp that is none of the minima; the acknowledgements claimed whatever fence stands; a cancellation after an async prewrite request; no check against the primary lock; a decision by a client that asked for no async prewrite); whole crate 10,789/0, 0 trigger notes |
+| 2026-12-03 | M3-b: `acks_kept` (one invariant for both kinds of acknowledgement), `issue_guard` after a fallback, `Rep::Fenced` / `fence_told` / `Req::RollbackFenced` (`AbortPrimary` under a fence) | `msg_locks` 16/0, `msg_spec` 11/0; whole crate 10,791/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 8/8 fail as they must (`m5-partial`, `m5-fence`, `m3-partial`, `m3-max` on the merged invariant; `m3b-mins`, `m3b-allasync`, `m3b-fence-sp`, `m3b-fence-origin`: a timestamp that does not cover an acknowledged minimum; a TSO timestamp for an all-async transaction; a fence claimed to outlive its collection; a rollback under a fence with no fence reply) |

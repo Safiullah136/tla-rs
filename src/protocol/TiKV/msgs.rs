@@ -23,6 +23,8 @@ pub enum MFact {
     /// [M3] Every key of the transaction was async-prewritten and the timestamp is the maximum of the minima, in the
     /// form that stays true (`msg_locks::async_ready`).
     AsyncReady(int, int),
+    /// [M3-b] A secondary of the transaction carries a fence (or the transaction is below the safe point).
+    Fenced(int),
 }
 
 /// A request a client sends to a store.
@@ -46,6 +48,9 @@ pub enum Req {
     PrewriteAsync { txn: int, key: int },
     /// [M3] The async decision, told to `txn`'s primary: `ts` is the maximum of the minima the prewrite replies carried.
     Decide { txn: int, ts: int },
+    /// [M3-b] Roll `txn` back at its primary, a fence standing on a secondary (the resolver's rollback after
+    /// `check_secondary_locks` found a secondary's lock missing).
+    RollbackFenced { txn: int },
 }
 
 /// A reply a store sends.
@@ -58,6 +63,8 @@ pub enum Rep {
     Prewritten { txn: int, key: int },
     /// [M3] A store acknowledges the async prewrite of `key` for `txn`: its lock there carries the minimum `min`.
     PrewrittenAsync { txn: int, key: int, min: int },
+    /// [M3-b] A store wrote a fence on a secondary of `txn`.
+    Fenced { txn: int },
 }
 
 /// What a request says of the rest of the system.
@@ -72,6 +79,7 @@ pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
         Req::Lock { txn: t, .. } => f == MFact::Begun(t),
         Req::PrewriteAsync { txn: t, .. } => f == MFact::Begun(t),
         Req::Decide { txn: t, ts } => f == MFact::Begun(t) || f == MFact::AsyncReady(t, ts),
+        Req::RollbackFenced { txn: t } => f == MFact::Begun(t) || f == MFact::Fenced(t),
     }
 }
 
@@ -92,6 +100,8 @@ pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: R
         Req::PrewriteAsync { txn: t, .. } => e.initial_floor.dom().contains(t) && !e.cancelled.contains(t),
         // [M3] sent on the prewrite replies' minima and the client's own sends: `msg_spec::decide_guard`
         Req::Decide { .. } => false,
+        // [M3-b] the fence's reply
+        Req::RollbackFenced { txn: t } => has(Rep::Fenced { txn: t }),
     }
 }
 
@@ -110,6 +120,7 @@ pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
         Req::Rollback { txn: t, key: k } => a matches Action::ResolveAbort { txn, key } && txn == t && key == k,
         Req::Lock { txn: t, key: k } => a matches Action::AcquirePessimistic { txn, key, .. } && txn == t && key == k,
         Req::Decide { txn: t, ts: v } => a matches Action::DecideAsync { txn, ts } && txn == t && ts == v,
+        Req::RollbackFenced { txn: t } => a matches Action::AbortPrimary { txn } && txn == t,
     }
 }
 
@@ -127,7 +138,7 @@ pub open spec fn msg_label(l: TLabel) -> bool {
         Action::ResolveCommit { .. } => true,
         Action::ObserveStatus { .. } => true,
         Action::ReadKey { .. } => true,
-        Action::AbortPrimary { .. } => !l.ev.not_all_mins && !l.ev.fenced,
+        Action::AbortPrimary { .. } => !l.ev.not_all_mins, // [M3-b] the fence is carried by `RollbackFenced`
         Action::PushMin { .. } => true,
         Action::FenceSecondary { .. } => true,
         Action::ResolveAbort { .. } => true, // [M2]
@@ -141,9 +152,11 @@ pub open spec fn msg_label(l: TLabel) -> bool {
 pub open spec fn claims(l: TLabel, f: MFact) -> bool {
     match l.action {
         Action::Prewrite { txn: t, .. } | Action::PrewriteAsync { txn: t, .. } | Action::ObserveStatus { txn: t }
-        | Action::AbortPrimary { txn: t } | Action::PushMin { txn: t, .. } | Action::FenceSecondary { txn: t, .. }
+        | Action::PushMin { txn: t, .. } | Action::FenceSecondary { txn: t, .. }
         | Action::AcquirePessimistic { txn: t, .. } =>
             l.ev.begun && f == MFact::Begun(t),
+        Action::AbortPrimary { txn: t } => (l.ev.begun && f == MFact::Begun(t))
+            || (l.ev.fenced && f == MFact::Fenced(t)), // [M3-b]
         Action::CommitPrimary { txn: t } => (l.ev.begun && f == MFact::Begun(t))
             || (l.ev.ticket is Some && f == MFact::Ticket(t, l.ev.ticket->Some_0)),
         Action::ResolveCommit { txn: t, .. } => l.ev.commit is Some && f == MFact::Commit(t, l.ev.commit->Some_0),
@@ -173,7 +186,8 @@ pub open spec fn req_of(l: TLabel) -> Option<Req> {
             Action::ResolveCommit { txn, key } => if l.ev.commit is Some { Some(Req::CommitKey { txn, ts: l.ev.commit->Some_0, key }) } else { None },
             Action::ObserveStatus { txn } => Some(Req::Status { txn }),
             Action::PushMin { txn, .. } => Some(Req::Status { txn }),
-            Action::AbortPrimary { txn } => Some(Req::Status { txn }),
+            // [M3-b] under a fence the request is `RollbackFenced`, not in the hosts' logs yet: the segment opens as before
+            Action::AbortPrimary { txn } => if l.ev.fenced { None } else { Some(Req::Status { txn }) },
             Action::FenceSecondary { txn, .. } => Some(Req::Status { txn }),
             Action::ReadKey { read } => Some(Req::Read { ts: read.ts, key: read.key }),
             Action::ResolveAbort { txn, key } => Some(Req::Rollback { txn, key }),

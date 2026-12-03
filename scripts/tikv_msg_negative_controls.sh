@@ -28,13 +28,13 @@ run nc5 protocol/TiKV/ghost_log.rs "a='            Some(CEntry::Recv(_, m)) => r
 # [M6b] a segment opens with a Tick whatever its label: the segment lemma must fail
 run nc6 protocol/TiKV/ghost_log.rs "a='        Some(m) => Entry::Recv(cfg.n, m),'; assert s.count(a)==1; s=s.replace(a,'        Some(m) => Entry::Tick,')" "--verify-module protocol::TiKV::ghost_log"
 # [M5] the client is issued a commit timestamp without every key's prewrite acknowledged
-run m5-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k })\n}'; assert s.count(a)==1; s=s.replace(a,'}')" "--verify-module protocol::TiKV::msg_locks"
+run m5-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
 # [M5] a client asks for a second commit timestamp while its first may be the ticket
 run m5-twice protocol/TiKV/msg_locks.rs "a='    &&& forall|ts0: int| !#[trigger] issued.contains((t, ts0))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
 # [M5] an issued commit timestamp said to be the ticket whatever became of the transaction (a resolver aborted it)
 run m5-aborted protocol/TiKV/msg_locks.rs "a='        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'        || s.commits.dom().contains(t) || t <= s.safe_point)')" "--verify-module protocol::TiKV::msg_locks"
 # [M5] the acknowledged locks said to stand whatever fence an unacknowledged key carries
-run m5-fence protocol/TiKV/msg_locks.rs "a='    settled(s, t) || fenced_unlocked(s, reps, t)\n        || forall'; assert s.count(a)==1; s=s.replace(a,'    settled(s, t)\n        || forall')" "--verify-module protocol::TiKV::msg_locks"
+run m5-fence protocol/TiKV/msg_locks.rs "a='    exists|k: int| #[trigger] s.fence.contains((t, k)) && !acked(reps, t, k)\n}'; assert s.count(a)==1; s=s.replace(a,'    exists|k: int| #[trigger] s.fence.contains((t, k))\n}')" "--verify-module protocol::TiKV::msg_locks"
 # [M5] an escape the primary store cannot refute on its own state (the client's cancellation)
 run m5-escape protocol/TiKV/msg_locks.rs "a='        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'        || s.aborted.contains(t) || s.commits.dom().contains(t) || t <= s.safe_point || s.cancelled.contains(t))')" "--verify-module protocol::TiKV::msg_spec"
 # [M5-b] the client cancels a transaction it requested an async prewrite for
@@ -47,14 +47,20 @@ run m5b-origin protocol/TiKV/msg_spec.rs "a='            &&& assumed_req(ms.reqs
 run m3-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> acked_le(reps, t, k, ts)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'    &&& exists')" "--verify-module protocol::TiKV::msg_locks"
 # [M3] the decided timestamp is above the acknowledged minima but is none of them
 run m3-max protocol/TiKV/msg_locks.rs "a='    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: ts })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
-# [M3] the acknowledgements claimed whatever fence stands
-run m3-fence protocol/TiKV/msg_locks.rs "a='    exists|k: int| #[trigger] s.fence.contains((t, k)) && !acked_async(reps, t, k)\n}'; assert s.count(a)==1; s=s.replace(a,'    exists|k: int| #[trigger] s.fence.contains((t, k))\n}')" "--verify-module protocol::TiKV::msg_locks"
 # [M3] the environment cancels a transaction whose client asked for an async prewrite
 run m3-cancel protocol/TiKV/msg_spec.rs "a='            &&& (a matches Action::Cancel { txn } ==> !async_req(ms.reqs, txn))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
 # [M3] the primary store does not check the decision against its lock
 run m3-floor protocol/TiKV/msg_spec.rs "a='            &&& handle_local(cfg, node_at(ms.ds, i), a) // [M3]\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
 # [M3] the decision is sent by a client that asked for no async prewrite (it may have cancelled)
 run m3-origin protocol/TiKV/msg_spec.rs "a='    &&& async_req(ms.reqs, t)\n    &&& decide_ready'; assert s.count(a)==1; s=s.replace(a,'    &&& decide_ready')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-b] a commit timestamp issued after a fallback without covering an acknowledged minimum
+run m3b-mins protocol/TiKV/msg_locks.rs "a='reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(reps, t, k, ts + 1)\n    &&& exists')" "--verify-module protocol::TiKV::msg_locks"
+# [M3-b] a commit timestamp issued for a transaction whose keys were all async-prewritten (no fallback)
+run m3b-allasync protocol/TiKV/msg_locks.rs "a='    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::Prewritten { txn: t, key: k })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
+# [M3-b] the fence's reply claimed to stand whatever the safe point collected
+run m3b-fence-sp protocol/TiKV/msg_locks.rs "a='    s.lower.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'    s.lower.dom().contains(t) && fenced(c, s, t)')" "--verify-module protocol::TiKV::msg_locks"
+# [M3-b] the primary's rollback under a fence requested without the fence's reply
+run m3b-fence-origin protocol/TiKV/msgs.rs "a='        Req::RollbackFenced { txn: t } => has(Rep::Fenced { txn: t }),'; assert s.count(a)==1; s=s.replace(a,'        Req::RollbackFenced { txn: t } => e.initial_floor.dom().contains(t),')" "--verify-module protocol::TiKV::msg_spec"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

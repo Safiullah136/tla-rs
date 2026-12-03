@@ -23,8 +23,12 @@
 //! timestamp was issued for a transaction, the primary told a transaction committed (M1); a transaction is decided
 //! against, by the primary's abort reply or the client's cancellation (M2). They cover the prewrite, the commit at the
 //! primary and at a secondary, the status reply, the read, the push, the plain rollback at the primary, the fence, the
-//! rollback of a secondary and the pessimistic lock. The other evidence fields (the async minima and the fallback, the
-//! GC safe point's value, a rollback justified by a fence) stay under `Assumed` (dist-spec.md §7.3).
+//! rollback of a secondary and the pessimistic lock. Two more say what replies say together, in the form that stays
+//! true (`msg_locks.rs`): every key async-prewritten with the decided timestamp the largest minimum (M3-a), and a
+//! fence standing on a secondary (M3-b); they cover the async decision and the rollback of an async-locked primary
+//! under a fence. The client's own steps (`Issue` / `IssueVoid`, `Abandon`) read the replies and its own records
+//! (M5). The other evidence fields (the GC safe point's value, a prewrite over a rollback record or after a fallback,
+//! a secondary's rollback on a fence alone) stay under `Assumed` (dist-spec.md §7.3).
 //!
 //! One read of the system's state is left in `Handle`: `sp_promise`, that the action's timestamp is above the GC safe
 //! point. No message can carry it: a request in flight says nothing about a safe point that advances later. It is the
@@ -102,7 +106,9 @@ pub open spec fn issue_guard(cfg: TCfg, ms: MsgState, t: int, ts: int) -> bool {
     &&& ts > e.clock
     &&& !e.cancelled.contains(t)
     &&& forall|ts0: int| !#[trigger] ms.issued.contains((t, ts0))
-    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> ms.reps.contains(Rep::Prewritten { txn: t, key: k })
+    // [M3-b] classic, or async with a minimum the timestamp covers; one of them classic (the fallback)
+    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> ms.reps.contains(Rep::Prewritten { txn: t, key: k }) || acked_le(ms.reps, t, k, ts)
+    &&& exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && ms.reps.contains(Rep::Prewritten { txn: t, key: k })
 }
 
 /// [M5-b] What a client reads before it gives a transaction up (`Cancel`): the environment node's own state (begun),
@@ -174,6 +180,8 @@ pub open spec fn good(c: Config, s: State, f: MFact) -> bool {
         MFact::Against(t) => s.abort_auth.contains(t) || s.cancelled.contains(t),
         // [M3] the keys' async locks and their maximum, or no decision can be made any more
         MFact::AsyncReady(t, ts) => async_ready(c, s, t, ts),
+        // [M3-b] a fence stands, or the transaction is below the safe point
+        MFact::Fenced(t) => fence_told(c, s, t),
     }
 }
 
@@ -193,6 +201,7 @@ pub proof fn lemma_good_stable(c: Config, s: State, a: Action, f: MFact)
     match f {
         MFact::Ticket(t, ts) => { lemma_ticket_good_stable(c, s, a, t, ts); },
         MFact::AsyncReady(t, ts) => { lemma_async_ready_stable(c, s, a, t, ts); },
+        MFact::Fenced(t) => { lemma_fence_told_stable(c, s, a, t); },
         MFact::Begun(t) => { lemma_step_keeps_fact(c, s, a, Fact::Begun(t)); },
         MFact::Snap(ts) => { lemma_step_keeps_fact(c, s, a, Fact::Snap(ts)); },
         MFact::Commit(t, v) => { lemma_step_keeps_fact(c, s, a, Fact::Commit(t, v)); },
@@ -208,10 +217,11 @@ pub open spec fn rep_true(c: Config, s: State, r: Rep) -> bool {
     match r {
         Rep::Committed { txn: t, ts } => good(c, s, MFact::Commit(t, ts)),
         Rep::Aborted { txn: t } => s.abort_auth.contains(t),
-        // [M5] an acknowledgement says nothing that stays true by itself; together they say `locks_kept`
+        // [M5] an acknowledgement says nothing that stays true by itself; together they say `acks_kept`
         Rep::Prewritten { .. } => true,
-        // [M3] the same: together they say `mins_kept`
+        // [M3] the same: together they say `acks_kept`
         Rep::PrewrittenAsync { .. } => true,
+        Rep::Fenced { txn: t } => good(c, s, MFact::Fenced(t)), // [M3-b]
     }
 }
 
@@ -251,6 +261,8 @@ pub open spec fn reps_after(reps: Set<Rep>, a: Action, post: NodeState) -> Set<R
         Action::Prewrite { txn: t, key: k } => reps.insert(Rep::Prewritten { txn: t, key: k }),
         // [M3] an async prewrite is acknowledged with the minimum it recorded
         Action::PrewriteAsync { txn: t, key: k, min } => reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min }),
+        // [M3-b] a fence is told
+        Action::FenceSecondary { txn: t, .. } => reps.insert(Rep::Fenced { txn: t }),
         _ => reps,
     }
 }
@@ -368,14 +380,12 @@ pub open spec fn msg_inv(cfg: TCfg, ms: MsgState) -> bool {
     &&& forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) ==> good(cfg.c, abs(cfg, ms.ds), f)
     &&& forall|r: Rep| #[trigger] ms.reps.contains(r) ==> rep_true(cfg.c, abs(cfg, ms.ds), r)
     // [M5] the prewrite acknowledgements, together; the issued commit timestamps; the TSO's tickets are among them
-    &&& forall|t: int| #[trigger] locks_kept(abs(cfg, ms.ds), ms.reps, t)
+    &&& forall|t: int| #[trigger] acks_kept(abs(cfg, ms.ds), ms.reps, t)
     &&& forall|p: (int, int)| #[trigger] ms.issued.contains(p) ==> ticket_good(abs(cfg, ms.ds), p.0, p.1)
     &&& tickets_issued(abs(cfg, ms.ds), ms.issued)
     // [M5-b] nothing async of a transaction unless a request for it was sent
     &&& forall|t: int| #[trigger] async_ok(cfg, abs(cfg, ms.ds), ms.reqs, t)
-    // [M3] the async prewrite acknowledgements, together; a cancelled transaction has no async prewrite request; a
-    // decision request is of a transaction with one
-    &&& forall|t: int| #[trigger] mins_kept(abs(cfg, ms.ds), ms.reps, t)
+    // [M3] a cancelled transaction has no async prewrite request; a decision request is of a transaction with one
     &&& forall|t: int| #[trigger] abs(cfg, ms.ds).cancelled.contains(t) ==> !async_req(ms.reqs, t)
     &&& forall|t: int, ts: int| #[trigger] ms.reqs.contains(Req::Decide { txn: t, ts }) ==> async_req(ms.reqs, t)
 }
@@ -415,8 +425,12 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
         Req::Decide { txn: t, ts } => {
             assert(decide_guard(cfg, ms, t, ts));
             assert(g.lower.dom().contains(t));
-            assert(mins_kept(g, ms.reps, t));
+            assert(acks_kept(g, ms.reps, t));
             lemma_decide_ready(cfg.c, g, ms.reps, t, ts);
+        },
+        Req::RollbackFenced { txn: t } => {
+            assert(ms.reps.contains(Rep::Fenced { txn: t }));
+            assert(rep_true(cfg.c, g, Rep::Fenced { txn: t }));
         },
         Req::Read { ts, .. } => {},
         Req::Rollback { txn: t, .. } => {
@@ -446,7 +460,11 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
         Action::Prewrite { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
         Action::PrewriteAsync { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
         Action::ObserveStatus { txn: t } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
-        Action::AbortPrimary { txn: t } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::AbortPrimary { txn: t } => {
+            assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t)));
+            // [M3-b] the fence's reply, above the safe point (the promise)
+            assert(claims(l, MFact::Fenced(t)) ==> good(cfg.c, g, MFact::Fenced(t)));
+        },
         Action::PushMin { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
         Action::FenceSecondary { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
         Action::ReadKey { read: r } => { assert(claims(l, MFact::Snap(r.ts)) ==> good(cfg.c, g, MFact::Snap(r.ts))); },
@@ -528,32 +546,27 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
         dl.action matches Action::PrewriteAsync { txn, key, .. } ==> ms.reqs.contains(Req::PrewriteAsync { txn, key }),
         dl.action matches Action::Cancel { txn } ==> !async_req(ms.reqs, txn),
     ensures
-        forall|t: int| #[trigger] mins_kept(abs(cfg, ds_), ms.reps, t),
         forall|t: int| #[trigger] abs(cfg, ds_).cancelled.contains(t) ==> !async_req(ms.reqs, t),
         forall|t: int| #[trigger] async_ok(cfg, abs(cfg, ds_), ms.reqs, t),
         dist_inv(cfg, ds_),
         step(cfg.c, abs(cfg, ms.ds), abs(cfg, ds_), dl.action),
         forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) ==> good(cfg.c, abs(cfg, ds_), f),
         forall|r: Rep| #[trigger] ms.reps.contains(r) ==> rep_true(cfg.c, abs(cfg, ds_), r),
-        forall|t: int| #[trigger] locks_kept(abs(cfg, ds_), ms.reps, t),
+        forall|t: int| #[trigger] acks_kept(abs(cfg, ds_), ms.reps, t),
         forall|p: (int, int)| #[trigger] ms.issued.contains(p) ==> ticket_good(abs(cfg, ds_), p.0, p.1),
         tickets_issued(abs(cfg, ds_), issued_after(ms.issued, dl.action)),
         abs(cfg, ds_) == apply(cfg.c, abs(cfg, ms.ds), dl.action), enabled(cfg.c, abs(cfg, ms.ds), dl.action),
 {
     theorem_dist_step(cfg, ms.ds, ds_, dl);
     let g = abs(cfg, ms.ds);
-    assert forall|t: int| #[trigger] locks_kept(abs(cfg, ds_), ms.reps, t) by {
-        assert(locks_kept(g, ms.reps, t));
-        lemma_locks_kept_stable(cfg.c, g, dl.action, ms.reps, t);
+    assert forall|t: int| #[trigger] acks_kept(abs(cfg, ds_), ms.reps, t) by {
+        assert(acks_kept(g, ms.reps, t));
+        lemma_acks_kept_stable(cfg.c, g, dl.action, ms.reps, t);
     }
     assert forall|p: (int, int)| #[trigger] ms.issued.contains(p) implies ticket_good(abs(cfg, ds_), p.0, p.1) by {
         lemma_ticket_good_stable(cfg.c, g, dl.action, p.0, p.1);
     }
     lemma_tickets_issued_stable(cfg.c, g, dl.action, ms.issued);
-    assert forall|t: int| #[trigger] mins_kept(abs(cfg, ds_), ms.reps, t) by {
-        assert(mins_kept(g, ms.reps, t));
-        lemma_mins_kept_stable(cfg.c, g, dl.action, ms.reps, t);
-    }
     assert forall|t: int| #[trigger] abs(cfg, ds_).cancelled.contains(t) implies !async_req(ms.reqs, t) by {
         if !g.cancelled.contains(t) { assert(dl.action == Action::Cancel { txn: t }); }
     }
@@ -583,6 +596,7 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
             Rep::Aborted { txn: t } => { lemma_abort_auth_kept(cfg.c, g, dl.action, t); },
             Rep::Prewritten { .. } => {},
             Rep::PrewrittenAsync { .. } => {},
+            Rep::Fenced { txn: t } => { lemma_good_stable(cfg.c, g, dl.action, MFact::Fenced(t)); },
         }
     }
 }
@@ -659,7 +673,7 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
         MsgLabel::IssueVoid { txn: t, ts } => {
             let g = abs(cfg, ms.ds);
             lemma_global_chars(cfg, ms.ds);
-            assert(locks_kept(g, ms.reps, t));
+            assert(acks_kept(g, ms.reps, t));
             assert(issue_ready(cfg.c, g, ms.reps, ms.issued, t, ts));
             lemma_issue_void(cfg.c, g, ms.reps, ms.issued, t, ts);
             assert forall|p: (int, int)| #[trigger] ms_.issued.contains(p) implies ticket_good(g, p.0, p.1) by {
@@ -685,44 +699,32 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
             assert(dist_step(cfg, ms.ds, ms_.ds, dl));
             lemma_msgs_kept(cfg, ms, ms_.ds, dl);
             assert(!(a is IssueCommit));
-            // [M5] the acknowledgement the step sends joins the others
+            // [M5] [M3] the acknowledgement the step sends joins the others
             let g_ = abs(cfg, ms_.ds);
-            assert forall|t: int| #[trigger] locks_kept(g_, ms_.reps, t) by {
-                assert(locks_kept(g_, ms.reps, t));
+            assert forall|t: int| #[trigger] acks_kept(g_, ms_.reps, t) by {
+                assert(acks_kept(g_, ms.reps, t));
                 match a {
                     Action::Prewrite { txn: u, key: k } => {
                         if u == t {
-                            assert(locks_kept(abs(cfg, ms.ds), ms.reps, t));
-                            lemma_locks_kept_reply(cfg.c, abs(cfg, ms.ds), ms.reps, t, k);
+                            assert(acks_kept(abs(cfg, ms.ds), ms.reps, t));
+                            lemma_acks_kept_reply(cfg.c, abs(cfg, ms.ds), ms.reps, t, k);
                         } else {
-                            lemma_locks_kept_other(g_, ms.reps, Rep::Prewritten { txn: u, key: k }, t);
+                            lemma_acks_kept_other(g_, ms.reps, Rep::Prewritten { txn: u, key: k }, t);
                         }
                     },
-                    Action::ObserveStatus { txn: u } => {
-                        if post.commit_auth.dom().contains(u) { lemma_locks_kept_other(g_, ms.reps, Rep::Committed { txn: u, ts: post.commit_auth[u] }, t); }
-                        else if post.abort_auth.contains(u) { lemma_locks_kept_other(g_, ms.reps, Rep::Aborted { txn: u }, t); }
-                    },
-                    Action::PrewriteAsync { txn: u, key: k, min } => { lemma_locks_kept_other(g_, ms.reps, Rep::PrewrittenAsync { txn: u, key: k, min }, t); },
-                    _ => {},
-                }
-            }
-            // [M3] and the async acknowledgement
-            assert forall|t: int| #[trigger] mins_kept(g_, ms_.reps, t) by {
-                assert(mins_kept(g_, ms.reps, t));
-                match a {
                     Action::PrewriteAsync { txn: u, key: k, min } => {
                         if u == t {
-                            assert(mins_kept(abs(cfg, ms.ds), ms.reps, t));
-                            lemma_mins_kept_reply(cfg.c, abs(cfg, ms.ds), ms.reps, t, k, min);
+                            assert(acks_kept(abs(cfg, ms.ds), ms.reps, t));
+                            lemma_acks_kept_reply_async(cfg.c, abs(cfg, ms.ds), ms.reps, t, k, min);
                         } else {
-                            lemma_mins_kept_other(g_, ms.reps, Rep::PrewrittenAsync { txn: u, key: k, min }, t);
+                            lemma_acks_kept_other(g_, ms.reps, Rep::PrewrittenAsync { txn: u, key: k, min }, t);
                         }
                     },
-                    Action::Prewrite { txn: u, key: k } => { lemma_mins_kept_other(g_, ms.reps, Rep::Prewritten { txn: u, key: k }, t); },
                     Action::ObserveStatus { txn: u } => {
-                        if post.commit_auth.dom().contains(u) { lemma_mins_kept_other(g_, ms.reps, Rep::Committed { txn: u, ts: post.commit_auth[u] }, t); }
-                        else if post.abort_auth.contains(u) { lemma_mins_kept_other(g_, ms.reps, Rep::Aborted { txn: u }, t); }
+                        if post.commit_auth.dom().contains(u) { lemma_acks_kept_other(g_, ms.reps, Rep::Committed { txn: u, ts: post.commit_auth[u] }, t); }
+                        else if post.abort_auth.contains(u) { lemma_acks_kept_other(g_, ms.reps, Rep::Aborted { txn: u }, t); }
                     },
+                    Action::FenceSecondary { txn: u, .. } => { lemma_acks_kept_other(g_, ms.reps, Rep::Fenced { txn: u }, t); },
                     _ => {},
                 }
             }
@@ -750,6 +752,13 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                         },
                         Action::Prewrite { .. } => {},
                         Action::PrewriteAsync { .. } => {},
+                        // [M3-b] the fence the step wrote stands
+                        Action::FenceSecondary { txn: t, key: k } => {
+                            assert(r == Rep::Fenced { txn: t });
+                            assert(claims(lab, MFact::Begun(t)));
+                            assert(abs(cfg, ms.ds).lower.dom().contains(t));
+                            assert(abs(cfg, ms_.ds).fence.contains((t, k)));
+                        },
                         _ => { assert(false); },
                     }
                 }
