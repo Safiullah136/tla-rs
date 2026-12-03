@@ -12,7 +12,9 @@ use crate::protocol::Qdrant::model as qm;
 use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::reshard::*;
 use crate::ports::qdrant::replay::keeps_aliases_and_peers;
-use crate::ports::qdrant::ops::SetShardReplicaState;
+use crate::ports::qdrant::ops::{SetShardReplicaState, UpdateCollectionOperation};
+use crate::ports::qdrant::replay::remove_accepts_w;
+use crate::ports::qdrant::csm::action::update_is_empty;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::csm::NodeContext;
@@ -209,6 +211,69 @@ pub fn replay_set(state: &ClusterState, context: &NodeContext, op: &SetShardRepl
         lemma_view_coll(crashed, cs);
     }
     match crashed.plan_set_shard_replica_state(context, op) {
+        Ok(again) => {
+            apply_prefix_w(&mut crashed, &again, again.len());
+            proof {
+                assert(again@.take(again@.len() as int) =~= again@);
+            }
+            assert(view(crashed) == view(goal));
+        },
+        Err(_) => {
+            assert(at_crash == view(goal));
+        },
+    }
+}
+
+/// [QD17-4d] `replay_after_crash_converges` for one replica removal (no configuration change) with moves registered,
+/// with the cancellation fix on every peer, under the premise `reshard::rm_pre`: no ordinary transfer in the
+/// collection; the replica takes part in no move, or in one, and then its shard is not the one a scale-up fills.
+/// Every crash point, every state in the scope.
+pub fn replay_remove(state: &ClusterState, context: &NodeContext, op: &UpdateCollectionOperation, crash_after: usize)
+    requires
+        gate_w(*state), cancellation_fixed(*state),
+        update_is_empty(op.update_collection), update_op_view(*state, *op) is Some,
+        state.collections@.contains_key(resolve(*state, op.collection_name@)) ==>
+            rm_pre(coll_view(state.collections@[resolve(*state, op.collection_name@)]),
+                change_shard(op.shard_replica_changes.unwrap()@[0]), change_peer(op.shard_replica_changes.unwrap()@[0])),
+{
+    let ghost cs = resolve(*state, op.collection_name@);
+    let ghost c = cs@;
+    let ghost s0 = view(*state);
+    let ghost shard = change_shard(op.shard_replica_changes.unwrap()@[0]);
+    let ghost peer = change_peer(op.shard_replica_changes.unwrap()@[0]);
+    proof { lemma_collections_view(state.collections@, cs); }
+    let Ok(actions) = state.plan_update_collection(context, op) else {
+        return;
+    };
+    proof { assert(state.collections@.contains_key(cs)); }
+    let ghost goalc = rm_eff(coll_view(state.collections@[cs]), shard, peer);
+    let mut goal = state.clone();
+    apply_prefix_w(&mut goal, &actions, actions.len());
+    if crash_after > actions.len() {
+        return;
+    }
+    let mut crashed = state.clone();
+    apply_prefix_w(&mut crashed, &actions, crash_after);
+    let ghost at_crash = view(crashed);
+    let ghost x = at_crash.collections[c];
+    proof {
+        assert(actions@.take(actions@.len() as int) =~= actions@);
+        assert(view(goal) == qa::on_coll(s0, c, goalc));
+        assert(pt(s0, c, actions@, crash_after as int, rm_good(s0, c, shard, peer, goalc)));
+        assert(at_crash == qa::on_coll(s0, c, x) && rm_pre(x, shard, peer));
+        assert(x == goalc || (rm_eff(x, shard, peer) == goalc && remove_accepts_w(at_crash, c, shard, peer)));
+        assert(cancellation_fixed(crashed)); // the plan's actions leave the peers
+        assert(resolve(crashed, op.collection_name@) == cs);
+        assert(update_op_view(crashed, *op) is Some);
+        lemma_on_coll_twice(s0, c, x, goalc);
+        lemma_collections_view(crashed.collections@, cs);
+        lemma_view_coll(crashed, cs);
+        // at the goal the replica is gone: the replay is rejected
+        assert(!remove_accepts_w(qa::on_coll(s0, c, goalc), c, shard, peer)) by {
+            assert(qa::on_coll(s0, c, goalc).collections[c] == goalc);
+        }
+    }
+    match crashed.plan_update_collection(context, op) {
         Ok(again) => {
             apply_prefix_w(&mut crashed, &again, again.len());
             proof {
