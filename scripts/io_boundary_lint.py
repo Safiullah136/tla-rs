@@ -89,12 +89,13 @@ CASES = {
         # [TIO-4] the concurrent host's crossings, inside the invariant: the request delivered (`ghost_store_arrive`, the
         # arrival event) and the reply handed over (`ghost_store_hand_over`, called by `execute_recorded_c` and
         # `read_get` after the hand-over)
-        'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_hand_over', 'ghost_ctx_effect', 'ghost_cache_cross'],   # [TCH-2] the write batch
+        'src/ports/tikv/storage/txn/sched_ghost.rs': dict(wrappers=['ghost_store_arrive', 'ghost_store_cross', 'ghost_store_hand_over', 'ghost_ctx_effect', 'ghost_cache_cross'],   # [TCH-2] the write batch; [DS-W7] a commit that carries its decision
                                                          fields=['SchedGhost.outs', 'SchedGhost.ins', 'SchedGhost.writes', 'SchedGhost.refusals', 'SchedGhost.cached'],   # [TCH-3] the engine's refusals
                                                          # [TIO-4c] the two crossings are proof functions: each may be
                                                          # called only where the message really crosses
                                                          callers={'ghost_store_hand_over': ['execute_recorded_c', 'read_get'],
                                                                   'ghost_store_arrive': ['env_arrive'],
+                                                                  'ghost_store_cross': ['env_arrive_decided'],   # [DS-W7]
                                                                   'ghost_ctx_effect': ['effect_c', 'effect_mem_c', 'refused_c'],
                                                                   'ghost_cache_cross': ['on_write_finished']}),   # [TCH-5] the status cache
     },
