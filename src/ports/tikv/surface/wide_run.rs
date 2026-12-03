@@ -127,6 +127,23 @@ pub open spec fn backed(cfg: TCfg, runs: Seq<TRun>, i: int, k: int) -> bool {
     exists|x: int, u: int, y: int, w: int| #[trigger] backed_by(cfg, runs, i, k, x, u, y, w)
 }
 
+/// [DS-W9] Segment `k` of store `i` answers a read, and the environment node's segment `e`, stamped before it, left
+/// the read's timestamp among the snapshots issued.
+pub open spec fn snap_issued(cfg: TCfg, runs: Seq<TRun>, i: int, k: int, e: int) -> bool {
+    let logs = finals(runs);
+    let stamp = exec_stamp(runs);
+    &&& 0 <= e < nsegs(logs, cfg.n) && stamp[cfg.n][e] < stamp[i][k]
+    &&& req_of(lab(logs, i, k)) is Some
+    &&& req_of(lab(logs, i, k))->Some_0 matches Req::Read { ts, .. } && post(logs, cfg.n, e).snapshots.contains(ts)
+}
+
+/// [DS-W9] THE CLIENT'S PREMISE FOR A READ: a point read is not a command, and a store's receive record holds commands
+/// only; what a read's request says is that its timestamp is a snapshot the TSO issued (`msgs::req_facts`), and the
+/// premise is that: the snapshot was issued before the store's segment. The request counts as sent then.
+pub open spec fn read_ready(cfg: TCfg, runs: Seq<TRun>, i: int, k: int) -> bool {
+    exists|e: int| #[trigger] snap_issued(cfg, runs, i, k, e)
+}
+
 /// The premises of the run theorem for every store action.
 pub open spec fn wide_run_premises(cfg: TCfg, runs: Seq<TRun>) -> bool {
     let logs = finals(runs);
@@ -137,7 +154,10 @@ pub open spec fn wide_run_premises(cfg: TCfg, runs: Seq<TRun>) -> bool {
     &&& gc::certs_ok::<TikvP>(cfg, logs)
     &&& runs[cfg.n].logs[0].len() == 0
     // each store's receive record, the network, the client
-    &&& forall|i: int, k: int| 0 <= i < cfg.n && 0 <= k < nsegs(logs, i) && req_of(lab(logs, i, k)) is Some ==> #[trigger] backed(cfg, runs, i, k)
+    // [DS-W9] or the store's own state before the segment lets it send the request to itself
+    // [DS-W9] or the request is a read's, at a snapshot issued before the segment
+    &&& forall|i: int, k: int| 0 <= i < cfg.n && 0 <= k < nsegs(logs, i) && req_of(lab(logs, i, k)) is Some ==>
+        #[trigger] backed(cfg, runs, i, k) || seg_own(cfg, logs, i, k) || read_ready(cfg, runs, i, k)
     // each store's send record, and the network's replies
     &&& forall|j: int| 0 <= j < cfg.n ==> tx_wide(#[trigger] runs[j])
     &&& net_rep(cfg, runs)
@@ -155,18 +175,26 @@ pub open spec fn back_of(cfg: TCfg, runs: Seq<TRun>, i: int, k: int) -> (int, in
     choose|x: int, u: int, y: int, w: int| #[trigger] backed_by(cfg, runs, i, k, x, u, y, w)
 }
 
-/// The send of the request segment `k` of store `i` answers: at the start of the client call that handed it out.
+/// The send of the request segment `k` of store `i` answers: at the start of the client call that handed it out;
+/// [DS-W9] a read's that no hand-out backs, when its snapshot was issued.
 pub open spec fn send_of(cfg: TCfg, runs: Seq<TRun>, i: int, k: int) -> SendEv {
-    SendEv { m: req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0, at: runs[cfg.n].ts[back_of(cfg, runs, i, k).2] }
+    let m = req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0;
+    if backed(cfg, runs, i, k) {
+        SendEv { m, at: runs[cfg.n].ts[back_of(cfg, runs, i, k).2] }
+    } else {
+        SendEv { m, at: exec_stamp(runs)[cfg.n][choose|e: int| #[trigger] snap_issued(cfg, runs, i, k, e)] }
+    }
 }
 
-/// The sends for the first `n` segments of store `i`.
+/// The sends for the first `n` segments of store `i`: one for each segment a client's send backs.
 pub open spec fn sends_node(cfg: TCfg, runs: Seq<TRun>, i: int, n: int) -> Seq<SendEv>
     decreases n,
 {
     if n <= 0 { Seq::empty() } else {
         let s = sends_node(cfg, runs, i, n - 1);
-        if req_of(gc::seg_label::<TikvP>(final_log(runs[i]), n - 1)) is Some { s.push(send_of(cfg, runs, i, n - 1)) } else { s }
+        if req_of(gc::seg_label::<TikvP>(final_log(runs[i]), n - 1)) is Some && (backed(cfg, runs, i, n - 1) || read_ready(cfg, runs, i, n - 1)) {
+            s.push(send_of(cfg, runs, i, n - 1))
+        } else { s }
     }
 }
 
@@ -179,10 +207,11 @@ pub open spec fn sends_upto(cfg: TCfg, runs: Seq<TRun>, j: int) -> Seq<SendEv>
     }
 }
 
-/// `s` is the send for segment `k` of store `i`, which answers a request.
+/// `s` is the send for segment `k` of store `i`, which answers a request a client's send backs.
 pub open spec fn is_send_of(cfg: TCfg, runs: Seq<TRun>, s: SendEv, i: int, k: int) -> bool {
     &&& 0 <= i < cfg.n && 0 <= k < gc::nsegs::<TikvP>(final_log(runs[i]))
     &&& req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some
+    &&& (backed(cfg, runs, i, k) || read_ready(cfg, runs, i, k))
     &&& s == send_of(cfg, runs, i, k)
 }
 
@@ -196,7 +225,7 @@ proof fn lemma_node_src(cfg: TCfg, runs: Seq<TRun>, i: int, n: int, x: int) -> (
 }
 
 proof fn lemma_node_idx(cfg: TCfg, runs: Seq<TRun>, i: int, n: int, k: int) -> (x: int)
-    requires 0 <= k < n, req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some,
+    requires 0 <= k < n, req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some, backed(cfg, runs, i, k) || read_ready(cfg, runs, i, k),
     ensures 0 <= x < sends_node(cfg, runs, i, n).len(), sends_node(cfg, runs, i, n)[x] == send_of(cfg, runs, i, k),
     decreases n,
 {
@@ -220,11 +249,11 @@ proof fn lemma_send_src(cfg: TCfg, runs: Seq<TRun>, j: int, x: int) -> (ik: (int
     }
 }
 
-/// Every segment that answers a request has its send.
+/// Every segment that answers a request a client's send backs has its send.
 proof fn lemma_send_idx(cfg: TCfg, runs: Seq<TRun>, j: int, i: int, k: int) -> (x: int)
     requires
         0 <= i < j, 0 <= k < gc::nsegs::<TikvP>(final_log(runs[i])),
-        req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some,
+        req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some, backed(cfg, runs, i, k) || read_ready(cfg, runs, i, k),
     ensures 0 <= x < sends_upto(cfg, runs, j).len(), sends_upto(cfg, runs, j)[x] == send_of(cfg, runs, i, k),
     decreases j,
 {
@@ -354,10 +383,10 @@ proof fn lemma_ticket_issued(cfg: TCfg, log: Seq<Entry>, e1: int, t: int, ts: in
 proof fn lemma_send_early(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
     requires
         wide_run_premises(cfg, runs), 0 <= i < cfg.n, 0 <= k < gc::nsegs::<TikvP>(final_log(runs[i])),
-        req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some,
+        req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some, backed(cfg, runs, i, k) || read_ready(cfg, runs, i, k),
     ensures ({
         let b = back_of(cfg, runs, i, k);
-        &&& backed_by(cfg, runs, i, k, b.0, b.1, b.2, b.3)
+        &&& backed(cfg, runs, i, k) ==> backed_by(cfg, runs, i, k, b.0, b.1, b.2, b.3)
         &&& send_of(cfg, runs, i, k).at < exec_stamp(runs)[i][k]
     }),
 {
@@ -365,7 +394,12 @@ proof fn lemma_send_early(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
     let fin = final_log(ri);
     assert(finals(runs)[i] == fin);
     assert(lab(finals(runs), i, k) == gc::seg_label::<TikvP>(fin, k));
-    assert(backed(cfg, runs, i, k));
+    if !backed(cfg, runs, i, k) {
+        // [DS-W9] a read's: at the stamp of the segment that issued its snapshot
+        let e = choose|e: int| #[trigger] snap_issued(cfg, runs, i, k, e);
+        assert(snap_issued(cfg, runs, i, k, e));
+        return;
+    }
     let b = back_of(cfg, runs, i, k);
     assert(backed_by(cfg, runs, i, k, b.0, b.1, b.2, b.3));
     assert(run_shape(ri));
@@ -396,6 +430,20 @@ proof fn lemma_send_ok(cfg: TCfg, runs: Seq<TRun>, x: int)
     let re = runs[cfg.n];
     let (i, k) = lemma_send_src(cfg, runs, cfg.n, x);
     lemma_send_early(cfg, runs, i, k);
+    assert(logs[i] == final_log(runs[i]));
+    if !backed(cfg, runs, i, k) {
+        // [DS-W9] a read's request, sent when its snapshot was issued
+        let e = choose|e: int| #[trigger] snap_issued(cfg, runs, i, k, e);
+        assert(snap_issued(cfg, runs, i, k, e));
+        let tau = sends[x].at;
+        assert(tau == stamp[cfg.n][e]);
+        assert(env_seg(cfg, logs, stamp, tau, e));
+        match sends[x].m {
+            Req::Read { ts, .. } => { assert(snap_by(cfg, logs, stamp, tau, ts)); },
+            _ => {},
+        }
+        return;
+    }
     let b = back_of(cfg, runs, i, k);
     let y = b.2;
     let m = sends[x].m;
@@ -443,6 +491,15 @@ proof fn lemma_send_ok(cfg: TCfg, runs: Seq<TRun>, x: int)
             let (j, e3) = choose|j: int, e3: int| #[trigger] produces(cfg, logs, j, e3, p) && stamp[j][e3] < tau;
             lemma_async_teller(cfg, logs, j, e3, t, k2, ts);
             assert(logs[j] == final_log(runs[j]));
+            // [DS-W9] an async prewrite request is not one a store sends to itself
+            assert(backed(cfg, runs, j, e3) || seg_own(cfg, logs, j, e3) || read_ready(cfg, runs, j, e3));
+            assert(!seg_own(cfg, logs, j, e3));
+            assert(!read_ready(cfg, runs, j, e3)) by {
+                if read_ready(cfg, runs, j, e3) {
+                    let e4 = choose|e4: int| #[trigger] snap_issued(cfg, runs, j, e3, e4);
+                    assert(snap_issued(cfg, runs, j, e3, e4));
+                }
+            }
             let x2 = lemma_send_idx(cfg, runs, cfg.n, j, e3);
             lemma_send_early(cfg, runs, j, e3);
             assert(is_async_of(sends[x2], t) && sends[x2].at < tau);
@@ -483,11 +540,14 @@ pub proof fn theorem_exec_tikv_wide(cfg: TCfg, runs: Seq<TRun>) -> (sched: Seq<i
     let sends = sends_upto(cfg, runs, cfg.n);
     lemma_exec_stamps_ok(cfg, runs);
     assert forall|i: int, e: int| 0 <= i < cfg.n && 0 <= e < nsegs(logs, i) && req_of(lab(logs, i, e)) is Some implies
-        #[trigger] seg_sent(logs, stamp, sends, i, e) by {
+        #[trigger] seg_sent(logs, stamp, sends, i, e) || seg_own(cfg, logs, i, e) by {
         assert(logs[i] == final_log(runs[i]));
-        let x = lemma_send_idx(cfg, runs, cfg.n, i, e);
-        lemma_send_early(cfg, runs, i, e);
-        assert(sent_before(sends[x], req_of(lab(logs, i, e))->Some_0, stamp[i][e]));
+        assert(backed(cfg, runs, i, e) || seg_own(cfg, logs, i, e) || read_ready(cfg, runs, i, e));
+        if backed(cfg, runs, i, e) || read_ready(cfg, runs, i, e) {
+            let x = lemma_send_idx(cfg, runs, cfg.n, i, e);
+            lemma_send_early(cfg, runs, i, e);
+            assert(sent_before(sends[x], req_of(lab(logs, i, e))->Some_0, stamp[i][e]));
+        }
     }
     assert forall|x: int| 0 <= x < sends.len() implies #[trigger] send_ok(cfg, logs, stamp, sends, x) by {
         lemma_send_ok(cfg, runs, x);
@@ -508,10 +568,16 @@ pub open spec fn seg_asked(cfg: TCfg, r: TRun, k: int) -> bool {
 }
 
 /// THE STORE'S RECEIVE RECORD, per request: every segment that answers a request was recorded for a command that asks
-/// for it.
+/// for it. [DS-W9] But a read's: a point read is not a command (`read_ready` is what stands for it).
 pub open spec fn rx_req(cfg: TCfg, r: TRun) -> bool {
-    forall|k: int| 0 <= k < gc::nsegs::<TikvP>(final_log(r)) && req_of(gc::seg_label::<TikvP>(final_log(r), k)) is Some ==>
-        #[trigger] seg_asked(cfg, r, k)
+    forall|k: int| 0 <= k < gc::nsegs::<TikvP>(final_log(r)) && req_of(gc::seg_label::<TikvP>(final_log(r), k)) is Some
+        && !(req_of(gc::seg_label::<TikvP>(final_log(r), k))->Some_0 is Read) ==> #[trigger] seg_asked(cfg, r, k)
+}
+
+/// [DS-W9] THE CLIENT, for reads: every read a store answered was at a snapshot issued before (`read_ready`).
+pub open spec fn client_reads(cfg: TCfg, runs: Seq<TRun>) -> bool {
+    forall|i: int, k: int| 0 <= i < cfg.n && 0 <= k < nsegs(finals(runs), i)
+        && req_of(lab(finals(runs), i, k)) is Some && req_of(lab(finals(runs), i, k))->Some_0 is Read ==> #[trigger] read_ready(cfg, runs, i, k)
 }
 
 pub open spec fn can_send_cmd(cfg: TCfg, runs: Seq<TRun>, y: int, cmd: Command, m: Req) -> bool {
@@ -531,6 +597,7 @@ pub proof fn lemma_backed(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
         rx_req(cfg, runs[i]), net_req(cfg, runs), client_all(cfg, runs),
         0 <= k < gc::nsegs::<TikvP>(final_log(runs[i])),
         req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some,
+        !(req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0 is Read),
     ensures backed(cfg, runs, i, k),
 {
     let ri = runs[i];
@@ -582,12 +649,14 @@ pub open spec fn serves(cfg: TCfg, r: TRun, k: int, x: int, u: int) -> bool {
 /// THE CLIENT, per answered request: a request a store's segment answers could be sent when the client handed out a
 /// command that asks for it and reached that store before the segment. Weaker than `client_all`, which asks it of
 /// every request a command may cause whether a store answered it or not (a classic commit asks for no decision; an
-/// async one's command carries it).
+/// async one's command carries it). [DS-W9] Nothing is asked for a request the store's own state before the segment
+/// lets the store send to itself (`seg_own`: a one-phase commit's decision and commits, a decided primary's commits).
 pub open spec fn client_backs(cfg: TCfg, runs: Seq<TRun>) -> bool {
     forall|i: int, k: int, x: int, u: int, y: int, w: int|
         #![trigger serves(cfg, runs[i], k, x, u), handed_out(runs[cfg.n], y, w)]
         0 <= i < cfg.n && 0 <= k < gc::nsegs::<TikvP>(final_log(runs[i]))
         && req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some
+        && !seg_own(cfg, finals(runs), i, k)
         && serves(cfg, runs[i], k, x, u) && handed_out(runs[cfg.n], y, w)
         && runs[cfg.n].sent[y + 1][w] == runs[i].recvd[x + 1][u] && runs[cfg.n].ts[y] < runs[i].ts[x]
         ==> exists|e1: int| #[trigger] may_send(cfg, runs, y, e1, req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0)
@@ -602,6 +671,7 @@ pub proof fn lemma_client_all_backs(cfg: TCfg, runs: Seq<TRun>)
         #![trigger serves(cfg, runs[i], k, x, u), handed_out(runs[cfg.n], y, w)]
         0 <= i < cfg.n && 0 <= k < gc::nsegs::<TikvP>(final_log(runs[i]))
         && req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some
+        && !seg_own(cfg, finals(runs), i, k)
         && serves(cfg, runs[i], k, x, u) && handed_out(runs[cfg.n], y, w)
         && runs[cfg.n].sent[y + 1][w] == runs[i].recvd[x + 1][u] && runs[cfg.n].ts[y] < runs[i].ts[x]
         implies exists|e1: int| #[trigger] may_send(cfg, runs, y, e1, req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0) by {
@@ -617,8 +687,10 @@ pub proof fn lemma_backed_req(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
         rx_req(cfg, runs[i]), net_req(cfg, runs), client_backs(cfg, runs),
         0 <= k < gc::nsegs::<TikvP>(final_log(runs[i])),
         req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some,
-    ensures backed(cfg, runs, i, k),
+        !(req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0 is Read),
+    ensures backed(cfg, runs, i, k) || seg_own(cfg, finals(runs), i, k),
 {
+    if seg_own(cfg, finals(runs), i, k) { return; }
     let ri = runs[i];
     let re = runs[cfg.n];
     let fin = final_log(ri);
@@ -631,11 +703,36 @@ pub proof fn lemma_backed_req(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
     assert(backed_by(cfg, runs, i, k, x, u, y, w));
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [W9] What the hosts' hooks hold when a store sends to itself
+// ---------------------------------------------------------------------------------------------------
+
+/// [DS-W9] The decision hook's fresh premise (`compose_bridge::decide_fresh`, what `Engine::decide_async` and the
+/// one-phase write ask before they record the decision) is the own-state send's condition at the history then: every
+/// key of the transaction under its async lock at this store, the timestamp the largest minimum.
+pub proof fn lemma_decide_fresh_own(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, t: int, ts: int)
+    requires crate::ports::tikv::surface::compose_bridge::decide_fresh(cfg, log, env, t, ts), cfg.c.dom().contains(t),
+    ensures crate::protocol::TiKV::msg_spec::own_send(cfg, crate::protocol::TiKV::ghost_log::replay(log), Req::Decide { txn: t, ts }),
+{
+    let s = crate::protocol::TiKV::ghost_log::replay(log);
+    let kx = choose|k: int| #[trigger] cfg.c[t].keys.contains(k) && s.mins[k] == ts;
+    assert(cfg.c[t].keys.contains(kx) && s.mins[kx] == ts);
+}
+
+/// [DS-W9] The store's own commit authority (`compose_bridge::authorized`, what a commit of a key under the store's
+/// own decision reads) is the own-state send's condition for the key's commit.
+pub proof fn lemma_authorized_own(cfg: TCfg, log: Seq<Entry>, t: int, ts: int, k: int)
+    requires crate::ports::tikv::surface::compose_bridge::authorized(log, t, ts),
+    ensures crate::protocol::TiKV::msg_spec::own_send(cfg, crate::protocol::TiKV::ghost_log::replay(log), Req::CommitKey { txn: t, ts, key: k }),
+{
+}
+
 /// [W8] THE RUN THEOREM FOR EVERY STORE ACTION, FROM THE STORES' RECORDS: `theorem_exec_tikv_wide` with the joint
 /// premise taken apart. Each store gives its receive record per request (`rx_req`) and its send record (`tx_wide`),
 /// both proved of the hosts' runs; the network delivers only what was handed out (`net_req`, `net_rep`); the client
-/// could send every request a store answered (`client_backs`); the environment node's claims and the safe point's
-/// promise hold where they fall.
+/// could send every request a store answered (`client_backs`) [DS-W9] but those the store's own state lets it send to
+/// itself, and read only at snapshots issued before (`client_reads`); the environment node's claims and the safe
+/// point's promise hold where they fall.
 pub proof fn theorem_exec_tikv_records(cfg: TCfg, runs: Seq<TRun>) -> (sched: Seq<int>)
     requires
         tcfg_ok(cfg), runs.len() == cfg.n + 1,
@@ -644,7 +741,7 @@ pub proof fn theorem_exec_tikv_records(cfg: TCfg, runs: Seq<TRun>) -> (sched: Se
         runs[cfg.n].logs[0].len() == 0,
         forall|i: int| 0 <= i < cfg.n ==> rx_req(cfg, #[trigger] runs[i]),
         forall|j: int| 0 <= j < cfg.n ==> tx_wide(#[trigger] runs[j]),
-        net_req(cfg, runs), net_rep(cfg, runs), client_backs(cfg, runs),
+        net_req(cfg, runs), net_rep(cfg, runs), client_backs(cfg, runs), client_reads(cfg, runs),
         env_admitted(cfg, finals(runs), stamp_sched(nseg_seq::<TikvP>(cfg, finals(runs)), exec_stamp(runs))),
         sp_admitted(cfg, finals(runs), stamp_sched(nseg_seq::<TikvP>(cfg, finals(runs)), exec_stamp(runs))),
     ensures
@@ -657,9 +754,9 @@ pub proof fn theorem_exec_tikv_records(cfg: TCfg, runs: Seq<TRun>) -> (sched: Se
 {
     let logs = finals(runs);
     assert forall|i: int, k: int| 0 <= i < cfg.n && 0 <= k < nsegs(logs, i) && req_of(lab(logs, i, k)) is Some implies
-        #[trigger] backed(cfg, runs, i, k) by {
+        #[trigger] backed(cfg, runs, i, k) || seg_own(cfg, logs, i, k) || read_ready(cfg, runs, i, k) by {
         assert(logs[i] == final_log(runs[i]));
-        lemma_backed_req(cfg, runs, i, k);
+        if req_of(lab(logs, i, k))->Some_0 is Read { assert(read_ready(cfg, runs, i, k)); } else { lemma_backed_req(cfg, runs, i, k); }
     }
     theorem_exec_tikv_wide(cfg, runs)
 }

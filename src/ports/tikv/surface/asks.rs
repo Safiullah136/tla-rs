@@ -220,6 +220,56 @@ pub proof fn lemma_segs_ask_refl(cfg: TCfg, l: Seq<Entry>, cmd: Command)
 {
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [DS-W9] A read's record
+// ---------------------------------------------------------------------------------------------------
+
+/// [DS-W9] The label answers no request but a read's.
+pub open spec fn label_read(label: TLabel) -> bool {
+    req_of(label) is Some ==> req_of(label)->Some_0 is Read
+}
+
+/// [DS-W9] THE RECORD OF AN UPDATE THAT NAMES NO COMMAND: every segment of `l1` past those of `l0` that answers a
+/// request answers a read (a point read is not a `Command`; its segment is the one a store records for none).
+pub open spec fn segs_read(l0: Seq<Entry>, l1: Seq<Entry>) -> bool {
+    &&& gc::nsegs::<TikvP>(l0) <= gc::nsegs::<TikvP>(l1)
+    &&& forall|k: int| gc::nsegs::<TikvP>(l0) <= k < gc::nsegs::<TikvP>(l1) ==> #[trigger] label_read(gc::seg_label::<TikvP>(l1, k))
+}
+
+/// [DS-W9] A `ReadKey` label answers a read.
+pub proof fn lemma_label_read(label: TLabel)
+    requires label.action is ReadKey,
+    ensures label_read(label),
+{
+    reveal(req_of);
+}
+
+/// [DS-W9] A read's segment appended (`action_seg`) keeps the record.
+pub proof fn lemma_segs_read_push(cfg: TCfg, l0: Seq<Entry>, l: Seq<Entry>, label: TLabel)
+    requires segs_read(l0, l), label_read(label),
+    ensures segs_read(l0, action_seg(cfg, l, label)),
+{
+    let l2 = action_seg(cfg, l, label);
+    crate::protocol::TiKV::t0_instance::lemma_action_seg_boundaries(cfg, l, label);
+    crate::protocol::TiKV::t0_instance::lemma_action_seg_prefix(cfg, l, label);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TikvP>(l);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<TikvP>(l0);
+    assert forall|k: int| gc::nsegs::<TikvP>(l0) <= k < gc::nsegs::<TikvP>(l2) implies
+        #[trigger] label_read(gc::seg_label::<TikvP>(l2, k)) by {
+        if k < gc::nsegs::<TikvP>(l) {
+            gc::lemma_boundaries_adjacent::<TikvP>(l, k);
+            assert(boundaries::<TikvP>(l2)[k + 1] == boundaries::<TikvP>(l)[k + 1]);
+            assert(0 < gc::seg_hi::<TikvP>(l, k) <= l.len());
+            assert(l2[gc::seg_hi::<TikvP>(l, k) - 1] == l[gc::seg_hi::<TikvP>(l, k) - 1]);
+            assert(gc::seg_label::<TikvP>(l2, k) == gc::seg_label::<TikvP>(l, k));
+            assert(label_read(gc::seg_label::<TikvP>(l, k)));
+        } else {
+            assert(gc::seg_hi::<TikvP>(l2, k) == l2.len());
+            assert(gc::seg_label::<TikvP>(l2, k) == label);
+        }
+    }
+}
+
 /// A segment appended (`action_seg`) whose label is asked keeps the record: the segments before it keep their labels,
 /// the new one is the label's.
 pub broadcast proof fn lemma_segs_ask_push(cfg: TCfg, l0: Seq<Entry>, l: Seq<Entry>, label: TLabel, cmd: Command)

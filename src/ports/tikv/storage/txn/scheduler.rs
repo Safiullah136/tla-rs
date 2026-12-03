@@ -5982,10 +5982,14 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 crate::protocol::TiKV::ghost_log::lemma_action_seg(st0.cfg, st0.id, st0.log, label);
                 assert(replay(l1) == crate::protocol::TiKV::ghost_log::local_apply(st0.cfg, replay(st0.log), label.ev, label.action));
                 crate::ports::tikv::surface::segments::lemma_action_seg_extends(st0.cfg, st0.log, label); // [CS-3]
+                // [DS-W9] the read's segment is the one this update adds
+                crate::ports::tikv::surface::asks::lemma_label_read(label);
+                crate::ports::tikv::surface::asks::lemma_segs_read_push(st0.cfg, st0.log, st0.log, label);
             } else {
                 assert(l1 == st0.log);
                 crate::ports::tikv::surface::segments::lemma_extends_refl(st0.log); // [CS-3]
             }
+            assert(crate::ports::tikv::surface::asks::segs_read(st0.log, l1)); // [DS-W9]
             assert(replay(l1).abort_auth == replay(st0.log).abort_auth && replay(l1).commit_auth == replay(st0.log).commit_auth
                 && replay(l1).decided == replay(st0.log).decided && replay(l1).fence == replay(st0.log).fence
                 && replay(l1).mins == replay(st0.log).mins && replay(l1).locks == replay(st0.log).locks);
@@ -7026,6 +7030,7 @@ proof fn theorem_hosts_tikv_wide<E: Engine, L: LockManager>(cfg: TCfg, hss: Seq<
         crate::ports::tikv::surface::msg_run::net_req(cfg, host_runs(cfg, hss, tss, tes, env)),
         crate::ports::tikv::surface::msg_run::net_rep(cfg, host_runs(cfg, hss, tss, tes, env)),
         crate::ports::tikv::surface::wide_run::client_backs(cfg, host_runs(cfg, hss, tss, tes, env)),
+        crate::ports::tikv::surface::wide_run::client_reads(cfg, host_runs(cfg, hss, tss, tes, env)), // [DS-W9]
         trun::env_admitted(cfg, gx::finals(host_runs(cfg, hss, tss, tes, env)),
             crate::protocol::ghost_log_run::stamp_sched(crate::protocol::ghost_log_run::nseg_seq::<tgl::TikvP>(cfg,
                 gx::finals(host_runs(cfg, hss, tss, tes, env))), gx::exec_stamp(host_runs(cfg, hss, tss, tes, env)))),

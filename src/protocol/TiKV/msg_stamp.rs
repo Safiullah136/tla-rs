@@ -15,7 +15,7 @@
 //!
 //! | Premise | Party | Says |
 //! |---|---|---|
-//! | `rx_sent` | the stores and the network | a segment's request was sent before the segment's stamp |
+//! | `rx_sent` | the stores and the network | a segment's request was sent before the segment's stamp, or [DS-W9] the store's own state before the segment lets the store send it to itself (`msg_spec::own_send`, `seg_own`) |
 //!
 //! No premise, since [DS-W4]: the store's own check (`handle_local`) holds before a segment with a request, and a
 //! segment without one has no evidence (`seg_wide`). The log's certificate holds it (`ghost_log::own_ok`,
@@ -211,6 +211,16 @@ pub open spec fn seg_sent(logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>, sends: Se
     exists|x: int| 0 <= x < sends.len() && sent_before(#[trigger] sends[x], req_of(lab(logs, i, e))->Some_0, stamp[i][e])
 }
 
+/// [DS-W9] The store's own state before the segment lets it send the segment's request to itself
+/// (`msg_spec::own_send`): the decision of a transaction whose keys it all holds under async locks, the commit of a key
+/// of a transaction whose commit authority it holds.
+pub open spec fn seg_own(cfg: TCfg, logs: Seq<Seq<Entry>>, i: int, e: int) -> bool {
+    own_send(cfg, pre(logs, i, e), req_of(lab(logs, i, e))->Some_0)
+}
+
+/// [DS-W9] The requests a store may send to itself.
+pub open spec fn own_req(m: Req) -> bool { m is Decide || m is CommitKey }
+
 /// The label of the `k`-th schedule entry's segment, and its stamp.
 pub open spec fn step_label(logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> TLabel {
     lab(logs, sched[k], gc::count(sched, sched[k], k))
@@ -236,7 +246,7 @@ pub open spec fn wide_premises(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<
     &&& sp_admitted(cfg, logs, sched)
     // rx_sent
     &&& forall|i: int, e: int| 0 <= i < cfg.n && 0 <= e < nsegs(logs, i) && req_of(lab(logs, i, e)) is Some ==>
-        #[trigger] seg_sent(logs, stamp, sends, i, e)
+        #[trigger] seg_sent(logs, stamp, sends, i, e) || seg_own(cfg, logs, i, e)
     // sends_ok
     &&& forall|x: int| 0 <= x < sends.len() ==> #[trigger] send_ok(cfg, logs, stamp, sends, x)
 }
@@ -272,14 +282,22 @@ pub open spec fn issued_at(cfg: TCfg, logs: Seq<Seq<Entry>>, sched: Seq<int>, k:
     }
 }
 
-/// The requests sent before the stamp of one of the first `k` schedule entries.
-pub open spec fn reqs_upto(stamp: Seq<Seq<int>>, sends: Seq<SendEv>, sched: Seq<int>, k: int) -> Set<Req>
+/// [DS-W9] The request the `k`-th schedule entry's store may have sent to itself: its segment's, when of that kind.
+pub open spec fn step_reqs(cfg: TCfg, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> Set<Req> {
+    let m = req_of(step_label(logs, sched, k));
+    if sched[k] < cfg.n && m is Some && own_req(m->Some_0) { Set::empty().insert(m->Some_0) } else { Set::empty() }
+}
+
+/// The requests sent before the stamp of one of the first `k` schedule entries, [DS-W9] and those the stores of these
+/// entries may have sent to themselves.
+pub open spec fn reqs_upto(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>, sends: Seq<SendEv>, sched: Seq<int>, k: int) -> Set<Req>
     decreases k,
 {
     if k <= 0 {
         Set::empty()
     } else {
-        reqs_upto(stamp, sends, sched, k - 1).union(sent_set(sends, sigma(stamp, sched, k - 1), sends.len() as int))
+        reqs_upto(cfg, logs, stamp, sends, sched, k - 1).union(sent_set(sends, sigma(stamp, sched, k - 1), sends.len() as int))
+            .union(step_reqs(cfg, logs, sched, k - 1))
     }
 }
 
@@ -287,21 +305,22 @@ pub open spec fn reqs_upto(stamp: Seq<Seq<int>>, sends: Seq<SendEv>, sched: Seq<
 pub open spec fn wstate(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>, sends: Seq<SendEv>, sched: Seq<int>, k: int) -> MsgState {
     MsgState {
         ds: gc::ds_at::<TikvP>(cfg, logs, sched, k),
-        reqs: reqs_upto(stamp, sends, sched, k),
+        reqs: reqs_upto(cfg, logs, stamp, sends, sched, k),
         reps: reps_at(cfg, logs, sched, k),
         issued: issued_at(cfg, logs, sched, k),
     }
 }
 
-/// A request in the network was sent.
-proof fn lemma_reqs_origin(stamp: Seq<Seq<int>>, sends: Seq<SendEv>, sched: Seq<int>, k: int, m: Req)
-    requires reqs_upto(stamp, sends, sched, k).contains(m),
-    ensures exists|x: int| 0 <= x < sends.len() && (#[trigger] sends[x]).m == m,
+/// A request in the network was sent by a client, [DS-W9] or is of the kind a store sends to itself.
+proof fn lemma_reqs_origin(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>, sends: Seq<SendEv>, sched: Seq<int>, k: int, m: Req)
+    requires reqs_upto(cfg, logs, stamp, sends, sched, k).contains(m),
+    ensures own_req(m) || exists|x: int| 0 <= x < sends.len() && (#[trigger] sends[x]).m == m,
     decreases k,
 {
     if k > 0 {
-        if reqs_upto(stamp, sends, sched, k - 1).contains(m) {
-            lemma_reqs_origin(stamp, sends, sched, k - 1, m);
+        if reqs_upto(cfg, logs, stamp, sends, sched, k - 1).contains(m) {
+            lemma_reqs_origin(cfg, logs, stamp, sends, sched, k - 1, m);
+        } else if step_reqs(cfg, logs, sched, k - 1).contains(m) {
         } else {
             let sg = sigma(stamp, sched, k - 1);
             lemma_sent_set(sends, sg, sends.len() as int, m);
@@ -665,6 +684,8 @@ proof fn lemma_msg_entry(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>,
     let sg = sigma(stamp, sched, k);
     let rs = sent_set(sends, sg, sends.len() as int);
     let mid = MsgState { reqs: ms.reqs.union(rs), ..ms };
+    // [DS-W9] and the segment's own request, when the store sends it to itself
+    let mid2 = MsgState { reqs: mid.reqs.union(step_reqs(cfg, logs, sched, k)), ..mid };
     let end = wstate(cfg, logs, stamp, sends, sched, k + 1);
     // the requests sent before the entry's stamp
     assert forall|m: Req| rs.contains(m) implies #[trigger] sendable(cfg, ms, rs, m) by {
@@ -673,7 +694,7 @@ proof fn lemma_msg_entry(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>,
         lemma_sendable(cfg, logs, stamp, sends, k, x);
     }
     lemma_bulk(cfg, ms, rs);
-    assert(end.reqs == mid.reqs);
+    assert(end.reqs =~= mid2.reqs);
     assert(step_label(logs, sched, k) == l);
     assert(TLabel { action: a, ev: l.ev } == l);
     let ml = if i == cfg.n {
@@ -692,7 +713,7 @@ proof fn lemma_msg_entry(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>,
                 if async_req(mid.reqs, txn) {
                     let key = choose|key: int| #[trigger] mid.reqs.contains(Req::PrewriteAsync { txn, key });
                     let m = Req::PrewriteAsync { txn, key };
-                    lemma_reqs_origin(stamp, sends, sched, k + 1, m);
+                    lemma_reqs_origin(cfg, logs, stamp, sends, sched, k + 1, m);
                     let x = choose|x: int| 0 <= x < sends.len() && (#[trigger] sends[x]).m == m;
                     assert(send_ok(cfg, logs, stamp, sends, x));
                     assert(never_cancelled(cfg, logs, txn));
@@ -705,6 +726,8 @@ proof fn lemma_msg_entry(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>,
         assert(dist_step(cfg, mid.ds, ds_, DistLabel { node: cfg.n, action: a, ev: l.ev }));
         assert(end.reps == mid.reps);
         assert(end.issued == issued_after(mid.issued, a));
+        assert(mid2.reqs =~= mid.reqs);
+        assert(mid2 == mid);
         assert(msg_step(cfg, mid, end, ml));
     } else {
         lemma_seg_wide(cfg, logs, i, seg); // [DS-W4]
@@ -714,18 +737,35 @@ proof fn lemma_msg_entry(cfg: TCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>,
         assert(node_action(cfg, i, node_at(mid.ds, i), node_at(end.ds, i), a, l.ev));
         if req_of(l) is Some {
             let m = req_of(l)->Some_0;
-            assert(seg_sent(logs, stamp, sends, i, seg));
-            lemma_sent_set(sends, sg, sends.len() as int, m);
-            assert(mid.reqs.contains(m));
+            assert(seg_sent(logs, stamp, sends, i, seg) || seg_own(cfg, logs, i, seg));
+            if seg_sent(logs, stamp, sends, i, seg) {
+                lemma_sent_set(sends, sg, sends.len() as int, m);
+                assert(mid.reqs.contains(m));
+                assert(mid2.reqs =~= mid.reqs);
+                assert(mid2 == mid);
+            } else {
+                // [DS-W9] the store sends the request to itself, on its own state before the segment
+                assert(own_send(cfg, node_at(mid.ds, i), m));
+                assert(own_req(m));
+                assert(is_store(cfg, i));
+                assert(can_send(cfg, mid, m));
+                assert(mid2.reqs =~= mid.reqs.insert(m));
+                assert(mid2 == (MsgState { reqs: mid.reqs.insert(m), ..mid }));
+                assert(msg_step(cfg, mid, mid2, MsgLabel::Send(m)));
+                theorem_msg_step(cfg, mid, mid2, MsgLabel::Send(m));
+            }
+            assert(mid2.reqs.contains(m));
             lemma_req_of(cfg, l);
-            assert(msg_step(cfg, mid, end, ml));
+            assert(msg_step(cfg, mid2, end, ml));
         } else {
             assert(l.ev == no_ev());
             assert(reps_after(mid.reps, a, node_at(ds_, i)) == mid.reps) by { reveal(req_of); }
-            assert(msg_step(cfg, mid, end, ml));
+            assert(mid2.reqs =~= mid.reqs);
+            assert(mid2 == mid);
+            assert(msg_step(cfg, mid2, end, ml));
         }
     }
-    theorem_msg_step(cfg, mid, end, ml);
+    theorem_msg_step(cfg, mid2, end, ml);
     assert(dist_step(cfg, ds, ds_, DistLabel { node: msg_node(cfg, ml), action: model_action(ml), ev: msg_ev(ml) }));
     assert(model_action(ml) == a);
     assert(msg_ev(ml) == l.ev);

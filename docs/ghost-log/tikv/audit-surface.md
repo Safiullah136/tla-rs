@@ -1091,7 +1091,7 @@ the protocol specification (hand-written).
 | `wf` | `src/protocol/TiKV/model.rs:468` | 64 |  |
 | `apply` | `src/protocol/TiKV/model.rs:401` | 62 |  |
 | `req_of` | `src/protocol/TiKV/msgs.rs:219` | 30 | The request a label's action answers, when its evidence is of the kinds messages carry: the request that says exactly what the label claims. A store's segmen... |
-| `handle_local` | `src/protocol/TiKV/msg_spec.rs:100` | 24 | [M3] What a store checks on its own state, beyond the action's guard, when it acts on a request: the decision's timestamp against the minimum its primary loc... |
+| `handle_local` | `src/protocol/TiKV/msg_spec.rs:163` | 24 | [M3] What a store checks on its own state, beyond the action's guard, when it acts on a request: the decision's timestamp against the minimum its primary loc... |
 | `msg_label` | `src/protocol/TiKV/msgs.rs:161` | 24 | The label's evidence is of the kinds carried by messages: none of the other evidence fields the action reads is claimed. |
 | `local_latest` | `src/protocol/TiKV/model.rs:248` | 16 | The executable reader searches installed CF_WRITE versions, not a global oracle. |
 | `acquire_ok` | `src/protocol/TiKV/model.rs:212` | 12 | [T4] The guard of `AcquirePessimistic`: `prewrite_ok`'s with the key lockable, unlocked or the transaction's own pessimistic lock, and the conflict check at ... |

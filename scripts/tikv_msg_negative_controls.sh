@@ -113,8 +113,6 @@ run w3-push ports/tikv/surface/asks.rs "a='    requires segs_ask(cfg, l0, l, cmd
 run w3-effect ports/tikv/storage/txn/sched_ghost.rs "a='        crate::ports::tikv::surface::asks::segs_ask(old(st_half)@.cfg, old(st_half)@.log, st1.log, old(tok).value()->Taken_0.spec_cmd()), // [DS-W3] per request\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::sched_ghost"
 # [W3] the concurrent run's step record without the per-request clause: the run's receive record must fail
 run w3-recv ports/tikv/storage/txn/sched_store.rs "a='        &&& crate::ports::tikv::surface::asks::segs_ask(cfg, log.take(b0.log as int), log.take(b1.log as int), ins[b1.served->Some_0 as int])\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::sched_store"
-# [W3] a concurrent run with updates that name no hand-in (a read's segment, the engine's decision hook)
-run w3-named ports/tikv/storage/txn/sched_store.rs "a='        crun_base(cfg, x), named_updates(x.hist), 0 <= k <'; assert s.count(a)==1; s=s.replace(a,'        crun_base(cfg, x), 0 <= k <')" "--verify-module ports::tikv::storage::txn::sched_store"
 # [W3] the sequential host's call contract without the per-request clause: the run's receive record must fail
 run w3-call ports/tikv/storage/txn/scheduler.rs "a='\n            && crate::ports::tikv::surface::asks::segs_ask(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd))'; assert s.count(a)==1; s=s.replace(a,')')" "--verify-only-module ports::tikv::storage::txn::scheduler --verify-function lemma_seg_who"
 # [W4] the log's certificate without the store's own check: the run theorem's core must fail
@@ -147,10 +145,24 @@ run w7-cross ports/tikv/storage/txn/sched_ghost.rs "a='        let tracked t = g
 run w8-match ports/tikv/surface/wide_run.rs "a='    requires o.rep is Some ==> crate::ports::tikv::surface::store::reply_matched(log, o.rep->Some_0), out_says(o, p),'; assert s.count(a)==1; s=s.replace(a,'    requires out_says(o, p),')" "--verify-only-module ports::tikv::surface::wide_run --verify-function lemma_matched_tells"
 # [W8] the client's per-request premise dropped
 run w8-client ports/tikv/surface/wide_run.rs "a='        rx_req(cfg, runs[i]), net_req(cfg, runs), client_backs(cfg, runs),'; assert s.count(a)==1; s=s.replace(a,'        rx_req(cfg, runs[i]), net_req(cfg, runs),')" "--verify-only-module ports::tikv::surface::wide_run --verify-function lemma_backed_req"
-# [W8] a concurrent store's run with an update that names no hand-in (a read's segment) taken for a wide run
-run w8-named ports/tikv/storage/txn/sched_store.rs "a='    &&& crun_base(cfg, x)\n    &&& named_updates(x.hist)\n'; assert s.count(a)==1; s=s.replace(a,'    &&& crun_base(cfg, x)\n')" "--verify-only-module ports::tikv::storage::txn::sched_store --verify-function theorem_chost_run_wide"
 # [W8] a sequential host's run that does not start from a fresh store
 run w8-fresh ports/tikv/storage/txn/scheduler.rs "a='        host_run(hs), host_fresh(hs[0]),\n        ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),\n    ensures\n        rm::run_shape(host_trun(hs, ts, te)),\n        gx::final_log(host_trun(hs, ts, te)) == hs[hs.len() - 1].e.log(),\n        crate::ports::tikv::surface::wide_run::rx_req(hs[0].e.cfg(), host_trun(hs, ts, te)),\n        crate::ports::tikv::surface::wide_run::tx_wide'; assert s.count(a)==1; s=s.replace(a,a.replace('host_run(hs), host_fresh(hs[0]),','host_run(hs),'))" "--verify-only-module ports::tikv::storage::txn::scheduler --verify-function theorem_host_run_wide"
+# [W9] a store decides on its own state at a timestamp that is not the largest minimum of its locks
+run w9-own-decide protocol/TiKV/msg_spec.rs "a='            &&& exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && s.mins[k] == ts\n        },\n        Req::CommitKey'; assert s.count(a)==1; s=s.replace(a,'        },\n        Req::CommitKey')" "--verify-only-module protocol::TiKV::msg_spec --verify-function lemma_own_send"
+# [W9] a store commits a key on its own state at a timestamp other than its commit authority's
+run w9-own-commit protocol/TiKV/msg_spec.rs "a='        Req::CommitKey { txn: t, ts, .. } => s.commit_auth.dom().contains(t) && s.commit_auth[t] == ts,\n        _ => false,'; assert s.count(a)==1; s=s.replace(a,'        Req::CommitKey { txn: t, ts, .. } => s.commit_auth.dom().contains(t),\n        _ => false,')" "--verify-only-module protocol::TiKV::msg_spec --verify-function lemma_own_send"
+# [W9] a segment whose request nobody sent runs with no send by the store itself
+run w9-send protocol/TiKV/msg_stamp.rs "a='                theorem_msg_step(cfg, mid, mid2, MsgLabel::Send(m));\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-only-module protocol::TiKV::msg_stamp --verify-function lemma_msg_entry"
+# [W9] a segment's request neither sent by a client nor one the store's own state lets it send
+run w9-seg protocol/TiKV/msg_stamp.rs "a='        #[trigger] seg_sent(logs, stamp, sends, i, e) || seg_own(cfg, logs, i, e)\n'; assert s.count(a)==1; s=s.replace(a,'        #[trigger] seg_sent(logs, stamp, sends, i, e) || true\n')" "--verify-only-module protocol::TiKV::msg_stamp --verify-function lemma_msg_entry"
+# [W9] a read answered with no premise that its snapshot was issued
+run w9-reads ports/tikv/surface/wide_run.rs "a='        net_req(cfg, runs), net_rep(cfg, runs), client_backs(cfg, runs), client_reads(cfg, runs),'; assert s.count(a)==1; s=s.replace(a,'        net_req(cfg, runs), net_rep(cfg, runs), client_backs(cfg, runs),')" "--verify-only-module ports::tikv::surface::wide_run --verify-function theorem_exec_tikv_records"
+# [W9] a read's snapshot issued at any time, before the read's segment or after
+run w9-snap ports/tikv/surface/wide_run.rs "a='    &&& 0 <= e < nsegs(logs, cfg.n) && stamp[cfg.n][e] < stamp[i][k]\n'; assert s.count(a)==1; s=s.replace(a,'    &&& 0 <= e < nsegs(logs, cfg.n)\n')" "--verify-only-module ports::tikv::surface::wide_run --verify-function lemma_send_early"
+# [W9] the concurrent run's step record without the clause for an update that names no command: the receive record must fail
+run w9-recv ports/tikv/storage/txn/sched_store.rs "a='    &&& (b1.served is None ==> crate::ports::tikv::surface::asks::segs_read(log.take(b0.log as int), log.take(b1.log as int)))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-only-module ports::tikv::storage::txn::sched_store --verify-function lemma_chost_seg_asked"
+# [W9] the concurrent host records, for no command, segments that are not a read's
+run w9-host ports/tikv/storage/txn/sched_ghost.rs "a='        crate::ports::tikv::surface::asks::segs_read(old(st_half)@.log, st1.log),\n    ensures st_half.id() == old(st_half).id(), st_half@ == st1,'; assert s.count(a)==1; s=s.replace(a,'    ensures st_half.id() == old(st_half).id(), st_half@ == st1,')" "--verify-only-module ports::tikv::storage::txn::sched_ghost --verify-function ghost_store_decide"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

@@ -1653,6 +1653,8 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),
         replay(st1.log).fence == replay(old(st_half)@.log).fence, replay(st1.log).mins == replay(old(st_half)@.log).mins, replay(st1.log).locks == replay(old(st_half)@.log).locks, // [T3b-4 step 2b-3]
         st1.view == old(st_half)@.view, // [TCH-2] the view moves at the effect alone
+        // [DS-W9] the update names no command: the segments it adds answer no request but a read's
+        crate::ports::tikv::surface::asks::segs_read(old(st_half)@.log, st1.log),
     ensures st_half.id() == old(st_half).id(), st_half@ == st1,
     opens_invariants [ inv.namespace() ]
 {
