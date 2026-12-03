@@ -1516,6 +1516,81 @@ pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostV
     out.tracked_remove(a)
 }
 
+/// [DS-W7] The environment hands a request in ahead of its arrival (under the engine's lock): it crosses the receive
+/// record, and its ticket comes out, for a history update the request itself brings (a commit's decision) before the
+/// command is admitted (`ghost_store_admit`).
+pub proof fn ghost_store_cross(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, cmd: Command, tracked cred: OpenInvariantCredit)
+    -> (tracked t: GhostIPointsTo<nat, (nat, Command)>)
+    requires st_half.id() == inv.constant().st_id,
+    ensures t.id() == inv.constant().srv_id, t.value().1 == cmd,
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let tracked mut out: Map<nat, GhostIPointsTo<nat, (nat, Command)>> = Map::tracked_empty();
+    let ghost mut a: nat = 0;
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v = g.view(k);
+        let ghost sv0 = g.sview();
+        g.store.agree(st_half);
+        let ghost ins0 = g.ins@;
+        g.ins.cross(seq![cmd]);
+        crate::protocol::ghost_log_io::lemma_crossed_one(ins0, g.ins@, cmd);
+        assert(g.outs@.take(g.outs@.len() as int) =~= g.outs@);
+        crate::ports::tikv::surface::segments::lemma_extends_refl(g.store@.log);
+        assert(g.ins@.take(ins0.len() as int) =~= ins0);
+        super::sched_store::lemma_run_push(g.store@.cfg, g.store@.log, ins0, g.outs@, g.hist, g.store@.log, g.ins@, g.outs@, None, false, g.store@.env);
+        g.hist = g.hist.push(super::sched_store::Bound { log: g.store@.log.len(), ins: g.ins@.len(), outs: g.outs@.len(), served: None, sl: false, env: g.store@.env });
+        assert(srv_ok(g.ins@, g.srv@)) by {
+            assert forall|a2: nat| #[trigger] g.srv@.dom().contains(a2) implies g.srv@[a2].0 < g.ins@.len() && g.ins@[g.srv@[a2].0 as int] == g.srv@[a2].1 by {
+                assert(g.ins@.take(ins0.len() as int)[g.srv@[a2].0 as int] == ins0[g.srv@[a2].0 as int]);
+            }
+        }
+        a = g.srv_next;
+        assert(!g.srv@.dom().contains(a));
+        assert(g.ins@[ins0.len() as int] == cmd);
+        let tracked t = g.srv.insert(a, (ins0.len(), cmd));
+        g.srv_next = a + 1;
+        assert(g.sview() == (StoreView { ins: sv0.ins.push(cmd), ..sv0 }));
+        super::sched_store::lemma_store_ok_cross(k.tok_id, v, sv0, g.sview(), cmd);
+        assert(g.wf(k));
+        out.tracked_insert(a, t);
+    });
+    out.tracked_remove(a)
+}
+
+/// [DS-W7] A request that crossed (`ghost_store_cross`) is admitted: the stable part of its readiness holds at the
+/// store by now; its arrival token out. The receive record does not move (the request crossed once).
+pub proof fn ghost_store_admit(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, tracked srv: &GhostIPointsTo<nat, (nat, Command)>,
+    tracked cred: OpenInvariantCredit) -> (tracked arr: GhostIPointsTo<nat, Command>)
+    requires
+        st_half.id() == inv.constant().st_id, srv.id() == inv.constant().srv_id,
+        super::sched_store::fine_stable(st_half@.cfg, st_half@.id, st_half@.log, st_half@.env, st_half@.others, srv.value().1),
+    ensures arr.id() == inv.constant().arr_id, arr.value() == srv.value().1,
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let ghost cmd = srv.value().1;
+    let tracked mut out: Map<nat, GhostIPointsTo<nat, Command>> = Map::tracked_empty();
+    let ghost mut a: nat = 0;
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v = g.view(k);
+        let ghost sv0 = g.sview();
+        g.store.agree(st_half);
+        srv.agree(&g.srv);
+        assert(g.srv@.dom().contains(srv.key()));
+        assert(g.ins@[srv.value().0 as int] == cmd);
+        a = g.arr_next;
+        assert(!g.arr@.dom().contains(a));
+        let tracked t = g.arr.insert(a, cmd);
+        g.arr_next = a + 1;
+        assert(g.sview() == (StoreView { arr: sv0.arr.insert(a, cmd), ..sv0 }));
+        super::sched_store::lemma_store_ok_admit(k.tok_id, v, sv0, g.sview(), a, cmd);
+        assert(g.wf(k));
+        out.tracked_insert(a, t);
+    });
+    out.tracked_remove(a)
+}
+
 /// An environment event on the engine (under its lock; `begin`, `issue_commit`, `snapshot_ts`, `cancel`, done on
 /// the engine, whose state is now `st1`): the environment's log grew by one action (`env_grows`), the history and
 /// the view untouched; the store's value follows.

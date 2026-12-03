@@ -545,4 +545,123 @@ pub proof fn lemma_backed(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
     assert(backed_by(cfg, runs, i, k, x, u, y, w));
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [W8] The premises of the stores, from their records
+// ---------------------------------------------------------------------------------------------------
+
+/// A reply whose record is matched in a log (`store::reply_matched`, what both hosts keep of every reply they hand
+/// out: `io_out`) says only what a segment of that log tells: a commit status, the `ObserveStatus` segment that closes
+/// where the record says, the commit authorized there; a told record, by definition.
+pub proof fn lemma_matched_tells(log: Seq<Entry>, o: Out, p: Rep)
+    requires o.rep is Some ==> crate::ports::tikv::surface::store::reply_matched(log, o.rep->Some_0), out_says(o, p),
+    ensures exists|e: int| #[trigger] seg_tells(log, e, p),
+{
+    match o.rep {
+        Some(Reply::Status { txn, cts, at }) => {
+            let k = crate::ports::tikv::surface::run_model::lemma_close_is_seg_hi(log, at - 1);
+            assert(gc::seg_label::<TikvP>(log, k) == crate::ports::tikv::surface::compose_bridge::observe_label(txn));
+            assert(gc::seg_post_from::<TikvP>(proj_init(), log, k) == replay(log.take(at)));
+            assert(seg_tells(log, k, p));
+        },
+        Some(Reply::Told { reps, at }) => {
+            let e = choose|e: int| #[trigger] seg_tells(log, e, p) && gc::seg_hi::<TikvP>(log, e) <= at;
+            assert(seg_tells(log, e, p));
+        },
+        _ => {},
+    }
+}
+
+/// Segment `k` of the run's final log may have been recorded for the command handed in at `(x, u)`: handed in before
+/// the call that recorded the segment, and asking for the request the segment answers.
+pub open spec fn serves(cfg: TCfg, r: TRun, k: int, x: int, u: int) -> bool {
+    &&& handed_in(r, x, u) && x < call_of(r, first_pos::<TikvP>(final_log(r), k))
+    &&& r.recvd[x + 1][u] is Req
+    &&& cmd_asks(cfg, r.recvd[x + 1][u]->Req_0, req_of(gc::seg_label::<TikvP>(final_log(r), k))->Some_0)
+}
+
+/// THE CLIENT, per answered request: a request a store's segment answers could be sent when the client handed out a
+/// command that asks for it and reached that store before the segment. Weaker than `client_all`, which asks it of
+/// every request a command may cause whether a store answered it or not (a classic commit asks for no decision; an
+/// async one's command carries it).
+pub open spec fn client_backs(cfg: TCfg, runs: Seq<TRun>) -> bool {
+    forall|i: int, k: int, x: int, u: int, y: int, w: int|
+        #![trigger serves(cfg, runs[i], k, x, u), handed_out(runs[cfg.n], y, w)]
+        0 <= i < cfg.n && 0 <= k < gc::nsegs::<TikvP>(final_log(runs[i]))
+        && req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some
+        && serves(cfg, runs[i], k, x, u) && handed_out(runs[cfg.n], y, w)
+        && runs[cfg.n].sent[y + 1][w] == runs[i].recvd[x + 1][u] && runs[cfg.n].ts[y] < runs[i].ts[x]
+        ==> exists|e1: int| #[trigger] may_send(cfg, runs, y, e1, req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0)
+}
+
+/// The strongest client premise gives the per-request one.
+pub proof fn lemma_client_all_backs(cfg: TCfg, runs: Seq<TRun>)
+    requires client_all(cfg, runs),
+    ensures client_backs(cfg, runs),
+{
+    assert forall|i: int, k: int, x: int, u: int, y: int, w: int|
+        #![trigger serves(cfg, runs[i], k, x, u), handed_out(runs[cfg.n], y, w)]
+        0 <= i < cfg.n && 0 <= k < gc::nsegs::<TikvP>(final_log(runs[i]))
+        && req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some
+        && serves(cfg, runs[i], k, x, u) && handed_out(runs[cfg.n], y, w)
+        && runs[cfg.n].sent[y + 1][w] == runs[i].recvd[x + 1][u] && runs[cfg.n].ts[y] < runs[i].ts[x]
+        implies exists|e1: int| #[trigger] may_send(cfg, runs, y, e1, req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0) by {
+        let m = req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k))->Some_0;
+        assert(can_send_cmd(cfg, runs, y, runs[cfg.n].sent[y + 1][w]->Req_0, m));
+    }
+}
+
+/// The joint premise from the store's receive record, the network's premise and the client's per-request one.
+pub proof fn lemma_backed_req(cfg: TCfg, runs: Seq<TRun>, i: int, k: int)
+    requires
+        runs.len() == cfg.n + 1, 0 <= i < cfg.n,
+        rx_req(cfg, runs[i]), net_req(cfg, runs), client_backs(cfg, runs),
+        0 <= k < gc::nsegs::<TikvP>(final_log(runs[i])),
+        req_of(gc::seg_label::<TikvP>(final_log(runs[i]), k)) is Some,
+    ensures backed(cfg, runs, i, k),
+{
+    let ri = runs[i];
+    let re = runs[cfg.n];
+    let fin = final_log(ri);
+    assert(seg_asked(cfg, ri, k));
+    let (x, u) = choose|x: int, u: int| #[trigger] handed_in(ri, x, u) && x < call_of(ri, first_pos::<TikvP>(fin, k))
+        && ri.recvd[x + 1][u] is Req && cmd_asks(cfg, ri.recvd[x + 1][u]->Req_0, req_of(gc::seg_label::<TikvP>(fin, k))->Some_0);
+    let (y, w) = choose|y: int, w: int| #[trigger] handed_out(re, y, w) && re.sent[y + 1][w] == ri.recvd[x + 1][u] && re.ts[y] < ri.ts[x];
+    assert(serves(cfg, runs[i], k, x, u));
+    assert(handed_out(runs[cfg.n], y, w));
+    assert(backed_by(cfg, runs, i, k, x, u, y, w));
+}
+
+/// [W8] THE RUN THEOREM FOR EVERY STORE ACTION, FROM THE STORES' RECORDS: `theorem_exec_tikv_wide` with the joint
+/// premise taken apart. Each store gives its receive record per request (`rx_req`) and its send record (`tx_wide`),
+/// both proved of the hosts' runs; the network delivers only what was handed out (`net_req`, `net_rep`); the client
+/// could send every request a store answered (`client_backs`); the environment node's claims and the safe point's
+/// promise hold where they fall.
+pub proof fn theorem_exec_tikv_records(cfg: TCfg, runs: Seq<TRun>) -> (sched: Seq<int>)
+    requires
+        tcfg_ok(cfg), runs.len() == cfg.n + 1,
+        forall|i: int| 0 <= i < runs.len() ==> run_shape(#[trigger] runs[i]),
+        gc::certs_ok::<TikvP>(cfg, finals(runs)),
+        runs[cfg.n].logs[0].len() == 0,
+        forall|i: int| 0 <= i < cfg.n ==> rx_req(cfg, #[trigger] runs[i]),
+        forall|j: int| 0 <= j < cfg.n ==> tx_wide(#[trigger] runs[j]),
+        net_req(cfg, runs), net_rep(cfg, runs), client_backs(cfg, runs),
+        env_admitted(cfg, finals(runs), stamp_sched(nseg_seq::<TikvP>(cfg, finals(runs)), exec_stamp(runs))),
+        sp_admitted(cfg, finals(runs), stamp_sched(nseg_seq::<TikvP>(cfg, finals(runs)), exec_stamp(runs))),
+    ensures
+        sched == stamp_sched(nseg_seq::<TikvP>(cfg, finals(runs)), exec_stamp(runs)),
+        gc::sched_ok::<TikvP>(cfg, finals(runs), sched),
+        gc::causal::<TikvP>(cfg, finals(runs), sched),
+        forall|i: int| 0 <= i < cfg.n + 1 ==> #[trigger] gc::count(sched, i, sched.len() as int) == gc::nsegs::<TikvP>(finals(runs)[i]),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            msg_inv(cfg, #[trigger] wstate(cfg, finals(runs), exec_stamp(runs), sends_upto(cfg, runs, cfg.n), sched, k)),
+{
+    let logs = finals(runs);
+    assert forall|i: int, k: int| 0 <= i < cfg.n && 0 <= k < nsegs(logs, i) && req_of(lab(logs, i, k)) is Some implies
+        #[trigger] backed(cfg, runs, i, k) by {
+        assert(logs[i] == final_log(runs[i]));
+        lemma_backed_req(cfg, runs, i, k);
+    }
+    theorem_exec_tikv_wide(cfg, runs)
+}
+
 } // verus!

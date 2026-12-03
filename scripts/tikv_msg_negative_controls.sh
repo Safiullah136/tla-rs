@@ -137,6 +137,20 @@ run w6-begun ports/tikv/surface/replies.rs "a='        tx_known(cfg, t), primary
 run w6-aborted ports/tikv/surface/replies.rs "a='        replay(log2).abort_auth.contains(t) && !replay(log2).commit_auth.dom().contains(t)\n'; assert s.count(a)==1; s=s.replace(a,'        replay(log2).abort_auth.contains(t)\n')" "--verify-only-module ports::tikv::surface::replies --verify-function lemma_status_tells_aborted"
 # [W6] the hosts record the status segment of a status check with no certificate for it
 run w6-host ports/tikv/storage/txn/scheduler.rs "a='                                    crate::ports::tikv::surface::replies::lemma_status_observe(cfg, si, log1, env0, oth, sch1, v1, t);\n'; assert s.count(a)==2; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::scheduler"
+# [W7] a commit command that does not ask for the decision it carries: the decision's segment is not served by it
+run w7-ask ports/tikv/surface/asks.rs "a='    ||| m == (Req::Decide { txn: t, ts: cts })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::scheduler"
+# [W7] a crossed request admitted with no readiness at the store
+run w7-admit ports/tikv/storage/txn/sched_ghost.rs "a='        super::sched_store::fine_stable(st_half@.cfg, st_half@.id, st_half@.log, st_half@.env, st_half@.others, srv.value().1),\n    ensures arr.id() == inv.constant().arr_id, arr.value() == srv.value().1,'; assert s.count(a)==1; s=s.replace(a,'    ensures arr.id() == inv.constant().arr_id, arr.value() == srv.value().1,')" "--verify-only-module ports::tikv::storage::txn::sched_ghost --verify-function ghost_store_admit"
+# [W7] the crossing's ticket names another place of the receive record
+run w7-cross ports/tikv/storage/txn/sched_ghost.rs "a='        let tracked t = g.srv.insert(a, (ins0.len(), cmd));'; assert s.count(a)==1; s=s.replace(a,'        let tracked t = g.srv.insert(a, (ins0.len() + 1, cmd));')" "--verify-only-module ports::tikv::storage::txn::sched_ghost --verify-function ghost_store_cross"
+# [W8] a reply said to tell what it says with no record of it in the log
+run w8-match ports/tikv/surface/wide_run.rs "a='    requires o.rep is Some ==> crate::ports::tikv::surface::store::reply_matched(log, o.rep->Some_0), out_says(o, p),'; assert s.count(a)==1; s=s.replace(a,'    requires out_says(o, p),')" "--verify-only-module ports::tikv::surface::wide_run --verify-function lemma_matched_tells"
+# [W8] the client's per-request premise dropped
+run w8-client ports/tikv/surface/wide_run.rs "a='        rx_req(cfg, runs[i]), net_req(cfg, runs), client_backs(cfg, runs),'; assert s.count(a)==1; s=s.replace(a,'        rx_req(cfg, runs[i]), net_req(cfg, runs),')" "--verify-only-module ports::tikv::surface::wide_run --verify-function lemma_backed_req"
+# [W8] a concurrent store's run with an update that names no hand-in (a read's segment) taken for a wide run
+run w8-named ports/tikv/storage/txn/sched_store.rs "a='    &&& crun_base(cfg, x)\n    &&& named_updates(x.hist)\n'; assert s.count(a)==1; s=s.replace(a,'    &&& crun_base(cfg, x)\n')" "--verify-only-module ports::tikv::storage::txn::sched_store --verify-function theorem_chost_run_wide"
+# [W8] a sequential host's run that does not start from a fresh store
+run w8-fresh ports/tikv/storage/txn/scheduler.rs "a='        host_run(hs), host_fresh(hs[0]),\n        ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),\n    ensures\n        rm::run_shape(host_trun(hs, ts, te)),\n        gx::final_log(host_trun(hs, ts, te)) == hs[hs.len() - 1].e.log(),\n        crate::ports::tikv::surface::wide_run::rx_req(hs[0].e.cfg(), host_trun(hs, ts, te)),\n        crate::ports::tikv::surface::wide_run::tx_wide'; assert s.count(a)==1; s=s.replace(a,a.replace('host_run(hs), host_fresh(hs[0]),','host_run(hs),'))" "--verify-only-module ports::tikv::storage::txn::scheduler --verify-function theorem_host_run_wide"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

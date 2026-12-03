@@ -38,9 +38,11 @@ verus! {
 // ---------------------------------------------------------------------------------------------------
 
 /// The requests of a commit of `t` at `cts`: of the primary (`Commit`), of a key (`CommitKey`), and the status the
-/// primary's store tells after it.
+/// primary's store tells after it. [DS-W7] And the decision: an async commit's client decides the maximum of the
+/// minima it was told and sends the commit at it; that command is what carries the decision to the primary's store.
 pub open spec fn asks_commit(t: int, cts: int, m: Req) -> bool {
     ||| m == (Req::Commit { txn: t, ts: cts })
+    ||| m == (Req::Decide { txn: t, ts: cts })
     ||| (m matches Req::CommitKey { txn, ts, .. } && txn == t && ts == cts)
     ||| m == (Req::Status { txn: t })
 }

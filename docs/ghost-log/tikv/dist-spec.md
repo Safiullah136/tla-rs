@@ -651,8 +651,8 @@ is gone (no restriction on the labels, the safe point may advance, async decisio
 | W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | done 2026-12-03 (below): the log's certificate holds the store's own check, so the premise is gone from W1 and W2 |
 | W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}`, and a fence's `Fenced` | done 2026-12-03 (below): one record, `Reply::Told`, in both hosts |
 | W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | done 2026-12-03 (below): `Fenced` by W5's record; `Aborted` by a status segment the hosts record after a status check |
-| W7 | the async decision as a store's step on `Req::Decide` in `CHost` (today a trusted hook) | open |
-| W8 | the assembled run theorems for both hosts; the readiness premises that W3–W7 make redundant removed from the hosts' callers | open |
+| W7 | the async decision as a store's step on `Req::Decide` in `CHost` (today a trusted hook) | done 2026-12-03 (below): the decision arrives with the commit command that carries it |
+| W8 | the assembled run theorems for both hosts; the readiness premises that W3–W7 make redundant removed from the hosts' callers | first half done 2026-12-03 (below): `theorem_hosts_tikv_wide`, `theorem_chosts_tikv_wide`; second half not done, the reason and what it takes are below |
 
 Not in this line: GC in the hosts (no host path collects), the environment node's cancel and safe-point
 hooks, and the client itself (its send guard stays a premise, now `send_ok`).
@@ -718,7 +718,7 @@ commit asks for. Labels with no request (the pessimistic rollback, the collapse)
 
 What W3 does not cover, by construction: the concurrent host has two updates that name no hand-in, a
 read's segment and the async decision recorded by the engine's hook. `named_updates` excludes them; they
-are point 2 below and W7.
+are point 2 below and W7. (W7 has since given the decision its hand-in.)
 
 **W4, the store's own check in the certificate (done).** W1 asked each store, as a premise, that before
 a segment with a request its own check holds (`msg_spec::handle_local`: the rollback record a prewrite
@@ -796,6 +796,59 @@ With this the port's own premise for a secondary's rollback by a resolver (`prim
 primary's store holds the abort authority) can be met by a host run. Before, no host step added to
 `abort_auth`.
 
+**W7, the async decision on a request (done).** `CHost` recorded an async decision through a hook that
+named no hand-in (and that nothing in the port called). TiKV has no decision message: the client of an
+async commit takes the maximum of the minima the prewrites told it and sends the commit at that
+timestamp, and a resolver does the same with a resolve. That command is what carries the decision to the
+primary's store. So:
+
+* `asks.rs`: a commit asks for `Req::Decide{t, cts}` beside its `Commit`, `CommitKey` and `Status`
+  (`asks_commit`; a resolve at a commit timestamp reads the same definition).
+* `CHost::env_arrive_decided` replaces the hook. Under the engine's lock the commit command crosses the
+  receive record (`ghost_store_cross`: its ticket out, no arrival token yet), the decision's segment is
+  recorded as served by it (`ghost_store_decide_for`: the segment answers `Req::Decide`, which the
+  command asks for), and the command is then admitted on the evidence the decision made
+  (`ghost_store_admit`, the stable readiness at the history with the decision). A transaction already
+  decided at that timestamp records nothing, as before. The decision's own premises (`decide_fresh`) are
+  unchanged; the store's own part of them is in the certificate since W4.
+* `named_updates` now excludes one kind of update only, a read's segment.
+
+**W8, the assembled theorems (first half done).**
+
+* `wide_run.rs`: `lemma_matched_tells` (a reply whose record is matched in a log says only what a segment
+  of that log tells: a commit status by the `ObserveStatus` segment that closes where the record says, a
+  told record by definition). `client_backs`, the client's premise per answered request: a request that a
+  store's segment answers could be sent when the client handed out a command that asks for it and that
+  reached the store before the segment. It replaces `client_all` in the assembled theorems
+  (`lemma_client_all_backs`); `client_all` asks for every request a command may cause, answered or not,
+  which no client of a classic commit meets once a commit asks for a decision. `lemma_backed_req`,
+  `theorem_exec_tikv_records`: `theorem_exec_tikv_wide` with the joint premise taken apart into the
+  stores' `rx_req` and `tx_wide`, the network's `net_req` and the client's `client_backs`.
+* `sched_store.rs`: `lemma_chost_tx_wide` (`tx_wide` from the run the atomic invariant holds),
+  `cstore_wide_ok` (`cstore_ok` with `named_updates` for `slice_updates`), `theorem_chost_run_wide`,
+  and `theorem_chosts_tikv_wide`: `n` concurrent stores and the environment node's run form a composed
+  run of the specification with `msg_inv` along it.
+* `scheduler.rs`: `theorem_host_run_wide` (no `slice_reqs`), `theorem_hosts_tikv_wide`, the same for
+  the sequential hosts.
+
+The premises left in the two theorems are of the other parties: the network (`net_req`, `net_rep`), the
+client (`client_backs`), the environment node (`env_admitted`, its certificate) and the safe point's
+promise (`sp_admitted`). For the concurrent host there is one scope premise, `named_updates` (no read).
+
+**W8, second half (not done).** The plan said the readiness premises that W3–W7 make redundant would be
+removed from the hosts' callers. They are still there: a command is admitted on `cmd_ready` /
+`cmd_stable`, which read a ghost copy of the other stores' logs (`others`) and the environment's. The
+wide theorems do not use them. They conclude from the certificates and the records alone, and the
+truth of every claimed fact comes from `msg_inv` along the run. But a host run exists only if its caller
+met them, because the hosts' own proofs do: every builder lemma certifies its segment through the
+composed state (`store_composed`, `run_wf`), and takes the cross-store evidence from the readiness
+premise. Removing the premises means proving each segment's local certificate (`local_cert`, `own_ok`)
+without the composed state, across `surface/` (the `lemma_*_composed` family and their callers), and
+dropping `others` from the engine interface. That is a rewrite of the port's proof layer, not a step of
+this line. Until then the two layers stand side by side: the readiness premises are what the host's
+caller owes, and the wide theorem shows that a run in which the network and the client keep their
+premises is a run of the specification with messages.
+
 **Found while stating W2 (open, to be settled in W3–W7):**
 
 1. *Segments that use an authority made in the same call.* A one-phase commit records the async
@@ -805,11 +858,14 @@ primary's store holds the abort authority) can be met by a host run. Before, no 
    that no earlier call told. The store has the facts itself (its own locks, its own `commit_auth`). The
    specification's `Send` does not say who sends, so a store that sends to itself on its own state is a
    behaviour of it once `can_send` admits it; that is a change to `msg_spec.rs` (an own-state send), not
-   to the hosts. Until it is made, such segments are not `backed`.
+   to the hosts. Until it is made, such segments are not `backed`. (Still open after W8. In the assembled
+   theorems it shows as `client_backs` failing for those requests: no client call before the segment
+   could have sent them.)
 2. *Reads.* A point read is not a `Command`, and the hosts' receive record holds commands only. A
    `ReadKey` segment's request (`Read`) therefore has no hand-in to be backed by. It needs either a
    receive record for reads in the hosts or a premise of its own (the read's timestamp was issued before
-   the read).
+   the read). (Still open after W8: `named_updates` for the concurrent host; for the sequential host a
+   call that changes the history names a command, so a read is not one of the `host_call` steps of a run.)
 
 ## 8. Records
 
@@ -841,3 +897,5 @@ primary's store holds the abort authority) can be met by a host run. Before, no 
 | 2026-12-03 | W5 (§7.16): `Reply::Told` (the replies a step's segments told, `told_since`, matched by `lemma_told_since_matched`), recorded by both hosts for every command that recorded no status reply; `out_says` reads it | `store`, `wide_run`, `run_model`, `replies`, `msg_run` 60/0; `scheduler`, `sched_ghost`, `sched_store` 208/0, at the default rlimit; negative controls 3/3 fail as they must (`w5-told`, `w5-ext`, `w5-host`: a record that lists every reply as told; a record kept across later steps with no argument; the concurrent host handing out a record it did not match) |
 | 2026-12-03 | gate on `2427bf44` (W1 to W4) | 10,933/0; two findings, both fixed in the W6 commit: one trigger note (`msg_stamp.rs`, `lemma_env_mono`, now annotated) and the TiKV audit index not regenerated for `own_ok`, `no_req_ok` (instance) and `handle_local` (spec); the other five jobs pass (logs `~/gate-logs/tikv-run-wide-2427bf44`) |
 | 2026-12-03 | W6 (§7.16): the status segment after a `CheckTxnStatus` in both hosts (`lemma_status_observe`, `lemma_status_tells_aborted`); the abort authority's frame from "as it was" to "only grows"; TiKV audit index regenerated | `replies`, `compose_bridge`, `ready`, `sched_store`, `sched_ghost` 158/0; `scheduler` 136/0; `replies` with `msg_stamp` 23/0, at the default rlimit; negative controls 3/3 fail as they must (`w6-begun`, `w6-aborted`, `w6-host`: the status segment of a transaction that never began; a status segment said to tell a rollback beside a commit authority; the hosts recording the segment with no certificate) |
+| 2026-12-03 | W7 (§7.16): a commit asks for the decision (`asks_commit`); `CHost::env_arrive_decided` in place of the decision hook (`ghost_store_cross`, `ghost_store_decide_for`, `ghost_store_admit`) | `asks`, `wide_run`, `sched_store`, `sched_ghost` 123/0; `scheduler` 136/0, at the default rlimit; negative controls 3/3 fail as they must (`w7-ask`, `w7-admit`, `w7-cross`: a commit that does not ask for the decision; a crossed request admitted with no readiness; a ticket that names another place of the receive record) |
+| 2026-12-03 | W8 first half (§7.16): `lemma_matched_tells`, `client_backs`, `theorem_exec_tikv_records`; `theorem_chosts_tikv_wide` (`lemma_chost_tx_wide`, `cstore_wide_ok`), `theorem_hosts_tikv_wide` (`theorem_host_run_wide`) | `wide_run` and `sched_store` 0 errors (`sched_store` 37/0 after one proof fix), `scheduler` 0 errors, at the default rlimit; negative controls 4/4 fail as they must (`w8-match`, `w8-client`, `w8-named`, `w8-fresh`: a reply with no record in the log; the client's premise dropped; a concurrent run with an unnamed update; a sequential run not from a fresh store). Second half (the readiness premises removed from the hosts' callers) not done, see §7.16 |
