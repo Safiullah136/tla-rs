@@ -544,11 +544,12 @@ pub proof fn lemma_decide_ready(c: Config, s: State, reps: Set<Rep>, t: int, ts:
 // [M3-b] The fence
 // ---------------------------------------------------------------------------------------------------
 
-/// WHAT A FENCE'S REPLY SAYS, in the form that stays true: a secondary of `t` carries a fence, or `t` is below the
-/// safe point (a fence goes only by its collection there). The primary store is asked only above the safe point
-/// (the clients' promise).
+/// WHAT A FENCE'S REPLY SAYS, in the form that stays true: `t` is not committed, and a secondary of `t` carries a
+/// fence or `t` is below the safe point (a fence goes only by its collection there; a fenced transaction never
+/// commits, nor one below the safe point: no lock of it stands). Either is a ground to roll a secondary back
+/// (`ResolveAbort`); the primary store is asked only above the safe point (the clients' promise), where it is the fence.
 pub open spec fn fence_told(c: Config, s: State, t: int) -> bool {
-    s.lower.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)
+    s.lower.dom().contains(t) && !s.commits.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)
 }
 
 pub proof fn lemma_fence_told_stable(c: Config, s: State, a: Action, t: int)
@@ -559,9 +560,117 @@ pub proof fn lemma_fence_told_stable(c: Config, s: State, a: Action, t: int)
     super::safety::step_monotone(c, s, a);
     assert(n.safe_point >= s.safe_point);
     assert(n.lower.dom().contains(t));
+    // no commit: it needs the primary's lock (above the safe point), and every lock while a ticket stands (a fenced
+    // key is not locked)
+    assert(c[t].keys.contains(c[t].primary));
+    match a {
+        Action::CommitPrimary { txn } => {
+            if txn == t {
+                assert(s.locks.dom().contains(c[t].primary));
+                if fenced(c, s, t) {
+                    let k = choose|k: int| #[trigger] s.fence.contains((t, k));
+                    assert(all_locked(c, s, t));
+                    assert(c[t].keys.contains(k) && !owns(s, t, k));
+                }
+                assert(false);
+            }
+        },
+        Action::DecideAsync { txn, .. } => {
+            if txn == t {
+                assert(s.locks.dom().contains(c[t].primary));
+                if fenced(c, s, t) {
+                    let k = choose|k: int| #[trigger] s.fence.contains((t, k));
+                    assert(c[t].keys.contains(k) && !owns(s, t, k));
+                }
+                assert(false);
+            }
+        },
+        _ => {},
+    }
+    assert(!n.commits.dom().contains(t));
     if t > n.safe_point {
         let k = choose|k: int| #[trigger] s.fence.contains((t, k));
         assert(n.fence.contains((t, k)));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [M3-e] The fallback
+// ---------------------------------------------------------------------------------------------------
+
+/// WHAT A CLASSIC ACKNOWLEDGEMENT SAYS OF THE ASYNC COMMIT, in the form that stays true: a key of `t` is held by a
+/// classic lock, or a fence stands on one — either way not every key carries a minimum — or `t` is settled.
+pub open spec fn fell_back_told(c: Config, s: State, t: int) -> bool {
+    s.lower.dom().contains(t)
+        && (settled(s, t) || fenced(c, s, t) || exists|k: int| c[t].keys.contains(k) && #[trigger] held(s, t, k))
+}
+
+pub proof fn lemma_fell_back_told_stable(c: Config, s: State, a: Action, t: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), fell_back_told(c, s, t),
+    ensures fell_back_told(c, apply(c, s, a), t),
+{
+    let n = apply(c, s, a);
+    super::safety::step_monotone(c, s, a);
+    assert(n.safe_point >= s.safe_point);
+    assert(n.lower.dom().contains(t));
+    if settled(s, t) {
+        if s.commits.dom().contains(t) { assert(n.commits.dom().contains(t)); }
+        assert(settled(n, t));
+    } else if !settled(n, t) {
+        if fenced(c, s, t) {
+            let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
+            assert(n.fence.contains((t, kf)));
+        } else {
+            let k = choose|k: int| c[t].keys.contains(k) && #[trigger] held(s, t, k);
+            assert(s.locks.dom().contains(k) && s.locks[k] == t);
+            match a {
+                Action::ResolveAbort { txn: u, key: k2 } => {
+                    if u == t && k2 == k { assert(!s.abort_auth.contains(t)); assert(false); }
+                },
+                Action::ResolveCommit { txn: u, key: k2 } => {
+                    if k2 == k { assert(u == t); assert(s.commits.dom().contains(t)); }
+                },
+                Action::CommitPrimary { txn: u } => {
+                    if c[u].primary == k { assert(u == t); }
+                },
+                Action::AbortPrimary { txn: u } => {
+                    if c[u].primary == k && owns(s, u, k) { assert(u == t); }
+                },
+                _ => {},
+            }
+            assert(held(n, t, k));
+        }
+    }
+}
+
+/// A client that holds a classic acknowledgement of `t` knows it.
+pub proof fn lemma_fell_back(c: Config, s: State, reps: Set<Rep>, t: int, k: int)
+    requires config_ok(c), inv(c, s), acks_kept(s, reps, t), reps.contains(Rep::Prewritten { txn: t, key: k }), s.lower.dom().contains(t),
+    ensures fell_back_told(c, s, t),
+{
+    if !settled(s, t) {
+        if fenced_unacked(s, reps, t) {
+            let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf)) && !acked(reps, t, kf);
+            assert(fenced(c, s, t));
+        } else {
+            assert(held(s, t, k));
+            assert(s.locks.dom().contains(k));
+            assert(c[t].keys.contains(k));
+        }
+    }
+}
+
+/// It rules the async decision out, unless the transaction is settled.
+pub proof fn lemma_fell_back_no_mins(c: Config, s: State, t: int)
+    requires config_ok(c), inv(c, s), fell_back_told(c, s, t), !settled(s, t),
+    ensures !all_mins(c, s, t),
+{
+    if fenced(c, s, t) {
+        let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
+        assert(c[t].keys.contains(kf) && !owns(s, t, kf));
+    } else {
+        let k = choose|k: int| c[t].keys.contains(k) && #[trigger] held(s, t, k);
+        assert(c[t].keys.contains(k) && !s.mins.dom().contains(k));
     }
 }
 

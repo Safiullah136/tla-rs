@@ -360,13 +360,13 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
     match label.action {
         Action::Prewrite { txn: t, .. } => {
             &&& (ev.begun ==> g.lower.dom().contains(t))
-            &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t))
+            &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(cfg.c, g, t)) // [DS-M3] or fenced
             &&& (ev.above_sp ==> t > g.safe_point) // [GC]
         },
         // [T3b] the async prewrite: as `Prewrite`, plus the fallback claim
         Action::PrewriteAsync { txn: t, .. } => {
             &&& (ev.begun ==> g.lower.dom().contains(t))
-            &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t))
+            &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(cfg.c, g, t)) // [DS-M3] or fenced
             &&& (ev.fallen_back ==> fallen_back(cfg.c, g, t))
             &&& (ev.above_sp ==> t > g.safe_point) // [GC]
         },
@@ -396,7 +396,8 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
             && (ev.not_all_mins ==> !all_mins(cfg.c, g, t)) // [T3b]
             && (ev.fenced ==> crate::protocol::TiKV::model::fenced(cfg.c, g, t)) // [T3b-4 step 2b-3]
             && (ev.above_sp ==> t > g.safe_point), // [GC]
-        Action::ResolveAbort { txn: t, .. } => ev.decided_against ==> g.abort_auth.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(cfg.c, g, t), // [T3b-4 step 2b-3] or fenced
+        Action::ResolveAbort { txn: t, .. } => ev.decided_against ==> g.abort_auth.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(cfg.c, g, t) // [T3b-4 step 2b-3] or fenced
+            || (t <= g.safe_point && g.lower.dom().contains(t) && !g.commits.dom().contains(t)), // [DS-M3] or below the safe point, uncommitted
         Action::PushMin { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t),
         Action::FenceSecondary { txn: t, .. } => (ev.begun ==> g.lower.dom().contains(t)) && (ev.above_sp ==> t > g.safe_point), // [T3b-3] [GC]
         // [T3b-4] the async decision's claims
@@ -419,7 +420,7 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
         // [T4a] the acquire: as `Prewrite`; the async prewrite of a pessimistic lock: the fallback claim
         Action::AcquirePessimistic { txn: t, .. } => {
             &&& (ev.begun ==> g.lower.dom().contains(t))
-            &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t))
+            &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(cfg.c, g, t)) // [DS-M3] or fenced
             &&& (ev.above_sp ==> t > g.safe_point)
         },
         Action::PrewritePessimisticAsync { txn: t, .. } => ev.fallen_back ==> fallen_back(cfg.c, g, t),
@@ -1392,7 +1393,7 @@ proof fn lemma_compose_prewrite_async(cfg: TCfg, ds: DState, i: int, label: TLab
     assert(s == ds.stores[i]);
     assert(!g.locks.dom().contains(k));
     assert(!g.installed.contains((t, k)));
-    assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
+    assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(c, g, t)) && k != c[t].primary));
     assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] <= t by {
         assert(s.installed.dom().contains((u, k)));
         assert(s.installed[(u, k)] <= t);
@@ -1619,7 +1620,7 @@ proof fn lemma_compose_prewrite(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
     assert(s == ds.stores[i]);
     assert(!g.locks.dom().contains(k));
     assert(!g.installed.contains((t, k)));
-    assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
+    assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(c, g, t)) && k != c[t].primary));
     assert(!g.fence.contains((t, k))); // [T3b-3] local: the key's fences are this store's
     assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] <= t by {
         assert(s.installed.dom().contains((u, k)));
@@ -2523,7 +2524,8 @@ proof fn lemma_compose_resolve_abort(cfg: TCfg, ds: DState, i: int, label: TLabe
     assert(i == home_of(cfg, k) && i < cfg.n);
     assert(hosted(cfg, k));
     assert(s == ds.stores[i]);
-    assert(g.abort_auth.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(c, g, t)); // [T3b-4 step 2b-3]
+    assert(g.abort_auth.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(c, g, t) // [T3b-4 step 2b-3]
+        || (t <= g.safe_point && g.lower.dom().contains(t) && !g.commits.dom().contains(t))); // [DS-M3]
     if k == c[t].primary {
         assert(primary_home(cfg, t) == i);
         assert(g.aborted.contains(t));
@@ -3634,7 +3636,7 @@ proof fn lemma_compose_acquire(cfg: TCfg, ds: DState, i: int, label: TLabel, s_:
         // [T4b] the record checks the local guard skips on a re-lock: `wf`, the lock being `t`'s
         assert(crate::protocol::TiKV::model::wf(c, g));
         assert(!g.installed.contains((t, k)));
-        assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
+        assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(c, g, t)) && k != c[t].primary));
         assert(!g.fence.contains((t, k))) by { if g.fence.contains((t, k)) { assert(!crate::protocol::TiKV::model::owns(g, t, k)); } }
     } else {
         assert(!g.pess.dom().contains(k));
@@ -3643,7 +3645,7 @@ proof fn lemma_compose_acquire(cfg: TCfg, ds: DState, i: int, label: TLabel, s_:
     let af = acquired_fut_local(s, t, k, f);
     assert(acquired_fut(g, t, k, f) == af);
     assert(!g.installed.contains((t, k)));
-    assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
+    assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(c, g, t)) && k != c[t].primary));
     assert(!g.fence.contains((t, k)));
     assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] <= acquired_fut(g, t, k, f) by {
         assert(s.installed.dom().contains((u, k)));

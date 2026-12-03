@@ -201,7 +201,7 @@ pub open spec fn prewrite_ok(c: Config, s: State, t: int, k: int) -> bool {
     &&& !s.locks.dom().contains(k)
     &&& !s.installed.contains((t, k))
     &&& (!s.rollback.contains((t, k))
-        || ((s.aborted.contains(t) || s.cancelled.contains(t)) && k != c[t].primary))
+        || ((s.aborted.contains(t) || s.cancelled.contains(t) || fenced(c, s, t)) && k != c[t].primary)) // [DS-M3] or fenced: it never commits either
     // [T3a] a fence is never written over; a commit at the start timestamp is not a conflict
     &&& !s.fence.contains((t, k))
     &&& forall|u: int| #![auto] s.installed.contains((u, k)) ==> s.commits[u] <= t
@@ -216,7 +216,7 @@ pub open spec fn acquire_ok(c: Config, s: State, t: int, k: int, f: int) -> bool
     &&& (!s.locks.dom().contains(k) || (owns(s, t, k) && s.pess.dom().contains(k)))
     &&& !s.installed.contains((t, k))
     &&& (!s.rollback.contains((t, k))
-        || ((s.aborted.contains(t) || s.cancelled.contains(t)) && k != c[t].primary))
+        || ((s.aborted.contains(t) || s.cancelled.contains(t) || fenced(c, s, t)) && k != c[t].primary)) // [DS-M3] or fenced: it never commits either
     &&& !s.fence.contains((t, k))
     &&& f >= t
     &&& forall|u: int| #![auto] s.installed.contains((u, k)) ==> s.commits[u] <= acquired_fut(s, t, k, f)
@@ -314,8 +314,11 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         Action::ResolveCommit { txn: t, key: k } => s.commit_auth.dom().contains(t)
             && c[t].keys.contains(k) && owns(s, t, k)
             && !s.pess.dom().contains(k), // [T4]
+        // [DS-M3] or an uncommitted transaction below the safe point: no lock of it stands and none can be written, so
+        // it can never commit, and a rollback record of it changes nothing (a fence's collection leaves this ground)
         Action::ResolveAbort { txn: t, key: k } =>
-            (s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t))
+            (s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t)
+                || (t <= s.safe_point && s.lower.dom().contains(t) && !s.commits.dom().contains(t)))
                 && c[t].keys.contains(k) && (k != c[t].primary || s.aborted.contains(t)),
         // [PL-2] an uncommitted transaction, not only a pending one: TiKV pushes the lock it finds on a primary, and an
         // aborted transaction's lock can stand there again once its client's rollback record is collapsed (pessimistic.md
@@ -522,7 +525,7 @@ pub open spec fn wf(c: Config, s: State) -> bool {
             && (s.pess.dom().contains(k) || c[s.locks[k]].keys.contains(k)) && c[s.locks[k]].lockable.contains(k)
             && !s.installed.contains((s.locks[k], k))
             && (!s.rollback.contains((s.locks[k], k))
-                || ((s.aborted.contains(s.locks[k]) || s.cancelled.contains(s.locks[k]))
+                || ((s.aborted.contains(s.locks[k]) || s.cancelled.contains(s.locks[k]) || fenced(c, s, s.locks[k]))
                     && k != c[s.locks[k]].primary))
 }
 

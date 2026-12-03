@@ -58,9 +58,21 @@ run m3b-mins protocol/TiKV/msg_locks.rs "a='reps.contains(Rep::Prewritten { txn:
 # [M3-b] a commit timestamp issued for a transaction whose keys were all async-prewritten (no fallback)
 run m3b-allasync protocol/TiKV/msg_locks.rs "a='    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::Prewritten { txn: t, key: k })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
 # [M3-b] the fence's reply claimed to stand whatever the safe point collected
-run m3b-fence-sp protocol/TiKV/msg_locks.rs "a='    s.lower.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'    s.lower.dom().contains(t) && fenced(c, s, t)')" "--verify-module protocol::TiKV::msg_locks"
+run m3b-fence-sp protocol/TiKV/msg_locks.rs "a='    s.lower.dom().contains(t) && !s.commits.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'    s.lower.dom().contains(t) && !s.commits.dom().contains(t) && fenced(c, s, t)')" "--verify-module protocol::TiKV::msg_locks"
 # [M3-b] the primary's rollback under a fence requested without the fence's reply
 run m3b-fence-origin protocol/TiKV/msgs.rs "a='        Req::RollbackFenced { txn: t } => has(Rep::Fenced { txn: t }),'; assert s.count(a)==1; s=s.replace(a,'        Req::RollbackFenced { txn: t } => e.initial_floor.dom().contains(t),')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-c] a secondary rolled back below the safe point on a fence's reply that does not say the transaction is uncommitted
+run m3c-commit protocol/TiKV/msg_locks.rs "a='    s.lower.dom().contains(t) && !s.commits.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)'; assert s.count(a)==1; s=s.replace(a,'    s.lower.dom().contains(t) && (fenced(c, s, t) || t <= s.safe_point)')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-d] a prewrite claims a decision against its transaction with no rollback record at the store
+run m3d-record protocol/TiKV/msg_spec.rs "a='        Action::Prewrite { txn: t, key: k } => ev.decided_against ==> s.rollback.contains((t, k)),'; assert s.count(a)==1; s=s.replace(a,'        Action::Prewrite { txn: t, key: k } => true,')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-d] an async prewrite claims the fallback with no classic lock of the transaction at the store
+run m3d-fallback protocol/TiKV/msg_spec.rs "a='            &&& (ev.fallen_back ==> exists|k2: int| #[trigger] s.locks.dom().contains(k2) && s.locks[k2] == t\n                && !s.mins.dom().contains(k2) && !s.pess.dom().contains(k2) && cfg.c[t].keys.contains(k2))'; assert s.count(a)==1; s=s.replace(a,'            &&& true')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-e] the primary's rollback on the fallback requested without a classic acknowledgement
+run m3e-ack protocol/TiKV/msg_spec.rs "a='    &&& exists|k: int| #[trigger] ms.reps.contains(Rep::Prewritten { txn: t, key: k })\n}'; assert s.count(a)==1; s=s.replace(a,'}')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-e] the primary store rolls back on the fallback a transaction it has aborted already
+run m3e-aborted protocol/TiKV/msg_spec.rs "a='        Action::AbortPrimary { txn: t } => ev.not_all_mins ==> !s.aborted.contains(t),'; assert s.count(a)==1; s=s.replace(a,'        Action::AbortPrimary { txn: t } => true,')" "--verify-module protocol::TiKV::msg_spec"
+# [M3-e] the same request for a pessimistic transaction (its async locks need no request: it may be cancelled)
+run m3e-pess protocol/TiKV/msg_spec.rs "a='    &&& !cfg.pessimistic.contains(t)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'    &&& exists')" "--verify-module protocol::TiKV::msg_spec"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

@@ -525,8 +525,16 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             && (n.pess.dom().contains(k) || c[n.locks[k]].keys.contains(k)) && c[n.locks[k]].lockable.contains(k)
             && !n.installed.contains((n.locks[k], k))
             && (!n.rollback.contains((n.locks[k], k))
-                || ((n.aborted.contains(n.locks[k]) || n.cancelled.contains(n.locks[k]))
+                || ((n.aborted.contains(n.locks[k]) || n.cancelled.contains(n.locks[k]) || fenced(c, n, n.locks[k]))
                     && k != c[n.locks[k]].primary)) by {
+        // [DS-M3] a fence of a transaction above the safe point stands after the step
+        let tk = n.locks[k];
+        if fenced(c, s, tk) {
+            let kf = choose|kf: int| #[trigger] s.fence.contains((tk, kf));
+            if s.locks.dom().contains(k) && s.locks[k] == tk { assert(tk > s.safe_point); }
+            assert(tk > s.safe_point);
+            assert(n.fence.contains((tk, kf)));
+        }
         match a {
             Action::Prewrite { txn, key } if key == k => { assert(c[txn].lockable.contains(k)); },
             Action::PrewriteAsync { txn, key, min } if key == k => { assert(c[txn].lockable.contains(k)); },
@@ -553,7 +561,8 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
                     assert(p.0 == txn);
                     if s.abort_auth.contains(txn) { assert(s.aborted.contains(txn)); }
                     else if s.cancelled.contains(txn) {}
-                    else { let k2 = choose|k2: int| #[trigger] s.fence.contains((txn, k2)); }
+                    else if fenced(c, s, txn) { let k2 = choose|k2: int| #[trigger] s.fence.contains((txn, k2)); }
+                    else {} // [DS-M3] below the safe point, uncommitted
                 },
                 _ => { assert(false); },
             }
@@ -1308,7 +1317,7 @@ pub proof fn step_gc(c: Config, s: State, a: Action)
                         Action::CommitPrimary { txn } => { assert(txn == t); assert(k == c[t].primary); assert(n.installed.contains((t, k))); },
                         Action::ResolveCommit { txn, key } => { assert(txn == t && key == k); assert(n.installed.contains((t, k))); },
                         Action::AbortPrimary { txn } => { assert(txn == t); },
-                        Action::ResolveAbort { txn, key } => { assert(txn == t); assert(s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t));
+                        Action::ResolveAbort { txn, key } => { assert(txn == t); assert(s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t) || !s.commits.dom().contains(t));
                             if fenced(c, s, t) { let k2 = choose|k2: int| #[trigger] s.fence.contains((t, k2)); } },
                         // [T4] a committed transaction's lock is not a pessimistic one
                         Action::PessimisticRollback { txn, key } => { lemma_no_pess(c, s, t, k); },

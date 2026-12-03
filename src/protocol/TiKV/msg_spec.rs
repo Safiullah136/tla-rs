@@ -73,6 +73,16 @@ pub open spec fn can_send(cfg: TCfg, ms: MsgState, m: Req) -> bool {
         || (m matches Req::Commit { txn, ts } && ms.ds.env.initial_floor.dom().contains(txn) && ms.issued.contains((txn, ts)))
         // [M3] the async decision
         || (m matches Req::Decide { txn, ts } && decide_guard(cfg, ms, txn, ts))
+        // [M3-e] the client's rollback of the primary after a fallback
+        || (m matches Req::RollbackSync { txn } && sync_guard(cfg, ms, txn))
+}
+
+/// [M3-e] What a client reads before it rolls its transaction's primary back after a fallback: the environment node's
+/// own state (begun), the transaction's kind (optimistic) and the replies (a classic prewrite acknowledgement).
+pub open spec fn sync_guard(cfg: TCfg, ms: MsgState, t: int) -> bool {
+    &&& ms.ds.env.initial_floor.dom().contains(t)
+    &&& !cfg.pessimistic.contains(t)
+    &&& exists|k: int| #[trigger] ms.reps.contains(Rep::Prewritten { txn: t, key: k })
 }
 
 /// [M3] What a client reads before it sends the async decision: the environment node's own state (the transaction
@@ -86,8 +96,18 @@ pub open spec fn decide_guard(cfg: TCfg, ms: MsgState, t: int, ts: int) -> bool 
 
 /// [M3] What a store checks on its own state, beyond the action's guard, when it acts on a request: the decision's
 /// timestamp against the minimum its primary lock carries (TiKV's `commit_ts >= lock.min_commit_ts`).
-pub open spec fn handle_local(cfg: TCfg, s: NodeState, a: Action) -> bool {
+pub open spec fn handle_local(cfg: TCfg, s: NodeState, a: Action, ev: Ev) -> bool {
     match a {
+        // [M3-d] a prewrite over a rollback record: the record is the store's own
+        Action::Prewrite { txn: t, key: k } => ev.decided_against ==> s.rollback.contains((t, k)),
+        // [M3-d] the same; and the fallback: a classic lock of the transaction stands at this store (the batch's own)
+        Action::PrewriteAsync { txn: t, key: k, .. } => {
+            &&& (ev.decided_against ==> s.rollback.contains((t, k)))
+            &&& (ev.fallen_back ==> exists|k2: int| #[trigger] s.locks.dom().contains(k2) && s.locks[k2] == t
+                && !s.mins.dom().contains(k2) && !s.pess.dom().contains(k2) && cfg.c[t].keys.contains(k2))
+        },
+        // [M3-e] a rollback of the primary on the fallback: of a transaction the store has not aborted yet
+        Action::AbortPrimary { txn: t } => ev.not_all_mins ==> !s.aborted.contains(t),
         Action::DecideAsync { txn: t, ts } => {
             let p = cfg.c[t].primary;
             s.locks.dom().contains(p) && s.locks[p] == t && s.lock_min.dom().contains(p) && ts >= s.lock_min[p]
@@ -177,11 +197,12 @@ pub open spec fn good(c: Config, s: State, f: MFact) -> bool {
         // [M5] or the transaction can no longer be committed by it at all (`msg_locks::ticket_good`)
         MFact::Ticket(t, ts) => ticket_good(s, t, ts),
         MFact::Commit(t, c) => s.commit_auth.dom().contains(t) && s.commit_auth[t] == c,
-        MFact::Against(t) => s.abort_auth.contains(t) || s.cancelled.contains(t),
+        MFact::Against(t) => s.abort_auth.contains(t) || s.cancelled.contains(t) || fence_told(c, s, t), // [M3-c] or a fence
         // [M3] the keys' async locks and their maximum, or no decision can be made any more
         MFact::AsyncReady(t, ts) => async_ready(c, s, t, ts),
         // [M3-b] a fence stands, or the transaction is below the safe point
         MFact::Fenced(t) => fence_told(c, s, t),
+        MFact::FellBack(t) => fell_back_told(c, s, t), // [M3-e]
     }
 }
 
@@ -202,12 +223,14 @@ pub proof fn lemma_good_stable(c: Config, s: State, a: Action, f: MFact)
         MFact::Ticket(t, ts) => { lemma_ticket_good_stable(c, s, a, t, ts); },
         MFact::AsyncReady(t, ts) => { lemma_async_ready_stable(c, s, a, t, ts); },
         MFact::Fenced(t) => { lemma_fence_told_stable(c, s, a, t); },
+        MFact::FellBack(t) => { lemma_fell_back_told_stable(c, s, a, t); },
         MFact::Begun(t) => { lemma_step_keeps_fact(c, s, a, Fact::Begun(t)); },
         MFact::Snap(ts) => { lemma_step_keeps_fact(c, s, a, Fact::Snap(ts)); },
         MFact::Commit(t, v) => { lemma_step_keeps_fact(c, s, a, Fact::Commit(t, v)); },
         MFact::Against(t) => {
             step_monotone(c, s, a);
             if s.abort_auth.contains(t) { lemma_abort_auth_kept(c, s, a, t); }
+            else if !s.cancelled.contains(t) { lemma_fence_told_stable(c, s, a, t); }
         },
     }
 }
@@ -302,7 +325,7 @@ pub open spec fn msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabel) -
             &&& msg_label(lab)
             &&& forall|f: MFact| #[trigger] claims(lab, f) ==> req_facts(cfg, m, f)
             &&& sp_promise(abs(cfg, ms.ds), lab)
-            &&& handle_local(cfg, node_at(ms.ds, i), a) // [M3]
+            &&& handle_local(cfg, node_at(ms.ds, i), a, ev) // [M3]
             &&& node_action(cfg, i, node_at(ms.ds, i), node_at(ms_.ds, i), a, ev)
             &&& ms_.ds == update_node(ms.ds, i, node_at(ms_.ds, i))
             &&& ms_.reqs == ms.reqs && ms_.issued == ms.issued
@@ -388,6 +411,8 @@ pub open spec fn msg_inv(cfg: TCfg, ms: MsgState) -> bool {
     // [M3] a cancelled transaction has no async prewrite request; a decision request is of a transaction with one
     &&& forall|t: int| #[trigger] abs(cfg, ms.ds).cancelled.contains(t) ==> !async_req(ms.reqs, t)
     &&& forall|t: int, ts: int| #[trigger] ms.reqs.contains(Req::Decide { txn: t, ts }) ==> async_req(ms.reqs, t)
+    // [M3-e] a rollback on the fallback is of an optimistic transaction
+    &&& forall|t: int| #[trigger] ms.reqs.contains(Req::RollbackSync { txn: t }) ==> !cfg.pessimistic.contains(t)
 }
 
 /// A request a client may send says what is true.
@@ -428,6 +453,13 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
             assert(acks_kept(g, ms.reps, t));
             lemma_decide_ready(cfg.c, g, ms.reps, t, ts);
         },
+        Req::RollbackSync { txn: t } => {
+            assert(sync_guard(cfg, ms, t));
+            assert(g.lower.dom().contains(t));
+            let k = choose|k: int| #[trigger] ms.reps.contains(Rep::Prewritten { txn: t, key: k });
+            assert(acks_kept(g, ms.reps, t));
+            lemma_fell_back(cfg.c, g, ms.reps, t, k);
+        },
         Req::RollbackFenced { txn: t } => {
             assert(ms.reps.contains(Rep::Fenced { txn: t }));
             assert(rep_true(cfg.c, g, Rep::Fenced { txn: t }));
@@ -435,6 +467,7 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
         Req::Read { ts, .. } => {},
         Req::Rollback { txn: t, .. } => {
             if ms.reps.contains(Rep::Aborted { txn: t }) { assert(rep_true(cfg.c, g, Rep::Aborted { txn: t })); }
+            else if ms.reps.contains(Rep::Fenced { txn: t }) { assert(rep_true(cfg.c, g, Rep::Fenced { txn: t })); }
         },
     }
 }
@@ -448,8 +481,9 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
         msg_label(l),
         forall|f: MFact| #[trigger] claims(l, f) ==> good(cfg.c, abs(cfg, ds), f),
         sp_promise(abs(cfg, ds), l),
-        handle_local(cfg, node_at(ds, i), l.action),
+        handle_local(cfg, node_at(ds, i), l.action, l.ev),
         l.action matches Action::DecideAsync { txn, .. } ==> !abs(cfg, ds).cancelled.contains(txn),
+        l.action matches Action::AbortPrimary { txn } ==> l.ev.not_all_mins ==> !abs(cfg, ds).cancelled.contains(txn) || async_free(abs(cfg, ds), txn),
     ensures ev_ok(cfg, abs(cfg, ds), l),
 {
     let g = global(cfg, ds);
@@ -457,13 +491,56 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
     assert(node_at(ds, i) == s);
     lemma_global_chars(cfg, ds);
     match l.action {
-        Action::Prewrite { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
-        Action::PrewriteAsync { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::Prewrite { txn: t, key: k } => {
+            assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t)));
+            // [M3-d] the store's rollback record has a ground (`wf`), and above the safe point it is one of three
+            if l.ev.decided_against {
+                assert(hosted(cfg, k) && home_of(cfg, k) == i);
+                assert(g.rollback.contains((t, k)));
+                assert(t > g.safe_point);
+            }
+        },
+        Action::PrewriteAsync { txn: t, key: k, .. } => {
+            assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t)));
+            if l.ev.decided_against {
+                assert(hosted(cfg, k) && home_of(cfg, k) == i);
+                assert(g.rollback.contains((t, k)));
+                assert(t > g.safe_point);
+            }
+            if l.ev.fallen_back {
+                let k2 = choose|k2: int| #[trigger] s.locks.dom().contains(k2) && s.locks[k2] == t
+                    && !s.mins.dom().contains(k2) && !s.pess.dom().contains(k2) && cfg.c[t].keys.contains(k2);
+                assert(hosted(cfg, k2) && home_of(cfg, k2) == i);
+                assert(ds.stores[home_of(cfg, k2)] == s);
+                assert(ds.stores[home_of(cfg, k2)].locks.dom().contains(k2));
+                assert(g.locks.dom().contains(k2));
+                assert(g.locks[k2] == ds.stores[home_of(cfg, k2)].locks[k2]);
+                assert(g.locks[k2] == t);
+                assert(owns(g, t, k2));
+                assert(!g.mins.dom().contains(k2) && !g.pess.dom().contains(k2));
+                assert(fallen_back(cfg.c, g, t));
+            }
+        },
         Action::ObserveStatus { txn: t } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
         Action::AbortPrimary { txn: t } => {
             assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t)));
             // [M3-b] the fence's reply, above the safe point (the promise)
             assert(claims(l, MFact::Fenced(t)) ==> good(cfg.c, g, MFact::Fenced(t)));
+            // [M3-e] the fallback: the escapes of `fell_back_told` refuted on the store's own state, by the promise, and
+            // (cancelled) by the client's discipline — a cancelled transaction has nothing async at all
+            if l.ev.not_all_mins {
+                assert(claims(l, MFact::FellBack(t)));
+                assert(good(cfg.c, g, MFact::FellBack(t)));
+                assert(!g.aborted.contains(t) && !g.commits.dom().contains(t));
+                assert(t > g.safe_point);
+                if g.cancelled.contains(t) {
+                    assert(async_free(g, t));
+                    assert(cfg.c[t].keys.contains(cfg.c[t].primary));
+                    assert(!(owns(g, t, cfg.c[t].primary) && g.mins.dom().contains(cfg.c[t].primary)));
+                } else {
+                    lemma_fell_back_no_mins(cfg.c, g, t);
+                }
+            }
         },
         Action::PushMin { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
         Action::FenceSecondary { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
@@ -633,6 +710,9 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                 lemma_async_req_sent(ms.reqs, m, t);
                 if !ms.reqs.contains(Req::Decide { txn: t, ts }) { assert(decide_guard(cfg, ms, t, ts)); }
             }
+            assert forall|t: int| #[trigger] ms_.reqs.contains(Req::RollbackSync { txn: t }) implies !cfg.pessimistic.contains(t) by {
+                if !ms.reqs.contains(Req::RollbackSync { txn: t }) { assert(sync_guard(cfg, ms, t)); }
+            }
         },
         MsgLabel::Issue { txn: t, ts } => {
             let a = Action::IssueCommit { txn: t, ts };
@@ -694,6 +774,13 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                 assert(async_req(ms.reqs, t));
             }
             assert(!(a is Cancel));
+            // [M3-e] a rollback on the fallback: its transaction is optimistic, so cancelled means nothing async
+            if a is AbortPrimary && ev.not_all_mins {
+                let t = a->AbortPrimary_txn;
+                assert(claims(lab, MFact::FellBack(t)));
+                assert(m == Req::RollbackSync { txn: t });
+                assert(async_ok(cfg, abs(cfg, ms.ds), ms.reqs, t));
+            }
             lemma_handle_ev_ok(cfg, ms.ds, i, lab, post);
             let dl = DistLabel { node: i, action: a, ev };
             assert(dist_step(cfg, ms.ds, ms_.ds, dl));
@@ -758,6 +845,8 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                             assert(claims(lab, MFact::Begun(t)));
                             assert(abs(cfg, ms.ds).lower.dom().contains(t));
                             assert(abs(cfg, ms_.ds).fence.contains((t, k)));
+                            assert(inv(cfg.c, abs(cfg, ms_.ds)));
+                            assert(!abs(cfg, ms_.ds).commits.dom().contains(t));
                         },
                         _ => { assert(false); },
                     }

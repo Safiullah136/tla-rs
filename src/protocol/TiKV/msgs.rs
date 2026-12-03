@@ -18,13 +18,17 @@ pub enum MFact {
     Ticket(int, int),
     /// The primary store told that the transaction committed at this timestamp.
     Commit(int, int),
-    /// [M2] The transaction is decided against: its primary store told its abort, or its client cancelled it.
+    /// [M2] The transaction is decided against: its primary store told its abort, or its client cancelled it; [M3-c]
+    /// or a fence was told for it (`msg_locks::fence_told`).
     Against(int),
     /// [M3] Every key of the transaction was async-prewritten and the timestamp is the maximum of the minima, in the
     /// form that stays true (`msg_locks::async_ready`).
     AsyncReady(int, int),
     /// [M3-b] A secondary of the transaction carries a fence (or the transaction is below the safe point).
     Fenced(int),
+    /// [M3-e] The transaction fell back from the async commit: a key of it is locked classically
+    /// (`msg_locks::fell_back_told`).
+    FellBack(int),
 }
 
 /// A request a client sends to a store.
@@ -51,6 +55,9 @@ pub enum Req {
     /// [M3-b] Roll `txn` back at its primary, a fence standing on a secondary (the resolver's rollback after
     /// `check_secondary_locks` found a secondary's lock missing).
     RollbackFenced { txn: int },
+    /// [M3-e] Roll `txn` back at its primary after a fallback (the client's own rollback of a transaction it holds a
+    /// classic prewrite acknowledgement for): the primary's async lock may go.
+    RollbackSync { txn: int },
 }
 
 /// A reply a store sends.
@@ -80,6 +87,7 @@ pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
         Req::PrewriteAsync { txn: t, .. } => f == MFact::Begun(t),
         Req::Decide { txn: t, ts } => f == MFact::Begun(t) || f == MFact::AsyncReady(t, ts),
         Req::RollbackFenced { txn: t } => f == MFact::Begun(t) || f == MFact::Fenced(t),
+        Req::RollbackSync { txn: t } => f == MFact::Begun(t) || f == MFact::FellBack(t),
     }
 }
 
@@ -94,7 +102,8 @@ pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: R
         Req::Read { ts, .. } => e.snapshots.contains(ts),
         Req::Status { txn: t } => e.initial_floor.dom().contains(t),
         // [M2] the primary's abort reply, or the client's own cancellation (the environment node's state)
-        Req::Rollback { txn: t, .. } => has(Rep::Aborted { txn: t }) || e.cancelled.contains(t),
+        // [M3-c] or a fence's reply
+        Req::Rollback { txn: t, .. } => has(Rep::Aborted { txn: t }) || e.cancelled.contains(t) || has(Rep::Fenced { txn: t }),
         Req::Lock { txn: t, .. } => e.initial_floor.dom().contains(t),
         // [M5] not for a transaction the client cancelled
         Req::PrewriteAsync { txn: t, .. } => e.initial_floor.dom().contains(t) && !e.cancelled.contains(t),
@@ -102,6 +111,8 @@ pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: R
         Req::Decide { .. } => false,
         // [M3-b] the fence's reply
         Req::RollbackFenced { txn: t } => has(Rep::Fenced { txn: t }),
+        // [M3-e] sent on a classic prewrite acknowledgement: `msg_spec::sync_guard`
+        Req::RollbackSync { .. } => false,
     }
 }
 
@@ -121,6 +132,7 @@ pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
         Req::Lock { txn: t, key: k } => a matches Action::AcquirePessimistic { txn, key, .. } && txn == t && key == k,
         Req::Decide { txn: t, ts: v } => a matches Action::DecideAsync { txn, ts } && txn == t && ts == v,
         Req::RollbackFenced { txn: t } => a matches Action::AbortPrimary { txn } && txn == t,
+        Req::RollbackSync { txn: t } => a matches Action::AbortPrimary { txn } && txn == t,
     }
 }
 
@@ -132,13 +144,15 @@ pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
 /// claimed.
 pub open spec fn msg_label(l: TLabel) -> bool {
     match l.action {
-        Action::Prewrite { .. } => !l.ev.decided_against,
-        Action::PrewriteAsync { .. } => !l.ev.decided_against && !l.ev.fallen_back,
+        // [M3-d] the decision against the transaction and the fallback are no claims of the request: the store has the
+        // rollback record, and the classic lock of the batch, itself (`msg_spec::handle_local`)
+        Action::Prewrite { .. } => true,
+        Action::PrewriteAsync { .. } => true,
         Action::CommitPrimary { .. } => true,
         Action::ResolveCommit { .. } => true,
         Action::ObserveStatus { .. } => true,
         Action::ReadKey { .. } => true,
-        Action::AbortPrimary { .. } => !l.ev.not_all_mins, // [M3-b] the fence is carried by `RollbackFenced`
+        Action::AbortPrimary { .. } => true, // [M3-b] the fence is carried by `RollbackFenced`, [M3-e] the fallback by `RollbackSync`
         Action::PushMin { .. } => true,
         Action::FenceSecondary { .. } => true,
         Action::ResolveAbort { .. } => true, // [M2]
@@ -156,7 +170,8 @@ pub open spec fn claims(l: TLabel, f: MFact) -> bool {
         | Action::AcquirePessimistic { txn: t, .. } =>
             l.ev.begun && f == MFact::Begun(t),
         Action::AbortPrimary { txn: t } => (l.ev.begun && f == MFact::Begun(t))
-            || (l.ev.fenced && f == MFact::Fenced(t)), // [M3-b]
+            || (l.ev.fenced && f == MFact::Fenced(t)) // [M3-b]
+            || (l.ev.not_all_mins && f == MFact::FellBack(t)), // [M3-e]
         Action::CommitPrimary { txn: t } => (l.ev.begun && f == MFact::Begun(t))
             || (l.ev.ticket is Some && f == MFact::Ticket(t, l.ev.ticket->Some_0)),
         Action::ResolveCommit { txn: t, .. } => l.ev.commit is Some && f == MFact::Commit(t, l.ev.commit->Some_0),
@@ -180,14 +195,15 @@ pub open spec fn claims(l: TLabel, f: MFact) -> bool {
 pub open spec fn req_of(l: TLabel) -> Option<Req> {
     if !msg_label(l) { None } else {
         match l.action {
-            Action::Prewrite { txn, key } => Some(Req::Prewrite { txn, key }),
-            Action::PrewriteAsync { txn, key, .. } => Some(Req::PrewriteAsync { txn, key }),
+            // [M3-d] the hosts' logs open these two cases as before
+            Action::Prewrite { txn, key } => if l.ev.decided_against { None } else { Some(Req::Prewrite { txn, key }) },
+            Action::PrewriteAsync { txn, key, .. } => if l.ev.decided_against || l.ev.fallen_back { None } else { Some(Req::PrewriteAsync { txn, key }) },
             Action::CommitPrimary { txn } => if l.ev.ticket is Some { Some(Req::Commit { txn, ts: l.ev.ticket->Some_0 }) } else { None },
             Action::ResolveCommit { txn, key } => if l.ev.commit is Some { Some(Req::CommitKey { txn, ts: l.ev.commit->Some_0, key }) } else { None },
             Action::ObserveStatus { txn } => Some(Req::Status { txn }),
             Action::PushMin { txn, .. } => Some(Req::Status { txn }),
             // [M3-b] under a fence the request is `RollbackFenced`, not in the hosts' logs yet: the segment opens as before
-            Action::AbortPrimary { txn } => if l.ev.fenced { None } else { Some(Req::Status { txn }) },
+            Action::AbortPrimary { txn } => if l.ev.fenced || l.ev.not_all_mins { None } else { Some(Req::Status { txn }) },
             Action::FenceSecondary { txn, .. } => Some(Req::Status { txn }),
             Action::ReadKey { read } => Some(Req::Read { ts: read.ts, key: read.key }),
             Action::ResolveAbort { txn, key } => Some(Req::Rollback { txn, key }),

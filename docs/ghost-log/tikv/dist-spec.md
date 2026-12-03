@@ -73,7 +73,7 @@ node's ghost log is certified against (`lemma_node_next_is_log_next`).
 | `Prewrite{t, k}` | `k` unlocked; no record of `t` on `k`; no newer installed version | `t` begun, above the safe point; (to write over a rollback) `t` decided against | lock `k` for `t` |
 | `PrewriteAsync{t, k, min}` | as `Prewrite`; `min` above the start and above every read served at `k` | as `Prewrite`; or `t` fell back | lock with the minimum; on the primary the floor is raised |
 | `ResolveCommit{t, k}` | `k` locked by `t` | the primary committed `t` at `c` | lock removed; `(t, k)` installed at `c` |
-| `ResolveAbort{t, k}` | on the primary: `t` aborted here | `t` decided against | lock removed if `t`'s; rollback record |
+| `ResolveAbort{t, k}` | on the primary: `t` aborted here | `t` decided against: aborted, cancelled, fenced, or uncommitted below the safe point (§7.12) | lock removed if `t`'s; rollback record |
 | `FenceSecondary{t, k}` | `k` a secondary, not locked by `t`, no record of `t` | `t` begun, above the safe point | fence on `(t, k)` |
 | `ReadKey{r}` | the value is readable and the latest visible at `r.ts` (own records) | `r.ts` is a snapshot, above the safe point | the read recorded |
 | `Collapse{t, k}` | a rollback record of `t` on `k` | none | record removed |
@@ -121,7 +121,7 @@ through what the primary's records say, which other parties read and carry.
 | `begun` | the environment node has begun `t` | a request's `start_ts` (issued by the TSO) |
 | `ticket = ts` | the environment node issued `t ↦ ts` | a commit request's `commit_ts` |
 | `commit = c` | the primary store has told `t` committed at `c` | a secondary's commit request: the client holds the primary's reply |
-| `decided_against` | `t` is aborted or cancelled | a resolver's or the client's knowledge of the primary's status |
+| `decided_against` | `t` is aborted, cancelled or fenced (for `ResolveAbort` also: uncommitted below the safe point) | a resolver's or the client's knowledge of the primary's status; a fence's reply; for a prewrite, the store's own rollback record (§7.12) |
 | `snapshot` | the environment node issued the read timestamp | a read's `read_ts` |
 | `above_sp`, `safe_point` | the timestamp is above, or the value is, the environment node's safe point | the clients' promise; the GC worker's safe point |
 | `fallen_back`, `not_all_mins`, `all_mins`, `max_min`, `fenced` | the stores' recorded minima and fences say so | the client's aggregate of the prewrite replies; a resolver's check of the secondaries |
@@ -214,11 +214,11 @@ by the primary (M1); decided against, by the primary's `Aborted` reply or the cl
 
 | Store action | By message | Left under `Assumed` |
 |---|---|---|
-| `Prewrite`, `PrewriteAsync` | yes | over a rollback record (`decided_against`); after a fallback (`fallen_back`) |
+| `Prewrite`, `PrewriteAsync` | yes, also over a rollback record and after a fallback (§7.12) | |
 | `CommitPrimary`, `ResolveCommit`, `ObserveStatus`, `ReadKey`, `PushMin`, `FenceSecondary` | yes | |
-| `AbortPrimary` | the plain case; of an async-locked primary under a fence (§7.11) | of an async-locked primary after a fallback (`not_all_mins`) |
-| `ResolveAbort` | on the primary's abort reply or the client's cancellation | justified by a fence alone (before the primary's rollback; after it the primary's `Aborted` reply carries it) |
-| `AcquirePessimistic` | yes | over a rollback record |
+| `AbortPrimary` | the plain case; of an async-locked primary under a fence (§7.11) or after a fallback (§7.12) | |
+| `ResolveAbort` | on the primary's abort reply, the client's cancellation or a fence's reply (§7.12) | |
+| `AcquirePessimistic` | yes (a fresh lock is refused over a rollback record: no such evidence arises) | |
 | `DecideAsync` | yes, for async prewrites acknowledged by message (§7.10) | a pessimistic lock's conversion among the keys |
 | `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | | all (the safe point's value) |
 | `Collapse`, `PrewritePessimistic`, `PessimisticRollback`, `PrewritePessimisticAsync` (no fallback) | `Local`: no evidence | |
@@ -243,7 +243,7 @@ Two reads of the system's state therefore remain in the message steps by design:
 |---|---|---|
 | M1 | the network, `Send` / `Handle`, four facts, the refinement | done 2026-12-02 |
 | M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
-| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); M3-b done 2026-12-03: the commit timestamp after a fallback, the fence and the rollback of an async-locked primary under it (§7.11). No scheduling argument was needed. Open: a prewrite over a rollback record or after a fallback, a secondary's rollback on a fence alone, the primary's rollback after a fallback, the pessimistic conversions |
+| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); M3-b done 2026-12-03: the commit timestamp after a fallback, the fence and the rollback of an async-locked primary under it (§7.11). No scheduling argument was needed. M3-c, M3-d, M3-e done 2026-12-03 (§7.12): a secondary's rollback on a fence alone, a prewrite over a rollback record or after a fallback, the primary's rollback after a fallback. Open: the pessimistic conversions' acknowledgements |
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
 | M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed (fallback, pessimistic) cases open |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
@@ -462,12 +462,43 @@ that holds the reply sends `RollbackFenced{t}` to the primary; the primary store
 (`AbortPrimary` with the evidence `fenced`). From there the rollback is M2's: the primary tells `Aborted`,
 and the secondaries are rolled back on that reply.
 
-**Scope.** A secondary rolled back on the fence alone, before the primary, stays under `Assumed`: the
-evidence of `ResolveAbort` is one field for three grounds, and the escape "below the safe point" cannot be
-refuted at a secondary that holds no lock of the transaction. The model's guard could take that case (an
-uncommitted transaction below the safe point can be rolled back freely), which would close it; not done.
-The primary's rollback after a fallback (`not_all_mins`) is the client's own and needs the client's knowledge
-of its fallback as a request; not done. As in §7.10, `RollbackFenced` is not in the hosts' logs yet.
+As in §7.10, `RollbackFenced` is not in the hosts' logs yet. A secondary's rollback on the fence alone and the
+primary's rollback after a fallback are §7.12.
+
+### 7.12 The rest of the rollbacks and prewrites (M3-c, M3-d, M3-e)
+
+Three cases were left under `Assumed` by §7.11. Each closes with one of two moves: the store has the ground
+on its own state, or the model's guard was narrower than any theorem needs.
+
+**A secondary's rollback on a fence alone (M3-c).** The fence's reply stays true as "a fence stands, or `t`
+is below the safe point" (§7.11), and a secondary that holds no lock of `t` cannot refute the second case.
+It need not: an uncommitted transaction below the safe point has no lock and can get none, so it can never
+commit, and a rollback record of it changes nothing. The model's `ResolveAbort` now takes that ground too
+(`model.rs`; one line of the safety proof). `fence_told` says in addition that `t` is not committed — true
+under a fence, and kept below the safe point — and `Rollback{t, k}` may be sent on a `Fenced` reply.
+
+**A prewrite over a rollback record, and after a fallback (M3-d).** Neither is a claim of the request.
+
+- The rollback record is the store's own, and every rollback record has a ground (`wf`): its transaction is
+  aborted, cancelled, fenced, or below the safe point — and a prewrite is above the safe point. The model
+  allowed the prewrite over a record of an aborted or cancelled transaction only; a fenced one never commits
+  either, so the guard (`prewrite_ok`, `acquire_ok`, and the invariant on a lock over a record) now names
+  the three. The store then needs nothing from outside: `handle_local` asks that the record is there.
+- The fallback (an async prewrite whose minimum need not clear the reads) is known from a classic lock of
+  the same transaction at the same store — the batch's own. `handle_local` asks for that lock.
+
+**The primary's rollback after a fallback (M3-e).** A client that holds a classic acknowledgement of `t`
+sends `RollbackSync{t}` (`sync_guard`). What the acknowledgement says of the async commit, in the form that
+stays true, is `msg_locks::fell_back_told`: a key of `t` is held classically, or a fence stands on one, or
+`t` is settled. The first two rule out "every key has a minimum" (`lemma_fell_back_no_mins`), which is the
+evidence `not_all_mins` of `AbortPrimary`. The primary store refutes the settled cases: committed and
+aborted on its own status (`handle_local` asks that it has not aborted `t` already), below the safe point
+by the promise; and a cancelled transaction has nothing async at all (§7.9: for an optimistic transaction,
+which is why `sync_guard` asks for one), so the claim holds of it outright.
+
+**What is left under `Assumed`** after M3: the collections (M4), and a pessimistic lock's async conversion
+after a fallback. The pessimistic conversions are `Local` and are not acknowledged: a pessimistic transaction's commit timestamp, decision and
+cancellation are still the environment's (`Env`).
 
 ## 8. Records
 
@@ -485,3 +516,4 @@ of its fallback as a request; not done. As in §7.10, `RollbackFenced` is not in
 | 2026-12-03 | M3-a: `Rep::PrewrittenAsync`, `mins_kept`, `Req::Decide` / `async_ready`, `handle_local`, the guard on `Env{Cancel}` | `msg_locks` 14/0, `msg_spec` 11/0 at the default rlimit, 0 trigger notes; negative controls 6/6 fail as they must (`m3-partial`, `m3-max`, `m3-fence`, `m3-cancel`, `m3-floor`, `m3-origin`: a decision without every acknowledgement; a timestamp that is none of the minima; the acknowledgements claimed whatever fence stands; a cancellation after an async prewrite request; no check against the primary lock; a decision by a client that asked for no async prewrite); whole crate 10,789/0, 0 trigger notes |
 | 2026-12-03 | M3-b: `acks_kept` (one invariant for both kinds of acknowledgement), `issue_guard` after a fallback, `Rep::Fenced` / `fence_told` / `Req::RollbackFenced` (`AbortPrimary` under a fence) | `msg_locks` 16/0, `msg_spec` 11/0; whole crate 10,791/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 8/8 fail as they must (`m5-partial`, `m5-fence`, `m3-partial`, `m3-max` on the merged invariant; `m3b-mins`, `m3b-allasync`, `m3b-fence-sp`, `m3b-fence-origin`: a timestamp that does not cover an acknowledged minimum; a TSO timestamp for an all-async transaction; a fence claimed to outlive its collection; a rollback under a fence with no fence reply) |
 | 2026-12-03 | gate on `e44194a4` (M5-a, M5-b, M3-a, M3-b) | green, six jobs, 10,791/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-e44194a4`) |
+| 2026-12-03 | M3-c, M3-d, M3-e (§7.12): `Rollback` on a `Fenced` reply; prewrites over a rollback record and after a fallback by `handle_local`; `Req::RollbackSync` / `fell_back_told`. Model: `ResolveAbort` also of an uncommitted transaction below the safe point; a prewrite over a rollback record also of a fenced transaction | `safety` and `compose` 81/0, `msg_locks` 19/0, `msg_spec` 11/0; whole crate 10,794/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 7/7 fail as they must (`m3b-fence-sp`, `m3c-commit`, `m3d-record`, `m3d-fallback`, `m3e-ack`, `m3e-aborted`, `m3e-pess`) |
