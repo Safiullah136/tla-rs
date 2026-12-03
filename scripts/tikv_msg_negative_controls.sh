@@ -42,7 +42,7 @@ run m5b-async protocol/TiKV/msg_spec.rs "a='    &&& !async_req(ms.reqs, t)\n}'; 
 # [M5-b] the client cancels a transaction it was issued a commit timestamp for
 run m5b-issued protocol/TiKV/msg_spec.rs "a='    &&& forall|ts0: int| !#[trigger] ms.issued.contains((t, ts0))\n    &&& !async_req(ms.reqs, t)'; assert s.count(a)==1; s=s.replace(a,'    &&& !async_req(ms.reqs, t)')" "--verify-module protocol::TiKV::msg_spec"
 # [M5-b] a store prewrites a key as an async commit with no request for it
-run m5b-origin protocol/TiKV/msg_spec.rs "a='            &&& assumed_req(ms.reqs, dl.action) // [M5-b]\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
+run m5b-origin protocol/TiKV/msg_spec.rs "a='            &&& ms.reqs.contains(m)\n            &&& serves(cfg, m, a)'; assert s.count(a)==1; s=s.replace(a,'            &&& serves(cfg, m, a)')" "--verify-module protocol::TiKV::msg_spec"
 # [M3] the client decides without every key's async prewrite acknowledged
 run m3-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> acked_le(reps, t, k, ts)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'    &&& exists')" "--verify-module protocol::TiKV::msg_locks"
 # [M3] the decided timestamp is above the acknowledged minima but is none of them
@@ -75,6 +75,12 @@ run m3e-aborted protocol/TiKV/msg_spec.rs "a='        Action::AbortPrimary { txn
 run m3f-cp protocol/TiKV/msg_locks.rs "a='|| acked_at_lt(reps, t, k, ts)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'|| acked_at(reps, t, k)\n    &&& exists')" "--verify-module protocol::TiKV::msg_locks"
 # [M3-f] a store prewrites a pessimistic lock on its own, with no request
 run m3f-local protocol/TiKV/msg_spec.rs "a='            &&& !(a is PrewritePessimistic) && !(a is PrewritePessimisticAsync) // [M3-f] a prewrite is on a request\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
+# [M4] a GC request with a safe point the environment has not reached
+run m4-sp protocol/TiKV/msgs.rs "a='        Req::Gc { sp } => e.safe_point >= sp,'; assert s.count(a)==1; s=s.replace(a,'        Req::Gc { sp } => true,')" "--verify-module protocol::TiKV::msg_spec"
+# [M4] a Delete collected under an old reading of the safe point, the model asking for the current one
+run m4-stale protocol/TiKV/model.rs "a='&& u != t ==> s.commits[u] > s.commits[t]),'; assert s.count(a)==1; s=s.replace(a,'&& u != t ==> s.commits[u] > s.safe_point),')" "--verify-module protocol::TiKV::compose"
+# [M6c] a commit told by the primary not known to be in a reply: the commit request of a secondary cannot be sent
+run m6c-told protocol/TiKV/msg_logs.rs "a='    &&& forall|t: int| #[trigger] abs(cfg, ms.ds).commit_auth.dom().contains(t) ==>\n        ms.reps.contains(Rep::Committed { txn: t, ts: abs(cfg, ms.ds).commit_auth[t] })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_logs"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

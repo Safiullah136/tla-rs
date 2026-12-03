@@ -29,6 +29,8 @@ pub enum MFact {
     /// [M3-e] The transaction fell back from the async commit: a key of it is locked classically
     /// (`msg_locks::fell_back_told`).
     FellBack(int),
+    /// [M4] The GC safe point is at or above this value (the safe point never comes back).
+    SafePoint(int),
 }
 
 /// A request a client sends to a store.
@@ -58,6 +60,9 @@ pub enum Req {
     /// [M3-e] Roll `txn` back at its primary after a fallback (the client's own rollback of a transaction it holds a
     /// classic prewrite acknowledgement for): the primary's async lock may go.
     RollbackSync { txn: int },
+    /// [M4] Collect what is at or below the safe point `sp` (the GC worker's request, which carries the safe point it
+    /// read from PD).
+    Gc { sp: int },
 }
 
 /// A reply a store sends.
@@ -91,6 +96,7 @@ pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
         Req::Decide { txn: t, ts } => f == MFact::Begun(t) || f == MFact::AsyncReady(t, ts),
         Req::RollbackFenced { txn: t } => f == MFact::Begun(t) || f == MFact::Fenced(t),
         Req::RollbackSync { txn: t } => f == MFact::Begun(t) || f == MFact::FellBack(t),
+        Req::Gc { sp } => f == MFact::SafePoint(sp),
     }
 }
 
@@ -116,6 +122,8 @@ pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: R
         Req::RollbackFenced { txn: t } => has(Rep::Fenced { txn: t }),
         // [M3-e] sent on a classic prewrite acknowledgement: `msg_spec::sync_guard`
         Req::RollbackSync { .. } => false,
+        // [M4] a safe point the environment node reached (PD's; a reading of it, maybe an old one)
+        Req::Gc { sp } => e.safe_point >= sp,
     }
 }
 
@@ -139,6 +147,8 @@ pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
         Req::Decide { txn: t, ts: v } => a matches Action::DecideAsync { txn, ts } && txn == t && ts == v,
         Req::RollbackFenced { txn: t } => a matches Action::AbortPrimary { txn } && txn == t,
         Req::RollbackSync { txn: t } => a matches Action::AbortPrimary { txn } && txn == t,
+        // [M4] any collection: which records go is the store's own to find
+        Req::Gc { .. } => a is GcVersion || a is GcDelete || a is GcNeutral || a is GcFence,
     }
 }
 
@@ -167,6 +177,8 @@ pub open spec fn msg_label(l: TLabel) -> bool {
         // [M3-f] the prewrite of a pessimistic lock: no claim (the lock is the store's own)
         Action::PrewritePessimistic { .. } => true,
         Action::PrewritePessimisticAsync { .. } => true,
+        // [M4] a collection: the safe point is the request's
+        Action::GcVersion { .. } | Action::GcDelete { .. } | Action::GcNeutral { .. } | Action::GcFence { .. } => true,
         _ => false,
     }
 }
@@ -189,6 +201,9 @@ pub open spec fn claims(l: TLabel, f: MFact) -> bool {
         // [M3] the keys' locks, their minima and the maximum are one fact; the floor is the primary's own to check
         Action::DecideAsync { txn: t, ts } => (l.ev.begun && f == MFact::Begun(t))
             || ((l.ev.all_locked || l.ev.all_mins || l.ev.max_min) && f == MFact::AsyncReady(t, ts)),
+        // [M4] the safe point the collection read
+        Action::GcVersion { .. } | Action::GcDelete { .. } | Action::GcNeutral { .. } | Action::GcFence { .. } =>
+            l.ev.safe_point is Some && f == MFact::SafePoint(l.ev.safe_point->Some_0),
         _ => false,
     }
 }
@@ -224,6 +239,9 @@ pub open spec fn req_of(l: TLabel) -> Option<Req> {
             Action::DecideAsync { txn, ts } => Some(Req::Decide { txn, ts }), // [M3]
             Action::PrewritePessimistic { txn, key } => Some(Req::Prewrite { txn, key }), // [M3-f]
             Action::PrewritePessimisticAsync { txn, key, .. } => Some(Req::PrewriteAsync { txn, key }),
+            // [M4] a collection answers the GC request with the safe point it used
+            Action::GcVersion { .. } | Action::GcDelete { .. } | Action::GcNeutral { .. } | Action::GcFence { .. } =>
+                if l.ev.safe_point is Some { Some(Req::Gc { sp: l.ev.safe_point->Some_0 }) } else { None },
             _ => None,
         }
     }

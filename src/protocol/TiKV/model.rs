@@ -361,10 +361,11 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             && s.commits[t] <= s.safe_point
             && (exists|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k)
                 && s.commits[t] < s.commits[u] && s.commits[u] <= s.safe_point),
-        // [GC] a `Delete` at or below the safe point, the only installed data version at or below it
+        // [GC] a `Delete` at or below the safe point, the oldest installed data version ([DS-M4] not "the only one at
+        // or below the safe point": what a store finds under an older reading of the safe point stays true)
         Action::GcDelete { txn: t, key: k } => s.installed.contains((t, k)) && c[t].deletes.contains(k)
             && s.commits[t] <= s.safe_point
-            && (forall|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k) && u != t ==> s.commits[u] > s.safe_point),
+            && (forall|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k) && u != t ==> s.commits[u] > s.commits[t]),
         Action::GcNeutral { txn: t, key: k } => s.installed.contains((t, k)) && !c[t].data_keys.contains(k)
             && s.commits[t] <= s.safe_point,
         Action::GcFence { txn: t, key: k } => s.fence.contains((t, k)) && t <= s.safe_point,

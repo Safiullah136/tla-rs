@@ -1293,7 +1293,7 @@ pub proof fn step_gc(c: Config, s: State, a: Action)
                 assert forall|u: int| #[trigger] n.installed.contains((u, k)) && c[u].data_keys.contains(k) implies n.commits[u] > n.commits[t] by {
                     assert(u != t);
                     assert(s.installed.contains((u, k)));
-                    assert(s.commits[u] > s.safe_point);
+                    assert(s.commits[u] > s.commits[t]);
                 }
             },
             // a commit of `t` itself: every key installed or still owned afterwards
@@ -1349,14 +1349,13 @@ pub proof fn step_gc(c: Config, s: State, a: Action)
                             assert(u2 != u);
                             assert(n.installed.contains((u2, k)) && c[u2].data_keys.contains(k) && n.commits[t] < n.commits[u2] && n.commits[u2] <= n.safe_point);
                         },
-                        Action::GcDelete { txn, key } if key == k => {
-                            // the only installed data version at or below the safe point is the `Delete`: the witness is it
-                            assert(u == txn);
+                        Action::GcDelete { txn, key } if txn == u && key == k => {
+                            // the witness is the collected `Delete`
                             assert(n.commits.dom().contains(u) && c[u].deletes.contains(k) && n.commits[t] <= n.commits[u] && n.commits[u] <= n.safe_point && !n.installed.contains((u, k)));
                             assert forall|u3: int| #[trigger] n.installed.contains((u3, k)) && c[u3].data_keys.contains(k) implies n.commits[u3] > n.commits[u] by {
                                 assert(u3 != u);
                                 assert(s.installed.contains((u3, k)));
-                                assert(s.commits[u3] > s.safe_point);
+                                assert(s.commits[u3] > s.commits[u]);
                             }
                         },
                         _ => {

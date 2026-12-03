@@ -1019,6 +1019,35 @@ pub proof fn theorem_chosts_tikv_msg(cfg: TCfg, xs: Seq<CStore>, env: crate::por
     crate::ports::tikv::surface::msg_run::theorem_exec_tikv_msg(cfg, chost_runs(cfg, xs, env))
 }
 
+/// [M6c] THE CONCURRENT HOSTS' RUN IS A BEHAVIOUR OF THE SPECIFICATION WITH MESSAGES (first slice):
+/// `msg_run::theorem_exec_tikv_msg_behavior` for the run the atomic invariant holds.
+pub proof fn theorem_chosts_tikv_msg_behavior(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::tikv::surface::run_model::TRun) -> (sched: Seq<int>)
+    requires
+        crate::protocol::TiKV::ghost_log::tcfg_ok(cfg), xs.len() == cfg.n,
+        forall|i: int| 0 <= i < cfg.n ==> cstore_ok(cfg, i, #[trigger] xs[i]),
+        crate::ports::tikv::surface::run_model::run_shape(env),
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(env), (cfg, cfg.n)),
+        crate::ports::tikv::surface::msg_run::net_req(cfg, chost_runs(cfg, xs, env)),
+        crate::ports::tikv::surface::msg_run::net_rep(cfg, chost_runs(cfg, xs, env)),
+        crate::ports::tikv::surface::msg_run::client_ok(cfg, env),
+        crate::protocol::TiKV::run::slice_run(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))),
+        crate::protocol::TiKV::run::env_admitted(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)),
+            crate::protocol::ghost_log_run::stamp_sched(crate::protocol::ghost_log_run::nseg_seq::<TikvP>(cfg,
+                crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))), crate::protocol::ghost_log_exec::exec_stamp(chost_runs(cfg, xs, env)))),
+    ensures ({
+        let logs = crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env));
+        let r = crate::protocol::TiKV::msg_logs::mrun(cfg, logs, sched, sched.len() as int);
+        &&& crate::protocol::TiKV::msg_spec::msg_behavior(cfg, r.0, r.1)
+        &&& forall|j: int| 0 <= j <= sched.len() ==> 0 <= #[trigger] crate::protocol::TiKV::msg_logs::mpos(cfg, logs, sched, j) < r.0.len()
+            && r.0[crate::protocol::TiKV::msg_logs::mpos(cfg, logs, sched, j)].ds
+                == crate::protocol::ghost_log_compose::ds_at::<TikvP>(cfg, logs, sched, j)
+    }),
+{
+    lemma_chosts_runs(cfg, xs, env);
+    assert(chost_runs(cfg, xs, env)[cfg.n as int] == env);
+    crate::ports::tikv::surface::msg_run::theorem_exec_tikv_msg_behavior(cfg, chost_runs(cfg, xs, env))
+}
+
 /// [CIO-2] EVERY `Recv` OF A CONCURRENT STORE'S LOG IS A REQUEST THE CLIENT NODE SENT: `msg_run::theorem_recv_sent` for
 /// the run the atomic invariant holds. The stamp is the instant of the atomic step that recorded the segment.
 pub proof fn theorem_chost_recv_sent(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::tikv::surface::run_model::TRun, i: int, k: int)

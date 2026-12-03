@@ -17,7 +17,6 @@
 //! | `Handle{node, req, action, ev}` | a store, on a request | the request; the safe point, when the action needs one above it (`sp_promise`) |
 //! | `Local{node, action}` | a store, on its own (no evidence) | nothing |
 //! | `Env{action, ev}` | the environment node (TSO, PD, a client's decision) | its claims about the stores (`ev_ok`): the environment contract |
-//! | `Assumed(l)` | a store, with evidence not yet carried by a message | `ev_ok`: the remainder (§7.3) |
 //!
 //! Five facts are carried by messages (`MFact`): a transaction was begun, a read timestamp was issued, a commit
 //! timestamp was issued for a transaction, the primary told a transaction committed (M1); a transaction is decided
@@ -27,8 +26,11 @@
 //! true (`msg_locks.rs`): every key async-prewritten with the decided timestamp the largest minimum (M3-a), and a
 //! fence standing on a secondary (M3-b); they cover the async decision and the rollback of an async-locked primary
 //! under a fence. The client's own steps (`Issue` / `IssueVoid`, `Abandon`) read the replies and its own records
-//! (M5). The other evidence fields (the GC safe point's value, a prewrite over a rollback record or after a fallback,
-//! a secondary's rollback on a fence alone) stay under `Assumed` (dist-spec.md §7.3).
+//! (M5). The rest followed (M3-c to M3-f, M4: a secondary's rollback on a fence, a prewrite over a rollback record or
+//! after a fallback, the pessimistic prewrites, the GC safe point's value as a reading the GC request carries). No
+//! evidence field of a store's action is left that a request does not carry or the store does not check on its own
+//! state, and the step that took a store's evidence as given (`Assumed`) is gone: a store acts on a request (`Handle`)
+//! or on its own state alone (`Local`) (dist-spec.md §7.3).
 //!
 //! One read of the system's state is left in `Handle`: `sp_promise`, that the action's timestamp is above the GC safe
 //! point. No message can carry it: a request in flight says nothing about a safe point that advances later. It is the
@@ -157,18 +159,6 @@ pub open spec fn async_ok(cfg: TCfg, g: State, reqs: Set<Req>, t: int) -> bool {
     async_free(g, t) || async_req(reqs, t)
 }
 
-/// [M5-b] A store prewrites on a prewrite request, also when its evidence is not yet carried by one (`Assumed`).
-pub open spec fn assumed_req(reqs: Set<Req>, a: Action) -> bool {
-    match a {
-        Action::Prewrite { txn, key } => reqs.contains(Req::Prewrite { txn, key }),
-        Action::PrewriteAsync { txn, key, .. } => reqs.contains(Req::PrewriteAsync { txn, key }),
-        // [M3-f]
-        Action::PrewritePessimistic { txn, key } => reqs.contains(Req::Prewrite { txn, key }),
-        Action::PrewritePessimisticAsync { txn, key, .. } => reqs.contains(Req::PrewriteAsync { txn, key }),
-        _ => true,
-    }
-}
-
 /// [M5] The evidence of an `IssueCommit` whose guard holds of the system: every claim.
 pub open spec fn issue_ev() -> Ev {
     Ev { pending: true, all_locked: true, lower_ok: true, ticket_ok: true, mins_ok: true, not_all_mins: true, cp_ok: true, ..no_ev() }
@@ -211,6 +201,7 @@ pub open spec fn good(c: Config, s: State, f: MFact) -> bool {
         // [M3-b] a fence stands, or the transaction is below the safe point
         MFact::Fenced(t) => fence_told(c, s, t),
         MFact::FellBack(t) => fell_back_told(c, s, t), // [M3-e]
+        MFact::SafePoint(v) => s.safe_point >= v, // [M4]
     }
 }
 
@@ -232,6 +223,7 @@ pub proof fn lemma_good_stable(c: Config, s: State, a: Action, f: MFact)
         MFact::AsyncReady(t, ts) => { lemma_async_ready_stable(c, s, a, t, ts); },
         MFact::Fenced(t) => { lemma_fence_told_stable(c, s, a, t); },
         MFact::FellBack(t) => { lemma_fell_back_told_stable(c, s, a, t); },
+        MFact::SafePoint(v) => { step_monotone(c, s, a); assert(n.safe_point >= s.safe_point); },
         MFact::Begun(t) => { lemma_step_keeps_fact(c, s, a, Fact::Begun(t)); },
         MFact::Snap(ts) => { lemma_step_keeps_fact(c, s, a, Fact::Snap(ts)); },
         MFact::Commit(t, v) => { lemma_step_keeps_fact(c, s, a, Fact::Commit(t, v)); },
@@ -271,8 +263,6 @@ pub enum MsgLabel {
     /// The environment node acts (the TSO, PD, a client's decision); its claims about the stores are the environment
     /// contract.
     Env { action: Action, ev: Ev },
-    /// A store acts on evidence no message carries yet (§7.3).
-    Assumed(DistLabel),
     /// [M5] A client that holds every key's prewrite acknowledgement is issued a commit timestamp, and the model's
     /// guard holds: the timestamp is the transaction's ticket (`IssueCommit`).
     Issue { txn: int, ts: int },
@@ -358,12 +348,6 @@ pub open spec fn msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabel) -
             // [M5] a commit timestamp issued on the environment's claims is the client's too
             &&& ms_.issued == issued_after(ms.issued, a)
         },
-        MsgLabel::Assumed(dl) => {
-            &&& is_store(cfg, dl.node)
-            &&& assumed_req(ms.reqs, dl.action) // [M5-b]
-            &&& dist_step(cfg, ms.ds, ms_.ds, dl)
-            &&& ms_.reqs == ms.reqs && ms_.reps == ms.reps && ms_.issued == ms.issued
-        },
     }
 }
 
@@ -378,7 +362,6 @@ pub open spec fn model_action(l: MsgLabel) -> Action {
     match l {
         MsgLabel::Send(_) | MsgLabel::IssueVoid { .. } => Action::Stutter,
         MsgLabel::Handle { action, .. } | MsgLabel::Local { action, .. } | MsgLabel::Env { action, .. } => action,
-        MsgLabel::Assumed(dl) => dl.action,
         MsgLabel::Issue { txn, ts } => Action::IssueCommit { txn, ts },
         MsgLabel::Abandon { txn } => Action::Cancel { txn },
     }
@@ -476,6 +459,7 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
             assert(rep_true(cfg.c, g, Rep::Fenced { txn: t }));
         },
         Req::Read { ts, .. } => {},
+        Req::Gc { sp } => { assert(g.safe_point == ms.ds.env.safe_point); },
         Req::Rollback { txn: t, .. } => {
             if ms.reps.contains(Rep::Aborted { txn: t }) { assert(rep_true(cfg.c, g, Rep::Aborted { txn: t })); }
             else if ms.reps.contains(Rep::Fenced { txn: t }) { assert(rep_true(cfg.c, g, Rep::Fenced { txn: t })); }
@@ -623,6 +607,13 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
             assert(g.lower[t] == lower_of(cfg, ds, t));
             assert(ts >= g.lower[t]);
         },
+        // [M4] a collection: the request says the safe point reached the value the store used
+        Action::GcVersion { .. } | Action::GcDelete { .. } | Action::GcNeutral { .. } | Action::GcFence { .. } => {
+            if l.ev.safe_point is Some {
+                assert(claims(l, MFact::SafePoint(l.ev.safe_point->Some_0)));
+                assert(good(cfg.c, g, MFact::SafePoint(l.ev.safe_point->Some_0)));
+            }
+        },
         _ => {},
     }
 }
@@ -707,7 +698,7 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
 }
 
 /// ONE STEP: a send changes no node; every other step is a step of the distributed specification, with its evidence
-/// true (for `Handle` and `Local`, proved here; for `Env` and `Assumed`, the step's premise). The invariant is kept.
+/// true (for `Handle` and `Local`, proved here; for `Env`, the step's premise). The invariant is kept.
 pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabel)
     requires tcfg_ok(cfg), msg_inv(cfg, ms), msg_step(cfg, ms, ms_, l),
     ensures
@@ -915,11 +906,6 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
         MsgLabel::Env { action: a, ev } => {
             lemma_msgs_kept(cfg, ms, ms_.ds, DistLabel { node: cfg.n, action: a, ev });
         },
-        MsgLabel::Assumed(dl) => {
-            assert(!(dl.action is Cancel));
-            lemma_msgs_kept(cfg, ms, ms_.ds, dl);
-            assert(!(dl.action is IssueCommit));
-        },
     }
 }
 
@@ -927,7 +913,6 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
 pub open spec fn msg_node(cfg: TCfg, l: MsgLabel) -> int {
     match l {
         MsgLabel::Handle { node, .. } | MsgLabel::Local { node, .. } => node,
-        MsgLabel::Assumed(dl) => dl.node,
         _ => cfg.n,
     }
 }
@@ -935,7 +920,6 @@ pub open spec fn msg_node(cfg: TCfg, l: MsgLabel) -> int {
 pub open spec fn msg_ev(l: MsgLabel) -> Ev {
     match l {
         MsgLabel::Handle { ev, .. } | MsgLabel::Env { ev, .. } => ev,
-        MsgLabel::Assumed(dl) => dl.ev,
         MsgLabel::Issue { .. } => issue_ev(),
         MsgLabel::Abandon { .. } => abandon_ev(),
         _ => no_ev(),

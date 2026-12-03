@@ -77,7 +77,7 @@ node's ghost log is certified against (`lemma_node_next_is_log_next`).
 | `FenceSecondary{t, k}` | `k` a secondary, not locked by `t`, no record of `t` | `t` begun, above the safe point | fence on `(t, k)` |
 | `ReadKey{r}` | the value is readable and the latest visible at `r.ts` (own records) | `r.ts` is a snapshot, above the safe point | the read recorded |
 | `Collapse{t, k}` | a rollback record of `t` on `k` | none | record removed |
-| `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | the record is held here, at or below the safe point, and collectable (own records) | the safe point's value | record removed |
+| `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | the record is held here, at or below the safe point, and collectable (own records) | a reading of the safe point: a value it has reached (§7.14) | record removed |
 | `AcquirePessimistic{t, k, fut}` | `k` unlocked, or locked pessimistically by `t`; no newer installed version | `t` begun, above the safe point | pessimistic lock at `fut` |
 | `PrewritePessimistic{t, k}` | `k` locked pessimistically by `t` | none | the lock becomes a prewrite lock |
 | `PrewritePessimisticAsync{t, k, min}` | as above; `min` above the conflict point and the reads served | or `t` fell back | the same, with the minimum |
@@ -123,7 +123,7 @@ through what the primary's records say, which other parties read and carry.
 | `commit = c` | the primary store has told `t` committed at `c` | a secondary's commit request: the client holds the primary's reply |
 | `decided_against` | `t` is aborted, cancelled or fenced (for `ResolveAbort` also: uncommitted below the safe point) | a resolver's or the client's knowledge of the primary's status; a fence's reply; for a prewrite, the store's own rollback record (§7.12) |
 | `snapshot` | the environment node issued the read timestamp | a read's `read_ts` |
-| `above_sp`, `safe_point` | the timestamp is above, or the value is, the environment node's safe point | the clients' promise; the GC worker's safe point |
+| `above_sp`, `safe_point` | the timestamp is above the environment node's safe point; the value is one the safe point has reached (§7.14) | the clients' promise; the GC worker's safe point |
 | `fallen_back`, `not_all_mins`, `all_mins`, `max_min`, `fenced` | the stores' recorded minima and fences say so | the client's aggregate of the prewrite replies; a resolver's check of the secondaries |
 | `pending`, `all_locked`, `lower_ok`, `ticket_ok`, `mins_ok`, `cp_ok`, `no_mins`, `locks_above`, `not_cancelled` | the stores' state says so | the environment node's own claims when it issues a commit timestamp, cancels, or advances the safe point |
 
@@ -185,7 +185,9 @@ carries. `ev_ok` is then no premise of the step: it is proved.
 | `Handle{node, req, action, ev}` | a store, on a request in the network | the request; the safe point, when the action needs one above it (`sp_promise`) |
 | `Local{node, action}` | a store, on its own (an action without evidence) | nothing |
 | `Env{action, ev}` | the environment node: the TSO, PD, a client's decision | its claims about the stores (`ev_ok`): the environment contract of §5 |
-| `Assumed(l)` | a store, on evidence no message carries yet | `ev_ok`: the remainder, §7.3 |
+
+Until M4 there was a fifth step, `Assumed(l)`: a store acting on evidence no message carried yet, with
+`ev_ok` as its premise. It is gone (§7.14): a store acts on a request or on its own state alone.
 
 The argument has two halves, both stated in the specification:
 
@@ -212,25 +214,25 @@ The argument has two halves, both stated in the specification:
 Five facts are carried by messages (`MFact`): begun, snapshot issued, commit timestamp issued, commit told
 by the primary (M1); decided against, by the primary's `Aborted` reply or the client's cancellation (M2).
 
-| Store action | By message | Left under `Assumed` |
-|---|---|---|
-| `Prewrite`, `PrewriteAsync` | yes, also over a rollback record and after a fallback (§7.12) | |
-| `CommitPrimary`, `ResolveCommit`, `ObserveStatus`, `ReadKey`, `PushMin`, `FenceSecondary` | yes | |
-| `AbortPrimary` | the plain case; of an async-locked primary under a fence (§7.11) or after a fallback (§7.12) | |
-| `ResolveAbort` | on the primary's abort reply, the client's cancellation or a fence's reply (§7.12) | |
-| `AcquirePessimistic` | yes (a fresh lock is refused over a rollback record: no such evidence arises) | |
-| `DecideAsync` | yes (§7.10) | |
-| `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | | all (the safe point's value) |
-| `PrewritePessimistic`, `PrewritePessimisticAsync` | yes: on the prewrite request, acknowledged (§7.13) | |
-| `Collapse`, `PessimisticRollback` | `Local`: no evidence | |
+| Store action | By message |
+|---|---|
+| `Prewrite`, `PrewriteAsync` | yes, also over a rollback record and after a fallback (§7.12) |
+| `CommitPrimary`, `ResolveCommit`, `ObserveStatus`, `ReadKey`, `PushMin`, `FenceSecondary` | yes |
+| `AbortPrimary` | the plain case; of an async-locked primary under a fence (§7.11) or after a fallback (§7.12) |
+| `ResolveAbort` | on the primary's abort reply, the client's cancellation or a fence's reply (§7.12) |
+| `AcquirePessimistic` | yes (a fresh lock is refused over a rollback record: no such evidence arises) |
+| `DecideAsync` | yes (§7.10) |
+| `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | yes: on the GC request, which carries a reading of the safe point (§7.14) |
+| `PrewritePessimistic`, `PrewritePessimisticAsync` | yes: on the prewrite request, acknowledged (§7.13) |
+| `Collapse`, `PessimisticRollback` | `Local`: no evidence |
 
 **The evidence fields fall into three kinds**, and only the first is what a message can carry as it stands:
 
 | Kind | Fields | Why | State |
 |---|---|---|---|
 | A fact that stays true once made | `begun`, `snapshot`, `ticket` (in the form "the ticket, or below the floor"), `commit`, `decided_against` | made by one node, monotone | by message: M1, M2 |
-| The GC safe point | `above_sp`; `safe_point = v` | `above_sp` can be undone by a later advance: it is the clients' timing promise P-GC1 / P-GC2, kept as the guard `sp_promise`. The value is monotone, but `ev_ok` asks for the current value: a collection under an older safe point is a different action of the model (a `GcDelete` under the old one can be a `GcVersion` under the new) | M4: needs `ev_ok` and the composition lemma of the four collections restated for "at least `v`" |
-| A claim about several stores at once | `pending`, `all_locked`, `all_mins`, `max_min`, `fallen_back`, `not_all_mins`, `no_mins`, `fenced`, `locks_above`, `cp_ok`, ... | true at the moment the client or the resolver collected the replies, not stable afterwards (a lock can be resolved away). As first written here this called for a scheduling argument. It does not: each claim has a form that stays true ("..., or the transaction is settled"), the replies say it together as an invariant, and the acting node refutes the escapes on its own state (§7.8–§7.11) | M5, M3: done for `IssueCommit`, `Cancel`, `DecideAsync`, `AbortPrimary` under a fence; the rest as listed in §7.4 |
+| The GC safe point | `above_sp`; `safe_point` (a value `v`) | `above_sp` can be undone by a later advance: it is the clients' timing promise P-GC1 / P-GC2, kept as the guard `sp_promise`. The value is monotone, but `ev_ok` asked for the current value, and a `GcDelete` found under an older safe point was no `GcDelete` of the model under the new one | M4 done (§7.14): `ev_ok` asks for "at least `v`", and the model's `GcDelete` guard no longer reads the safe point for the other versions |
+| A claim about several stores at once | `pending`, `all_locked`, `all_mins`, `max_min`, `fallen_back`, `not_all_mins`, `no_mins`, `fenced`, `locks_above`, `cp_ok`, ... | true at the moment the client or the resolver collected the replies, not stable afterwards (a lock can be resolved away). As first written here this called for a scheduling argument. It does not: each claim has a form that stays true ("..., or the transaction is settled"), the replies say it together as an invariant, and the acting node refutes the escapes on its own state (§7.8–§7.11) | M5, M3: done |
 
 Two reads of the system's state therefore remain in the message steps by design:
 
@@ -245,11 +247,11 @@ Two reads of the system's state therefore remain in the message steps by design:
 | M1 | the network, `Send` / `Handle`, four facts, the refinement | done 2026-12-02 |
 | M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
 | M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); M3-b done 2026-12-03: the commit timestamp after a fallback, the fence and the rollback of an async-locked primary under it (§7.11). No scheduling argument was needed. M3-c, M3-d, M3-e done 2026-12-03 (§7.12): a secondary's rollback on a fence alone, a prewrite over a rollback record or after a fallback, the primary's rollback after a fallback. M3-f done 2026-12-03 (§7.13): the prewrites of a pessimistic lock on request and acknowledged |
-| M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
+| M4 | the GC safe point's value by message; the four collections | done 2026-12-03 (§7.14); with it the `Assumed` step is removed |
 | M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed cases with M3 (§7.11 the fallback, §7.13 pessimistic) |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
 | M6b | the code side, the logs: a store's segment opens with the `Recv` of its request, and the log's certificate binds the label to it; every such `Recv` is a request the client node sent (§7.6) | done 2026-12-02 |
-| M6c | the run as a behaviour of `msg_spec.rs` (the client's sends scheduled among the segments); the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | open |
+| M6c | the run as a behaviour of `msg_spec.rs`; the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | first half done 2026-12-03 (§7.15): the run of either host is a behaviour of `msg_spec.rs`. Second half open: it changes the hosts' log format and needs a decision (§7.15) |
 
 ### 7.5 The run theorem on the specification's messages (M6a)
 
@@ -378,7 +380,7 @@ for a transaction it cancelled (`can_send_at`), and it does not cancel a transac
 (`abandon_guard`). The invariant that carries it is `async_ok`: nothing async is recorded for `t`
 (`msg_locks::async_free`) unless a `PrewriteAsync` of `t` was sent (as first done, with an exception for pessimistic transactions, whose
 locks a store prewrote on its own; §7.13 removed it). An
-`Assumed` prewrite needs its request too (`assumed_req`), or the invariant would have a hole there.
+`Assumed` prewrite needed its request too (`assumed_req`, until `Assumed` was removed in §7.14), or the invariant would have had a hole there.
 
 **Not decided: the model's guard was stronger than any theorem needs.** The model asked that `t` be pending. A
 client cannot know that a resolver has not rolled its primary back a moment ago, and a cancellation of an
@@ -525,6 +527,74 @@ and cancellation stayed the environment's. Now:
 
 **What is left under `Assumed`** after M3: the collections (M4).
 
+### 7.14 The GC safe point's value (M4), and the end of `Assumed`
+
+A store collects under the safe point its GC request carries. That is a reading of PD's safe point, and
+PD may have advanced it since. `ev_ok` asked for the current value, which no message can promise. Two
+changes make an old reading enough:
+
+- **`ev_ok` for the four collections asks `g.safe_point >= v`.** For `GcVersion`, `GcNeutral` and `GcFence`
+  the model's guard is monotone in the safe point (a record at or below `v` is at or below any later safe
+  point), so the composition lemmas go through as they were.
+- **The model's `GcDelete` guard is widened.** It asked that every other installed data version of the
+  key be above the safe point. Under an old reading the store knows only that they are above `v`, and a
+  version committed between `v` and the current safe point would make the step a different one. The guard
+  now asks that they be above the collected `Delete` itself: the `Delete` is the oldest installed data
+  version. That is what `gc_sound` needs of a collected `Delete` (no installed data version at or below
+  it), it is implied by what the store finds, and it does not read the safe point. `step_gc` is proved for
+  it; no theorem needed the stronger guard.
+
+On the message side: `MFact::SafePoint(v)` ("the safe point is at least `v`", which stays true because the
+safe point never comes back), `Req::Gc{sp}` (sent when the environment node's safe point is at least `sp`),
+and the four collections answer it (`req_of`), claiming the fact when they read a safe point.
+
+**`Assumed` is removed.** Every store action is now either on a request (`Handle`: `msg_label` holds of
+all of them, and `lemma_handle_ev_ok` proves their evidence) or without evidence (`Local`: `Collapse`,
+`PessimisticRollback`). The step that took a store's evidence as its premise had no use left, and
+`msg_spec.rs` no longer has it. What the specification with messages still takes as given is stated in
+two places only: `sp_promise` in `Handle` (the clients' timing promise P-GC1 / P-GC2) and the
+environment node's claims in `Env` (the TSO's and PD's own actions; the client's `Issue`, `IssueVoid` and
+`Abandon` are its own steps and read replies only).
+
+### 7.15 The run as a behaviour of the specification with messages (M6c)
+
+`src/protocol/TiKV/msg_logs.rs`. `theorem_logs_dist_behavior` (§5) reads certified logs under an admitted
+schedule as a behaviour of the distributed specification. `theorem_logs_msg_behavior` reads the same logs
+and the same schedule as a behaviour of `msg_spec.rs` (`mrun`):
+
+| Scheduled segment | Steps of `msg_spec.rs` |
+|---|---|
+| the environment node's | `Env{action, ev}` |
+| a store's, label `l` | `Send(req_of(l))`, then `Handle{node, req_of(l), action, ev}` |
+
+The nodes' states along it are the schedule's (`mpos`: the state after the first `j` segments is
+`ds_at(j)`). What had to be proved is `can_send` where the segment falls, from the evidence the schedule
+admits: a begun transaction and an issued snapshot are the environment node's state; a ticket is among the
+commit timestamps issued (`tickets_issued`, part of `msg_inv`); and a commit the primary told was told in a
+reply, because in the slice only the status reply tells one (`slice_inv`, kept along the behaviour).
+
+The `Send` is placed right before its `Handle`. The client's real send was earlier
+(`theorem_recv_sent`, §7.6), under the same guard at the client's own state (`client_ok`); the guard is of
+facts that stay true, so it also holds where the segment falls, and that is the form proved.
+
+For the hosts: `theorem_exec_tikv_msg_behavior` (`surface/msg_run.rs`, the sequential host's runs) and
+`theorem_chosts_tikv_msg_behavior` (`storage/txn/sched_store.rs`, the concurrent host's), each under the
+premises of the run theorem on messages (§7.5, §7.7). Scope: the first slice, as those theorems.
+
+**The second half of M6c is open and needs a decision.** To instantiate the library's network run theorem
+(`ghost_log_run::theorem_run`) as the Raft-family cases do, three things would have to change:
+
+1. the composed state needs a network (the library's `in_net` must be kept by every step without reading
+   the invariant), so the instance is a new one over `MsgState`, not `TikvP`'s;
+2. the logs must carry the packets: the client's sends and the stores' replies as `Send` records. Replies
+   are marks today (`TMark::Replied`), so every reply site of both hosts and the log's certificate change;
+3. the environment node's segments are admitted by its contract (`env_admitted`), not by a packet, and
+   the client's `Issue` reads several replies where the library's segment consumes one packet.
+
+Items 1 and 2 are a change of the hosts' log format; item 3 is outside what the library's theorem states.
+What it would buy is uniformity (one run theorem for all cases); the statement about TiKV's runs is
+already the one above.
+
 ## 8. Records
 
 | Date | What | Check |
@@ -544,3 +614,5 @@ and cancellation stayed the environment's. Now:
 | 2026-12-03 | M3-c, M3-d, M3-e (§7.12): `Rollback` on a `Fenced` reply; prewrites over a rollback record and after a fallback by `handle_local`; `Req::RollbackSync` / `fell_back_told`. Model: `ResolveAbort` also of an uncommitted transaction below the safe point; a prewrite over a rollback record also of a fenced transaction | `safety` and `compose` 81/0, `msg_locks` 19/0, `msg_spec` 11/0; whole crate 10,794/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 7/7 fail as they must (`m3b-fence-sp`, `m3c-commit`, `m3d-record`, `m3d-fallback`, `m3e-ack`, `m3e-aborted`, `m3e-pess`) |
 | 2026-12-03 | `req_of` names the request of the M3 labels (`Decide`, `RollbackFenced`, `RollbackSync`, the prewrites over a rollback record / after a fallback): the hosts' segments open with its `Recv` | whole crate 10,794/0 at the default rlimit, 0 trigger notes; no change to the port |
 | 2026-12-03 | M3-f (§7.13): the prewrites of a pessimistic lock on request (`Local` no longer takes them), acknowledged (`PrewrittenAsync`; `Rep::PrewrittenAt` with the conflict point, `held_at`); `async_ok`, `Abandon`, `RollbackSync` without the pessimistic exception | `msg_locks` 20/0, `msg_spec` 11/0; whole crate 10,795/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 8/8 fail as they must (six re-run on the changed definitions; `m3f-cp`, `m3f-local`: a timestamp not above an acknowledged conflict point; a pessimistic lock prewritten with no request) |
+| 2026-12-03 | M4 (§7.14): `ev_ok` of the four collections for a reading of the safe point; the model's `GcDelete` guard widened (the other installed data versions above the `Delete`, not above the safe point); `MFact::SafePoint`, `Req::Gc`; the `Assumed` step removed from `msg_spec.rs` | `model`, `safety`, `compose`, `gc_instance` 106/0 (one composition lemma, `lemma_compose_decide_async`, got its own prover: its minima equality became brittle when `ev_ok` changed); negative controls 3/3 fail as they must (`m4-sp`: a GC request with a safe point not reached; `m4-stale`: the model's old `GcDelete` guard under an old reading; `m5b-origin`, restated: a store handles a request nobody sent) |
+| 2026-12-03 | M6c, first half (§7.15): `msg_logs.rs` (`theorem_logs_msg_behavior`), `theorem_exec_tikv_msg_behavior`, `theorem_chosts_tikv_msg_behavior` | `msg_logs` 6/0; whole crate 10,803/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative control `m6c-told` fails as it must (a told commit not known to be in a reply: the secondary's commit request cannot be sent) |

@@ -546,8 +546,8 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& exists|u: int| #[trigger] s.installed.dom().contains((u, k)) && c.dom().contains(u) && c[u].data_keys.contains(k)
                 && s.installed[(t, k)] < s.installed[(u, k)] && s.installed[(u, k)] <= ev.safe_point.unwrap()
         },
-        // [GC] a store collects a `Delete` it holds: at or below the safe point, the only installed data version at or
-        // below it
+        // [GC] a store collects a `Delete` it holds: at or below the safe point it read, the only installed data version
+        // at or below it (so the oldest installed one: the model's guard, [DS-M4])
         Action::GcDelete { txn: t, key: k } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
             &&& ev.safe_point is Some

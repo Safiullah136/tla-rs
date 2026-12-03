@@ -13,3 +13,4 @@ pub mod gc_instance; // [GC-2] a positive witness: one behaviour through Advance
 pub mod dist_spec; // [DS] the distributed specification in one place: node state, node action, the system's step; it refines model.rs (docs/ghost-log/tikv/dist-spec.md)
 pub mod msg_locks; // [DS-M5] what the prewrite replies and the issued commit timestamps say, in the form that stays true
 pub mod msg_spec; // [DS-M1] the distributed specification with messages: requests and replies carry the evidence; it refines dist_spec.rs
+pub mod msg_logs; // [DS-M6c] certified logs under an admitted schedule are a behaviour of msg_spec.rs (first slice)

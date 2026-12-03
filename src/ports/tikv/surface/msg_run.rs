@@ -19,6 +19,8 @@ use crate::protocol::TiKV::ghost_log::*;
 use crate::protocol::TiKV::run::*;
 use crate::protocol::TiKV::msg_spec::{Req, Rep, MFact, req_facts, can_send_at, req_of, claims, msg_label};
 use crate::protocol::TiKV::model::Action;
+use crate::protocol::TiKV::msg_spec::msg_behavior;
+use crate::protocol::TiKV::msg_logs::{mrun, mpos, theorem_logs_msg_behavior};
 use crate::protocol::ghost_log_core::Entry as CEntry;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
 use crate::protocol::ghost_log_local::LocalInv;
@@ -262,6 +264,34 @@ pub proof fn theorem_exec_tikv_msg(cfg: TCfg, runs: Seq<TRun>) -> (sched: Seq<in
 {
     lemma_req_ok(cfg, runs);
     theorem_exec_tikv(cfg, runs)
+}
+
+/// [M6c] THE RUN IS A BEHAVIOUR OF THE SPECIFICATION WITH MESSAGES (first slice): under the premises of
+/// `theorem_exec_tikv_msg`, the nodes' final logs in the order of the returned schedule are a behaviour of `msg_spec.rs`
+/// (`msg_logs::mrun`): every environment segment an `Env` step, every store segment the `Send` of the request its label
+/// answers and the `Handle` of it; the nodes' states along it are the schedule's.
+pub proof fn theorem_exec_tikv_msg_behavior(cfg: TCfg, runs: Seq<TRun>) -> (sched: Seq<int>)
+    requires
+        tcfg_ok(cfg),
+        runs.len() == cfg.n + 1,
+        forall|i: int| 0 <= i < runs.len() ==> run_shape(#[trigger] runs[i]),
+        gc::certs_ok::<TikvP>(cfg, finals(runs)),
+        forall|i: int| 0 <= i < cfg.n ==> rx_seg(cfg, #[trigger] runs[i]),
+        forall|i: int| 0 <= i < cfg.n ==> tx_ok(cfg, i, #[trigger] runs[i]),
+        net_req(cfg, runs), net_rep(cfg, runs), client_ok(cfg, runs[cfg.n]),
+        slice_run(cfg, finals(runs)),
+        env_admitted(cfg, finals(runs), crate::protocol::ghost_log_run::stamp_sched(nseg_seq::<TikvP>(cfg, finals(runs)), exec_stamp(runs))),
+    ensures ({
+        let r = mrun(cfg, finals(runs), sched, sched.len() as int);
+        &&& msg_behavior(cfg, r.0, r.1)
+        &&& forall|j: int| 0 <= j <= sched.len() ==> 0 <= #[trigger] mpos(cfg, finals(runs), sched, j) < r.0.len()
+            && r.0[mpos(cfg, finals(runs), sched, j)].ds == gc::ds_at::<TikvP>(cfg, finals(runs), sched, j)
+        &&& forall|i: int| 0 <= i < cfg.n + 1 ==> #[trigger] gc::count(sched, i, sched.len() as int) == gc::nsegs::<TikvP>(finals(runs)[i])
+    }),
+{
+    let sched = theorem_exec_tikv_msg(cfg, runs);
+    theorem_logs_msg_behavior(cfg, finals(runs), sched);
+    sched
 }
 
 // ---------------------------------------------------------------------------------------------------

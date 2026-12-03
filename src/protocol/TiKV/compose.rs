@@ -416,7 +416,7 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
         // collection's reading of the environment's safe point
         Action::AdvanceSafePoint { sp } => ev.locks_above ==> forall|k: int| #[trigger] g.locks.dom().contains(k) ==> g.locks[k] > sp,
         Action::GcVersion { .. } | Action::GcDelete { .. } | Action::GcNeutral { .. } | Action::GcFence { .. } =>
-            ev.safe_point is Some ==> g.safe_point == ev.safe_point.unwrap(),
+            ev.safe_point is Some ==> g.safe_point >= ev.safe_point.unwrap(), // [DS-M4] a reading of it, maybe an old one
         // [T4a] the acquire: as `Prewrite`; the async prewrite of a pessimistic lock: the fallback claim
         Action::AcquirePessimistic { txn: t, .. } => {
             &&& (ev.begun ==> g.lower.dom().contains(t))
@@ -1030,6 +1030,7 @@ proof fn lemma_compose_fence_secondary(cfg: TCfg, ds: DState, i: int, label: TLa
 /// `tickets` gain `t` (no TSO ticket of `t` stands: `wf`'s "a ticketed, undecided, unaborted transaction fell back"
 /// against `all_mins`), `async_decided` gains `t`.
 #[verifier::rlimit(40)]
+#[verifier::spinoff_prover] // [DS-M4] its own prover: the minima's equality became brittle when `ev_ok` changed
 proof fn lemma_compose_decide_async(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
     requires
         tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
@@ -3013,7 +3014,7 @@ proof fn lemma_compose_gc_version(cfg: TCfg, ds: DState, i: int, label: TLabel, 
     assert(i == home_of(cfg, k) && i < cfg.n);
     assert(hosted(cfg, k));
     assert(s == ds.stores[i]);
-    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.safe_point >= ev.safe_point.unwrap());
     assert(g.installed.contains((t, k)));
     assert(g.commits.dom().contains(t) && g.commits[t] == s.installed[(t, k)]) by {
         assert(ds.stores[i].installed.dom().contains((t, k)));
@@ -3133,14 +3134,14 @@ proof fn lemma_compose_gc_delete(cfg: TCfg, ds: DState, i: int, label: TLabel, s
     assert(i == home_of(cfg, k) && i < cfg.n);
     assert(hosted(cfg, k));
     assert(s == ds.stores[i]);
-    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.safe_point >= ev.safe_point.unwrap());
     assert(g.installed.contains((t, k)));
     assert(g.commits.dom().contains(t) && g.commits[t] == s.installed[(t, k)]) by {
         assert(ds.stores[i].installed.dom().contains((t, k)));
         let ph = primary_home(cfg, t);
         assert(ds.stores[ph].commits.dom().contains(t) && ds.stores[ph].commits[t] == ds.stores[i].installed[(t, k)]);
     }
-    assert forall|u: int| #[trigger] g.installed.contains((u, k)) && c[u].data_keys.contains(k) && u != t implies g.commits[u] > g.safe_point by {
+    assert forall|u: int| #[trigger] g.installed.contains((u, k)) && c[u].data_keys.contains(k) && u != t implies g.commits[u] > g.commits[t] by {
         assert(ds.stores[i].installed.dom().contains((u, k)));
         assert(tx_known(cfg, u));
         let ph = primary_home(cfg, u);
@@ -3251,7 +3252,7 @@ proof fn lemma_compose_gc_neutral(cfg: TCfg, ds: DState, i: int, label: TLabel, 
     assert(i == home_of(cfg, k) && i < cfg.n);
     assert(hosted(cfg, k));
     assert(s == ds.stores[i]);
-    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.safe_point >= ev.safe_point.unwrap());
     assert(g.installed.contains((t, k)));
     assert(g.commits.dom().contains(t) && g.commits[t] == s.installed[(t, k)]) by {
         assert(ds.stores[i].installed.dom().contains((t, k)));
@@ -3362,7 +3363,7 @@ proof fn lemma_compose_gc_fence(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
     assert(i == home_of(cfg, k) && i < cfg.n);
     assert(hosted(cfg, k));
     assert(s == ds.stores[i]);
-    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.safe_point >= ev.safe_point.unwrap());
     assert(g.fence.contains((t, k)));
     assert(enabled(c, g, label.action));
     assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.reads == s.reads
