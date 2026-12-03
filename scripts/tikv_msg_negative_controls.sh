@@ -105,6 +105,18 @@ run w2-tx ports/tikv/surface/wide_run.rs "a='    &&& forall|j: int| 0 <= j < cfg
 run w2-cancel ports/tikv/surface/wide_run.rs "a='    &&& (m matches Req::PrewriteAsync { txn, .. } ==> never_cancelled(cfg, finals(runs), txn))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::surface::wide_run"
 # [W2] a reply the client holds was handed to it in a later call
 run w2-got ports/tikv/surface/wide_run.rs "a='    handed_in(r, y1, u) && y1 < y && r.recvd[y1 + 1][u] is Rep'; assert s.count(a)==1; s=s.replace(a,'    handed_in(r, y1, u) && r.recvd[y1 + 1][u] is Rep')" "--verify-module ports::tikv::surface::wide_run"
+# [W3] a commit command no longer asks for its keys' commits: the cover lemma must fail
+run w3-cmd ports/tikv/surface/asks.rs "a='    ||| (m matches Req::CommitKey { txn, ts, .. } && txn == t && ts == cts)\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::surface::asks"
+# [W3] a segment appended whatever its label: the record no longer holds per request
+run w3-push ports/tikv/surface/asks.rs "a='    requires segs_ask(cfg, l0, l, cmd), label_asked(cfg, label, cmd),\n    ensures #[trigger] segs_ask(cfg, l0, action_seg(cfg, l, label), cmd),'; assert s.count(a)==1; s=s.replace(a,'    requires segs_ask(cfg, l0, l, cmd),\n    ensures #[trigger] segs_ask(cfg, l0, action_seg(cfg, l, label), cmd),')" "--verify-module ports::tikv::surface::asks"
+# [W3] the concurrent host's effect step takes segments its command does not ask for: the run's invariant must fail
+run w3-effect ports/tikv/storage/txn/sched_ghost.rs "a='        crate::ports::tikv::surface::asks::segs_ask(old(st_half)@.cfg, old(st_half)@.log, st1.log, old(tok).value()->Taken_0.spec_cmd()), // [DS-W3] per request\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::sched_ghost"
+# [W3] the concurrent run's step record without the per-request clause: the run's receive record must fail
+run w3-recv ports/tikv/storage/txn/sched_store.rs "a='        &&& crate::ports::tikv::surface::asks::segs_ask(cfg, log.take(b0.log as int), log.take(b1.log as int), ins[b1.served->Some_0 as int])\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::sched_store"
+# [W3] a concurrent run with updates that name no hand-in (a read's segment, the engine's decision hook)
+run w3-named ports/tikv/storage/txn/sched_store.rs "a='        crun_base(cfg, x), named_updates(x.hist), 0 <= k <'; assert s.count(a)==1; s=s.replace(a,'        crun_base(cfg, x), 0 <= k <')" "--verify-module ports::tikv::storage::txn::sched_store"
+# [W3] the sequential host's call contract without the per-request clause: the run's receive record must fail
+run w3-call ports/tikv/storage/txn/scheduler.rs "a='\n            && crate::ports::tikv::surface::asks::segs_ask(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd))'; assert s.count(a)==1; s=s.replace(a,')')" "--verify-only-module ports::tikv::storage::txn::scheduler --verify-function lemma_seg_who"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

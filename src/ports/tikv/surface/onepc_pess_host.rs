@@ -367,6 +367,7 @@ pub proof fn lemma_pp1_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, e
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
+    crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg); crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
     let cg = cmd->PrewritePessimistic_0;
     let pw = choose|pw: Prewriter<Pessimistic>| #[trigger] matches_p(cg, pw) && prewriter_cert(pw, v0, Ok(wr));
     lemma_pp_muts(cg, pw);
@@ -480,6 +481,7 @@ pub proof fn lemma_pp1_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, e
         assert(pend.take(pend.len() as int) =~= pend);
         assert(batch.take(sP[np].len() + pend_pos(pend, pend.len() as int)) =~= batch);
         let log1 = onepc_p_log(cfg, h, vn, pend, tt, c);
+        crate::ports::tikv::surface::asks::lemma_onepc_p_log_asks(cfg, h, h, vn, pend, tt, c, cmdg); // [DS-W3]
         let sch1 = onepc_p_sched(sch, vn, pend);
         let s1 = replay(log1);
         // the frame: the evidence grows by the decision alone; the locks are framed, the new ones the transaction's
@@ -498,6 +500,7 @@ pub proof fn lemma_pp1_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, e
         lemma_onepc_pfb_write(cfg, si, h, env, others, sch, vn, mts, ts, pr, ttl, tsz, mct, src, fut, fb, sP, pP, oP);
         assert(sP.last() == batch);
         let log1 = onepc_pfb_log(cfg, h, vn, batch, tt);
+        crate::ports::tikv::surface::asks::lemma_onepc_pfb_log_asks(cfg, h, h, vn, batch, tt, cmdg); // [DS-W3]
         let sch1 = onepc_pfb_sched(cfg, sch, vn, batch, tt);
         let s1 = replay(log1);
         // the frame: the evidence as it was; the locks framed, the raised ones the transaction's; its primary held without

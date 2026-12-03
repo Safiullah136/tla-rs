@@ -1486,6 +1486,7 @@ pub proof fn lemma_pa_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, en
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
+    crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg); crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
     let cg = cmd->PrewritePessimistic_0;
     let pw = choose|pw: Prewriter<Pessimistic>| #[trigger] matches_p(cg, pw) && prewriter_cert(pw, v0, Ok(wr));
     lemma_pp_muts(cg, pw);
@@ -1574,6 +1575,7 @@ pub proof fn lemma_pa_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, en
     lemma_pa_log_composed(cfg, si, h, env, others, sch, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, np);
     lemma_pa_chain_held(vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, dom, np);
     let log1 = pa_log(cfg, h, vn, mts, ts, pr, sk, fb, sP, oP, np);
+    crate::ports::tikv::surface::asks::lemma_pa_log_asks(cfg, h, h, vn, mts, ts, pr, sk, fb, sP, oP, np, cmdg); // [DS-W3]
     let sch1 = pa_sched(sch, cfg, vn, mts, ts, pr, sk, fb, sP, oP, np);
     assert(pa_chain_inv(cfg, si, h, vn, mts, ts, pr, sk, fb, sP, oP, np));
     assert(sP.last() == sP[np]);

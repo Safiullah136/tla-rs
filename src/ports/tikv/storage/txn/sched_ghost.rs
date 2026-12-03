@@ -1342,6 +1342,7 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         // [TIO-6] the receive half: a first-slice effect's segments claim only the facts its command carries
         crate::ports::tikv::surface::run_model::slice_eff(old(st_half)@.env, old(tok).value()->Taken_0.spec_cmd()) ==>
             crate::ports::tikv::surface::run_model::segs_claim(old(st_half)@.cfg, old(st_half)@.log, st1.log, old(tok).value()->Taken_0.spec_cmd()),
+        crate::ports::tikv::surface::asks::segs_ask(old(st_half)@.cfg, old(st_half)@.log, st1.log, old(tok).value()->Taken_0.spec_cmd()), // [DS-W3] per request
     ensures
         old(slot_half)@.contains_key(cid),
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.insert(cid, c1),
@@ -1734,6 +1735,7 @@ pub proof fn ghost_store_decide_for(tracked inv: &SchedInv, tracked st_half: &mu
         srv.id() == inv.constant().srv_id,
         crate::ports::tikv::surface::run_model::slice_eff(old(st_half)@.env, srv.value().1) ==>
             crate::ports::tikv::surface::run_model::segs_claim(old(st_half)@.cfg, old(st_half)@.log, st1.log, srv.value().1),
+        crate::ports::tikv::surface::asks::segs_ask(old(st_half)@.cfg, old(st_half)@.log, st1.log, srv.value().1), // [DS-W3] per request
     ensures st_half.id() == old(st_half).id(), st_half@ == st1,
     opens_invariants [ inv.namespace() ]
 {

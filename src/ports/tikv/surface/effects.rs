@@ -103,6 +103,9 @@ pub open spec fn effect_ok(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env:
     // [TIO-5c] the receive half per segment: a classic commit (of a ticketed transaction) or prewrite adds only segments
     // that claim facts the command carries
     &&& (crate::ports::tikv::surface::run_model::slice_eff(env, cmd) ==> crate::ports::tikv::surface::run_model::segs_claim(cfg, h, log1, cmd))
+    // [DS-W3] the receive record per request, for every command: a segment the effect adds that answers a request answers
+    // one the command asks for
+    &&& crate::ports::tikv::surface::asks::segs_ask(cfg, h, log1, cmd)
 }
 
 /// The command's keys look the same at the two views and their hashes are held.
@@ -594,6 +597,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
+    crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg); crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
     lemma_extends_refl(h);
     lemma_run_wf(cfg, si, h, env, others, sch);
     lemma_overlap_free_same(cmdg, v0, vn); // [T3b-5] the premise carried to the current view (the keys are held)
@@ -606,6 +610,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                         #[trigger] commit_chain(v0, keys, cg.lock_ts, cg.commit_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
                     let n = keys.len() as int;
                     let log1 = commit_log(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
+                    crate::ports::tikv::surface::asks::lemma_commit_log_asks(cfg, h, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n, cmdg); // [DS-W3]
                     let sch1 = commit_sched(sch, oB, n);
                                             assert forall|j: int| 0 <= j < keys.len() implies key_same(v0, vn, (#[trigger] keys[j]).0@) && dom.contains(key_hash(keys[j].0@)) by {
                             assert(cmd_keys(cmdg)[j] == keys[j]);
@@ -646,6 +651,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                 && wr.to_be_write.modifies@ == states.last().modifies@
                 && csl_status_ok(wr.pr->SecondaryLocksStatus_status, sts, done);
             let log1 = csl_log(cfg, h, vn, ks, ts, sR, done);
+            crate::ports::tikv::surface::asks::lemma_csl_log_asks(cfg, h, h, vn, ks, ts, sR, done, cmdg); // [DS-W3]
             let sch1 = csl_sched(sch, vn, ks, ts, sR, done);
             lemma_csl_chain_stable_same(v0, vn, ks, ts, sR, tR, done);
             lemma_csl_chain_segments(cfg, si, h, vn, ks, ts, sR, tR, done, done);
@@ -687,6 +693,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                 && wr.to_be_write.modifies@ == states.last().modifies@;
             let nk = ks.len() as int;
             let log1 = crate::ports::tikv::surface::segments::pr_log(cfg, h, vn, ks, ts, fut, nk);
+            crate::ports::tikv::surface::asks::lemma_pr_log_asks(cfg, h, h, vn, ks, ts, fut, nk, cmdg); // [DS-W3]
             let sch1 = crate::ports::tikv::surface::segments::pr_sched(sch, vn, ks, ts, fut, nk);
             crate::ports::tikv::surface::segments::lemma_pr_chain_stable_same(v0, vn, ks, ts, fut, sR);
             crate::ports::tikv::surface::segments::lemma_pr_segments(cfg, si, h, vn, ks, ts, fut, sR, nk);
@@ -712,6 +719,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                         && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@;
                     let st = cu_stages(vn, kb, ts, true, o, n);
                     let log1 = cleanup_log(cfg, h, vn, kb, ts, true, o, n, st);
+                    crate::ports::tikv::surface::asks::lemma_cleanup_log_asks(cfg, h, h, vn, kb, ts, true, o, n, st, cmdg); // [DS-W3]
                     let sch1 = cleanup_sched(sch, crate::ports::tikv::surface::abort::cu_segs(vn, kb, ts, true, o, n)); // [T3b-5 step 3c (C)] segments
                                             lemma_cleanup_outcome_stable_same(v0, vn, kb, ts, true, o, n, rel);
                         assert(crate::ports::tikv::surface::views::classic_lock(v0, kb)); assert(lock_at(vn, kb) == lock_at(v0, kb)); assert(crate::ports::tikv::surface::views::classic_lock(vn, kb)); // [T3b-2] from `cmd_classic` at v0, the key the same
@@ -739,6 +747,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                         #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
                     let nk = ks.len() as int;
                     let log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
+                    crate::ports::tikv::surface::asks::lemma_rollback_log_asks(cfg, h, h, vn, ks, ts, sR, nk, cmdg); // [DS-W3]
                     let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
                                             lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
                         assert forall|j: int| 0 <= j < ks.len() implies crate::ports::tikv::surface::views::classic_lock(vn, (#[trigger] ks[j]).0@) by { assert(key_same(v0, vn, ks[j].0@)); assert(lock_at(vn, ks[j].0@) == lock_at(v0, ks[j].0@)); } // [T3b-2]
@@ -771,6 +780,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                     let r0 = (st, rel);
                     let stg = ck_stages(vn, kb, ts, cg.caller_start_ts, o, n, r0);
                     let log1 = ck_log(cfg, h, vn, kb, ts, cg.caller_start_ts, o, n, r0, stg);
+                    crate::ports::tikv::surface::asks::lemma_ck_log_asks(cfg, h, h, vn, kb, ts, cg.caller_start_ts, o, n, r0, stg, cmdg); // [DS-W3]
                     let sch1 = cleanup_sched(sch, stg);
                                             lemma_check_outcome_stable_same(v0, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0);
                         lemma_env_cert(cfg, si, h, env, others, sch);
@@ -802,6 +812,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                             #[trigger] commit_chain(v0, ks, ts, cts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
                         let nk = ks.len() as int;
                         let log1 = commit_log(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
+                        crate::ports::tikv::surface::asks::lemma_commit_log_asks(cfg, h, h, ks, ts.0 as int, cts.0 as int, oC, nk, cmdg); // [DS-W3]
                         let sch1 = commit_sched(sch, oC, nk);
                                                     lemma_commit_chain_stable_same(v0, vn, ks, ts, cts, sC, oC);
                             assert forall|j: int| 0 <= j < ks.len() implies crate::ports::tikv::surface::ready::commit_overlap_ok(vn, (#[trigger] ks[j]).0@, ts.0 as int, cts.0 as int) by {
@@ -827,6 +838,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                             #[trigger] rollback_chain(v0, ks, ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@;
                         let nk = ks.len() as int;
                         let log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
+                        crate::ports::tikv::surface::asks::lemma_rollback_log_asks(cfg, h, h, vn, ks, ts, sR, nk, cmdg); // [DS-W3]
                         let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
                                                     lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
                             crate::ports::tikv::surface::compose_bridge::lemma_chain_premise_of_resolver(cfg, si, h, env, others, ks, ts.0 as int); // [C-2]
@@ -858,6 +870,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                         && known_ok(wr.known_txn_status@, kl, st, done)
                         && (resolve_keys_cost(kl, st, kl.len() as int) < MAX_TXN_WRITE_SIZE as int ==> done == kl.len() && (cg.scan_key is None ==> wr.pr == ProcessResult::Res));
                     let log1 = resolve_log(cfg, h, vn, kl, st, sR, oR, done);
+                    crate::ports::tikv::surface::asks::lemma_resolve_log_asks(cfg, h, h, vn, kl, st, sR, oR, done, cmdg); // [DS-W3]
                     let sch1 = resolve_sched(sch, vn, kl, st, sR, oR, done);
                                             assert(done == kl.len());
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
@@ -930,6 +943,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                 lemma_prewrite_log_composed(cfg, si, h, env, others, sch, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
                 lemma_prewrite_chain_held(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, dom, np);
                 let log1 = prewrite_log(cfg, h, vn, ms, t, oP, np);
+                crate::ports::tikv::surface::asks::lemma_prewrite_log_asks(cfg, h, h, vn, ms, t, oP, np, cmdg); // [DS-W3]
                 let sch1 = prewrite_sched(sch, vn, ms, t, oP, np);
                 crate::ports::tikv::surface::run_model::lemma_prewrite_log_claims(cfg, h, vn, ms, cg, oP, np); // [TIO-5c]
                 assert(sP.last() == sP[np]);
@@ -997,6 +1011,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                 lemma_prewrite_log_async_composed(cfg, si, h, env, others, sch, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP, np);
                 lemma_prewrite_chain_async_held(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sk, fb, sP, oP, dom, np);
                 let log1 = prewrite_log_async(cfg, h, vn, ms, t, pp.primary@, sk, fb, sP, oP, np);
+                crate::ports::tikv::surface::asks::lemma_prewrite_log_async_asks(cfg, h, h, vn, ms, t, pp.primary@, sk, fb, sP, oP, np, cmdg); // [DS-W3]
                 let sch1 = prewrite_sched_async(sch, vn, ms, t, pp.primary@, sk, fb, sP, oP, np);
                 assert(async_chain_inv(cfg, si, h, vn, ms, t, pp.primary@, sk, fb, sP, oP, np));
                 assert(sP.last() == sP[np]);
@@ -1077,6 +1092,7 @@ pub proof fn lemma_effect_certify_acq(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvc
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
+    crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg); crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
     let c = cmd->AcquirePessimisticLock_0;
         let ks = c.keys@;
         let ts = c.start_ts;
@@ -1104,6 +1120,7 @@ pub proof fn lemma_effect_certify_acq(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvc
                 && wr.to_be_write.modifies@ == states.last();
             let nk = ks.len() as int;
             let log1 = crate::ports::tikv::surface::segments::acq_log(cfg, h, ks, ts.0 as int, sA, nk);
+            crate::ports::tikv::surface::asks::lemma_acq_log_asks(cfg, h, h, ks, ts.0 as int, sA, nk, cmdg); // [DS-W3]
             let sch1 = crate::ports::tikv::surface::segments::acq_sched(sch, sA, nk);
             crate::ports::tikv::surface::segments::lemma_acq_chain_stable_same(v0, vn, ks, ts, pr, ttl, fut, mts, allow, sA, oA);
             crate::ports::tikv::surface::segments::lemma_acq_segments(cfg, si, h, vn, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
@@ -1150,6 +1167,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
+    crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg); crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
     let c = cmd->PrewritePessimistic_0;
         let cg = c;
         let pw = choose|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(cg, pw) && prewriter_cert(pw, v0, Ok(wr));
@@ -1205,6 +1223,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
             }
             crate::ports::tikv::surface::segments::lemma_prewrite_chain_pess_stable_same(v0, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sP, oP);
             let log1 = crate::ports::tikv::surface::segments::pp_log(cfg, h, vn, mts, ts.0 as int, sP, np);
+            crate::ports::tikv::surface::asks::lemma_pp_log_asks(cfg, h, h, vn, mts, ts.0 as int, sP, np, cmdg); // [DS-W3]
             let sch1 = crate::ports::tikv::surface::segments::pp_sched(sch, cfg, vn, mts, sP, np);
             crate::ports::tikv::surface::segments::lemma_pp_segments(cfg, si, h, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sP, oP, np);
             crate::ports::tikv::surface::compose_bridge::lemma_pp_log_composed(cfg, si, h, env, others, sch, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sP, oP, np);
@@ -1250,6 +1269,7 @@ pub proof fn lemma_effect_certify_1pc(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvc
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
+    crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg); crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
     let cg = cmd->Prewrite_0;
     let pp = cg.spec_prewriter(arbitrary());
     let t = cg.start_ts;
@@ -1316,6 +1336,7 @@ pub proof fn lemma_effect_certify_1pc(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvc
         lemma_onepc_log_extends(cfg, h, pend, tt, c);
         lemma_records_held(sP[np], batch, pend, t, c, dom);
         let log1 = onepc_log(cfg, h, pend, tt, c);
+        crate::ports::tikv::surface::asks::lemma_onepc_log_asks(cfg, h, h, pend, tt, c, cmdg); // [DS-W3]
         let sch1 = onepc_sched(onepc_sched(sch, pend.len() as int).push(0), pend.len() as int);
         let s1 = replay(log1);
         // the frame: the evidence grows by the decision alone (`onepc_end_frame`); the locks are framed, the new
@@ -1337,6 +1358,7 @@ pub proof fn lemma_effect_certify_1pc(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvc
         assert(sP.last() == batch);
         lemma_onepc_fb_log_extends(cfg, h, batch, tt);
         let log1 = onepc_fb_log(cfg, h, batch, tt);
+        crate::ports::tikv::surface::asks::lemma_onepc_fb_log_asks(cfg, h, h, batch, tt, cmdg); // [DS-W3]
         let sch1 = onepc_fb_sched(cfg, sch, batch, tt);
         let s1 = replay(log1);
         // the frame: the evidence as it was; the locks framed, the raised ones the transaction's; its primary

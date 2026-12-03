@@ -647,7 +647,7 @@ is gone (no restriction on the labels, the safe point may advance, async decisio
 |---|---|---|
 | W1 | the core, `theorem_stamp_msg` | done 2026-12-03 |
 | W2 | W1 on the run records (`surface/wide_run.rs`, `theorem_exec_tikv_wide`): the sends read off the run, `rx_sent` and `sends_ok` from the stores' records, the network and the client's send guard (below) | done 2026-12-03 |
-| W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | open |
+| W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | done 2026-12-03 (below); the concurrent host's two updates that name no hand-in are left to W7 and the reads |
 | W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | open |
 | W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}` (`CHost`) | open |
 | W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | open |
@@ -693,6 +693,33 @@ Two points of the statement that the survey did not foresee:
   acknowledgements, the abort and the fence; until then `out_says` knows the commit status only, and a
   run in which a client sends on one of the others does not satisfy the client's premise.
 
+**W3, the receive record per request (done).** `rx_req` is now what the hosts record, for every command
+and with no premise on what a store is handed.
+
+* `src/ports/tikv/surface/asks.rs`: `cmd_asks` (moved from `wide_run.rs`), `segs_ask(cfg, l0, l1, cmd)`
+  (every segment `l1` has past those of `l0` that answers a request answers one `cmd` asks for), and one
+  lemma per log builder of the port (27: the commit, rollback, cleanup, status-check, secondary-lock,
+  resolve, prewrite, async, fallback, one-phase, pessimistic and resumed builders). A builder appends
+  segments by label; `lemma_labels_asked` gives the request of each label function once, and
+  `lemma_cmd_covers` what each command asks for.
+* `effects.rs::effect_ok` (the contract of a command's effect, both hosts) states `segs_ask` beside the
+  first slice's `segs_claim`, unguarded. The four certificate lemmas and the resumed, pessimistic-async
+  and one-phase pessimistic ones prove it from the builder lemmas.
+* The sequential host: `host_call` names, for a call that changed the history, a command handed in whose
+  requests the new segments answer; `lemma_host_rx_req` gives `rx_req` for a run from a fresh store
+  (`theorem_host_run` states it too). The lemma that finds the call and the hand-in of a segment
+  (`lemma_seg_who`) is now shared by the fact-level and the request-level record.
+* The concurrent host: `recv_ok` (a step of the run the atomic invariant holds) has the clause for every
+  step that names the hand-in it served; `ghost_ctx_effect` and `ghost_store_decide_for` require it.
+  `lemma_chost_rx_req` gives `rx_req` for a run whose updates all name a hand-in (`named_updates`).
+
+The status segment a commit records at its transaction's primary is covered as the `Status` request the
+commit asks for. Labels with no request (the pessimistic rollback, the collapse) need nothing.
+
+What W3 does not cover, by construction: the concurrent host has two updates that name no hand-in, a
+read's segment and the async decision recorded by the engine's hook. `named_updates` excludes them; they
+are point 2 below and W7.
+
 **Found while stating W2 (open, to be settled in W3–W7):**
 
 1. *Segments that use an authority made in the same call.* A one-phase commit records the async
@@ -733,3 +760,4 @@ Two points of the statement that the survey did not foresee:
 | 2026-12-03 | merge gate on `0ccbf295` (`origin/main` merged in: the Qdrant QD16/QD17 line) | green, 10,862/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-merge-0ccbf295`); merged into `main` |
 | 2026-12-03 | W1 (§7.16): `msg_stamp.rs`, `theorem_stamp_msg` (the run theorem's core on the specification with messages, every store action); the survey of the hosts and the plan W2–W8 | `msg_stamp` 17/0 at the default rlimit; negative controls 6/6 fail as they must (`w1-rx`, `w1-cancel`, `w1-told`, `w1-sp`, `w1-local`, `w1-late`: a segment whose request nobody sent; an async prewrite of a cancelled transaction; a decision without every acknowledgement; the safe-point promise dropped; the store's own check dropped; a reply from a segment stamped after the send) |
 | 2026-12-03 | W2 (§7.16): `surface/wide_run.rs`, `theorem_exec_tikv_wide` (W1 on the run records: `cmd_asks`, `rx_req`, `tx_wide`, `may_send`, the joint premise `backed` and `lemma_backed`) | `wide_run` 15/0 at the default rlimit; negative controls 6/6 fail as they must (`w2-early`, `w2-net`, `w2-client`, `w2-tx`, `w2-cancel`, `w2-got`: the command handed in after the segment's call; handed out after it was handed in; the client's send guard dropped; the store's send record dropped; an async prewrite of a transaction the client cancels; a reply handed to the client after its send) |
+| 2026-12-03 | W3 (§7.16): `surface/asks.rs` (`segs_ask`, one lemma per log builder), `effect_ok` per request, `host_call` / `recv_ok` per request, `lemma_host_rx_req`, `lemma_chost_rx_req` (`rx_req` from both hosts' runs, every command) | `asks`, `effects`, `resumed`, `pess_async`, `onepc_pess_host` 86/0; `scheduler`, `sched_ghost`, `sched_store`, `replies`, `wide_run` 226/0, at the default rlimit; negative controls 6/6 fail as they must (`w3-cmd`, `w3-push`, `w3-effect`, `w3-recv`, `w3-named`, `w3-call`: a commit that does not ask for its keys' commits; a segment appended whatever its label; the concurrent effect step without the clause; the concurrent run's step record without it; a run with updates that name no hand-in; the sequential call contract without it) |

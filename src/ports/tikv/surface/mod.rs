@@ -46,6 +46,7 @@ pub mod replies; // [CS-3] a commit's success reply at the primary: the commit a
 pub mod resumed; // [PL-6c] the resumed acquire (lock waiting): its chain as segments
 pub mod run_model; // [TIO-5b] the run model: the nodes' runs, and the run theorem's premise from what the stores record
 pub mod msg_run; // [DS-M6a] the run theorem on the specification's messages: req_ok from the network's premise and the client's send guard (can_send)
+pub mod asks; // [DS-W3] the requests a command asks for (cmd_asks), and the receive record per request at an effect (segs_ask), per log builder
 pub mod wide_run; // [DS-W2] the run theorem for every store action, on the run records (request-level receive record, reply record, the client's send guard)
 pub mod mem_table; // [PL-8c] the in-memory lock table lost: a pessimistic rollback per lost lock
 

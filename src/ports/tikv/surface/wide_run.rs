@@ -33,71 +33,12 @@ use crate::protocol::ghost_log_exec::{ncalls, final_log, finals, handed_in, hand
 use crate::protocol::ghost_log_run::{nseg_seq, stamp_sched};
 use crate::ports::tikv::storage::txn::commands::Command;
 use crate::ports::tikv::surface::store::{Out, Reply};
-use crate::ports::tikv::surface::abort::{rl_txn, rl_cts};
-use crate::ports::tikv::surface::codec::kid;
+use crate::ports::tikv::surface::asks::cmd_asks;
 use crate::ports::tikv::surface::run_model::{TRun, TWire, run_shape, lemma_call_of_basic, lemma_seg_stamps_mono, lemma_exec_stamps_ok,
     lemma_bounds_extends};
 use crate::ports::tikv::surface::msg_run::{net_req, net_rep, store_sent};
 
 verus! {
-
-// ---------------------------------------------------------------------------------------------------
-// A command as the specification's requests
-// ---------------------------------------------------------------------------------------------------
-
-/// The requests of a commit of `t` at `cts`: of the primary (`Commit`), of another key (`CommitKey`), and the status the
-/// primary's store tells after it.
-pub open spec fn asks_commit(cfg: TCfg, t: int, cts: int, m: Req) -> bool {
-    ||| m == (Req::Commit { txn: t, ts: cts })
-    ||| (m matches Req::CommitKey { txn, ts, .. } && txn == t && ts == cts)
-    ||| m == (Req::Status { txn: t })
-}
-
-/// The requests of a rollback of `t`: at the primary a status request (`AbortPrimary`, or the status the store finds),
-/// the rollback under a fence; at a key the rollback of a decided-against transaction.
-pub open spec fn asks_rollback(t: int, m: Req) -> bool {
-    ||| m == (Req::Status { txn: t })
-    ||| m == (Req::RollbackFenced { txn: t })
-    ||| (m matches Req::Rollback { txn, .. } && txn == t)
-}
-
-/// The requests of a prewrite of `t`: classic, async when the command allows it, and the push of the primary's floor a
-/// fallback records.
-pub open spec fn asks_prewrite(t: int, may_async: bool, m: Req) -> bool {
-    ||| (m matches Req::Prewrite { txn, .. } && txn == t)
-    ||| (may_async && (m matches Req::PrewriteAsync { txn, .. } && txn == t))
-    ||| (may_async && m == (Req::Status { txn: t }))
-}
-
-/// THE REQUESTS A COMMAND ASKS FOR: the requests of the specification that the segments a store records for the
-/// command answer.
-pub open spec fn cmd_asks(cfg: TCfg, cmd: Command, m: Req) -> bool {
-    match cmd {
-        Command::Prewrite(p) => asks_prewrite(p.start_ts.0 as int, p.secondary_keys is Some || p.try_one_pc, m),
-        Command::PrewritePessimistic(p) => asks_prewrite(p.start_ts.0 as int, p.secondary_keys is Some || p.try_one_pc, m),
-        Command::Commit(c) => asks_commit(cfg, c.lock_ts.0 as int, c.commit_ts.0 as int, m),
-        Command::Cleanup(c) => asks_rollback(c.start_ts.0 as int, m),
-        Command::Rollback(c) => asks_rollback(c.start_ts.0 as int, m),
-        Command::CheckTxnStatus(c) => asks_rollback(c.lock_ts.0 as int, m),
-        Command::CheckSecondaryLocks(c) => asks_rollback(c.start_ts.0 as int, m),
-        Command::ResolveLockLite(c) =>
-            if c.commit_ts.0 != 0 { asks_commit(cfg, c.start_ts.0 as int, c.commit_ts.0 as int, m) }
-            else { asks_rollback(c.start_ts.0 as int, m) },
-        Command::ResolveLock(c) => exists|j: int| 0 <= j < c.key_locks@.len() && #[trigger] asks_resolve(cfg, c.txn_status@, c.key_locks@, j, m),
-        Command::AcquirePessimisticLock(c) => m matches Req::Lock { txn, .. } && txn == c.start_ts.0 as int,
-        Command::AcquirePessimisticLockResumed(c) => m is Lock
-            && exists|j: int| 0 <= j < c.items@.len() && (#[trigger] c.items@[j]).params.start_ts.0 as int == m->Lock_txn,
-        _ => false,
-    }
-}
-
-/// The requests of the `j`-th lock a `ResolveLock` resolves: its commit at the status' timestamp, or its rollback.
-pub open spec fn asks_resolve(cfg: TCfg, statuses: Map<crate::ports::tikv::txn_types::TimeStamp, crate::ports::tikv::txn_types::TimeStamp>,
-    key_locks: Seq<(crate::ports::tikv::txn_types::Key, crate::ports::tikv::txn_types::Lock)>, j: int, m: Req) -> bool
-{
-    if rl_cts(statuses, key_locks, j).0 != 0 { asks_commit(cfg, rl_txn(key_locks, j).0 as int, rl_cts(statuses, key_locks, j).0 as int, m) }
-    else { asks_rollback(rl_txn(key_locks, j).0 as int, m) }
-}
 
 // ---------------------------------------------------------------------------------------------------
 // The replies

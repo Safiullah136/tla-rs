@@ -3556,6 +3556,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     Self::lemma_effect_done(h0, *self, cid, idx as int);
                     // [TIO-5c] no segment added
                     crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(cfg, h, cmdg);
+                    crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
                     crate::ports::tikv::surface::segments::lemma_extends_refl(h);
                     lemma_call_effect(h0, *self, idx as int, None);
                 }
@@ -3604,6 +3605,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                                 cmd_ready(cfg, si, log2, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
                                 crate::ports::tikv::surface::replies::lemma_ready_observe(cfg, si, log1, log2, env0, oth, h0.live(c2).unwrap());
                             }
+                            // [DS-W3] the status segment answers the status request, one the commit asks for
+                            assert(t == cg.lock_ts.0 as int && cmdg == Command::Commit(cg));
+                            crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg);
+                            crate::ports::tikv::surface::asks::lemma_labels_asked();
+                            crate::ports::tikv::surface::asks::lemma_segs_ask_push(cfg, h, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
                             // [TIO-5c] the status segment claims the transaction begun, a fact the commit carries
                             if crate::ports::tikv::surface::run_model::slice_eff(env0, cmdg) {
                                 assert(t == cg.lock_ts.0 as int);
@@ -5441,6 +5447,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             // [TIO-6] the receive half: a first-slice effect's segments claim only the facts its command carries
             crate::ports::tikv::surface::run_model::slice_eff(old(e).env(), old(tok).value()->Taken_0.spec_cmd()) ==>
                 crate::ports::tikv::surface::run_model::segs_claim(old(e).cfg(), old(e).log(), log1, old(tok).value()->Taken_0.spec_cmd()),
+            crate::ports::tikv::surface::asks::segs_ask(old(e).cfg(), old(e).log(), log1, old(tok).value()->Taken_0.spec_cmd()), // [DS-W3] per request
         ensures
             e.log() == log1, e.view() == view_after(old(e).view(), batch.modifies@),
             e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.others() == old(e).others(), e.sched() == sch1, e.toks_id() == old(e).toks_id(),
@@ -5505,6 +5512,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             // [TIO-6] the receive half: a first-slice effect's segments claim only the facts its command carries
             crate::ports::tikv::surface::run_model::slice_eff(old(e).env(), old(tok).value()->Taken_0.spec_cmd()) ==>
                 crate::ports::tikv::surface::run_model::segs_claim(old(e).cfg(), old(e).log(), log1, old(tok).value()->Taken_0.spec_cmd()),
+            crate::ports::tikv::surface::asks::segs_ask(old(e).cfg(), old(e).log(), log1, old(tok).value()->Taken_0.spec_cmd()), // [DS-W3] per request
         ensures
             r ==> e.log() == log1 && e.view() == view_after(old(e).view(), batch.modifies@)
                 && e.cfg() == old(e).cfg() && e.id() == old(e).id() && e.env() == old(e).env() && e.others() == old(e).others() && e.sched() == sch1 && e.toks_id() == old(e).toks_id()
@@ -5590,6 +5598,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 implies crate::ports::tikv::surface::ready::txn_kept(s0, s0, t) by {}
             assert(log_frame(s0, s0, tok.value()->Taken_0.spec_cmd()));
             crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(st0.cfg, st0.log, tok.value()->Taken_0.spec_cmd()); // [TIO-6] no segment
+            crate::ports::tikv::surface::asks::lemma_segs_ask_refl(st0.cfg, st0.log, tok.value()->Taken_0.spec_cmd()); // [DS-W3]
             ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, h0[cid], st0, super::sched_ghost::Eff::Refused(err, proposed), cred); // [TCH-3] the refusal comes in, nothing written
             assert(half@ =~= h0);
             lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
@@ -6213,6 +6222,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                             crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(cfg, log1, cmdg);
                             crate::ports::tikv::surface::run_model::lemma_observe_label_of_cmd(cfg, cg);
                             crate::ports::tikv::surface::run_model::lemma_segs_claim_push(cfg, log1, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
+                            // [DS-W3] and it answers the status request, one the commit asks for
+                            crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg);
+                            crate::ports::tikv::surface::asks::lemma_labels_asked();
+                            crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, log1, cmdg);
+                            crate::ports::tikv::surface::asks::lemma_segs_ask_push(cfg, log1, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
                             ghost_store_decide_for(self.sched.inv.borrow(), &mut st_half, st_of(&e), &srv_t, cred_o);
                             let r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: e.log().len() as int };
                             let tracked t = ghost_store_reply(self.sched.inv.borrow(), &st_half, r, cred_r);
@@ -6394,7 +6408,8 @@ pub(crate) closed spec fn host_call<E: Engine, L: LockManager>(h0: Host<E, L>, h
     // segments of one step all serve one request, handed in before the step
     &&& crate::protocol::ghost_log_io::recvd_within(h0.ins@@, h1.ins@@, h0.e.log().len() as int, h1.e.log(), rm::seg_reads(h0.e.cfg(), h0.e.env()))
     &&& (h1.e.log() == h0.e.log() || exists|cmd: Command| #[trigger] h0.ins@@.contains(cmd) && cmd_ticketed(h0.e.env(), cmd)
-            && (rm::slice_eff(h0.e.env(), cmd) ==> rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd)))
+            && (rm::slice_eff(h0.e.env(), cmd) ==> rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd))
+            && crate::ports::tikv::surface::asks::segs_ask(h0.e.cfg(), h0.e.log(), h1.e.log(), cmd)) // [DS-W3] per request, every command
     // [TCH] IOMatch of the storage channel: the engine's applied view moved by exactly the batches the write record
     // gained (one at most), and stands otherwise
     &&& crate::ports::tikv::surface::store::wrote(h0.writes@@, h1.writes@@, h0.e.view(), h1.e.view())
@@ -6477,6 +6492,7 @@ proof fn lemma_call_effect<E: Engine, L: LockManager>(h0: Host<E, L>, h1: Host<E
         crate::ports::tikv::surface::store::replied(h0.outs@@, h1.outs@@, rep),
         rm::slice_eff(h0.e.env(), h0.inflight.entries@[idx].cmd) ==>
             rm::segs_claim(h0.e.cfg(), h0.e.log(), h1.e.log(), h0.inflight.entries@[idx].cmd),
+        crate::ports::tikv::surface::asks::segs_ask(h0.e.cfg(), h0.e.log(), h1.e.log(), h0.inflight.entries@[idx].cmd), // [DS-W3]
     ensures host_call(h0, h1),
 {
     lemma_prefix_refl(h0.ins@@);
@@ -6611,6 +6627,45 @@ proof fn lemma_seg_served<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Se
     ensures rm::seg_served(hs[0].e.cfg(), host_trun(hs, ts, te), k),
 {
     let r = host_trun(hs, ts, te);
+    let (x, u) = lemma_seg_who(hs, ts, te, k);
+    let n = hs.len() - 1;
+    lemma_host_mono(hs, 0, n);
+    assert(r.recvd[x + 1][u]->Req_0 == hs[n].ins@@[u]);
+    assert(rm::slice_eff(hs[n].e.env(), hs[n].ins@@[u]));
+}
+
+/// [DS-W3] The same segment, per request: the command it was recorded for asks for the request the segment answers
+/// (every command, no premise on what the store is handed).
+proof fn lemma_seg_asked<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>, k: int)
+    requires
+        host_run(hs), host_fresh(hs[0]),
+        ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),
+        0 <= k < gcmp::nsegs::<tgl::TikvP>(hs[hs.len() - 1].e.log()),
+        crate::protocol::TiKV::msg_spec::req_of(gcmp::seg_label::<tgl::TikvP>(hs[hs.len() - 1].e.log(), k)) is Some,
+    ensures crate::ports::tikv::surface::wide_run::seg_asked(hs[0].e.cfg(), host_trun(hs, ts, te), k),
+{
+    let (x, u) = lemma_seg_who(hs, ts, te, k);
+}
+
+/// The call that recorded segment `k` and the hand-in it served (`x`, `u`): handed in before that call; the segment
+/// claims only that command's facts when it is a first-slice effect, and answers a request the command asks for.
+proof fn lemma_seg_who<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>, k: int) -> (xu: (int, int))
+    requires
+        host_run(hs), host_fresh(hs[0]),
+        ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),
+        0 <= k < gcmp::nsegs::<tgl::TikvP>(hs[hs.len() - 1].e.log()),
+    ensures
+        gx::final_log(host_trun(hs, ts, te)) == hs[hs.len() - 1].e.log(),
+        gx::handed_in(host_trun(hs, ts, te), xu.0, xu.1),
+        xu.0 < gx::call_of(host_trun(hs, ts, te), gx::first_pos::<tgl::TikvP>(hs[hs.len() - 1].e.log(), k)),
+        0 <= xu.1 < hs[hs.len() - 1].ins@@.len(),
+        host_trun(hs, ts, te).recvd[xu.0 + 1][xu.1] == rm::TWire::Req(hs[hs.len() - 1].ins@@[xu.1]),
+        rm::slice_eff(hs[0].e.env(), hs[hs.len() - 1].ins@@[xu.1]) ==>
+            forall|f: trun::Fact| #[trigger] trun::claimed(gcmp::seg_label::<tgl::TikvP>(hs[hs.len() - 1].e.log(), k), f) ==>
+                rm::cmd_facts(hs[0].e.cfg(), hs[hs.len() - 1].ins@@[xu.1], f),
+        crate::ports::tikv::surface::asks::label_asked(hs[0].e.cfg(), gcmp::seg_label::<tgl::TikvP>(hs[hs.len() - 1].e.log(), k), hs[hs.len() - 1].ins@@[xu.1]),
+{
+    let r = host_trun(hs, ts, te);
     let n = hs.len() - 1;
     let cfg = hs[0].e.cfg();
     let fin = hs[n].e.log();
@@ -6649,11 +6704,11 @@ proof fn lemma_seg_served<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Se
     // the request the call served
     assert(l1 != l0) by { assert(l0.len() < l1.len()); }
     let cmd = choose|cmd: Command| #[trigger] hs[z].ins@@.contains(cmd) && cmd_ticketed(hs[z].e.env(), cmd)
-        && (rm::slice_eff(hs[z].e.env(), cmd) ==> rm::segs_claim(hs[z].e.cfg(), l0, l1, cmd));
+        && (rm::slice_eff(hs[z].e.env(), cmd) ==> rm::segs_claim(hs[z].e.cfg(), l0, l1, cmd))
+        && crate::ports::tikv::surface::asks::segs_ask(hs[z].e.cfg(), l0, l1, cmd);
     let u = choose|u: int| 0 <= u < hs[z].ins@@.len() && hs[z].ins@@[u] == cmd;
     assert(hs[n].ins@@[u] == hs[n].ins@@.subrange(0, hs[z].ins@@.len() as int)[u]);
     assert(hs[n].ins@@[u] == cmd);
-    assert(rm::slice_eff(hs[n].e.env(), hs[n].ins@@[u]));
     // the call that was handed it: an earlier one (the store started with nothing handed in)
     let lens = gx::rcv_lens(r);
     gx::lemma_reach(lens, u, 0);
@@ -6669,9 +6724,32 @@ proof fn lemma_seg_served<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Se
     lemma_host_mono(hs, x + 1, z);
     assert(hs[x + 1].ins@@[u] == hs[z].ins@@.subrange(0, hs[x + 1].ins@@.len() as int)[u]);
     assert(r.recvd[x + 1][u] == rm::TWire::Req(hs[x + 1].ins@@[u]));
-    assert forall|f: trun::Fact| #[trigger] trun::claimed(gcmp::seg_label::<tgl::TikvP>(gx::final_log(r), k), f) implies
-        rm::cmd_facts(cfg, r.recvd[x + 1][u]->Req_0, f) by {
-        assert(trun::claimed(gcmp::seg_label::<tgl::TikvP>(l1, k), f));
+    assert(gcmp::seg_label::<tgl::TikvP>(fin, k) == gcmp::seg_label::<tgl::TikvP>(l1, k));
+    assert(crate::ports::tikv::surface::asks::label_asked(cfg, gcmp::seg_label::<tgl::TikvP>(l1, k), cmd)); // [DS-W3]
+    lemma_host_mono(hs, 0, n);
+    if rm::slice_eff(hs[0].e.env(), cmd) {
+        assert forall|f: trun::Fact| #[trigger] trun::claimed(gcmp::seg_label::<tgl::TikvP>(fin, k), f) implies
+            rm::cmd_facts(cfg, cmd, f) by {
+            assert(trun::claimed(gcmp::seg_label::<tgl::TikvP>(l1, k), f));
+        }
+    }
+    (x, u)
+}
+
+/// [DS-W3] THE HOST'S RECEIVE RECORD PER REQUEST (`wide_run::rx_req`), for a run handed any commands: every segment
+/// that answers a request was recorded for a command, handed in at an earlier call, that asks for that request.
+proof fn lemma_host_rx_req<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Seq<int>, te: Seq<int>)
+    requires
+        host_run(hs), host_fresh(hs[0]),
+        ts.len() + 1 == hs.len(), te.len() == ts.len(), gx::timing_ok(host_trun(hs, ts, te)),
+    ensures crate::ports::tikv::surface::wide_run::rx_req(hs[0].e.cfg(), host_trun(hs, ts, te)),
+{
+    let r = host_trun(hs, ts, te);
+    lemma_host_shape(hs, ts, te);
+    assert forall|k: int| 0 <= k < gcmp::nsegs::<tgl::TikvP>(gx::final_log(r))
+        && crate::protocol::TiKV::msg_spec::req_of(gcmp::seg_label::<tgl::TikvP>(gx::final_log(r), k)) is Some implies
+        #[trigger] crate::ports::tikv::surface::wide_run::seg_asked(hs[0].e.cfg(), r, k) by {
+        lemma_seg_asked(hs, ts, te, k);
     }
 }
 
@@ -6687,11 +6765,13 @@ proof fn theorem_host_run<E: Engine, L: LockManager>(hs: Seq<Host<E, L>>, ts: Se
         gx::final_log(host_trun(hs, ts, te)) == hs[hs.len() - 1].e.log(),
         rm::rx_seg(hs[0].e.cfg(), host_trun(hs, ts, te)),
         rm::tx_ok(hs[0].e.cfg(), hs[0].e.id(), host_trun(hs, ts, te)),
+        crate::ports::tikv::surface::wide_run::rx_req(hs[0].e.cfg(), host_trun(hs, ts, te)), // [DS-W3]
 {
     let r = host_trun(hs, ts, te);
     let n = hs.len() - 1;
     let cfg = hs[0].e.cfg();
     lemma_host_shape(hs, ts, te);
+    lemma_host_rx_req(hs, ts, te);
     assert forall|k: int| 0 <= k < gcmp::nsegs::<tgl::TikvP>(gx::final_log(r)) implies #[trigger] rm::seg_served(cfg, r, k) by {
         lemma_seg_served(hs, ts, te, k);
     }
