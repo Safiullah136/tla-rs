@@ -259,7 +259,7 @@ pub proof fn lemma_w_retry(s0: ClusterState, s1: ClusterState, ctx: NodeContext,
     assert(cancellation_fixed(s1) == cancellation_fixed(s0));
     assert(w_view(s1, o) == w_view(s0, o));
     assert(view(s1).collections[c] == x);
-    assert forall|y: m::Coll| qa::on_coll(view(s1), c, y) == qa::on_coll(g0, c, y) by {
+    assert forall|y: m::Coll| #[trigger] qa::on_coll(view(s1), c, y) == qa::on_coll(g0, c, y) by {
         lemma_on_coll_twice(g0, c, x, y);
     }
     lemma_on_coll_twice(g0, c, x, x);
