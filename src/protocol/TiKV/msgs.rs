@@ -195,20 +195,24 @@ pub open spec fn claims(l: TLabel, f: MFact) -> bool {
 pub open spec fn req_of(l: TLabel) -> Option<Req> {
     if !msg_label(l) { None } else {
         match l.action {
-            // [M3-d] the hosts' logs open these two cases as before
-            Action::Prewrite { txn, key } => if l.ev.decided_against { None } else { Some(Req::Prewrite { txn, key }) },
-            Action::PrewriteAsync { txn, key, .. } => if l.ev.decided_against || l.ev.fallen_back { None } else { Some(Req::PrewriteAsync { txn, key }) },
+            Action::Prewrite { txn, key } => Some(Req::Prewrite { txn, key }),
+            Action::PrewriteAsync { txn, key, .. } => Some(Req::PrewriteAsync { txn, key }),
             Action::CommitPrimary { txn } => if l.ev.ticket is Some { Some(Req::Commit { txn, ts: l.ev.ticket->Some_0 }) } else { None },
             Action::ResolveCommit { txn, key } => if l.ev.commit is Some { Some(Req::CommitKey { txn, ts: l.ev.commit->Some_0, key }) } else { None },
             Action::ObserveStatus { txn } => Some(Req::Status { txn }),
             Action::PushMin { txn, .. } => Some(Req::Status { txn }),
-            // [M3-b] under a fence the request is `RollbackFenced`, not in the hosts' logs yet: the segment opens as before
-            Action::AbortPrimary { txn } => if l.ev.fenced || l.ev.not_all_mins { None } else { Some(Req::Status { txn }) },
+            // [M3] the rollback of the primary: on a status request, under a fence, or after a fallback (one ground a
+            // request)
+            Action::AbortPrimary { txn } =>
+                if l.ev.fenced && l.ev.not_all_mins { None }
+                else if l.ev.fenced { Some(Req::RollbackFenced { txn }) }
+                else if l.ev.not_all_mins { Some(Req::RollbackSync { txn }) }
+                else { Some(Req::Status { txn }) },
             Action::FenceSecondary { txn, .. } => Some(Req::Status { txn }),
             Action::ReadKey { read } => Some(Req::Read { ts: read.ts, key: read.key }),
             Action::ResolveAbort { txn, key } => Some(Req::Rollback { txn, key }),
             Action::AcquirePessimistic { txn, key, .. } => Some(Req::Lock { txn, key }),
-            // [M3] the decision's request is not in the hosts' logs yet (dist-spec.md §7.10): its segment opens as before
+            Action::DecideAsync { txn, ts } => Some(Req::Decide { txn, ts }), // [M3]
             _ => None,
         }
     }

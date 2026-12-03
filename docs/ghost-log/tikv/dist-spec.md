@@ -442,8 +442,8 @@ transaction is settled, or a key acknowledged *neither* way carries a fence.
 
 **Scope.** The acknowledgement is of the `PrewriteAsync` action: a key converted from a pessimistic lock
 (`PrewritePessimisticAsync`, a store's own step here) is not acknowledged, so a transaction with one is
-decided under `Assumed` as before. On the code side the decision's segment still opens as before (`req_of`
-gives no request for `DecideAsync`): binding it to the `Recv` of a `Decide` is M6b's work for one more label.
+decided under `Assumed` as before. On the code side (§7.6) the decision's segment opens with the `Recv` of its
+`Decide` since `req_of` names it (§7.12, last paragraph).
 
 ### 7.11 The fallback's commit timestamp, and the fence (M3-b)
 
@@ -462,7 +462,7 @@ that holds the reply sends `RollbackFenced{t}` to the primary; the primary store
 (`AbortPrimary` with the evidence `fenced`). From there the rollback is M2's: the primary tells `Aborted`,
 and the secondaries are rolled back on that reply.
 
-As in §7.10, `RollbackFenced` is not in the hosts' logs yet. A secondary's rollback on the fence alone and the
+A secondary's rollback on the fence alone and the
 primary's rollback after a fallback are §7.12.
 
 ### 7.12 The rest of the rollbacks and prewrites (M3-c, M3-d, M3-e)
@@ -496,6 +496,13 @@ aborted on its own status (`handle_local` asks that it has not aborted `t` alrea
 by the promise; and a cancelled transaction has nothing async at all (§7.9: for an optimistic transaction,
 which is why `sync_guard` asks for one), so the claim holds of it outright.
 
+**In the hosts' logs.** `req_of` (§7.6) names the request of every label of these steps: `Decide` for
+`DecideAsync`; for `AbortPrimary`, `RollbackFenced` under a fence, `RollbackSync` after a fallback, `Status`
+otherwise; `Prewrite` / `PrewriteAsync` also over a rollback record and after a fallback. A host's segment is
+built from `req_of` (`ghost_log::opener`), so the stores' logs open these segments with the `Recv` of the
+request with no change to the port or its proofs. The run theorem's "every `Recv` was sent" (§7.6) is stated
+for the classic slice the run model covers, as before.
+
 **What is left under `Assumed`** after M3: the collections (M4), and a pessimistic lock's async conversion
 after a fallback. The pessimistic conversions are `Local` and are not acknowledged: a pessimistic transaction's commit timestamp, decision and
 cancellation are still the environment's (`Env`).
@@ -517,3 +524,4 @@ cancellation are still the environment's (`Env`).
 | 2026-12-03 | M3-b: `acks_kept` (one invariant for both kinds of acknowledgement), `issue_guard` after a fallback, `Rep::Fenced` / `fence_told` / `Req::RollbackFenced` (`AbortPrimary` under a fence) | `msg_locks` 16/0, `msg_spec` 11/0; whole crate 10,791/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 8/8 fail as they must (`m5-partial`, `m5-fence`, `m3-partial`, `m3-max` on the merged invariant; `m3b-mins`, `m3b-allasync`, `m3b-fence-sp`, `m3b-fence-origin`: a timestamp that does not cover an acknowledged minimum; a TSO timestamp for an all-async transaction; a fence claimed to outlive its collection; a rollback under a fence with no fence reply) |
 | 2026-12-03 | gate on `e44194a4` (M5-a, M5-b, M3-a, M3-b) | green, six jobs, 10,791/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-e44194a4`) |
 | 2026-12-03 | M3-c, M3-d, M3-e (§7.12): `Rollback` on a `Fenced` reply; prewrites over a rollback record and after a fallback by `handle_local`; `Req::RollbackSync` / `fell_back_told`. Model: `ResolveAbort` also of an uncommitted transaction below the safe point; a prewrite over a rollback record also of a fenced transaction | `safety` and `compose` 81/0, `msg_locks` 19/0, `msg_spec` 11/0; whole crate 10,794/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 7/7 fail as they must (`m3b-fence-sp`, `m3c-commit`, `m3d-record`, `m3d-fallback`, `m3e-ack`, `m3e-aborted`, `m3e-pess`) |
+| 2026-12-03 | `req_of` names the request of the M3 labels (`Decide`, `RollbackFenced`, `RollbackSync`, the prewrites over a rollback record / after a fallback): the hosts' segments open with its `Recv` | whole crate 10,794/0 at the default rlimit, 0 trigger notes; no change to the port |
