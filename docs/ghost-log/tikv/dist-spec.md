@@ -251,7 +251,7 @@ Two reads of the system's state therefore remain in the message steps by design:
 | M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed cases with M3 (§7.11 the fallback, §7.13 pessimistic) |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
 | M6b | the code side, the logs: a store's segment opens with the `Recv` of its request, and the log's certificate binds the label to it; every such `Recv` is a request the client node sent (§7.6) | done 2026-12-02 |
-| M6c | the run as a behaviour of `msg_spec.rs`; the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | first half done 2026-12-03 (§7.15): the run of either host is a behaviour of `msg_spec.rs`. Second half open: it changes the hosts' log format and needs a decision (§7.15) |
+| M6c | the run as a behaviour of `msg_spec.rs`; the client's sends and the stores' replies as `Send` records, so that TiKV instantiates the library's network run theorem as the Raft-family cases do | first half done 2026-12-03 (§7.15): the run of either host is a behaviour of `msg_spec.rs`. Second half not pursued (decided 2026-12-03, §7.15) |
 
 ### 7.5 The run theorem on the specification's messages (M6a)
 
@@ -581,7 +581,7 @@ For the hosts: `theorem_exec_tikv_msg_behavior` (`surface/msg_run.rs`, the seque
 `theorem_chosts_tikv_msg_behavior` (`storage/txn/sched_store.rs`, the concurrent host's), each under the
 premises of the run theorem on messages (§7.5, §7.7). Scope: the first slice, as those theorems.
 
-**The second half of M6c is open and needs a decision.** To instantiate the library's network run theorem
+**The second half of M6c is not pursued** (decided 2026-12-03: it would buy uniformity only). To instantiate the library's network run theorem
 (`ghost_log_run::theorem_run`) as the Raft-family cases do, three things would have to change:
 
 1. the composed state needs a network (the library's `in_net` must be kept by every step without reading
