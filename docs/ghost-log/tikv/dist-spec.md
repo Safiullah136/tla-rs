@@ -219,7 +219,7 @@ by the primary (M1); decided against, by the primary's `Aborted` reply or the cl
 | `AbortPrimary` | the plain case | of an async-locked primary (`not_all_mins`, `fenced`) |
 | `ResolveAbort` | on the primary's abort reply or the client's cancellation | justified by a fence alone |
 | `AcquirePessimistic` | yes | over a rollback record |
-| `DecideAsync` | | all |
+| `DecideAsync` | yes, for async prewrites acknowledged by message (§7.10) | a pessimistic lock's conversion among the keys |
 | `GcVersion`, `GcDelete`, `GcNeutral`, `GcFence` | | all (the safe point's value) |
 | `Collapse`, `PrewritePessimistic`, `PessimisticRollback`, `PrewritePessimisticAsync` (no fallback) | `Local`: no evidence | |
 
@@ -243,7 +243,7 @@ Two reads of the system's state therefore remain in the message steps by design:
 |---|---|---|
 | M1 | the network, `Send` / `Handle`, four facts, the refinement | done 2026-12-02 |
 | M2 | a decision against a transaction by message: the primary's `Aborted` reply and the client's cancellation; `ResolveAbort`; the pessimistic lock request | done 2026-12-02 |
-| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | open: needs the scheduling argument |
+| M3 | the async-commit claims (third kind): prewrite replies carrying minima, the fallback, the fence; `DecideAsync`, `AbortPrimary` of an async-locked primary | M3-a done 2026-12-03: the minima in the replies and the decision by message (§7.10); no scheduling argument was needed |
 | M4 | the GC safe point's value by message; the four collections | open: restates `ev_ok` for the collections in `compose.rs` |
 | M5 | the environment node's claims from replies (third kind): `IssueCommit` and `Cancel` from the prewrite replies | M5-a done 2026-12-03: the client's commit timestamp, classic prewrites (§7.8); M5-b done 2026-12-03: `Cancel` as the client's own step (§7.9); the mixed (fallback, pessimistic) cases open |
 | M6a | the code side, the run theorem: `req_ok` derived from the network's premise and the client's send guard `can_send_at` (§7.5) | done 2026-12-02 |
@@ -394,6 +394,51 @@ record `issued` and the requests it sent, and the model's `Cancel` is enabled wh
 cancelled by `Abandon`; in TiKV those end by a commit, or by the primary's rollback through `Status` (the
 async case is M3).
 
+### 7.10 The async decision by message (M3-a)
+
+`DecideAsync{t, ts}` claims that every key of `t` is locked by `t` with a minimum, that `ts` is the largest of
+them, that `t` is not cancelled and that `ts` is at or above `t`'s floor. The same two observations as §7.8
+carry it, and the decision needs no step of the environment at all: the client computes `ts` from the replies.
+
+**The replies.** A store acknowledges an async prewrite with the minimum it recorded
+(`Rep::PrewrittenAsync{t, k, min}`). Together the acknowledgements say `msg_locks::mins_kept`: the acknowledged
+locks all stand with the minima acknowledged, or `t` is settled, or a key *not* acknowledged carries a fence.
+Kept by every action (`lemma_mins_kept_stable`); a new acknowledgement joins (`lemma_mins_kept_reply`).
+
+**The request.** A client that holds an acknowledgement for every key, `ts` the largest minimum among them
+(`decide_guard`: the replies, and its own sends), sends `Decide{t, ts}`. What the request says is
+`msg_locks::async_ready`:
+
+> every key of `t` is locked by `t` with a minimum and `ts` is their maximum, or `t` is settled (aborted,
+> committed, cancelled, below the safe point).
+
+It holds when sent (`lemma_decide_ready`: with every key acknowledged the fence case is empty) and stays true
+(`lemma_async_ready_stable`: a lock of `t` goes only by one of the four).
+
+**The primary store** refutes the four on its way to the decision (`lemma_handle_ev_ok`):
+
+| Escape | Refuted by |
+|---|---|
+| aborted, committed | the store's own status of `t` (the action's guard) |
+| below the safe point | the store's own lock of `t` on the primary: a standing lock is above the safe point |
+| cancelled | the client's discipline (§7.9), as two invariants: a cancelled transaction has no async prewrite request; a decision request is of a transaction with one |
+
+The floor is the store's own too: its primary lock carries it, and the store checks the decision against the
+lock's minimum (`handle_local`, TiKV's `commit_ts >= lock.min_commit_ts`). `handle_local` is the one thing
+`Handle` reads beyond the action's guard, and it is of the acting store's own state.
+
+For the third row the environment's `Env{Cancel}` got the guard `Abandon` already had: no cancellation of a
+transaction an async prewrite was requested for.
+
+So an async commit is by message end to end: `Send(PrewriteAsync)`, `Handle` (acknowledged with the
+minimum), `Send(Decide)`, `Handle` (`DecideAsync` at the primary), then the status and the commits of the
+keys as for any transaction (`Status`, `Committed`, `CommitKey`).
+
+**Scope.** The acknowledgement is of the `PrewriteAsync` action: a key converted from a pessimistic lock
+(`PrewritePessimisticAsync`, a store's own step here) is not acknowledged, so a transaction with one is
+decided under `Assumed` as before. On the code side the decision's segment still opens as before (`req_of`
+gives no request for `DecideAsync`): binding it to the `Recv` of a `Decide` is M6b's work for one more label.
+
 ## 8. Records
 
 | Date | What | Check |
@@ -407,3 +452,4 @@ async case is M3).
 | 2026-12-03 | gate on `4c416509` (CIO-1, CIO-2) | green, six jobs, 10,774/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-4c416509`) |
 | 2026-12-03 | M5-a: `msg_locks.rs` (`locks_kept`, `ticket_good`, `lemma_issue_void`), `Issue` / `IssueVoid` and `Rep::Prewritten` in `msg_spec.rs` | `msg_locks` 6/0, `msg_spec` 11/0, `msg_run` unchanged, at the default rlimit, 0 trigger notes; negative controls 7/7 fail as they must (`scripts/tikv_msg_negative_controls.sh nc2 nc3 m5-partial m5-twice m5-aborted m5-fence m5-escape`: a timestamp issued without every acknowledgement; a second timestamp; the ticket claimed whatever became of the transaction; the locks claimed whatever fence stands; an escape the primary cannot refute) |
 | 2026-12-03 | M5-b: `Abandon` (the client's `Cancel`), `Req::PrewriteAsync` apart from `Req::Prewrite`, `async_ok`; the model's `Cancel` guard widened to "begun and not committed" | `msg_locks` 8/0, `msg_spec` 11/0, `safety` 37/0; whole crate 10,783/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative controls 3/3 fail as they must (`m5b-async`, `m5b-issued`, `m5b-origin`: cancelling after an async prewrite request; cancelling after a timestamp was issued; an async prewrite with no request) |
+| 2026-12-03 | M3-a: `Rep::PrewrittenAsync`, `mins_kept`, `Req::Decide` / `async_ready`, `handle_local`, the guard on `Env{Cancel}` | `msg_locks` 14/0, `msg_spec` 11/0 at the default rlimit, 0 trigger notes; negative controls 6/6 fail as they must (`m3-partial`, `m3-max`, `m3-fence`, `m3-cancel`, `m3-floor`, `m3-origin`: a decision without every acknowledgement; a timestamp that is none of the minima; the acknowledgements claimed whatever fence stands; a cancellation after an async prewrite request; no check against the primary lock; a decision by a client that asked for no async prewrite); whole crate 10,789/0, 0 trigger notes |

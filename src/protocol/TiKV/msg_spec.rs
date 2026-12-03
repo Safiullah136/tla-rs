@@ -67,6 +67,29 @@ pub open spec fn can_send(cfg: TCfg, ms: MsgState, m: Req) -> bool {
     can_send_at(cfg, ms.ds.env, |r: Rep| ms.reps.contains(r), m)
         // [M5] a commit request with a timestamp the client was issued, whether or not it became the ticket
         || (m matches Req::Commit { txn, ts } && ms.ds.env.initial_floor.dom().contains(txn) && ms.issued.contains((txn, ts)))
+        // [M3] the async decision
+        || (m matches Req::Decide { txn, ts } && decide_guard(cfg, ms, txn, ts))
+}
+
+/// [M3] What a client reads before it sends the async decision: the environment node's own state (the transaction
+/// begun), its own sends (it asked for async prewrites, so it did not cancel) and the replies (every key's async
+/// prewrite acknowledged, `ts` the largest minimum). Nothing of a store's state, and no timestamp from the TSO.
+pub open spec fn decide_guard(cfg: TCfg, ms: MsgState, t: int, ts: int) -> bool {
+    &&& ms.ds.env.initial_floor.dom().contains(t)
+    &&& async_req(ms.reqs, t)
+    &&& decide_ready(cfg.c, ms.reps, t, ts)
+}
+
+/// [M3] What a store checks on its own state, beyond the action's guard, when it acts on a request: the decision's
+/// timestamp against the minimum its primary lock carries (TiKV's `commit_ts >= lock.min_commit_ts`).
+pub open spec fn handle_local(cfg: TCfg, s: NodeState, a: Action) -> bool {
+    match a {
+        Action::DecideAsync { txn: t, ts } => {
+            let p = cfg.c[t].primary;
+            s.locks.dom().contains(p) && s.locks[p] == t && s.lock_min.dom().contains(p) && ts >= s.lock_min[p]
+        },
+        _ => true,
+    }
 }
 
 /// [M5] What a client reads before it asks the TSO for a commit timestamp: the environment node's own state (the
@@ -141,7 +164,7 @@ pub open spec fn sp_promise(g: State, l: TLabel) -> bool {
 /// A commit timestamp can be replaced, but only once the transaction's floor has passed it (`IssueCommit`'s guard), and
 /// the floor never comes back: the request says "this is `t`'s ticket, or it is below `t`'s floor". A store that finds
 /// it at or above the floor (the primary's lock carries the floor) knows it is the ticket.
-pub open spec fn good(s: State, f: MFact) -> bool {
+pub open spec fn good(c: Config, s: State, f: MFact) -> bool {
     match f {
         MFact::Begun(t) => s.lower.dom().contains(t),
         MFact::Snap(ts) => s.snapshots.contains(ts),
@@ -149,6 +172,8 @@ pub open spec fn good(s: State, f: MFact) -> bool {
         MFact::Ticket(t, ts) => ticket_good(s, t, ts),
         MFact::Commit(t, c) => s.commit_auth.dom().contains(t) && s.commit_auth[t] == c,
         MFact::Against(t) => s.abort_auth.contains(t) || s.cancelled.contains(t),
+        // [M3] the keys' async locks and their maximum, or no decision can be made any more
+        MFact::AsyncReady(t, ts) => async_ready(c, s, t, ts),
     }
 }
 
@@ -161,12 +186,13 @@ pub proof fn lemma_abort_auth_kept(c: Config, s: State, a: Action, t: int)
 
 /// Every action of the transaction model keeps what a sent message says.
 pub proof fn lemma_good_stable(c: Config, s: State, a: Action, f: MFact)
-    requires config_ok(c), inv(c, s), enabled(c, s, a), good(s, f),
-    ensures good(apply(c, s, a), f),
+    requires config_ok(c), inv(c, s), enabled(c, s, a), good(c, s, f),
+    ensures good(c, apply(c, s, a), f),
 {
     let n = apply(c, s, a);
     match f {
         MFact::Ticket(t, ts) => { lemma_ticket_good_stable(c, s, a, t, ts); },
+        MFact::AsyncReady(t, ts) => { lemma_async_ready_stable(c, s, a, t, ts); },
         MFact::Begun(t) => { lemma_step_keeps_fact(c, s, a, Fact::Begun(t)); },
         MFact::Snap(ts) => { lemma_step_keeps_fact(c, s, a, Fact::Snap(ts)); },
         MFact::Commit(t, v) => { lemma_step_keeps_fact(c, s, a, Fact::Commit(t, v)); },
@@ -178,12 +204,14 @@ pub proof fn lemma_good_stable(c: Config, s: State, a: Action, f: MFact)
 }
 
 /// What a reply says.
-pub open spec fn rep_true(s: State, r: Rep) -> bool {
+pub open spec fn rep_true(c: Config, s: State, r: Rep) -> bool {
     match r {
-        Rep::Committed { txn: t, ts } => good(s, MFact::Commit(t, ts)),
+        Rep::Committed { txn: t, ts } => good(c, s, MFact::Commit(t, ts)),
         Rep::Aborted { txn: t } => s.abort_auth.contains(t),
         // [M5] an acknowledgement says nothing that stays true by itself; together they say `locks_kept`
         Rep::Prewritten { .. } => true,
+        // [M3] the same: together they say `mins_kept`
+        Rep::PrewrittenAsync { .. } => true,
     }
 }
 
@@ -221,6 +249,8 @@ pub open spec fn reps_after(reps: Set<Rep>, a: Action, post: NodeState) -> Set<R
             else if post.abort_auth.contains(t) { reps.insert(Rep::Aborted { txn: t }) } else { reps },
         // [M5] a classic prewrite is acknowledged
         Action::Prewrite { txn: t, key: k } => reps.insert(Rep::Prewritten { txn: t, key: k }),
+        // [M3] an async prewrite is acknowledged with the minimum it recorded
+        Action::PrewriteAsync { txn: t, key: k, min } => reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min }),
         _ => reps,
     }
 }
@@ -260,6 +290,7 @@ pub open spec fn msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabel) -
             &&& msg_label(lab)
             &&& forall|f: MFact| #[trigger] claims(lab, f) ==> req_facts(cfg, m, f)
             &&& sp_promise(abs(cfg, ms.ds), lab)
+            &&& handle_local(cfg, node_at(ms.ds, i), a) // [M3]
             &&& node_action(cfg, i, node_at(ms.ds, i), node_at(ms_.ds, i), a, ev)
             &&& ms_.ds == update_node(ms.ds, i, node_at(ms_.ds, i))
             &&& ms_.reqs == ms.reqs && ms_.issued == ms.issued
@@ -273,6 +304,8 @@ pub open spec fn msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabel) -
         },
         MsgLabel::Env { action: a, ev } => {
             &&& dist_step(cfg, ms.ds, ms_.ds, DistLabel { node: cfg.n, action: a, ev })
+            // [M3] a client that asked for an async prewrite of a transaction does not cancel it
+            &&& (a matches Action::Cancel { txn } ==> !async_req(ms.reqs, txn))
             &&& ms_.reqs == ms.reqs && ms_.reps == ms.reps
             // [M5] a commit timestamp issued on the environment's claims is the client's too
             &&& ms_.issued == issued_after(ms.issued, a)
@@ -332,20 +365,25 @@ pub proof fn lemma_issue_always(cfg: TCfg, ms: MsgState, t: int, ts: int)
 
 pub open spec fn msg_inv(cfg: TCfg, ms: MsgState) -> bool {
     &&& dist_inv(cfg, ms.ds)
-    &&& forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) ==> good(abs(cfg, ms.ds), f)
-    &&& forall|r: Rep| #[trigger] ms.reps.contains(r) ==> rep_true(abs(cfg, ms.ds), r)
+    &&& forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) ==> good(cfg.c, abs(cfg, ms.ds), f)
+    &&& forall|r: Rep| #[trigger] ms.reps.contains(r) ==> rep_true(cfg.c, abs(cfg, ms.ds), r)
     // [M5] the prewrite acknowledgements, together; the issued commit timestamps; the TSO's tickets are among them
     &&& forall|t: int| #[trigger] locks_kept(abs(cfg, ms.ds), ms.reps, t)
     &&& forall|p: (int, int)| #[trigger] ms.issued.contains(p) ==> ticket_good(abs(cfg, ms.ds), p.0, p.1)
     &&& tickets_issued(abs(cfg, ms.ds), ms.issued)
     // [M5-b] nothing async of a transaction unless a request for it was sent
     &&& forall|t: int| #[trigger] async_ok(cfg, abs(cfg, ms.ds), ms.reqs, t)
+    // [M3] the async prewrite acknowledgements, together; a cancelled transaction has no async prewrite request; a
+    // decision request is of a transaction with one
+    &&& forall|t: int| #[trigger] mins_kept(abs(cfg, ms.ds), ms.reps, t)
+    &&& forall|t: int| #[trigger] abs(cfg, ms.ds).cancelled.contains(t) ==> !async_req(ms.reqs, t)
+    &&& forall|t: int, ts: int| #[trigger] ms.reqs.contains(Req::Decide { txn: t, ts }) ==> async_req(ms.reqs, t)
 }
 
 /// A request a client may send says what is true.
 pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
     requires tcfg_ok(cfg), msg_inv(cfg, ms), can_send(cfg, ms, m), req_facts(cfg, m, f),
-    ensures good(abs(cfg, ms.ds), f),
+    ensures good(cfg.c, abs(cfg, ms.ds), f),
 {
     let g = global(cfg, ms.ds);
     lemma_global_chars(cfg, ms.ds);
@@ -368,15 +406,21 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
         },
         Req::CommitKey { txn: t, ts, .. } => {
             assert(ms.reps.contains(Rep::Committed { txn: t, ts }));
-            assert(rep_true(g, Rep::Committed { txn: t, ts }));
+            assert(rep_true(cfg.c, g, Rep::Committed { txn: t, ts }));
         },
         Req::Prewrite { txn: t, .. } => { assert(g.lower.dom().contains(t)); },
         Req::Status { txn: t } => { assert(g.lower.dom().contains(t)); },
         Req::Lock { txn: t, .. } => { assert(g.lower.dom().contains(t)); },
         Req::PrewriteAsync { txn: t, .. } => { assert(g.lower.dom().contains(t)); },
+        Req::Decide { txn: t, ts } => {
+            assert(decide_guard(cfg, ms, t, ts));
+            assert(g.lower.dom().contains(t));
+            assert(mins_kept(g, ms.reps, t));
+            lemma_decide_ready(cfg.c, g, ms.reps, t, ts);
+        },
         Req::Read { ts, .. } => {},
         Req::Rollback { txn: t, .. } => {
-            if ms.reps.contains(Rep::Aborted { txn: t }) { assert(rep_true(g, Rep::Aborted { txn: t })); }
+            if ms.reps.contains(Rep::Aborted { txn: t }) { assert(rep_true(cfg.c, g, Rep::Aborted { txn: t })); }
         },
     }
 }
@@ -388,8 +432,10 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
         tcfg_ok(cfg), dist_inv(cfg, ds), is_store(cfg, i),
         local_cert(cfg, i, node_at(ds, i), s_, l),
         msg_label(l),
-        forall|f: MFact| #[trigger] claims(l, f) ==> good(abs(cfg, ds), f),
+        forall|f: MFact| #[trigger] claims(l, f) ==> good(cfg.c, abs(cfg, ds), f),
         sp_promise(abs(cfg, ds), l),
+        handle_local(cfg, node_at(ds, i), l.action),
+        l.action matches Action::DecideAsync { txn, .. } ==> !abs(cfg, ds).cancelled.contains(txn),
     ensures ev_ok(cfg, abs(cfg, ds), l),
 {
     let g = global(cfg, ds);
@@ -397,24 +443,24 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
     assert(node_at(ds, i) == s);
     lemma_global_chars(cfg, ds);
     match l.action {
-        Action::Prewrite { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t))); },
-        Action::PrewriteAsync { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t))); },
-        Action::ObserveStatus { txn: t } => { assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t))); },
-        Action::AbortPrimary { txn: t } => { assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t))); },
-        Action::PushMin { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t))); },
-        Action::FenceSecondary { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t))); },
-        Action::ReadKey { read: r } => { assert(claims(l, MFact::Snap(r.ts)) ==> good(g, MFact::Snap(r.ts))); },
+        Action::Prewrite { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::PrewriteAsync { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::ObserveStatus { txn: t } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::AbortPrimary { txn: t } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::PushMin { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::FenceSecondary { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
+        Action::ReadKey { read: r } => { assert(claims(l, MFact::Snap(r.ts)) ==> good(cfg.c, g, MFact::Snap(r.ts))); },
         Action::ResolveCommit { txn: t, .. } => {
             if l.ev.commit is Some { assert(claims(l, MFact::Commit(t, l.ev.commit->Some_0))); }
         },
-        Action::ResolveAbort { txn: t, .. } => { assert(claims(l, MFact::Against(t)) ==> good(g, MFact::Against(t))); },
-        Action::AcquirePessimistic { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t))); },
+        Action::ResolveAbort { txn: t, .. } => { assert(claims(l, MFact::Against(t)) ==> good(cfg.c, g, MFact::Against(t))); },
+        Action::AcquirePessimistic { txn: t, .. } => { assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t))); },
         Action::CommitPrimary { txn: t } => {
-            assert(claims(l, MFact::Begun(t)) ==> good(g, MFact::Begun(t)));
+            assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t)));
             let p = cfg.c[t].primary;
             let ts = l.ev.ticket->Some_0;
             assert(claims(l, MFact::Ticket(t, ts)));
-            assert(good(g, MFact::Ticket(t, ts)));
+            assert(good(cfg.c, g, MFact::Ticket(t, ts)));
             // the primary's lock carries the floor (`partition_ok`), and the store found the ticket at or above it
             assert(s.locks.dom().contains(p) && s.locks[p] == t);
             assert(lock_min_ok(cfg, ds, i, p));
@@ -431,6 +477,29 @@ pub proof fn lemma_handle_ev_ok(cfg: TCfg, ds: DistState, i: int, l: TLabel, s_:
             assert(g.locks[p] == t);
             assert(t > g.safe_point);
             assert(g.tickets.dom().contains(t) && g.tickets[t] == ts);
+        },
+        // [M3] the decision: the request says `async_ready`; the primary refutes its escapes on its own state
+        Action::DecideAsync { txn: t, ts } => {
+            assert(claims(l, MFact::Begun(t)) ==> good(cfg.c, g, MFact::Begun(t)));
+            let p = cfg.c[t].primary;
+            assert(claims(l, MFact::AsyncReady(t, ts)));
+            assert(good(cfg.c, g, MFact::AsyncReady(t, ts)));
+            assert(async_ready(cfg.c, g, t, ts));
+            assert(!g.aborted.contains(t) && !g.commits.dom().contains(t));
+            assert(cfg.c[t].keys.contains(p));
+            assert(hosted(cfg, p) && home_of(cfg, p) == i);
+            assert(ds.stores[home_of(cfg, p)] == s);
+            assert(ds.stores[home_of(cfg, p)].locks.dom().contains(p));
+            assert(g.locks.dom().contains(p));
+            assert(g.locks[p] == ds.stores[home_of(cfg, p)].locks[p]);
+            assert(g.locks[p] == t);
+            assert(t > g.safe_point);
+            assert(!settled(g, t));
+            assert(all_locked(cfg.c, g, t) && all_mins(cfg.c, g, t) && max_min(cfg.c, g, t, ts));
+            // the primary's lock carries the floor
+            assert(lock_min_ok(cfg, ds, i, p));
+            assert(g.lower[t] == lower_of(cfg, ds, t));
+            assert(ts >= g.lower[t]);
         },
         _ => {},
     }
@@ -457,12 +526,15 @@ pub proof fn lemma_msg_init(cfg: TCfg)
 proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
     requires tcfg_ok(cfg), msg_inv(cfg, ms), dist_step(cfg, ms.ds, ds_, dl),
         dl.action matches Action::PrewriteAsync { txn, key, .. } ==> ms.reqs.contains(Req::PrewriteAsync { txn, key }),
+        dl.action matches Action::Cancel { txn } ==> !async_req(ms.reqs, txn),
     ensures
+        forall|t: int| #[trigger] mins_kept(abs(cfg, ds_), ms.reps, t),
+        forall|t: int| #[trigger] abs(cfg, ds_).cancelled.contains(t) ==> !async_req(ms.reqs, t),
         forall|t: int| #[trigger] async_ok(cfg, abs(cfg, ds_), ms.reqs, t),
         dist_inv(cfg, ds_),
         step(cfg.c, abs(cfg, ms.ds), abs(cfg, ds_), dl.action),
-        forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) ==> good(abs(cfg, ds_), f),
-        forall|r: Rep| #[trigger] ms.reps.contains(r) ==> rep_true(abs(cfg, ds_), r),
+        forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) ==> good(cfg.c, abs(cfg, ds_), f),
+        forall|r: Rep| #[trigger] ms.reps.contains(r) ==> rep_true(cfg.c, abs(cfg, ds_), r),
         forall|t: int| #[trigger] locks_kept(abs(cfg, ds_), ms.reps, t),
         forall|p: (int, int)| #[trigger] ms.issued.contains(p) ==> ticket_good(abs(cfg, ds_), p.0, p.1),
         tickets_issued(abs(cfg, ds_), issued_after(ms.issued, dl.action)),
@@ -478,6 +550,13 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
         lemma_ticket_good_stable(cfg.c, g, dl.action, p.0, p.1);
     }
     lemma_tickets_issued_stable(cfg.c, g, dl.action, ms.issued);
+    assert forall|t: int| #[trigger] mins_kept(abs(cfg, ds_), ms.reps, t) by {
+        assert(mins_kept(g, ms.reps, t));
+        lemma_mins_kept_stable(cfg.c, g, dl.action, ms.reps, t);
+    }
+    assert forall|t: int| #[trigger] abs(cfg, ds_).cancelled.contains(t) implies !async_req(ms.reqs, t) by {
+        if !g.cancelled.contains(t) { assert(dl.action == Action::Cancel { txn: t }); }
+    }
     lemma_global_chars(cfg, ms.ds);
     assert forall|t: int| #[trigger] async_ok(cfg, abs(cfg, ds_), ms.reqs, t) by {
         assert(async_ok(cfg, g, ms.reqs, t));
@@ -494,15 +573,16 @@ proof fn lemma_msgs_kept(cfg: TCfg, ms: MsgState, ds_: DistState, dl: DistLabel)
             _ => { if async_free(g, t) { lemma_async_free_stable(cfg.c, g, dl.action, t); } },
         }
     }
-    assert forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) implies good(abs(cfg, ds_), f) by {
+    assert forall|m: Req, f: MFact| ms.reqs.contains(m) && #[trigger] req_facts(cfg, m, f) implies good(cfg.c, abs(cfg, ds_), f) by {
         lemma_good_stable(cfg.c, g, dl.action, f);
     }
-    assert forall|r: Rep| #[trigger] ms.reps.contains(r) implies rep_true(abs(cfg, ds_), r) by {
-        assert(rep_true(g, r));
+    assert forall|r: Rep| #[trigger] ms.reps.contains(r) implies rep_true(cfg.c, abs(cfg, ds_), r) by {
+        assert(rep_true(cfg.c, g, r));
         match r {
             Rep::Committed { txn: t, ts } => { lemma_good_stable(cfg.c, g, dl.action, MFact::Commit(t, ts)); },
             Rep::Aborted { txn: t } => { lemma_abort_auth_kept(cfg.c, g, dl.action, t); },
             Rep::Prewritten { .. } => {},
+            Rep::PrewrittenAsync { .. } => {},
         }
     }
 }
@@ -519,7 +599,7 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
 {
     match l {
         MsgLabel::Send(m) => {
-            assert forall|m2: Req, f: MFact| ms_.reqs.contains(m2) && #[trigger] req_facts(cfg, m2, f) implies good(abs(cfg, ms_.ds), f) by {
+            assert forall|m2: Req, f: MFact| ms_.reqs.contains(m2) && #[trigger] req_facts(cfg, m2, f) implies good(cfg.c, abs(cfg, ms_.ds), f) by {
                 if m2 == m { lemma_send_good(cfg, ms, m, f); }
             }
             assert forall|t: int| #[trigger] async_ok(cfg, abs(cfg, ms_.ds), ms_.reqs, t) by {
@@ -528,6 +608,16 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                     let k = choose|k: int| #[trigger] ms.reqs.contains(Req::PrewriteAsync { txn: t, key: k });
                     assert(ms_.reqs.contains(Req::PrewriteAsync { txn: t, key: k }));
                 }
+            }
+            // [M3]
+            lemma_global_chars(cfg, ms.ds);
+            assert forall|t: int| #[trigger] abs(cfg, ms_.ds).cancelled.contains(t) implies !async_req(ms_.reqs, t) by {
+                lemma_async_req_sent(ms.reqs, m, t);
+                assert(ms.ds.env.cancelled.contains(t));
+            }
+            assert forall|t: int, ts: int| #[trigger] ms_.reqs.contains(Req::Decide { txn: t, ts }) implies async_req(ms_.reqs, t) by {
+                lemma_async_req_sent(ms.reqs, m, t);
+                if !ms.reqs.contains(Req::Decide { txn: t, ts }) { assert(decide_guard(cfg, ms, t, ts)); }
             }
         },
         MsgLabel::Issue { txn: t, ts } => {
@@ -580,9 +670,16 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
         MsgLabel::Handle { node: i, req: m, action: a, ev } => {
             let lab = TLabel { action: a, ev };
             let post = node_at(ms_.ds, i);
-            assert forall|f: MFact| #[trigger] claims(lab, f) implies good(abs(cfg, ms.ds), f) by {
+            assert forall|f: MFact| #[trigger] claims(lab, f) implies good(cfg.c, abs(cfg, ms.ds), f) by {
                 assert(req_facts(cfg, m, f));
             }
+            // [M3] a decision request is of a transaction its client did not cancel
+            if a is DecideAsync {
+                let t = a->DecideAsync_txn;
+                assert(m == Req::Decide { txn: t, ts: a->DecideAsync_ts });
+                assert(async_req(ms.reqs, t));
+            }
+            assert(!(a is Cancel));
             lemma_handle_ev_ok(cfg, ms.ds, i, lab, post);
             let dl = DistLabel { node: i, action: a, ev };
             assert(dist_step(cfg, ms.ds, ms_.ds, dl));
@@ -605,13 +702,34 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                         if post.commit_auth.dom().contains(u) { lemma_locks_kept_other(g_, ms.reps, Rep::Committed { txn: u, ts: post.commit_auth[u] }, t); }
                         else if post.abort_auth.contains(u) { lemma_locks_kept_other(g_, ms.reps, Rep::Aborted { txn: u }, t); }
                     },
+                    Action::PrewriteAsync { txn: u, key: k, min } => { lemma_locks_kept_other(g_, ms.reps, Rep::PrewrittenAsync { txn: u, key: k, min }, t); },
+                    _ => {},
+                }
+            }
+            // [M3] and the async acknowledgement
+            assert forall|t: int| #[trigger] mins_kept(g_, ms_.reps, t) by {
+                assert(mins_kept(g_, ms.reps, t));
+                match a {
+                    Action::PrewriteAsync { txn: u, key: k, min } => {
+                        if u == t {
+                            assert(mins_kept(abs(cfg, ms.ds), ms.reps, t));
+                            lemma_mins_kept_reply(cfg.c, abs(cfg, ms.ds), ms.reps, t, k, min);
+                        } else {
+                            lemma_mins_kept_other(g_, ms.reps, Rep::PrewrittenAsync { txn: u, key: k, min }, t);
+                        }
+                    },
+                    Action::Prewrite { txn: u, key: k } => { lemma_mins_kept_other(g_, ms.reps, Rep::Prewritten { txn: u, key: k }, t); },
+                    Action::ObserveStatus { txn: u } => {
+                        if post.commit_auth.dom().contains(u) { lemma_mins_kept_other(g_, ms.reps, Rep::Committed { txn: u, ts: post.commit_auth[u] }, t); }
+                        else if post.abort_auth.contains(u) { lemma_mins_kept_other(g_, ms.reps, Rep::Aborted { txn: u }, t); }
+                    },
                     _ => {},
                 }
             }
             // the reply the step sends says what the primary now holds
-            assert forall|r: Rep| #[trigger] ms_.reps.contains(r) implies rep_true(abs(cfg, ms_.ds), r) by {
+            assert forall|r: Rep| #[trigger] ms_.reps.contains(r) implies rep_true(cfg.c, abs(cfg, ms_.ds), r) by {
                 if ms.reps.contains(r) {
-                    assert(rep_true(abs(cfg, ms_.ds), r));
+                    assert(rep_true(cfg.c, abs(cfg, ms_.ds), r));
                 } else {
                     match a {
                         Action::ObserveStatus { txn: t } => {
@@ -631,6 +749,7 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
                             }
                         },
                         Action::Prewrite { .. } => {},
+                        Action::PrewriteAsync { .. } => {},
                         _ => { assert(false); },
                     }
                 }
@@ -640,6 +759,7 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
             lemma_no_ev_ok(cfg, abs(cfg, ms.ds), a);
             let dl = DistLabel { node: i, action: a, ev: no_ev() };
             assert(dist_step(cfg, ms.ds, ms_.ds, dl));
+            assert(!(a is Cancel));
             lemma_msgs_kept(cfg, ms, ms_.ds, dl);
             assert(!(a is IssueCommit));
         },
@@ -647,6 +767,7 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
             lemma_msgs_kept(cfg, ms, ms_.ds, DistLabel { node: cfg.n, action: a, ev });
         },
         MsgLabel::Assumed(dl) => {
+            assert(!(dl.action is Cancel));
             lemma_msgs_kept(cfg, ms, ms_.ds, dl);
             assert(!(dl.action is IssueCommit));
         },

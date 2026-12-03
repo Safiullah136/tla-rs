@@ -43,6 +43,18 @@ run m5b-async protocol/TiKV/msg_spec.rs "a='    &&& !async_req(ms.reqs, t)\n}'; 
 run m5b-issued protocol/TiKV/msg_spec.rs "a='    &&& forall|ts0: int| !#[trigger] ms.issued.contains((t, ts0))\n    &&& !async_req(ms.reqs, t)'; assert s.count(a)==1; s=s.replace(a,'    &&& !async_req(ms.reqs, t)')" "--verify-module protocol::TiKV::msg_spec"
 # [M5-b] a store prewrites a key as an async commit with no request for it
 run m5b-origin protocol/TiKV/msg_spec.rs "a='            &&& assumed_req(ms.reqs, dl.action) // [M5-b]\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
+# [M3] the client decides without every key's async prewrite acknowledged
+run m3-partial protocol/TiKV/msg_locks.rs "a='    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> acked_le(reps, t, k, ts)\n    &&& exists'; assert s.count(a)==1; s=s.replace(a,'    &&& exists')" "--verify-module protocol::TiKV::msg_locks"
+# [M3] the decided timestamp is above the acknowledged minima but is none of them
+run m3-max protocol/TiKV/msg_locks.rs "a='    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: ts })\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_locks"
+# [M3] the acknowledgements claimed whatever fence stands
+run m3-fence protocol/TiKV/msg_locks.rs "a='    exists|k: int| #[trigger] s.fence.contains((t, k)) && !acked_async(reps, t, k)\n}'; assert s.count(a)==1; s=s.replace(a,'    exists|k: int| #[trigger] s.fence.contains((t, k))\n}')" "--verify-module protocol::TiKV::msg_locks"
+# [M3] the environment cancels a transaction whose client asked for an async prewrite
+run m3-cancel protocol/TiKV/msg_spec.rs "a='            &&& (a matches Action::Cancel { txn } ==> !async_req(ms.reqs, txn))\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
+# [M3] the primary store does not check the decision against its lock
+run m3-floor protocol/TiKV/msg_spec.rs "a='            &&& handle_local(cfg, node_at(ms.ds, i), a) // [M3]\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module protocol::TiKV::msg_spec"
+# [M3] the decision is sent by a client that asked for no async prewrite (it may have cancelled)
+run m3-origin protocol/TiKV/msg_spec.rs "a='    &&& async_req(ms.reqs, t)\n    &&& decide_ready'; assert s.count(a)==1; s=s.replace(a,'    &&& decide_ready')" "--verify-module protocol::TiKV::msg_spec"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

@@ -287,6 +287,23 @@ pub open spec fn async_req(reqs: Set<Req>, t: int) -> bool {
     exists|k: int| #[trigger] reqs.contains(Req::PrewriteAsync { txn: t, key: k })
 }
 
+/// A request sent keeps it; a request that is not an async prewrite of `t` adds nothing to it.
+pub proof fn lemma_async_req_sent(reqs: Set<Req>, m: Req, t: int)
+    ensures
+        async_req(reqs, t) ==> async_req(reqs.insert(m), t),
+        async_req(reqs.insert(m), t) && !(m matches Req::PrewriteAsync { txn, .. } && txn == t) ==> async_req(reqs, t),
+{
+    let reqs2 = reqs.insert(m);
+    if async_req(reqs, t) {
+        let k = choose|k: int| #[trigger] reqs.contains(Req::PrewriteAsync { txn: t, key: k });
+        assert(reqs2.contains(Req::PrewriteAsync { txn: t, key: k }));
+    }
+    if async_req(reqs2, t) && !(m matches Req::PrewriteAsync { txn, .. } && txn == t) {
+        let k = choose|k: int| #[trigger] reqs2.contains(Req::PrewriteAsync { txn: t, key: k });
+        assert(reqs.contains(Req::PrewriteAsync { txn: t, key: k }));
+    }
+}
+
 /// What the client reads before it gives a transaction up, on the model's state: begun, no commit timestamp issued
 /// to it, nothing async of it (which the client knows from its own sends, `msg_spec::async_ok`).
 pub open spec fn abandon_ready(c: Config, s: State, issued: Set<(int, int)>, t: int) -> bool {
@@ -302,6 +319,231 @@ pub proof fn lemma_abandon_enabled(c: Config, s: State, issued: Set<(int, int)>,
     ensures enabled(c, s, Action::Cancel { txn: t }),
 {
     if s.tickets.dom().contains(t) { assert(issued.contains((t, s.tickets[t]))); }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [M3] The async prewrite replies and the async decision
+// ---------------------------------------------------------------------------------------------------
+
+/// The lock an async prewrite leaves, as it was acknowledged: the transaction's, with that minimum.
+pub open spec fn held_async(s: State, t: int, k: int, m: int) -> bool {
+    owns(s, t, k) && s.mins.dom().contains(k) && s.mins[k] == m
+}
+
+/// Some reply acknowledged the async prewrite of `k` for `t`.
+pub open spec fn acked_async(reps: Set<Rep>, t: int, k: int) -> bool {
+    exists|m: int| #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m })
+}
+
+/// A key of `t` whose async prewrite no reply acknowledged carries a fence.
+pub open spec fn fenced_unacked(s: State, reps: Set<Rep>, t: int) -> bool {
+    exists|k: int| #[trigger] s.fence.contains((t, k)) && !acked_async(reps, t, k)
+}
+
+/// WHAT THE ASYNC PREWRITE REPLIES SAY, TOGETHER: the acknowledged locks all stand with the minima acknowledged,
+/// unless the transaction is settled or a key not acknowledged carries a fence.
+pub open spec fn mins_kept(s: State, reps: Set<Rep>, t: int) -> bool {
+    settled(s, t) || fenced_unacked(s, reps, t)
+        || forall|k: int, m: int| #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m }) ==> held_async(s, t, k, m)
+}
+
+/// Every action of the transaction model keeps it.
+pub proof fn lemma_mins_kept_stable(c: Config, s: State, a: Action, reps: Set<Rep>, t: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), mins_kept(s, reps, t),
+    ensures mins_kept(apply(c, s, a), reps, t),
+{
+    let n = apply(c, s, a);
+    if settled(s, t) {
+        super::safety::step_monotone(c, s, a);
+        assert(n.safe_point >= s.safe_point);
+        if s.commits.dom().contains(t) { assert(n.commits.dom().contains(t)); }
+        assert(settled(n, t));
+    } else if fenced_unacked(s, reps, t) {
+        let k2 = choose|k: int| #[trigger] s.fence.contains((t, k)) && !acked_async(reps, t, k);
+        assert(n.fence.contains((t, k2)));
+    } else {
+        if !settled(n, t) {
+            assert forall|k: int, m: int| #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m }) implies held_async(n, t, k, m) by {
+                assert(held_async(s, t, k, m));
+                assert(s.locks.dom().contains(k) && s.locks[k] == t);
+                assert(!s.pess.dom().contains(k));
+                match a {
+                    Action::ResolveAbort { txn: u, key: k2 } => {
+                        if u == t && k2 == k {
+                            // the rollback's ground is a fence: on a key not acknowledged
+                            assert(!s.abort_auth.contains(t));
+                            assert(fenced(c, s, t));
+                            let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
+                            assert(!owns(s, t, kf));
+                            if acked_async(reps, t, kf) {
+                                let mf = choose|mf: int| #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: kf, min: mf });
+                                assert(held_async(s, t, kf, mf));
+                            }
+                            assert(fenced_unacked(s, reps, t));
+                        }
+                    },
+                    Action::ResolveCommit { txn: u, key: k2 } => {
+                        if k2 == k { assert(u == t); assert(s.commits.dom().contains(t)); }
+                    },
+                    Action::CommitPrimary { txn: u } => {
+                        if c[u].primary == k { assert(u == t); }
+                    },
+                    Action::AbortPrimary { txn: u } => {
+                        if c[u].primary == k && owns(s, u, k) { assert(u == t); }
+                    },
+                    _ => {},
+                }
+            }
+        }
+    }
+}
+
+/// An async prewrite's reply joins the acknowledgements.
+pub proof fn lemma_mins_kept_reply(c: Config, s: State, reps: Set<Rep>, t: int, k: int, min: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, Action::PrewriteAsync { txn: t, key: k, min }), mins_kept(s, reps, t),
+    ensures mins_kept(apply(c, s, Action::PrewriteAsync { txn: t, key: k, min }), reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min }), t),
+{
+    let a = Action::PrewriteAsync { txn: t, key: k, min };
+    let n = apply(c, s, a);
+    let reps2 = reps.insert(Rep::PrewrittenAsync { txn: t, key: k, min });
+    lemma_mins_kept_stable(c, s, a, reps, t);
+    assert(!s.fence.contains((t, k)));
+    if settled(n, t) {
+    } else if fenced_unacked(n, reps, t) {
+        let k2 = choose|k2: int| #[trigger] n.fence.contains((t, k2)) && !acked_async(reps, t, k2);
+        assert(k2 != k);
+        if acked_async(reps2, t, k2) {
+            let m2 = choose|m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 });
+            assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
+        }
+        assert(n.fence.contains((t, k2)) && !acked_async(reps2, t, k2));
+    } else {
+        assert forall|k2: int, m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) implies held_async(n, t, k2, m2) by {
+            if reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) {
+                assert(held_async(n, t, k2, m2));
+            } else {
+                assert(k2 == k && m2 == min);
+            }
+        }
+    }
+}
+
+/// A reply that is not an acknowledgement of `t`'s async prewrite changes nothing for `t`.
+pub proof fn lemma_mins_kept_other(s: State, reps: Set<Rep>, r: Rep, t: int)
+    requires mins_kept(s, reps, t), !(r matches Rep::PrewrittenAsync { txn, .. } && txn == t),
+    ensures mins_kept(s, reps.insert(r), t),
+{
+    let reps2 = reps.insert(r);
+    if settled(s, t) {
+    } else if fenced_unacked(s, reps, t) {
+        let k2 = choose|k2: int| #[trigger] s.fence.contains((t, k2)) && !acked_async(reps, t, k2);
+        if acked_async(reps2, t, k2) {
+            let m2 = choose|m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 });
+            assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
+        }
+        assert(s.fence.contains((t, k2)) && !acked_async(reps2, t, k2));
+    } else {
+        assert forall|k2: int, m2: int| #[trigger] reps2.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }) implies held_async(s, t, k2, m2) by {
+            assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
+        }
+    }
+}
+
+/// WHAT A DECISION REQUEST SAYS, in the form that stays true: every key of `t` is locked by `t` with a minimum and
+/// `ts` is their maximum, or no decision can be made for `t` any more — it is aborted, committed, cancelled, or below
+/// the safe point. The primary store refutes three of the four on its own state (the status is its own; its lock
+/// stands above the safe point); the fourth is the client's own discipline (`msg_spec::msg_inv`).
+pub open spec fn async_ready(c: Config, s: State, t: int, ts: int) -> bool {
+    &&& s.lower.dom().contains(t)
+    &&& (settled(s, t) || (all_locked(c, s, t) && all_mins(c, s, t) && max_min(c, s, t, ts)))
+}
+
+pub proof fn lemma_async_ready_stable(c: Config, s: State, a: Action, t: int, ts: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), async_ready(c, s, t, ts),
+    ensures async_ready(c, apply(c, s, a), t, ts),
+{
+    let n = apply(c, s, a);
+    super::safety::step_monotone(c, s, a);
+    assert(n.safe_point >= s.safe_point);
+    assert(n.lower.dom().contains(t));
+    if settled(s, t) {
+        if s.commits.dom().contains(t) { assert(n.commits.dom().contains(t)); }
+        assert(settled(n, t));
+    } else if !settled(n, t) {
+        assert forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k)
+            implies owns(n, t, k) && n.mins.dom().contains(k) && n.mins[k] == s.mins[k] by {
+            assert(owns(s, t, k) && s.mins.dom().contains(k));
+            assert(s.locks.dom().contains(k) && s.locks[k] == t);
+            assert(!s.pess.dom().contains(k));
+            match a {
+                Action::ResolveAbort { txn: u, key: k2 } => {
+                    if u == t && k2 == k {
+                        assert(!s.abort_auth.contains(t));
+                        assert(fenced(c, s, t));
+                        let kf = choose|kf: int| #[trigger] s.fence.contains((t, kf));
+                        assert(c[t].keys.contains(kf) && !owns(s, t, kf));
+                        assert(false);
+                    }
+                },
+                Action::ResolveCommit { txn: u, key: k2 } => {
+                    if k2 == k { assert(u == t); assert(s.commits.dom().contains(t)); }
+                },
+                Action::CommitPrimary { txn: u } => {
+                    if c[u].primary == k { assert(u == t); }
+                },
+                Action::AbortPrimary { txn: u } => {
+                    if c[u].primary == k && owns(s, u, k) { assert(u == t); }
+                },
+                _ => {},
+            }
+        }
+        assert(all_locked(c, n, t));
+        assert(all_mins(c, n, t));
+        let kx = choose|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) && s.mins[k] == ts;
+        assert(c[t].keys.contains(kx) && n.mins[kx] == ts);
+        assert(max_min(c, n, t, ts));
+    }
+}
+
+/// Every key's async prewrite acknowledged with a minimum at most `ts`.
+pub open spec fn acked_le(reps: Set<Rep>, t: int, k: int, ts: int) -> bool {
+    exists|m: int| m <= ts && #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m })
+}
+
+/// What the client reads before it decides: every key's async prewrite acknowledged, `ts` the largest minimum.
+pub open spec fn decide_ready(c: Config, reps: Set<Rep>, t: int, ts: int) -> bool {
+    &&& c.dom().contains(t)
+    &&& forall|k: int| #[trigger] c[t].keys.contains(k) ==> acked_le(reps, t, k, ts)
+    &&& exists|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: ts })
+}
+
+/// THE CLIENT'S DECISION IS GOOD: with every key acknowledged, the fence case of `mins_kept` is empty.
+pub proof fn lemma_decide_ready(c: Config, s: State, reps: Set<Rep>, t: int, ts: int)
+    requires config_ok(c), inv(c, s), mins_kept(s, reps, t), decide_ready(c, reps, t, ts), s.lower.dom().contains(t),
+    ensures async_ready(c, s, t, ts),
+{
+    if !settled(s, t) {
+        if fenced_unacked(s, reps, t) {
+            let k2 = choose|k: int| #[trigger] s.fence.contains((t, k)) && !acked_async(reps, t, k);
+            assert(c[t].keys.contains(k2));
+            assert(acked_le(reps, t, k2, ts));
+            let m2 = choose|m: int| m <= ts && #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m });
+            assert(reps.contains(Rep::PrewrittenAsync { txn: t, key: k2, min: m2 }));
+            assert(false);
+        }
+        assert forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k)
+            implies owns(s, t, k) && s.mins.dom().contains(k) && s.mins[k] <= ts by {
+            assert(acked_le(reps, t, k, ts));
+            let m = choose|m: int| m <= ts && #[trigger] reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: m });
+            assert(held_async(s, t, k, m));
+        }
+        let kx = choose|k: int| #[trigger] c[t].keys.contains(k) && reps.contains(Rep::PrewrittenAsync { txn: t, key: k, min: ts });
+        assert(held_async(s, t, kx, ts));
+        assert(c[t].keys.contains(kx) && s.mins[kx] == ts);
+        assert(all_locked(c, s, t));
+        assert(all_mins(c, s, t));
+        assert(max_min(c, s, t, ts));
+    }
 }
 
 } // verus!

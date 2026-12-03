@@ -20,6 +20,9 @@ pub enum MFact {
     Commit(int, int),
     /// [M2] The transaction is decided against: its primary store told its abort, or its client cancelled it.
     Against(int),
+    /// [M3] Every key of the transaction was async-prewritten and the timestamp is the maximum of the minima, in the
+    /// form that stays true (`msg_locks::async_ready`).
+    AsyncReady(int, int),
 }
 
 /// A request a client sends to a store.
@@ -41,6 +44,8 @@ pub enum Req {
     /// [M5] Prewrite `key` for `txn` as an async commit (the request carries the secondaries): the store may record a
     /// minimum on the lock. A client that sent one for `txn` does not cancel `txn`.
     PrewriteAsync { txn: int, key: int },
+    /// [M3] The async decision, told to `txn`'s primary: `ts` is the maximum of the minima the prewrite replies carried.
+    Decide { txn: int, ts: int },
 }
 
 /// A reply a store sends.
@@ -51,6 +56,8 @@ pub enum Rep {
     Aborted { txn: int },
     /// [M5] A store acknowledges the classic prewrite of `key` for `txn`: it left the transaction's lock there.
     Prewritten { txn: int, key: int },
+    /// [M3] A store acknowledges the async prewrite of `key` for `txn`: its lock there carries the minimum `min`.
+    PrewrittenAsync { txn: int, key: int, min: int },
 }
 
 /// What a request says of the rest of the system.
@@ -64,6 +71,7 @@ pub open spec fn req_facts(cfg: TCfg, m: Req, f: MFact) -> bool {
         Req::Rollback { txn: t, .. } => f == MFact::Against(t),
         Req::Lock { txn: t, .. } => f == MFact::Begun(t),
         Req::PrewriteAsync { txn: t, .. } => f == MFact::Begun(t),
+        Req::Decide { txn: t, ts } => f == MFact::Begun(t) || f == MFact::AsyncReady(t, ts),
     }
 }
 
@@ -82,6 +90,8 @@ pub open spec fn can_send_at(cfg: TCfg, e: Proj, has: spec_fn(Rep) -> bool, m: R
         Req::Lock { txn: t, .. } => e.initial_floor.dom().contains(t),
         // [M5] not for a transaction the client cancelled
         Req::PrewriteAsync { txn: t, .. } => e.initial_floor.dom().contains(t) && !e.cancelled.contains(t),
+        // [M3] sent on the prewrite replies' minima and the client's own sends: `msg_spec::decide_guard`
+        Req::Decide { .. } => false,
     }
 }
 
@@ -99,6 +109,7 @@ pub open spec fn serves(cfg: TCfg, m: Req, a: Action) -> bool {
             || (a matches Action::FenceSecondary { txn, .. } && txn == t),
         Req::Rollback { txn: t, key: k } => a matches Action::ResolveAbort { txn, key } && txn == t && key == k,
         Req::Lock { txn: t, key: k } => a matches Action::AcquirePessimistic { txn, key, .. } && txn == t && key == k,
+        Req::Decide { txn: t, ts: v } => a matches Action::DecideAsync { txn, ts } && txn == t && ts == v,
     }
 }
 
@@ -121,6 +132,7 @@ pub open spec fn msg_label(l: TLabel) -> bool {
         Action::FenceSecondary { .. } => true,
         Action::ResolveAbort { .. } => true, // [M2]
         Action::AcquirePessimistic { .. } => !l.ev.decided_against, // [M2]
+        Action::DecideAsync { .. } => true, // [M3]
         _ => false,
     }
 }
@@ -137,6 +149,9 @@ pub open spec fn claims(l: TLabel, f: MFact) -> bool {
         Action::ResolveCommit { txn: t, .. } => l.ev.commit is Some && f == MFact::Commit(t, l.ev.commit->Some_0),
         Action::ReadKey { read: r } => l.ev.snapshot && f == MFact::Snap(r.ts),
         Action::ResolveAbort { txn: t, .. } => l.ev.decided_against && f == MFact::Against(t), // [M2]
+        // [M3] the keys' locks, their minima and the maximum are one fact; the floor is the primary's own to check
+        Action::DecideAsync { txn: t, ts } => (l.ev.begun && f == MFact::Begun(t))
+            || ((l.ev.all_locked || l.ev.all_mins || l.ev.max_min) && f == MFact::AsyncReady(t, ts)),
         _ => false,
     }
 }
@@ -163,6 +178,7 @@ pub open spec fn req_of(l: TLabel) -> Option<Req> {
             Action::ReadKey { read } => Some(Req::Read { ts: read.ts, key: read.key }),
             Action::ResolveAbort { txn, key } => Some(Req::Rollback { txn, key }),
             Action::AcquirePessimistic { txn, key, .. } => Some(Req::Lock { txn, key }),
+            // [M3] the decision's request is not in the hosts' logs yet (dist-spec.md §7.10): its segment opens as before
             _ => None,
         }
     }
