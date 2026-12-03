@@ -128,11 +128,13 @@ pub open spec fn fenced_any(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
 pub proof fn lemma_prim_evidence_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int, cts: int)
     requires
         forall|u: int, c: int| #[trigger] authorized(log0, u, c) ==> authorized(log1, u, c),
-        replay(log1).abort_auth == replay(log0).abort_auth,
+        // [DS-W6] the abort authority only grows (a status segment of a rolled-back transaction adds to it)
+        forall|u: int| #[trigger] replay(log0).abort_auth.contains(u) ==> replay(log1).abort_auth.contains(u),
         forall|u: int, c: int| #[trigger] decided_at(replay(log0), u, c) ==> decided_at(replay(log1), u, c),
     ensures
         prim_authorized(cfg, si, log0, env, others, t, cts) ==> prim_authorized(cfg, si, log1, env, others, t, cts),
-        prim_abort_auth(cfg, si, log1, env, others, t) == prim_abort_auth(cfg, si, log0, env, others, t),
+        prim_abort_auth(cfg, si, log0, env, others, t) ==> prim_abort_auth(cfg, si, log1, env, others, t),
+        replay(log1).abort_auth == replay(log0).abort_auth ==> prim_abort_auth(cfg, si, log1, env, others, t) == prim_abort_auth(cfg, si, log0, env, others, t),
         prim_decided_at(cfg, si, log0, env, others, t, cts) ==> prim_decided_at(cfg, si, log1, env, others, t, cts),
         commit_evidence_at(cfg, si, log0, env, others, t, cts) ==> commit_evidence_at(cfg, si, log1, env, others, t, cts),
 {

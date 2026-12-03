@@ -325,7 +325,7 @@ proof fn lemma_env_mono(cfg: TCfg, s: Proj, s_: Proj, l: TLabel)
     requires local_cert(cfg, cfg.n, s, s_, l),
     ensures
         env_le(s, s_),
-        forall|t: int| s_.cancelled.contains(t) ==> s.cancelled.contains(t) || l.action == (Action::Cancel { txn: t }),
+        forall|t: int| #[trigger] s_.cancelled.contains(t) ==> s.cancelled.contains(t) || l.action == (Action::Cancel { txn: t }),
 {
 }
 

@@ -196,20 +196,91 @@ pub proof fn lemma_commit_observe(cfg: TCfg, si: int, log1: Seq<Entry>, env: Seq
     assert(authorized(log2, t, cts));
 }
 
+/// [DS-W6] The status segment of any begun transaction at its primary's store, committed, rolled back or neither
+/// (`lemma_commit_observe` without the commit): the history gains `ObserveStatus{t}`; the projection moves in the two
+/// authorities alone, and both only grow. After a rollback at the primary the segment is what tells `Aborted`
+/// (`msg_spec::reps_after`).
+pub proof fn lemma_status_observe(cfg: TCfg, si: int, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch1: Seq<int>,
+    v1: MvccView, t: int)
+    requires
+        store_composed(cfg, si, log1, env, others, sch1), store_inv(cfg, si, log1, v1), onepc_prims_ok(cfg, replay(log1)),
+        tx_known(cfg, t), primary_home(cfg, t) == si, begun(env, t),
+    ensures ({
+        let log2 = action_seg(cfg, log1, observe_label(t));
+        &&& store_inv(cfg, si, log2, v1) && store_composed(cfg, si, log2, env, others, sch1.push(0)) && onepc_prims_ok(cfg, replay(log2))
+        &&& extends(log1, log2)
+        &&& forall|u: int| #[trigger] replay(log1).abort_auth.contains(u) ==> replay(log2).abort_auth.contains(u)
+        &&& forall|u: int, c2: int| #[trigger] authorized(log1, u, c2) ==> authorized(log2, u, c2)
+        &&& forall|u: int, c2: int| #[trigger] decided_at(replay(log1), u, c2) ==> decided_at(replay(log2), u, c2)
+        &&& replay(log2).fence == replay(log1).fence && replay(log2).mins == replay(log1).mins && replay(log2).locks == replay(log1).locks
+        &&& replay(log2) == (Proj { commit_auth: replay(log2).commit_auth, abort_auth: replay(log2).abort_auth, ..replay(log1) })
+        &&& (replay(log1).aborted.contains(t) && !replay(log1).commits.dom().contains(t) ==> replay(log2).abort_auth.contains(t))
+    }),
+{
+    let label = observe_label(t);
+    let log2 = action_seg(cfg, log1, label);
+    let s1 = replay(log1);
+    lemma_observe_composed(cfg, si, log1, env, others, sch1, v1, t);
+    crate::ports::tikv::surface::compose_bridge::lemma_env_cert(cfg, si, log1, env, others, sch1);
+    assert(log_inv(cfg, si, log1) && fully_closed(log1));
+    lemma_action_seg(cfg, si, log1, label);
+    let s2 = replay(log2);
+    assert(s2 == crate::protocol::TiKV::ghost_log::local_apply(cfg, s1, label.ev, label.action));
+    assert(store_facts(cfg, si, s1));
+    assert forall|u: int, c2: int| #[trigger] authorized(log1, u, c2) implies authorized(log2, u, c2) by {
+        if u == t && s1.commits.dom().contains(t) { assert(s1.commit_auth[t] == s1.commits[t]); }
+    }
+    assert forall|u: int, c2: int| #[trigger] decided_at(s1, u, c2) implies decided_at(s2, u, c2) by {}
+    lemma_action_seg_extends(cfg, log1, label);
+}
+
+/// [DS-W6] The status segment of a transaction that holds the abort authority after it, and no commit, tells `Aborted`:
+/// it is the last segment of the history, so a step that appended it has the reply in its told record
+/// (`store::told_since`, whatever history the step started from that the segment is past).
+pub proof fn lemma_status_tells_aborted(cfg: TCfg, log1: Seq<Entry>, t: int)
+    requires ({
+        let log2 = action_seg(cfg, log1, observe_label(t));
+        replay(log2).abort_auth.contains(t) && !replay(log2).commit_auth.dom().contains(t)
+    }),
+    ensures ({
+        let log2 = action_seg(cfg, log1, observe_label(t));
+        let k = crate::protocol::ghost_log_compose::nsegs::<crate::protocol::TiKV::ghost_log::TikvP>(log1);
+        &&& crate::ports::tikv::surface::store::seg_tells(log2, k, crate::protocol::TiKV::msg_spec::Rep::Aborted { txn: t })
+        &&& forall|h: Seq<Entry>| crate::protocol::ghost_log_compose::nsegs::<crate::protocol::TiKV::ghost_log::TikvP>(h) <= k ==>
+                (#[trigger] crate::ports::tikv::surface::store::told_since(h, log2)).contains(crate::protocol::TiKV::msg_spec::Rep::Aborted { txn: t })
+    }),
+{
+    let label = observe_label(t);
+    let log2 = action_seg(cfg, log1, label);
+    let k = crate::protocol::ghost_log_compose::nsegs::<crate::protocol::TiKV::ghost_log::TikvP>(log1);
+    crate::protocol::TiKV::t0_instance::lemma_action_seg_boundaries(cfg, log1, label);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<crate::protocol::TiKV::ghost_log::TikvP>(log1);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<crate::protocol::TiKV::ghost_log::TikvP>(log2);
+    lemma_action_seg_extends(cfg, log1, label);
+    assert(crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log2, k) == log2.len());
+    assert(log2[log2.len() - 1] == Entry::Close(label));
+    assert(crate::protocol::ghost_log_compose::seg_label::<crate::protocol::TiKV::ghost_log::TikvP>(log2, k) == label);
+    assert(log2.take(log2.len() as int) =~= log2);
+    assert(crate::protocol::ghost_log_compose::seg_post_from::<crate::protocol::TiKV::ghost_log::TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), log2, k) == replay(log2));
+    assert(crate::ports::tikv::surface::store::seg_tells(log2, k, crate::protocol::TiKV::msg_spec::Rep::Aborted { txn: t }));
+}
+
 /// [CS-3] A live command's readiness in the sequential host survives the `ObserveStatus` of a committed transaction: the
 /// projection gains a commit authority and nothing else, and readiness reads the authority positively (the evidence of a
 /// secondary's commit).
 pub proof fn lemma_ready_observe(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, x: Command)
     requires
         cmd_ready(cfg, si, log0, env, others, x),
-        replay(log1) == (Proj { commit_auth: replay(log1).commit_auth, ..replay(log0) }),
+        // [DS-W6] the two authorities move, the abort authority growing
+        replay(log1) == (Proj { commit_auth: replay(log1).commit_auth, abort_auth: replay(log1).abort_auth, ..replay(log0) }),
+        forall|u: int| #[trigger] replay(log0).abort_auth.contains(u) ==> replay(log1).abort_auth.contains(u),
         forall|t: int, c: int| #[trigger] authorized(log0, t, c) ==> authorized(log1, t, c),
     ensures cmd_ready(cfg, si, log1, env, others, x),
 {
     let s0 = replay(log0);
     let s1 = replay(log1);
     assert(s1.installed == s0.installed && s1.rollback == s0.rollback && s1.fence == s0.fence && s1.locks == s0.locks
-        && s1.mins == s0.mins && s1.commits == s0.commits && s1.aborted == s0.aborted && s1.abort_auth == s0.abort_auth
+        && s1.mins == s0.mins && s1.commits == s0.commits && s1.aborted == s0.aborted
         && s1.decided == s0.decided && s1.pess == s0.pess && s1.cp == s0.cp && s1.lock_min == s0.lock_min);
     // the evidence: `lemma_stable_decide`'s frame (the authority only grows)
     crate::ports::tikv::surface::ready::lemma_stable_of_ready(cfg, si, log0, env, others, x);

@@ -131,6 +131,12 @@ run w5-told ports/tikv/surface/store.rs "a='    ISet::new(|p: crate::protocol::T
 run w5-ext ports/tikv/surface/store.rs "a='                lemma_seg_tells_extends(log, log2, e, p);\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-only-module ports::tikv::surface::store --verify-function lemma_reply_matched_extends"
 # [W5] the concurrent host hands out a told record it did not match against the history
 run w5-host ports/tikv/storage/txn/scheduler.rs "a='                        crate::ports::tikv::surface::store::lemma_told_since_matched(h, e.log());\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::scheduler"
+# [W6] the status segment recorded for a transaction that never began
+run w6-begun ports/tikv/surface/replies.rs "a='        tx_known(cfg, t), primary_home(cfg, t) == si, begun(env, t),\n    ensures ({\n        let log2 = action_seg(cfg, log1, observe_label(t));\n        &&& store_inv(cfg, si, log2, v1) && store_composed(cfg, si, log2, env, others, sch1.push(0)) && onepc_prims_ok(cfg, replay(log2))\n        &&& extends(log1, log2)\n        &&& forall|u: int| #[trigger] replay(log1).abort_auth'; assert s.count(a)==1; s=s.replace(a,a.replace(', begun(env, t),',','))" "--verify-only-module ports::tikv::surface::replies --verify-function lemma_status_observe"
+# [W6] a status segment said to tell a rollback though the store holds the commit authority for the transaction
+run w6-aborted ports/tikv/surface/replies.rs "a='        replay(log2).abort_auth.contains(t) && !replay(log2).commit_auth.dom().contains(t)\n'; assert s.count(a)==1; s=s.replace(a,'        replay(log2).abort_auth.contains(t)\n')" "--verify-only-module ports::tikv::surface::replies --verify-function lemma_status_tells_aborted"
+# [W6] the hosts record the status segment of a status check with no certificate for it
+run w6-host ports/tikv/storage/txn/scheduler.rs "a='                                    crate::ports::tikv::surface::replies::lemma_status_observe(cfg, si, log1, env0, oth, sch1, v1, t);\n'; assert s.count(a)==2; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::scheduler"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

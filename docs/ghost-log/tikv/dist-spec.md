@@ -650,7 +650,7 @@ is gone (no restriction on the labels, the safe point may advance, async decisio
 | W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | done 2026-12-03 (below); the concurrent host's two updates that name no hand-in are left to W7 and the reads |
 | W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | done 2026-12-03 (below): the log's certificate holds the store's own check, so the premise is gone from W1 and W2 |
 | W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}`, and a fence's `Fenced` | done 2026-12-03 (below): one record, `Reply::Told`, in both hosts |
-| W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | open |
+| W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | done 2026-12-03 (below): `Fenced` by W5's record; `Aborted` by a status segment the hosts record after a status check |
 | W7 | the async decision as a store's step on `Req::Decide` in `CHost` (today a trusted hook) | open |
 | W8 | the assembled run theorems for both hosts; the readiness premises that W3–W7 make redundant removed from the hosts' callers | open |
 
@@ -772,6 +772,30 @@ What the record does not cover is W6's `Aborted`: no segment of a rollback tells
 it at an `ObserveStatus` segment of a rolled-back transaction), so the hosts have to record that segment
 first.
 
+**W6, `Aborted` and `Fenced` (done).** A fence is told by the `FenceSecondary` segment itself, so W5's
+record carries `Fenced`. A rollback is different. In the specification the primary's store tells
+`Aborted` when it answers a status request for a rolled-back transaction: the `ObserveStatus` segment
+puts the transaction into the store's abort authority (`abort_auth`), and `reps_after` tells the reply
+there. The hosts recorded that segment after a commit only. So:
+
+* Both hosts record the status segment after a `CheckTxnStatus` as well (the command of the resolver
+  that rolls an expired primary back), under the same lock as the command's effect. Its premises are
+  the command's own (`check_ready_log`: the transaction is known, the key is its primary, it began). No
+  executable line changed beyond the match that names the transaction.
+* `replies.rs`: `lemma_status_observe`, the status segment of any begun transaction at its primary
+  (committed, rolled back or neither): the projection moves in the two authorities alone and both only
+  grow. `lemma_status_tells_aborted`: when the store then holds the abort authority and no commit for
+  the transaction, the segment tells `Aborted`, and it is in the told record of the step that appended
+  it.
+* The frame under which the other commands stay ready said "the abort authority is as it was". It now
+  says "only grows" (`lemma_prim_evidence_kept`, `lemma_stable_decide`, `lemma_store_ok_decide`,
+  `ghost_store_decide`, `ghost_store_decide_for`, `lemma_ready_observe`): readiness reads the authority
+  positively only.
+
+With this the port's own premise for a secondary's rollback by a resolver (`prim_abort_auth`: the
+primary's store holds the abort authority) can be met by a host run. Before, no host step added to
+`abort_auth`.
+
 **Found while stating W2 (open, to be settled in W3–W7):**
 
 1. *Segments that use an authority made in the same call.* A one-phase commit records the async
@@ -815,3 +839,5 @@ first.
 | 2026-12-03 | W3 (§7.16): `surface/asks.rs` (`segs_ask`, one lemma per log builder), `effect_ok` per request, `host_call` / `recv_ok` per request, `lemma_host_rx_req`, `lemma_chost_rx_req` (`rx_req` from both hosts' runs, every command) | `asks`, `effects`, `resumed`, `pess_async`, `onepc_pess_host` 86/0; `scheduler`, `sched_ghost`, `sched_store`, `replies`, `wide_run` 226/0, at the default rlimit; negative controls 6/6 fail as they must (`w3-cmd`, `w3-push`, `w3-effect`, `w3-recv`, `w3-named`, `w3-call`: a commit that does not ask for its keys' commits; a segment appended whatever its label; the concurrent effect step without the clause; the concurrent run's step record without it; a run with updates that name no hand-in; the sequential call contract without it) |
 | 2026-12-03 | W4 (§7.16): `ghost_log.rs` `own_ok` in the log protocol's `action_holds` (the store's own check and no evidence without a request), `lemma_action_seg` requires it; the seven port sites that needed proof; `msg_stamp::lemma_seg_wide`; the store premise removed from `wide_premises` and `wide_run_premises` | `ghost_log`, `t0_instance`, `dist_spec`, `run`, `msg_logs`, `compose` 100/0 and `msg_stamp` 17/0; the port modules that certify segments or use the changed premises (`segments`, `onepc`, `onepc_fb`, `onepc_pfb`, `onepc_pess`, `pess_async`, `mem_table`, `resumed`, `abort`, `replies`, `store`, `drivers`, `effects`, `compose_bridge`, `wide_run`) 0 errors, at the default rlimit; negative controls 5/5 fail as they must (`w4-cert`, `w4-noreq`, `w4-witness`, `w4-decide`, and `w1-local` again: the certificate without the own check; a collapse or pessimistic rollback with evidence; a fallback claimed with no classic lock at the store; a decision whatever the primary lock's minimum; `seg_wide` without the own check) |
 | 2026-12-03 | W5 (§7.16): `Reply::Told` (the replies a step's segments told, `told_since`, matched by `lemma_told_since_matched`), recorded by both hosts for every command that recorded no status reply; `out_says` reads it | `store`, `wide_run`, `run_model`, `replies`, `msg_run` 60/0; `scheduler`, `sched_ghost`, `sched_store` 208/0, at the default rlimit; negative controls 3/3 fail as they must (`w5-told`, `w5-ext`, `w5-host`: a record that lists every reply as told; a record kept across later steps with no argument; the concurrent host handing out a record it did not match) |
+| 2026-12-03 | gate on `2427bf44` (W1 to W4) | 10,933/0; two findings, both fixed in the W6 commit: one trigger note (`msg_stamp.rs`, `lemma_env_mono`, now annotated) and the TiKV audit index not regenerated for `own_ok`, `no_req_ok` (instance) and `handle_local` (spec); the other five jobs pass (logs `~/gate-logs/tikv-run-wide-2427bf44`) |
+| 2026-12-03 | W6 (§7.16): the status segment after a `CheckTxnStatus` in both hosts (`lemma_status_observe`, `lemma_status_tells_aborted`); the abort authority's frame from "as it was" to "only grows"; TiKV audit index regenerated | `replies`, `compose_bridge`, `ready`, `sched_store`, `sched_ghost` 158/0; `scheduler` 136/0; `replies` with `msg_stamp` 23/0, at the default rlimit; negative controls 3/3 fail as they must (`w6-begun`, `w6-aborted`, `w6-host`: the status segment of a transaction that never began; a status segment said to tell a rollback beside a commit authority; the hosts recording the segment with no certificate) |

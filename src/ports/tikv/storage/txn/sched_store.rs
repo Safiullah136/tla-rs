@@ -286,7 +286,7 @@ pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: 
 pub proof fn lemma_stable_decide(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, x: Command)
     requires
         cmd_stable(cfg, si, log0, env, others, x),
-        replay(log1).abort_auth == replay(log0).abort_auth,
+        forall|u: int| #[trigger] replay(log0).abort_auth.contains(u) ==> replay(log1).abort_auth.contains(u), // [DS-W6] only grows
         forall|t: int, c: int| #[trigger] authorized(log0, t, c) ==> authorized(log1, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(log0), t, c) ==> decided_at(replay(log1), t, c),
         replay(log1).fence == replay(log0).fence, replay(log1).mins == replay(log0).mins, replay(log1).locks == replay(log0).locks, // [T3b-4 step 2b-3]
@@ -336,7 +336,7 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
         store_ok(tok_id, v, sv0),
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
         sv1.st.others == sv0.st.others, sv1.st.id == sv0.st.id, // [MS-1c] [MS-2]
-        replay(sv1.st.log).abort_auth == replay(sv0.st.log).abort_auth,
+        forall|u: int| #[trigger] replay(sv0.st.log).abort_auth.contains(u) ==> replay(sv1.st.log).abort_auth.contains(u), // [DS-W6] only grows
         forall|t: int, c: int| #[trigger] authorized(sv0.st.log, t, c) ==> authorized(sv1.st.log, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(sv0.st.log), t, c) ==> decided_at(replay(sv1.st.log), t, c),
         replay(sv1.st.log).fence == replay(sv0.st.log).fence, replay(sv1.st.log).mins == replay(sv0.st.log).mins, replay(sv1.st.log).locks == replay(sv0.st.log).locks, // [T3b-4 step 2b-3]

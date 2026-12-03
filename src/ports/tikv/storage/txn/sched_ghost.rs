@@ -1573,7 +1573,7 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         crate::ports::tikv::surface::segments::extends(old(st_half)@.log, st1.log), // [CS-3] the history only grows
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
         st1.others == old(st_half)@.others, st1.id == old(st_half)@.id, // [MS-1c]
-        replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
+        forall|u: int| #[trigger] replay(old(st_half)@.log).abort_auth.contains(u) ==> replay(st1.log).abort_auth.contains(u), // [DS-W6] only grows
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(old(st_half)@.log, t, c) ==> crate::ports::tikv::surface::compose_bridge::authorized(st1.log, t, c),
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),
         replay(st1.log).fence == replay(old(st_half)@.log).fence, replay(st1.log).mins == replay(old(st_half)@.log).mins, replay(st1.log).locks == replay(old(st_half)@.log).locks, // [T3b-4 step 2b-3]
@@ -1727,7 +1727,7 @@ pub proof fn ghost_store_decide_for(tracked inv: &SchedInv, tracked st_half: &mu
         crate::ports::tikv::surface::segments::extends(old(st_half)@.log, st1.log),
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
         st1.others == old(st_half)@.others, st1.id == old(st_half)@.id,
-        replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
+        forall|u: int| #[trigger] replay(old(st_half)@.log).abort_auth.contains(u) ==> replay(st1.log).abort_auth.contains(u), // [DS-W6] only grows
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(old(st_half)@.log, t, c) ==> crate::ports::tikv::surface::compose_bridge::authorized(st1.log, t, c),
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),
         replay(st1.log).fence == replay(old(st_half)@.log).fence, replay(st1.log).mins == replay(old(st_half)@.log).mins, replay(st1.log).locks == replay(old(st_half)@.log).locks,

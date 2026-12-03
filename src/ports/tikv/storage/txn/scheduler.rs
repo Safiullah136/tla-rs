@@ -3505,6 +3505,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         // [CS-3] a commit's status reply: its transaction, when the request names keys
         let obs: Option<u64> = match &cmd {
             Command::Commit(c) => if c.keys.len() > 0 { Some(c.lock_ts.into_inner()) } else { None },
+            // [DS-W6] a status check: the status segment after it is what tells a rollback (`Aborted`)
+            Command::CheckTxnStatus(c) => Some(c.lock_ts.into_inner()),
             _ => None,
         };
         let ghost cfg = self.e.cfg();
@@ -3586,41 +3588,55 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 let ghost mut rep_g: Option<crate::ports::tikv::surface::store::Reply> = None; // [SR] the reply recorded for this step, if any
                 if let Some(tu) = obs {
                     let ghost t = tu as int;
-                    let ghost cg = cmdg->Commit_0;
                     let ghost v1 = self.e.view();
                     let ghost outs1 = self.outs@@;
                     proof {
-                        assert(crate::ports::tikv::surface::ready::commit_static(cfg, si, cg));
-                        assert(crate::ports::tikv::surface::drivers::commit_evidence(cfg, si, h, env0, oth, cg));
+                        match cmdg {
+                            Command::Commit(cg) => {
+                                assert(crate::ports::tikv::surface::ready::commit_static(cfg, si, cg));
+                                assert(crate::ports::tikv::surface::drivers::commit_evidence(cfg, si, h, env0, oth, cg));
+                            },
+                            Command::CheckTxnStatus(cg) => { assert(crate::ports::tikv::surface::drivers::check_ready_log(cfg, si, h, env0, cg)); }, // [DS-W6]
+                            _ => {},
+                        }
                     }
                     self.e.observe(Ghost(t));
                     let ghost log2 = self.e.log();
-                    let ghost r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: log2.len() as int };
                     let ghost primary_here = crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == si;
                     proof {
                         if primary_here {
-                            crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
+                            match cmdg {
+                                Command::Commit(cg) => {
+                                    crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
+                                    assert(t == cg.lock_ts.0 as int);
+                                    // [TIO-5c] the status segment claims the transaction begun, a fact the commit carries
+                                    if crate::ports::tikv::surface::run_model::slice_eff(env0, cmdg) {
+                                        crate::ports::tikv::surface::run_model::lemma_bounds_extends(h, log1);
+                                        crate::ports::tikv::surface::run_model::lemma_observe_label_of_cmd(cfg, cg);
+                                        crate::ports::tikv::surface::run_model::lemma_segs_claim_push(cfg, h, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
+                                    }
+                                    rep_g = Some(crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: log2.len() as int }); // [SR]; [TIO-1] it crosses at the hand-over
+                                },
+                                Command::CheckTxnStatus(cg) => {
+                                    // [DS-W6] the status segment of the checked transaction: no status reply of the first
+                                    // slice; what it tells (a rollback's `Aborted`) leaves in the told record below
+                                    crate::ports::tikv::surface::replies::lemma_status_observe(cfg, si, log1, env0, oth, sch1, v1, t);
+                                    assert(t == cg.lock_ts.0 as int);
+                                    assert(!crate::ports::tikv::surface::run_model::slice_eff(env0, cmdg));
+                                },
+                                _ => {},
+                            }
                             crate::ports::tikv::surface::store::lemma_io_out_extends(log1, log2, outs1);
                             assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
                                 cmd_ready(cfg, si, log2, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
                                 crate::ports::tikv::surface::replies::lemma_ready_observe(cfg, si, log1, log2, env0, oth, h0.live(c2).unwrap());
                             }
-                            // [DS-W3] the status segment answers the status request, one the commit asks for
-                            assert(t == cg.lock_ts.0 as int && cmdg == Command::Commit(cg));
+                            // [DS-W3] the status segment answers the status request, one the command asks for
                             crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg);
                             crate::ports::tikv::surface::asks::lemma_labels_asked();
                             crate::ports::tikv::surface::asks::lemma_segs_ask_push(cfg, h, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
-                            // [TIO-5c] the status segment claims the transaction begun, a fact the commit carries
-                            if crate::ports::tikv::surface::run_model::slice_eff(env0, cmdg) {
-                                assert(t == cg.lock_ts.0 as int);
-                                assert(cmdg == Command::Commit(cg));
-                                crate::ports::tikv::surface::run_model::lemma_bounds_extends(h, log1);
-                                crate::ports::tikv::surface::run_model::lemma_observe_label_of_cmd(cfg, cg);
-                                crate::ports::tikv::surface::run_model::lemma_segs_claim_push(cfg, h, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
-                            }
                         }
                     }
-                    proof { if primary_here { rep_g = Some(r); } } // [SR]; [TIO-1] it crosses at the hand-over
                 }
                 proof {
                     // [DS-W5] a command that recorded no status reply hands out, with its result, what its segments told
@@ -6108,6 +6124,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         // [CS-3] a commit's status reply: its transaction, when the request names keys (the reply is sent at the write)
         let obs: Option<u64> = match &cmd {
             Command::Commit(c) => if c.keys.len() > 0 { Some(c.lock_ts.into_inner()) } else { None },
+            // [DS-W6] a status check: the status segment after it is what tells a rollback (`Aborted`)
+            Command::CheckTxnStatus(c) => Some(c.lock_ts.into_inner()),
             _ => None,
         };
         let tracked mut tok = tok;
@@ -6214,32 +6232,50 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     let Tracked(cred_o) = create_open_invariant_credit();
                     let Tracked(cred_r) = create_open_invariant_credit();
                     let ghost t = tu as int;
-                    let ghost cg = cmdg->Commit_0;
                     let ghost v1 = e.view();
                     proof {
-                        assert(crate::ports::tikv::surface::ready::commit_static(cfg, si, cg));
-                        assert(crate::ports::tikv::surface::drivers::commit_evidence(cfg, si, h, env0, oth, cg));
+                        match cmdg {
+                            Command::Commit(cg) => {
+                                assert(crate::ports::tikv::surface::ready::commit_static(cfg, si, cg));
+                                assert(crate::ports::tikv::surface::drivers::commit_evidence(cfg, si, h, env0, oth, cg));
+                            },
+                            Command::CheckTxnStatus(cg) => { assert(crate::ports::tikv::surface::drivers::check_ready_log(cfg, si, h, env0, cg)); }, // [DS-W6]
+                            _ => {},
+                        }
                     }
                     e.observe(Ghost(t));
                     proof {
                         if crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == si {
-                            crate::ports::tikv::surface::replies::lemma_commit_reply(cfg, si, h, vn, env0, oth, sch0, toks_dom, cg, v0, wrg, log1, sch1);
-                            crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
-                            // [TIO-6] the status segment claims the transaction begun, a fact the commit carries
-                            assert(t == cg.lock_ts.0 as int && cmdg == Command::Commit(cg));
-                            crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(cfg, log1, cmdg);
-                            crate::ports::tikv::surface::run_model::lemma_observe_label_of_cmd(cfg, cg);
-                            crate::ports::tikv::surface::run_model::lemma_segs_claim_push(cfg, log1, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
-                            // [DS-W3] and it answers the status request, one the commit asks for
+                            match cmdg {
+                                Command::Commit(cg) => {
+                                    crate::ports::tikv::surface::replies::lemma_commit_reply(cfg, si, h, vn, env0, oth, sch0, toks_dom, cg, v0, wrg, log1, sch1);
+                                    crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
+                                    // [TIO-6] the status segment claims the transaction begun, a fact the commit carries
+                                    assert(t == cg.lock_ts.0 as int);
+                                    crate::ports::tikv::surface::run_model::lemma_segs_claim_refl(cfg, log1, cmdg);
+                                    crate::ports::tikv::surface::run_model::lemma_observe_label_of_cmd(cfg, cg);
+                                    crate::ports::tikv::surface::run_model::lemma_segs_claim_push(cfg, log1, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
+                                },
+                                Command::CheckTxnStatus(cg) => {
+                                    // [DS-W6] the status segment of the checked transaction (a rollback's `Aborted` is told by it)
+                                    crate::ports::tikv::surface::replies::lemma_status_observe(cfg, si, log1, env0, oth, sch1, v1, t);
+                                    assert(t == cg.lock_ts.0 as int);
+                                    assert(!crate::ports::tikv::surface::run_model::slice_eff(env0, cmdg));
+                                },
+                                _ => {},
+                            }
+                            // [DS-W3] and it answers the status request, one the command asks for
                             crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg);
                             crate::ports::tikv::surface::asks::lemma_labels_asked();
                             crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, log1, cmdg);
                             crate::ports::tikv::surface::asks::lemma_segs_ask_push(cfg, log1, log1, crate::ports::tikv::surface::compose_bridge::observe_label(t), cmdg);
                             ghost_store_decide_for(self.sched.inv.borrow(), &mut st_half, st_of(&e), &srv_t, cred_o);
-                            let r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: e.log().len() as int };
-                            let tracked t = ghost_store_reply(self.sched.inv.borrow(), &st_half, r, cred_r);
-                            tk = Some(t); // [TIO-4] the reply's ticket, for the hand-over
-                            rep_g = Some(r); // [SR]
+                            if let Command::Commit(cg) = cmdg {
+                                let r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: e.log().len() as int };
+                                let tracked t = ghost_store_reply(self.sched.inv.borrow(), &st_half, r, cred_r);
+                                tk = Some(t); // [TIO-4] the reply's ticket, for the hand-over
+                                rep_g = Some(r); // [SR]
+                            }
                         }
                     }
                 }
