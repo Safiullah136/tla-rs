@@ -390,6 +390,20 @@ The host's statements are in the scope that admits resharding transfers ("moves"
   deactivation that aborts the resharding first) only in moves of that resharding (`touch_free`; QD12-5e to 5h).
 - **`retried_one`** (P1) covers the first slice's operations where no move is registered; its scope stays calm at
   every crash point. It does not cover resharding or moves.
+- **`retried_w`** (P1 with moves registered, QD17-5; a postcondition of `apply_with_state_machine` beside
+  `retried_one`) covers four kinds of operation at any state where the driver's invariant holds, under the
+  operation's premise on its collection (`wide.rs`, `w_scope`): the five resharding operations and a move's start,
+  finish and abort, a replica-state change, and one replica removal with no
+  configuration change. It is stated on crash points, not on action sequences: every state a crash can leave is
+  one from which the replay is fine (`w_at`: the premise holds there; a replay that is accepted leads to the goal;
+  one that is rejected is at the goal). `apply_until_done_w` (`host/retry.rs`) is the retry for it: any number of
+  crashed attempts, then one that succeeds or is rejected, end where one successful attempt from the first state
+  ends. The premises are those of `roadmap.md` §17: for a resharding's abort and a move's abort the key's fit; for
+  a move, a shard under one key and L9's premise; for a deactivation and a removal, no ordinary transfer in the
+  collection, the replica in at most one move (a deactivation of a replica in a resharding state aborts the
+  resharding instead), not on the shard a scale-up fills where a move is aborted, and the cancellation fix where a
+  move names the replica. The start of an ordinary transfer needs no clause here: under the first premise it is in
+  the first slice (no move, no resharding), where `retried_one` covers it.
 - **Agreement** (`p3_one`, the run theorems) covers the first slice's operations where no move is registered, the
   local operations, the five resharding operations, since QD13-1 a move's start, finish and abort, and since QD13-3
   the first slice's operations at a state where a move is registered or a resharding is in progress, but a

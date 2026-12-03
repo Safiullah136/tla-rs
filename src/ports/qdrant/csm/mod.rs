@@ -12,6 +12,8 @@ use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::safety as qs;
 use crate::ports::qdrant::replay as rp;
 use crate::ports::qdrant::agree;
+use crate::ports::qdrant::wide; // [QD17-5]
+use crate::ports::qdrant::reshard::{rs_eff, mv_eff, set_eff};
 use crate::ports::qdrant::support_specs::spec_aliases_of;
 
 pub mod action;
@@ -147,6 +149,18 @@ impl ConsensusStateMachine {
                 &&& r is Ok ==> in_slice_w(r.unwrap().actions@)
                     && rp::strip(acts_view_w(r.unwrap().actions@)) == rp::p1_acts(self.spec_state(), *operation)
                     && rp::p1_keeps(*operation, r.unwrap().actions@)
+            },
+            // [QD17-5] P1 with moves registered (`wide.rs`): when the plan accepts an operation of the wide scope, what
+            // it does, and every crash point of it a state from which the replay is fine
+            gate_w(self.spec_state()) && wide::w_scope(self.spec_state(), self.spec_context(), *operation) ==> {
+                &&& r is Ok <==> wide::w_ok(self.spec_state(), self.spec_context(), *operation)
+                &&& r is Ok ==> in_slice_w(r.unwrap().actions@)
+                    && qa::apply_all(view(self.spec_state()), acts_view_w(r.unwrap().actions@))
+                        == qa::on_coll(view(self.spec_state()), wide::w_view(self.spec_state(), *operation).unwrap().0,
+                            wide::w_goal(self.spec_state(), *operation))
+                    && crate::ports::qdrant::reshard::traj_by(view(self.spec_state()), wide::w_view(self.spec_state(), *operation).unwrap().0,
+                        r.unwrap().actions@, wide::w_pts(self.spec_state(), self.spec_context(), *operation))
+                    && rp::keeps_aliases_and_peers(r.unwrap().actions@)
             },
             // [QD5a-3] the operations the model does not see plan only local actions
             local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@),
@@ -327,6 +341,17 @@ impl ConsensusStateMachine {
                         view(self.state), self.context.is_distributed, meta_op_view_w(self.state, *operation).unwrap()))
                 &&& r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@)
             },
+            // [QD17-5] P1 with moves registered (`wide.rs`)
+            gate_w(self.state) && wide::w_scope(self.state, self.context, ConsensusOperations::CollectionMeta(Box::new(*operation))) ==> ({
+                let o = ConsensusOperations::CollectionMeta(Box::new(*operation));
+                &&& r is Ok <==> wide::w_ok(self.state, self.context, o)
+                &&& r is Ok ==> in_slice_w(r.unwrap()@)
+                    && qa::apply_all(view(self.state), acts_view_w(r.unwrap()@))
+                        == qa::on_coll(view(self.state), wide::w_view(self.state, o).unwrap().0, wide::w_goal(self.state, o))
+                    && crate::ports::qdrant::reshard::traj_by(view(self.state), wide::w_view(self.state, o).unwrap().0,
+                        r.unwrap()@, wide::w_pts(self.state, self.context, o))
+                    && rp::keeps_aliases_and_peers(r.unwrap()@)
+            }),
     {
         proof { // [QD12-5] with no move registered, the wide scope is the narrow one the first slice's plans are proved in
             if gate_w(self.state) && calm(view(self.state)) { lemma_gate_calm(self.state); }
@@ -396,6 +421,56 @@ impl ConsensusStateMachine {
             }
             // and the narrow scope's actions are the wide scope's
             if r is Ok && in_slice(r.unwrap()@) { lemma_slice_w(r.unwrap()@); }
+        }
+        proof { // [QD17-5] the four kinds' trajectories, in the one form
+            let st = self.state;
+            let o = ConsensusOperations::CollectionMeta(Box::new(*operation));
+            if gate_w(st) && wide::w_scope(st, self.context, o) {
+                let c = wide::w_view(st, o).unwrap().0;
+                let fixed = cancellation_fixed(st);
+                let d = self.context.is_distributed;
+                let mo = *operation;
+                match mo {
+                    CollectionMetaOperations::Resharding(name, op) => {
+                        let cs = resolve(st, name@);
+                        lemma_collections_view(st.collections@, cs);
+                        lemma_view_coll(st, cs);
+                        if r is Ok {
+                            let ov = rs_op_view(cs@, op);
+                            wide::lemma_w_rs(view(st), cs@, fixed, ov, rs_eff(coll_view(st.collections@[cs]), ov), r.unwrap()@);
+                        }
+                    },
+                    CollectionMetaOperations::TransferShard(name, op) => {
+                        let cs = resolve(st, name@);
+                        lemma_collections_view(st.collections@, cs);
+                        lemma_view_coll(st, cs);
+                        if r is Ok {
+                            let ov = move_op_view(st, name@, op).unwrap();
+                            wide::lemma_w_mv(view(st), cs@, fixed, ov, mv_eff(coll_view(st.collections@[cs]), ov), r.unwrap()@);
+                        }
+                    },
+                    CollectionMetaOperations::SetShardReplicaState(op) => {
+                        let cs = resolve(st, op.collection_name@);
+                        lemma_collections_view(st.collections@, cs);
+                        lemma_view_coll(st, cs);
+                        if r is Ok {
+                            let sv = rstate_view(op.state);
+                            wide::lemma_w_set(view(st), cs@, d, fixed, op.shard_id, op.peer_id, sv, opt_rstate_view(op.from_state),
+                                set_eff(coll_view(st.collections@[cs]), op.shard_id, op.peer_id, sv), r.unwrap()@);
+                        }
+                    },
+                    CollectionMetaOperations::UpdateCollection(op) => {
+                        let cs = resolve(st, op.collection_name@);
+                        lemma_collections_view(st.collections@, cs);
+                        lemma_view_coll(st, cs);
+                        if r is Ok {
+                            let ch = op.shard_replica_changes.unwrap()@[0];
+                            wide::lemma_w_rm(view(st), cs@, d, change_shard(ch), change_peer(ch), coll_view(st.collections@[cs]), r.unwrap()@);
+                        }
+                    },
+                    _ => {},
+                }
+            }
         }
         r
     }
