@@ -649,7 +649,7 @@ is gone (no restriction on the labels, the safe point may advance, async decisio
 | W2 | W1 on the run records (`surface/wide_run.rs`, `theorem_exec_tikv_wide`): the sends read off the run, `rx_sent` and `sends_ok` from the stores' records, the network and the client's send guard (below) | done 2026-12-03 |
 | W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | done 2026-12-03 (below); the concurrent host's two updates that name no hand-in are left to W7 and the reads |
 | W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | done 2026-12-03 (below): the log's certificate holds the store's own check, so the premise is gone from W1 and W2 |
-| W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}` (`CHost`) | open |
+| W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}`, and a fence's `Fenced` | done 2026-12-03 (below): one record, `Reply::Told`, in both hosts |
 | W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | open |
 | W7 | the async decision as a store's step on `Req::Decide` in `CHost` (today a trusted hook) | open |
 | W8 | the assembled run theorems for both hosts; the readiness premises that W3–W7 make redundant removed from the hosts' callers | open |
@@ -747,6 +747,31 @@ it certifies the segment. So the certificate holds them:
 * `msg_stamp.rs`: `lemma_seg_wide` reads `seg_wide` off `certs_ok`; `wide_premises` and
   `wide_run_premises` no longer have the clause.
 
+**W5, the reply record of a command that told something (done).** The hosts recorded a reply for two
+answers only, the primary's commit status and a point read. A prewrite's result is one value for many
+keys, and it does not spell what the specification's replies carry: a fallback answers with a minimum
+commit timestamp of zero, the conflict point of a pessimistic lock is not in it. So the record does not
+restate the result. It says which replies of the specification the step told:
+
+* `surface/store.rs`: `Reply::Told { reps, at }`, a set of the specification's replies and the length of
+  the history when the result left. `seg_tells(log, e, p)` (segment `e` of the log tells `p`, by
+  `msg_spec::reps_after` on its label and the projection after it; moved here from `wide_run.rs`),
+  `told_since(h, log)` (what the segments of `log` past those of `h` tell). `reply_matched` for the new
+  record: every reply in `reps` is told by a segment that closed by `at`. `lemma_told_since_matched`: a
+  step from `h` to `log` may record `told_since(h, log)`; `lemma_seg_tells_extends` keeps the record
+  across later steps. `reply_says` asks nothing more of the value (the reply interface already asks that
+  the result is the command's success), and a getter may not hand out such a record (`out_fits`).
+* Both hosts: a command that recorded no status reply hands out, with its result, the told record of
+  the step (`Host::effect`; `CHost::on_write_finished`, through `ghost_store_reply` as the status reply
+  goes). No executable line changed.
+* `surface/wide_run.rs`: `out_says` reads the record: the reply says every member of `reps`. With it
+  the client's send guard (`may_send`, `has_before`) sees the acknowledgements of a prewrite, async and
+  pessimistic, and a fence.
+
+What the record does not cover is W6's `Aborted`: no segment of a rollback tells it (`reps_after` tells
+it at an `ObserveStatus` segment of a rolled-back transaction), so the hosts have to record that segment
+first.
+
 **Found while stating W2 (open, to be settled in W3–W7):**
 
 1. *Segments that use an authority made in the same call.* A one-phase commit records the async
@@ -789,3 +814,4 @@ it certifies the segment. So the certificate holds them:
 | 2026-12-03 | W2 (§7.16): `surface/wide_run.rs`, `theorem_exec_tikv_wide` (W1 on the run records: `cmd_asks`, `rx_req`, `tx_wide`, `may_send`, the joint premise `backed` and `lemma_backed`) | `wide_run` 15/0 at the default rlimit; negative controls 6/6 fail as they must (`w2-early`, `w2-net`, `w2-client`, `w2-tx`, `w2-cancel`, `w2-got`: the command handed in after the segment's call; handed out after it was handed in; the client's send guard dropped; the store's send record dropped; an async prewrite of a transaction the client cancels; a reply handed to the client after its send) |
 | 2026-12-03 | W3 (§7.16): `surface/asks.rs` (`segs_ask`, one lemma per log builder), `effect_ok` per request, `host_call` / `recv_ok` per request, `lemma_host_rx_req`, `lemma_chost_rx_req` (`rx_req` from both hosts' runs, every command) | `asks`, `effects`, `resumed`, `pess_async`, `onepc_pess_host` 86/0; `scheduler`, `sched_ghost`, `sched_store`, `replies`, `wide_run` 226/0, at the default rlimit; negative controls 6/6 fail as they must (`w3-cmd`, `w3-push`, `w3-effect`, `w3-recv`, `w3-named`, `w3-call`: a commit that does not ask for its keys' commits; a segment appended whatever its label; the concurrent effect step without the clause; the concurrent run's step record without it; a run with updates that name no hand-in; the sequential call contract without it) |
 | 2026-12-03 | W4 (§7.16): `ghost_log.rs` `own_ok` in the log protocol's `action_holds` (the store's own check and no evidence without a request), `lemma_action_seg` requires it; the seven port sites that needed proof; `msg_stamp::lemma_seg_wide`; the store premise removed from `wide_premises` and `wide_run_premises` | `ghost_log`, `t0_instance`, `dist_spec`, `run`, `msg_logs`, `compose` 100/0 and `msg_stamp` 17/0; the port modules that certify segments or use the changed premises (`segments`, `onepc`, `onepc_fb`, `onepc_pfb`, `onepc_pess`, `pess_async`, `mem_table`, `resumed`, `abort`, `replies`, `store`, `drivers`, `effects`, `compose_bridge`, `wide_run`) 0 errors, at the default rlimit; negative controls 5/5 fail as they must (`w4-cert`, `w4-noreq`, `w4-witness`, `w4-decide`, and `w1-local` again: the certificate without the own check; a collapse or pessimistic rollback with evidence; a fallback claimed with no classic lock at the store; a decision whatever the primary lock's minimum; `seg_wide` without the own check) |
+| 2026-12-03 | W5 (§7.16): `Reply::Told` (the replies a step's segments told, `told_since`, matched by `lemma_told_since_matched`), recorded by both hosts for every command that recorded no status reply; `out_says` reads it | `store`, `wide_run`, `run_model`, `replies`, `msg_run` 60/0; `scheduler`, `sched_ghost`, `sched_store` 208/0, at the default rlimit; negative controls 3/3 fail as they must (`w5-told`, `w5-ext`, `w5-host`: a record that lists every reply as told; a record kept across later steps with no argument; the concurrent host handing out a record it did not match) |

@@ -125,6 +125,12 @@ run w4-noreq protocol/TiKV/ghost_log.rs "a='        Action::Collapse { .. } | Ac
 run w4-witness ports/tikv/surface/pess_async.rs "a='        fb ==> pa_fb_held(cfg, replay(l), start_ts.0 as int), // [DS-W4] the fallback\'s witness, the store\'s own\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-only-module ports::tikv::surface::pess_async --verify-function lemma_pa_async_rec"
 # [W4] an async decision recorded whatever the primary lock's minimum
 run w4-decide ports/tikv/surface/onepc.rs "a='        replay(log).lock_min.dom().contains(cfg.c[t].primary) && replay(log).lock_min[cfg.c[t].primary] <= ts,\n    ensures\n        log_inv(cfg, i, action_seg(cfg, log, decide_label(t, ts))), fully_closed'; assert s.count(a)==1; s=s.replace(a,'    ensures\n        log_inv(cfg, i, action_seg(cfg, log, decide_label(t, ts))), fully_closed')" "--verify-only-module ports::tikv::surface::onepc --verify-function lemma_onepc_decide"
+# [W5] a step's reply record lists every reply as told, whatever its segments tell
+run w5-told ports/tikv/surface/store.rs "a='    ISet::new(|p: crate::protocol::TiKV::msg_spec::Rep| exists|e: int|\n        crate::protocol::ghost_log_compose::nsegs::<crate::protocol::TiKV::ghost_log::TikvP>(h) <= e && #[trigger] seg_tells(log, e, p))'; assert s.count(a)==1; s=s.replace(a,'    ISet::new(|p: crate::protocol::TiKV::msg_spec::Rep| true)')" "--verify-only-module ports::tikv::surface::store --verify-function lemma_told_since_matched"
+# [W5] a told record kept across later steps with no argument that its segments stay where they closed
+run w5-ext ports/tikv/surface/store.rs "a='                lemma_seg_tells_extends(log, log2, e, p);\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-only-module ports::tikv::surface::store --verify-function lemma_reply_matched_extends"
+# [W5] the concurrent host hands out a told record it did not match against the history
+run w5-host ports/tikv/storage/txn/scheduler.rs "a='                        crate::ports::tikv::surface::store::lemma_told_since_matched(h, e.log());\n'; assert s.count(a)==1; s=s.replace(a,'')" "--verify-module ports::tikv::storage::txn::scheduler"
 wait
 for n in $RAN; do echo "$n: $(cat $B/$n/result)"; done
 rm -rf $B

@@ -31,7 +31,7 @@ use crate::protocol::ghost_log_exec::{ncalls, final_log, finals, handed_in, hand
     first_pos, lemma_first_pos, lemma_ts_mono};
 use crate::protocol::ghost_log_run::{nseg_seq, stamp_sched};
 use crate::ports::tikv::storage::txn::commands::Command;
-use crate::ports::tikv::surface::store::{Out, Reply};
+use crate::ports::tikv::surface::store::{Out, Reply, seg_tells};
 use crate::ports::tikv::surface::asks::cmd_asks;
 use crate::ports::tikv::surface::run_model::{TRun, TWire, run_shape, lemma_call_of_basic, lemma_seg_stamps_mono, lemma_exec_stamps_ok,
     lemma_bounds_extends};
@@ -43,18 +43,14 @@ verus! {
 // The replies
 // ---------------------------------------------------------------------------------------------------
 
-/// What a reply handed out says, in the specification's replies: a commit status, the primary's `Committed`.
+/// What a reply handed out says, in the specification's replies: a commit status, the primary's `Committed`; [DS-W5]
+/// the replies its record lists as told (a prewrite's acknowledgements, a fence).
 pub open spec fn out_says(o: Out, p: Rep) -> bool {
     match o.rep {
         Some(Reply::Status { txn, cts, .. }) => p == (Rep::Committed { txn, ts: cts }),
+        Some(Reply::Told { reps, .. }) => reps.contains(p),
         _ => false,
     }
-}
-
-/// Segment `e` of `log` tells reply `p` (`msg_spec::reps_after`).
-pub open spec fn seg_tells(log: Seq<Entry>, e: int, p: Rep) -> bool {
-    &&& 0 <= e < gc::nsegs::<TikvP>(log)
-    &&& reps_after(Set::empty(), gc::seg_label::<TikvP>(log, e).action, gc::seg_post_from::<TikvP>(proj_init(), log, e)).contains(p)
 }
 
 /// THE STORE'S SEND RECORD: a reply handed out says only what a segment of the store's log by then tells.

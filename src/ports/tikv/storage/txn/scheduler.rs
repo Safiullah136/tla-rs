@@ -3622,6 +3622,14 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     }
                     proof { if primary_here { rep_g = Some(r); } } // [SR]; [TIO-1] it crosses at the hand-over
                 }
+                proof {
+                    // [DS-W5] a command that recorded no status reply hands out, with its result, what its segments told
+                    // (a prewrite's acknowledgements, a fence)
+                    if rep_g is None {
+                        crate::ports::tikv::surface::store::lemma_told_since_matched(h, self.e.log());
+                        rep_g = Some(crate::ports::tikv::surface::store::Reply::Told { reps: crate::ports::tikv::surface::store::told_since(h, self.e.log()), at: self.e.log().len() as int });
+                    }
+                }
                 let ghost s1 = self.sched.inner;
                 let details = SchedulerDetails::new(tracker);
                 proof {
@@ -6233,6 +6241,18 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                             tk = Some(t); // [TIO-4] the reply's ticket, for the hand-over
                             rep_g = Some(r); // [SR]
                         }
+                    }
+                }
+                // [DS-W5] a command that recorded no status reply: what its segments told, recorded for the hand-over
+                // (a prewrite's acknowledgements, a fence)
+                let Tracked(cred_t) = create_open_invariant_credit();
+                proof {
+                    if rep_g is None {
+                        let r = crate::ports::tikv::surface::store::Reply::Told { reps: crate::ports::tikv::surface::store::told_since(h, e.log()), at: e.log().len() as int };
+                        crate::ports::tikv::surface::store::lemma_told_since_matched(h, e.log());
+                        let tracked t = ghost_store_reply(self.sched.inv.borrow(), &st_half, r, cred_t);
+                        tk = Some(t);
+                        rep_g = Some(r);
                     }
                 }
                 Ok(())
