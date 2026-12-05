@@ -222,6 +222,35 @@ pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv
     }
 }
 
+/// [DS-W7] A request crosses ahead of its arrival (handed in, not yet admitted): the receive record grows, nothing else.
+pub proof fn lemma_store_ok_cross(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView, cmd: Command)
+    requires
+        store_ok(tok_id, v, sv0),
+        sv1 == (StoreView { ins: sv0.ins.push(cmd), ..sv0 }),
+    ensures store_ok(tok_id, v, sv1),
+{
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies sv1.ins.contains(live_cmd(v, c).unwrap()) by {
+        let k = choose|k: int| 0 <= k < sv0.ins.len() && sv0.ins[k] == live_cmd(v, c).unwrap();
+        assert(sv1.ins[k] == sv0.ins[k]);
+    }
+    assert forall|a2: nat| #[trigger] sv1.arr.dom().contains(a2) implies sv1.ins.contains(sv1.arr[a2]) by {
+        let k = choose|k: int| 0 <= k < sv0.ins.len() && sv0.ins[k] == sv0.arr[a2];
+        assert(sv1.ins[k] == sv0.ins[k]);
+    }
+}
+
+/// [DS-W7] A request that crossed is admitted: its arrival token, the stable part of its readiness at the store now.
+pub proof fn lemma_store_ok_admit(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView, a: nat, cmd: Command)
+    requires
+        store_ok(tok_id, v, sv0),
+        !sv0.arr.dom().contains(a),
+        fine_stable(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, cmd),
+        sv0.ins.contains(cmd),
+        sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), ..sv0 }),
+    ensures store_ok(tok_id, v, sv1),
+{
+}
+
 /// [T2-4e] The stable part of a command's readiness survives any effect: its static premises read no history, its
 /// evidence fields (`commit_auth`, `abort_auth`) are untouched (`log_frame`), the environment's are the same.
 pub proof fn lemma_stable_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, x: Command, e: Command)
@@ -286,7 +315,7 @@ pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: 
 pub proof fn lemma_stable_decide(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, x: Command)
     requires
         cmd_stable(cfg, si, log0, env, others, x),
-        replay(log1).abort_auth == replay(log0).abort_auth,
+        forall|u: int| #[trigger] replay(log0).abort_auth.contains(u) ==> replay(log1).abort_auth.contains(u), // [DS-W6] only grows
         forall|t: int, c: int| #[trigger] authorized(log0, t, c) ==> authorized(log1, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(log0), t, c) ==> decided_at(replay(log1), t, c),
         replay(log1).fence == replay(log0).fence, replay(log1).mins == replay(log0).mins, replay(log1).locks == replay(log0).locks, // [T3b-4 step 2b-3]
@@ -336,7 +365,7 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
         store_ok(tok_id, v, sv0),
         st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
         sv1.st.others == sv0.st.others, sv1.st.id == sv0.st.id, // [MS-1c] [MS-2]
-        replay(sv1.st.log).abort_auth == replay(sv0.st.log).abort_auth,
+        forall|u: int| #[trigger] replay(sv0.st.log).abort_auth.contains(u) ==> replay(sv1.st.log).abort_auth.contains(u), // [DS-W6] only grows
         forall|t: int, c: int| #[trigger] authorized(sv0.st.log, t, c) ==> authorized(sv1.st.log, t, c),
         forall|t: int, c: int| #[trigger] decided_at(replay(sv0.st.log), t, c) ==> decided_at(replay(sv1.st.log), t, c),
         replay(sv1.st.log).fence == replay(sv0.st.log).fence, replay(sv1.st.log).mins == replay(sv0.st.log).mins, replay(sv1.st.log).locks == replay(sv0.st.log).locks, // [T3b-4 step 2b-3]
@@ -546,12 +575,16 @@ pub open spec fn bound_ok(log: Seq<Entry>, ins: Seq<Command>, outs: Seq<crate::p
 pub open spec fn recv_ok(cfg: TCfg, log: Seq<Entry>, ins: Seq<Command>, hist: Seq<Bound>, c: int) -> bool {
     let b0 = hist[c];
     let b1 = hist[c + 1];
-    b1.served is Some ==> {
+    // [DS-W9] an update that names no command adds no segment that answers a request but a read's
+    &&& (b1.served is None ==> crate::ports::tikv::surface::asks::segs_read(log.take(b0.log as int), log.take(b1.log as int)))
+    &&& b1.served is Some ==> {
         &&& b1.served->Some_0 < b0.ins
         // [CIO-1] `sl` is what it is called: the request is a first-slice effect at the environment of the step
         &&& (b1.sl ==> crate::ports::tikv::surface::run_model::slice_eff(b1.env, ins[b1.served->Some_0 as int]))
         &&& (b1.sl ==> crate::ports::tikv::surface::run_model::segs_claim(cfg, log.take(b0.log as int), log.take(b1.log as int),
                 ins[b1.served->Some_0 as int]))
+        // [DS-W3] per request, whatever the command: the segments the step added answer requests it asks for
+        &&& crate::ports::tikv::surface::asks::segs_ask(cfg, log.take(b0.log as int), log.take(b1.log as int), ins[b1.served->Some_0 as int])
     }
 }
 
@@ -593,7 +626,9 @@ pub proof fn lemma_run_push(cfg: TCfg, log0: Seq<Entry>, ins0: Seq<Command>, out
         crate::ports::tikv::surface::store::io_out(log1, outs1),
         served is Some ==> served->Some_0 < ins0.len()
             && (sl ==> crate::ports::tikv::surface::run_model::slice_eff(env, ins0[served->Some_0 as int]) // [CIO-1]
-                && crate::ports::tikv::surface::run_model::segs_claim(cfg, log0, log1, ins0[served->Some_0 as int])),
+                && crate::ports::tikv::surface::run_model::segs_claim(cfg, log0, log1, ins0[served->Some_0 as int]))
+            && crate::ports::tikv::surface::asks::segs_ask(cfg, log0, log1, ins0[served->Some_0 as int]), // [DS-W3]
+        served is None ==> crate::ports::tikv::surface::asks::segs_read(log0, log1), // [DS-W9]
     ensures run_inv(cfg, log1, ins1, outs1, hist.push(Bound { log: log1.len(), ins: ins1.len(), outs: outs1.len(), served, sl, env })),
 {
     reveal(run_inv);
@@ -633,6 +668,17 @@ pub proof fn lemma_run_push(cfg: TCfg, log0: Seq<Entry>, ins0: Seq<Command>, out
                 assert(log1.take(b1.log as int) =~= log1);
             }
             assert(ins1.take(ins0.len() as int)[u] == ins0[u]);
+        } else {
+            // [DS-W9]
+            if c < n - 1 {
+                assert(recv_ok(cfg, log0, ins0, hist, c));
+                assert(bound_ok(log0, ins0, outs0, hist, c + 1));
+                assert(log1.take(b0.log as int) =~= log0.take(b0.log as int));
+                assert(log1.take(b1.log as int) =~= log0.take(b1.log as int));
+            } else {
+                assert(log1.take(b0.log as int) =~= log0);
+                assert(log1.take(b1.log as int) =~= log1);
+            }
         }
     }
 }
@@ -679,15 +725,20 @@ pub open spec fn cstore_ok(cfg: TCfg, i: int, x: CStore) -> bool {
 
 /// [TIO-6.3] `cstore_ok` but the store's certificate: the run's own facts (what the run lemmas read).
 pub open spec fn crun_ok(cfg: TCfg, x: CStore) -> bool {
+    &&& crun_base(cfg, x)
+    &&& slice_updates(x.hist)
+}
+
+/// [DS-W3] The run's facts but its scope: what the invariant holds, an empty start, the steps' instants.
+pub open spec fn crun_base(cfg: TCfg, x: CStore) -> bool {
     &&& run_inv(cfg, x.st.log, x.ins, x.outs, x.hist)
     &&& x.hist.len() >= 2 && x.hist[0].log == 0
-    &&& slice_updates(x.hist)
     &&& x.ts.len() + 1 == x.hist.len()
     &&& crate::protocol::ghost_log_exec::timing_ok(chost_trun(x))
 }
 
 pub proof fn lemma_chost_shape(cfg: TCfg, x: CStore)
-    requires crun_ok(cfg, x),
+    requires crun_base(cfg, x),
     ensures crate::ports::tikv::surface::run_model::run_shape(chost_trun(x)), crate::protocol::ghost_log_exec::final_log(chost_trun(x)) == x.st.log,
 {
     reveal(run_inv);
@@ -707,7 +758,7 @@ pub proof fn lemma_chost_shape(cfg: TCfg, x: CStore)
 /// added, with its label: the history after the step is closed, so it holds the whole segment; the history before it
 /// ends before the segment's first record.
 pub proof fn lemma_chost_seg_step(cfg: TCfg, x: CStore, k: int) -> (z: int)
-    requires crun_ok(cfg, x), 0 <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(x.st.log),
+    requires crun_base(cfg, x), 0 <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(x.st.log),
     ensures
         z == crate::protocol::ghost_log_exec::call_of(chost_trun(x), crate::protocol::ghost_log_exec::first_pos::<TikvP>(x.st.log, k)),
         0 <= z < x.hist.len() - 1,
@@ -751,7 +802,7 @@ pub proof fn lemma_chost_seg_step(cfg: TCfg, x: CStore, k: int) -> (z: int)
 /// [TIO-6.3] A request in the receive record before step `z` was handed in at an earlier step (the store started with
 /// nothing handed in).
 pub proof fn lemma_chost_handed(cfg: TCfg, x: CStore, z: int, u: int) -> (y: int)
-    requires crun_ok(cfg, x), 0 <= z < x.hist.len() - 1, 0 <= u < x.hist[z].ins,
+    requires crun_base(cfg, x), 0 <= z < x.hist.len() - 1, 0 <= u < x.hist[z].ins,
     ensures
         crate::protocol::ghost_log_exec::handed_in(chost_trun(x), y, u), y < z,
         chost_trun(x).recvd[y + 1][u] == crate::ports::tikv::surface::run_model::TWire::Req(x.ins[u]),
@@ -791,6 +842,50 @@ pub proof fn lemma_chost_seg_served(cfg: TCfg, x: CStore, k: int)
     assert forall|f: crate::protocol::TiKV::run::Fact| #[trigger] crate::protocol::TiKV::run::claimed(crate::protocol::ghost_log_compose::seg_label::<TikvP>(crate::protocol::ghost_log_exec::final_log(r), k), f) implies
         crate::ports::tikv::surface::run_model::cmd_facts(cfg, r.recvd[y + 1][u]->Req_0, f) by {
         assert(crate::protocol::TiKV::run::claimed(crate::protocol::ghost_log_compose::seg_label::<TikvP>(l1, k), f));
+    }
+}
+
+/// [DS-W3] Segment `k`, per request: the hand-in the step that recorded it names asks for the request the segment
+/// answers (`recv_ok`), whatever the command. [DS-W9] A step that names none records only reads' segments, so a
+/// segment that answers another request was recorded by a step that names one.
+pub proof fn lemma_chost_seg_asked(cfg: TCfg, x: CStore, k: int)
+    requires
+        crun_base(cfg, x), 0 <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(x.st.log),
+        crate::protocol::TiKV::msg_spec::req_of(crate::protocol::ghost_log_compose::seg_label::<TikvP>(x.st.log, k)) is Some,
+        !(crate::protocol::TiKV::msg_spec::req_of(crate::protocol::ghost_log_compose::seg_label::<TikvP>(x.st.log, k))->Some_0 is Read),
+    ensures crate::ports::tikv::surface::wide_run::seg_asked(cfg, chost_trun(x), k),
+{
+    lemma_chost_shape(cfg, x);
+    let r = chost_trun(x);
+    let z = lemma_chost_seg_step(cfg, x, k);
+    assert(recv_ok(cfg, x.st.log, x.ins, x.hist, z)) by { reveal(run_inv); }
+    if x.hist[z + 1].served is None {
+        let l1 = x.st.log.take(x.hist[z + 1].log as int);
+        assert(crate::ports::tikv::surface::asks::label_read(crate::protocol::ghost_log_compose::seg_label::<TikvP>(l1, k)));
+        assert(false);
+    }
+    let u = x.hist[z + 1].served->Some_0 as int;
+    let y = lemma_chost_handed(cfg, x, z, u);
+    let l1 = x.st.log.take(x.hist[z + 1].log as int);
+    assert(crate::ports::tikv::surface::asks::label_asked(cfg, crate::protocol::ghost_log_compose::seg_label::<TikvP>(l1, k), x.ins[u]));
+    assert(crate::protocol::ghost_log_exec::handed_in(r, y, u));
+}
+
+/// [DS-W3] THE CONCURRENT HOST'S RECEIVE RECORD PER REQUEST (`wide_run::rx_req`), handed any commands, [DS-W9] reads
+/// among its steps.
+pub proof fn lemma_chost_rx_req(cfg: TCfg, x: CStore)
+    requires crun_base(cfg, x),
+    ensures
+        crate::protocol::ghost_log_exec::final_log(chost_trun(x)) == x.st.log,
+        crate::ports::tikv::surface::wide_run::rx_req(cfg, chost_trun(x)),
+{
+    lemma_chost_shape(cfg, x);
+    let r = chost_trun(x);
+    assert forall|k: int| 0 <= k < crate::protocol::ghost_log_compose::nsegs::<TikvP>(crate::protocol::ghost_log_exec::final_log(r))
+        && crate::protocol::TiKV::msg_spec::req_of(crate::protocol::ghost_log_compose::seg_label::<TikvP>(crate::protocol::ghost_log_exec::final_log(r), k)) is Some
+        && !(crate::protocol::TiKV::msg_spec::req_of(crate::protocol::ghost_log_compose::seg_label::<TikvP>(crate::protocol::ghost_log_exec::final_log(r), k))->Some_0 is Read) implies
+        #[trigger] crate::ports::tikv::surface::wide_run::seg_asked(cfg, r, k) by {
+        lemma_chost_seg_asked(cfg, x, k);
     }
 }
 
@@ -887,6 +982,109 @@ pub proof fn theorem_chosts_tikv(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::
 {
     lemma_chosts_runs(cfg, xs, env);
     crate::ports::tikv::surface::run_model::theorem_exec_tikv(cfg, chost_runs(cfg, xs, env))
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [DS-W8] The run theorem for every store action, for the concurrent hosts
+// ---------------------------------------------------------------------------------------------------
+
+/// [DS-W8] The send record of the concurrent host's run, for every reply: what a reply handed out says, a segment of
+/// the history at that boundary tells (`bound_ok`: the replies handed out by then are matched in the history by then).
+pub proof fn lemma_chost_tx_wide(cfg: TCfg, x: CStore)
+    requires crun_base(cfg, x),
+    ensures crate::ports::tikv::surface::wide_run::tx_wide(chost_trun(x)),
+{
+    lemma_chost_shape(cfg, x);
+    let r = chost_trun(x);
+    assert forall|c: int, w: int, p: crate::protocol::TiKV::msg_spec::Rep| 0 <= c <= crate::protocol::ghost_log_exec::ncalls(r) && 0 <= w < r.sent[c].len() && r.sent[c][w] is Rep
+        && #[trigger] crate::ports::tikv::surface::wide_run::out_says(r.sent[c][w]->Rep_0, p) implies
+        exists|e: int| #[trigger] crate::ports::tikv::surface::store::seg_tells(r.logs[c], e, p) by {
+        reveal(run_inv);
+        assert(bound_ok(x.st.log, x.ins, x.outs, x.hist, c));
+        let b = x.hist[c];
+        assert(r.sent[c][w] == crate::ports::tikv::surface::run_model::TWire::Rep(x.outs[w]));
+        assert(x.outs.take(b.outs as int)[w] == x.outs[w]);
+        let l = x.st.log.take(b.log as int);
+        assert(r.logs[c] == l);
+        assert(crate::ports::tikv::surface::store::io_out(l, x.outs.take(b.outs as int)));
+        assert(x.outs[w].rep is Some ==> crate::ports::tikv::surface::store::reply_matched(l, x.outs[w].rep->Some_0));
+        crate::ports::tikv::surface::wide_run::lemma_matched_tells(l, x.outs[w], p);
+        let e = choose|e: int| #[trigger] crate::ports::tikv::surface::store::seg_tells(l, e, p);
+        assert(crate::ports::tikv::surface::store::seg_tells(r.logs[c], e, p));
+    }
+}
+
+/// [DS-W8] A concurrent store's run past the first slice: certified, the run the atomic invariant holds from an empty
+/// history ([DS-W9] reads among its steps: an update that names no hand-in records reads' segments alone, `recv_ok`).
+pub open spec fn cstore_wide_ok(cfg: TCfg, i: int, x: CStore) -> bool {
+    &&& st_run_ok(x.st) && x.st.cfg == cfg && x.st.id == i
+    &&& crun_base(cfg, x)
+}
+
+/// [DS-W8] What such a run records: its shape, the receive record per request, the send record, its certificate.
+pub proof fn theorem_chost_run_wide(cfg: TCfg, i: int, x: CStore)
+    requires cstore_wide_ok(cfg, i, x),
+    ensures
+        crate::ports::tikv::surface::run_model::run_shape(chost_trun(x)),
+        crate::protocol::ghost_log_exec::final_log(chost_trun(x)) == x.st.log,
+        crate::ports::tikv::surface::wide_run::rx_req(cfg, chost_trun(x)),
+        crate::ports::tikv::surface::wide_run::tx_wide(chost_trun(x)),
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(chost_trun(x)), (cfg, i)),
+{
+    lemma_chost_shape(cfg, x);
+    lemma_chost_rx_req(cfg, x);
+    lemma_chost_tx_wide(cfg, x);
+    assert(crate::ports::tikv::surface::store::log_refines(cfg, i, x.st.log));
+}
+
+/// [DS-W8] THE RUN THEOREM FOR THE CONCURRENT HOSTS, EVERY STORE ACTION: `n` concurrent stores, each with the run its
+/// atomic invariant holds (`cstore_wide_ok`), and the environment node's run. The premises left are not the stores':
+/// the network delivers only what was handed out (`net_req`, `net_rep`), the client could send every request a store
+/// answered (`client_backs`), the environment node's claims and the safe point's promise hold where they fall. Then
+/// the histories, ordered by the instants of the atomic steps that recorded them, form a composed run of the
+/// specification, and the invariant of the specification with messages holds along it.
+pub proof fn theorem_chosts_tikv_wide(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::tikv::surface::run_model::TRun) -> (sched: Seq<int>)
+    requires
+        crate::protocol::TiKV::ghost_log::tcfg_ok(cfg), xs.len() == cfg.n,
+        forall|i: int| 0 <= i < cfg.n ==> cstore_wide_ok(cfg, i, #[trigger] xs[i]),
+        crate::ports::tikv::surface::run_model::run_shape(env), env.logs[0].len() == 0,
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(env), (cfg, cfg.n)),
+        crate::ports::tikv::surface::msg_run::net_req(cfg, chost_runs(cfg, xs, env)),
+        crate::ports::tikv::surface::msg_run::net_rep(cfg, chost_runs(cfg, xs, env)),
+        crate::ports::tikv::surface::wide_run::client_backs(cfg, chost_runs(cfg, xs, env)),
+        crate::ports::tikv::surface::wide_run::client_reads(cfg, chost_runs(cfg, xs, env)), // [DS-W9]
+        crate::protocol::TiKV::run::env_admitted(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)),
+            crate::protocol::ghost_log_run::stamp_sched(crate::protocol::ghost_log_run::nseg_seq::<TikvP>(cfg,
+                crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))), crate::protocol::ghost_log_exec::exec_stamp(chost_runs(cfg, xs, env)))),
+        crate::protocol::TiKV::msg_stamp::sp_admitted(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)),
+            crate::protocol::ghost_log_run::stamp_sched(crate::protocol::ghost_log_run::nseg_seq::<TikvP>(cfg,
+                crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))), crate::protocol::ghost_log_exec::exec_stamp(chost_runs(cfg, xs, env)))),
+    ensures
+        crate::protocol::ghost_log_compose::sched_ok::<TikvP>(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)), sched),
+        crate::protocol::ghost_log_compose::causal::<TikvP>(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)), sched),
+        forall|i: int| 0 <= i < cfg.n + 1 ==> #[trigger] crate::protocol::ghost_log_compose::count(sched, i, sched.len() as int)
+            == crate::protocol::ghost_log_compose::nsegs::<TikvP>(crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env))[i]),
+        forall|k: int| 0 <= k <= sched.len() ==> crate::protocol::TiKV::msg_spec::msg_inv(cfg,
+            #[trigger] crate::protocol::TiKV::msg_stamp::wstate(cfg, crate::protocol::ghost_log_exec::finals(chost_runs(cfg, xs, env)), crate::protocol::ghost_log_exec::exec_stamp(chost_runs(cfg, xs, env)),
+                crate::ports::tikv::surface::wide_run::sends_upto(cfg, chost_runs(cfg, xs, env), cfg.n), sched, k)),
+{
+    let runs = chost_runs(cfg, xs, env);
+    let logs = crate::protocol::ghost_log_exec::finals(runs);
+    assert forall|i: int| 0 <= i < cfg.n + 1 implies
+        crate::ports::tikv::surface::run_model::run_shape(#[trigger] runs[i]) && (i < cfg.n ==> crate::ports::tikv::surface::wide_run::rx_req(cfg, runs[i]) && crate::ports::tikv::surface::wide_run::tx_wide(runs[i]))
+        && crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), crate::protocol::ghost_log_exec::final_log(runs[i]), (cfg, i)) by {
+        if i < cfg.n {
+            assert(cstore_wide_ok(cfg, i, xs[i]));
+            theorem_chost_run_wide(cfg, i, xs[i]);
+        }
+    }
+    assert forall|i: int| 0 <= i < cfg.n + 1 implies
+        crate::protocol::ghost_log_compose::node_cert_from::<TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), #[trigger] logs[i], (cfg, i)) by {
+        assert(logs[i] == crate::protocol::ghost_log_exec::final_log(runs[i]));
+        assert(crate::ports::tikv::surface::run_model::run_shape(runs[i]));
+    }
+    assert(runs[cfg.n] == env);
+    crate::ports::tikv::surface::wide_run::theorem_exec_tikv_records(cfg, runs)
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1050,6 +1248,7 @@ pub proof fn theorem_chosts_tikv_msg_behavior(cfg: TCfg, xs: Seq<CStore>, env: c
 
 /// [CIO-2] EVERY `Recv` OF A CONCURRENT STORE'S LOG IS A REQUEST THE CLIENT NODE SENT: `msg_run::theorem_recv_sent` for
 /// the run the atomic invariant holds. The stamp is the instant of the atomic step that recorded the segment.
+#[verifier::rlimit(40)] // [DS-W9] the module's context grew by the read record; the proof is two lemma calls
 pub proof fn theorem_chost_recv_sent(cfg: TCfg, xs: Seq<CStore>, env: crate::ports::tikv::surface::run_model::TRun, i: int, k: int)
     requires
         crate::protocol::TiKV::ghost_log::tcfg_ok(cfg), xs.len() == cfg.n,

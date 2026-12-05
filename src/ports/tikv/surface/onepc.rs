@@ -331,6 +331,8 @@ pub proof fn lemma_onepc_decide(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t),
         replay(log).locks.dom().contains(cfg.c[t].primary) && replay(log).locks[cfg.c[t].primary] == t
             && replay(log).mins.dom().contains(cfg.c[t].primary),
+        // [DS-W4] the store's own check: the decision at or above its primary lock's minimum
+        replay(log).lock_min.dom().contains(cfg.c[t].primary) && replay(log).lock_min[cfg.c[t].primary] <= ts,
     ensures
         log_inv(cfg, i, action_seg(cfg, log, decide_label(t, ts))), fully_closed(action_seg(cfg, log, decide_label(t, ts))),
         couple(cfg, i, v, replay(action_seg(cfg, log, decide_label(t, ts)))),

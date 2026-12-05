@@ -141,6 +141,59 @@ pub open spec fn status_out(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, t: in
 pub ghost enum Reply {
     Status { txn: int, cts: int, at: int },
     Read { key: Key, ts: TimeStamp, view: MvccView, at: int },
+    /// [DS-W5] The result of a command whose effect recorded segments, read as the replies of the message
+    /// specification those segments tell (`msg_spec::reps_after`): a prewrite's acknowledgements, a fence.
+    Told { reps: ISet<crate::protocol::TiKV::msg_spec::Rep>, at: int },
+}
+
+/// [DS-W5] Segment `e` of `log` tells reply `p` of the message specification (`msg_spec::reps_after`).
+pub open spec fn seg_tells(log: Seq<Entry>, e: int, p: crate::protocol::TiKV::msg_spec::Rep) -> bool {
+    &&& 0 <= e < crate::protocol::ghost_log_compose::nsegs::<crate::protocol::TiKV::ghost_log::TikvP>(log)
+    &&& crate::protocol::TiKV::msg_spec::reps_after(Set::empty(),
+            crate::protocol::ghost_log_compose::seg_label::<crate::protocol::TiKV::ghost_log::TikvP>(log, e).action,
+            crate::protocol::ghost_log_compose::seg_post_from::<crate::protocol::TiKV::ghost_log::TikvP>(crate::protocol::TiKV::ghost_log::proj_init(), log, e)).contains(p)
+}
+
+/// [DS-W5] The replies the segments `log` has past those of `h` tell: what a step that took the history from `h` to
+/// `log` may hand out as told.
+pub open spec fn told_since(h: Seq<Entry>, log: Seq<Entry>) -> ISet<crate::protocol::TiKV::msg_spec::Rep> {
+    ISet::new(|p: crate::protocol::TiKV::msg_spec::Rep| exists|e: int|
+        crate::protocol::ghost_log_compose::nsegs::<crate::protocol::TiKV::ghost_log::TikvP>(h) <= e && #[trigger] seg_tells(log, e, p))
+}
+
+/// [DS-W5] A segment of a history tells the same in every extension of it.
+pub proof fn lemma_seg_tells_extends(log: Seq<Entry>, log2: Seq<Entry>, e: int, p: crate::protocol::TiKV::msg_spec::Rep)
+    requires seg_tells(log, e, p), extends(log, log2),
+    ensures
+        seg_tells(log2, e, p),
+        crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log2, e)
+            == crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log, e),
+        crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log, e) <= log.len(),
+{
+    let b = crate::protocol::ghost_log_core::boundaries::<crate::protocol::TiKV::ghost_log::TikvP>(log);
+    let b2 = crate::protocol::ghost_log_core::boundaries::<crate::protocol::TiKV::ghost_log::TikvP>(log2);
+    crate::ports::tikv::surface::run_model::lemma_bounds_extends(log, log2);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<crate::protocol::TiKV::ghost_log::TikvP>(log);
+    crate::protocol::ghost_log_compose::lemma_boundaries_adjacent::<crate::protocol::TiKV::ghost_log::TikvP>(log, e);
+    assert(b[e + 1] == b2.subrange(0, b.len() as int)[e + 1]);
+    let hi = b[e + 1];
+    assert(0 < hi <= log.len());
+    assert(log2[hi - 1] == log[hi - 1]);
+    assert(log2.take(hi) =~= log.take(hi));
+}
+
+/// [DS-W5] What a step tells is recorded in the history it left.
+pub proof fn lemma_told_since_matched(h: Seq<Entry>, log: Seq<Entry>)
+    ensures reply_matched(log, Reply::Told { reps: told_since(h, log), at: log.len() as int }),
+{
+    let reps = told_since(h, log);
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<crate::protocol::TiKV::ghost_log::TikvP>(log);
+    assert forall|p: crate::protocol::TiKV::msg_spec::Rep| #[trigger] reps.contains(p) implies
+        exists|e: int| #[trigger] seg_tells(log, e, p)
+            && crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log, e) <= log.len() by {
+        let e = choose|e: int| crate::protocol::ghost_log_compose::nsegs::<crate::protocol::TiKV::ghost_log::TikvP>(h) <= e && #[trigger] seg_tells(log, e, p);
+        assert(seg_tells(log, e, p));
+    }
 }
 
 /// [CS-3] A reply has its record in the history (the paper's "every outgoing message has a matching `Send` record"): a
@@ -152,6 +205,10 @@ pub open spec fn reply_matched(log: Seq<Entry>, r: Reply) -> bool {
             && crate::ports::tikv::surface::compose_bridge::authorized(log.take(at), txn, cts),
         Reply::Read { key, ts, view, at } => 0 < at <= log.len() && log[at - 1] == Entry::Close(read_label(view, key.0@, ts.0 as int))
             && read_admitted(view, key, ts),
+        // [DS-W5] every reply it says told is told by a segment of the history as it was when the reply left
+        Reply::Told { reps, at } => 0 <= at <= log.len() && forall|p: crate::protocol::TiKV::msg_spec::Rep| #[trigger] reps.contains(p) ==>
+            exists|e: int| #[trigger] seg_tells(log, e, p)
+                && crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log, e) <= at,
     }
 }
 
@@ -166,6 +223,10 @@ pub open spec fn reply_says(pr: crate::ports::tikv::storage::ProcessResult, rep:
                 && commit_ts.0 as int == cts,
         // [TIO-4c] a command's callback never hands out a read's reply (the getter's return does)
         Some(Reply::Read { .. }) => false,
+        // [DS-W5] what the step's segments told goes with the step's own result, whatever it is (the interface asks
+        // that it is a successful write's: `on_write_finished`). The result itself does not spell the replies out (a
+        // prewrite's result is one answer for all its keys): the client reads them from the record
+        Some(Reply::Told { .. }) => true,
         None => true,
     }
 }
@@ -192,6 +253,7 @@ pub open spec fn out_fits(o: Out) -> bool {
         Handed::Value { v } => match o.rep {
             Some(Reply::Read { key, ts, view, at }) => v is Some && read_out(view, key, ts, v->Some_0),
             Some(Reply::Status { .. }) => false,
+            Some(Reply::Told { .. }) => false, // [DS-W5] a getter hands out a read's reply only
             None => true,
         },
     }
@@ -234,6 +296,15 @@ pub proof fn lemma_reply_matched_extends(log: Seq<Entry>, log2: Seq<Entry>, r: R
             assert(log2.take(at) =~= log.take(at));
         },
         Reply::Read { key, ts, view, at } => { assert(log2[at - 1] == log[at - 1]); },
+        Reply::Told { reps, at } => {
+            assert forall|p: crate::protocol::TiKV::msg_spec::Rep| #[trigger] reps.contains(p) implies
+                exists|e: int| #[trigger] seg_tells(log2, e, p)
+                    && crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log2, e) <= at by {
+                let e = choose|e: int| #[trigger] seg_tells(log, e, p)
+                    && crate::protocol::ghost_log_compose::seg_hi::<crate::protocol::TiKV::ghost_log::TikvP>(log, e) <= at;
+                lemma_seg_tells_extends(log, log2, e, p);
+            }
+        },
     }
 }
 

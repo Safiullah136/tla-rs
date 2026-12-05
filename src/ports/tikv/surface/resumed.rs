@@ -245,6 +245,7 @@ pub proof fn lemma_effect_certify_res(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvc
     ensures crate::ports::tikv::surface::effects::effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
+    crate::ports::tikv::surface::asks::lemma_cmd_covers(cfg, cmdg); crate::ports::tikv::surface::asks::lemma_segs_ask_refl(cfg, h, cmdg); // [DS-W3]
     let c = cmd->AcquirePessimisticLockResumed_0;
     let its = c.items@;
     assert forall|j: int| 0 <= j < its.len() implies key_same(v0, vn, (#[trigger] its[j]).key.0@) && dom.contains(key_hash(its[j].key.0@)) by {
@@ -254,6 +255,7 @@ pub proof fn lemma_effect_certify_res(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvc
         #[trigger] res_chain(v0, its, states, outs) && wr.to_be_write.modifies@ == states.last();
     let nk = its.len() as int;
     let log1 = res_log(cfg, h, its, sA, nk);
+    crate::ports::tikv::surface::asks::lemma_res_log_asks(cfg, h, h, its, sA, nk, cmdg); // [DS-W3]
     let sch1 = acq_sched(sch, sA, nk);
     lemma_res_chain_stable_same(v0, vn, its, sA, oA);
     lemma_res_segments(cfg, si, h, vn, its, sA, oA, nk);

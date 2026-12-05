@@ -595,6 +595,339 @@ Items 1 and 2 are a change of the hosts' log format; item 3 is outside what the 
 What it would buy is uniformity (one run theorem for all cases); the statement about TiKV's runs is
 already the one above.
 
+### 7.16 The run theorem past the first slice (W line, started 2026-12-03)
+
+The run theorems (§5, §7.5, §7.15) are for the first slice: `Prewrite` and `Commit` commands on the classic
+path. The specification with messages covers every store action since M4. This line brings the run side
+up to it.
+
+**Why the slice's method does not extend.** `run.rs` proves a store segment's evidence true where it falls
+because every claimed fact was made by one earlier segment and stays true (`Fact`, `made`, `holds`). The
+other actions claim things about several stores at once (every key locked with a minimum, a fallback, a
+fence). `msg_spec.rs` proves those from the requests and the replies together (`msg_inv`). So the
+induction along the stamps' schedule has to carry `msg_inv`, and the run has to say which requests were
+sent and which replies the stores sent.
+
+**W1, the core (done).** `src/protocol/TiKV/msg_stamp.rs`, `theorem_stamp_msg`: the nodes' logs, ordered
+by the stamps of the calls that recorded them, form a composed run of the specification (the conclusion of
+`theorem_stamp_causal`), for every store action, and `msg_inv` holds along it. A store's segment whose
+label answers a request is a `Handle` step, one without evidence a `Local` step, the environment node's
+an `Env` step. Before the segment at stamp `sigma` runs, every request sent before `sigma` is in the
+network (they are added together, `lemma_bulk`: a behaviour of `msg_spec.rs` up to the order of sends
+between two segments). The premises, each of one party:
+
+| Premise | Party | Says |
+|---|---|---|
+| `rx_sent` | the stores and the network | the request a segment answers (`req_of`) was sent before the segment's stamp |
+| `nodes_wide` | each store, on its own log | the store's own check (`handle_local`) holds before a segment with a request; a segment without a request has no evidence |
+| `sends_ok` | the clients | a request is sent only on what the client has by then (`send_ok`, which is `can_send` read at the time of the send): the environment node's state after one of its segments stamped no later; replies that stores' segments stamped earlier sent (`told`); its own earlier sends; and a transaction with an async prewrite request is never cancelled |
+| `sp_admitted` | the clients | P-GC1 / P-GC2 on the run: a timestamp claimed above the safe point is above it where the segment falls |
+| `env_admitted` | the environment node | its segments' claims hold where they fall (as in §5) |
+
+Against the first slice's premises: `evidence_earlier` is replaced by `rx_sent` and `sends_ok`; `slice_run`
+is gone (no restriction on the labels, the safe point may advance, async decisions are store segments on
+`Req::Decide`); `sp_admitted` is new as a stated premise (the slice had the safe point at its start).
+
+**What the hosts give today** (survey 2026-12-03, of `src/ports/tikv` at `c6641b57`):
+
+| Piece | State in the hosts |
+|---|---|
+| Commands run | `Host` admits no prewrite (`cmd_ready`): its runs are commits, rollbacks, status checks, resolves, pessimistic locks. `CHost` adds the prewrites (classic, async, one-phase, pessimistic) |
+| Labels | built with their evidence fields for all of these (`commit_label`, `prewrite_async_label`, `abort_label`, `fence_label`, `push_label`, `decide_label`, ...); no host path records a GC collection |
+| Where non-slice evidence comes from | readiness premises at arrival (`cmd_ready`, `cmd_stable`), which read a ghost copy of the other stores' logs: a premise of the host's caller, not derived from a message |
+| The receive record | a segment is tied to the request that it serves only for slice effects (`slice_eff`, `slice_updates`, `seg_served`) |
+| Replies | only the commit status and the point read are recorded (`Reply::{Status, Read}`, `reply_matched`, `tx_ok`). A prewrite's answer (with `min_commit_ts`), `CheckTxnStatus`'s, `CheckSecondaryLocks`'s and the pessimistic lock's go out unrecorded |
+| The async decision | recorded through a trusted engine hook (`Engine::decide_async`, premise `decide_fresh`), not as a store's step on a request |
+| The environment node | hooks for begin, snapshot, issue; none for cancel, the safe point's advance or GC |
+| The client model | `client/lock_resolver.rs`, `client/gc_safe_point.rs` are verified on their own premises and not connected to a run theorem |
+
+**Plan.** Each step is one of the premises of W1 discharged by the hosts, for one family of commands.
+
+| Step | Content | State |
+|---|---|---|
+| W1 | the core, `theorem_stamp_msg` | done 2026-12-03 |
+| W2 | W1 on the run records (`surface/wide_run.rs`, `theorem_exec_tikv_wide`): the sends read off the run, `rx_sent` and `sends_ok` from the stores' records, the network and the client's send guard (below) | done 2026-12-03 |
+| W3 | the receive record for every segment with a request (`seg_served` without `slice_eff`), so `rx_sent` holds for the rollback, status, resolve, fence, push and pessimistic-lock commands | done 2026-12-03 (below); the concurrent host's two updates that name no hand-in are left to W7 and the reads |
+| W4 | `nodes_wide` from the hosts' certificates (the local guard gives `handle_local`, or the label builder does) | done 2026-12-03 (below): the log's certificate holds the store's own check, so the premise is gone from W1 and W2 |
+| W5 | reply records for the prewrite answers: `Prewritten`, `PrewrittenAsync{min}`, `PrewrittenAt{cp}`, and a fence's `Fenced` | done 2026-12-03 (below): one record, `Reply::Told`, in both hosts |
+| W6 | reply records for `Aborted` (`CheckTxnStatus`) and `Fenced` (`CheckSecondaryLocks`) | done 2026-12-03 (below): `Fenced` by W5's record; `Aborted` by a status segment the hosts record after a status check |
+| W7 | the async decision as a store's step on `Req::Decide` in `CHost` (today a trusted hook) | done 2026-12-03 (below): the decision arrives with the commit command that carries it |
+| W8 | the assembled run theorems for both hosts; the readiness premises that W3–W7 make redundant removed from the hosts' callers | first half done 2026-12-03 (below): `theorem_hosts_tikv_wide`, `theorem_chosts_tikv_wide`; second half not done, the reason and what it takes are below |
+| W9 | the two points found while stating W2: a store's send to itself on its own state (a one-phase commit, a decided primary's commits), and point reads | done 2026-12-03 (below): `own_send` in the specification with messages; a read's request counts as sent when its snapshot was issued |
+
+Not in this line: GC in the hosts (no host path collects), the environment node's cancel and safe-point
+hooks, and the client itself (its send guard stays a premise, now `send_ok`).
+
+**W2, on the run records (done).** `src/ports/tikv/surface/wide_run.rs`, `theorem_exec_tikv_wide`: W1's
+conclusion for the nodes' runs (`run_model::TRun`: each node's log, what it was handed and what it handed
+out at every call boundary), with W1's `rx_sent` and `sends_ok` derived. The send of the request that a
+segment answers is placed at the start of the client call that handed the command out. The premises:
+
+| Premise | Party | Says |
+|---|---|---|
+| `rx_req` | each store | a segment that answers a request was recorded for a command handed in at an earlier call, and the request is one the command asks for (`cmd_asks`) |
+| `tx_wide` | each store | a reply handed out says only what a segment of the store's log by then tells (`msg_spec::reps_after`; `out_says` reads a reply record as the specification's replies) |
+| `seg_wide` | each store | W1's `nodes_wide`, unchanged (W4) |
+| `net_req`, `net_rep` | the network | what is handed in was handed out, in a call that began earlier (as in §7.5) |
+| `client_all` | the clients | a command is handed out only when every request it asks for may be sent (`may_send`): `can_send_at` on the client node's own state and the replies it was handed before; for the async decision and the rollback after a fallback, the prewrite acknowledgements it holds (`req_sendable`); and it never cancels a transaction it asks an async prewrite for |
+| `env_admitted`, `sp_admitted` | the environment node, the clients | W1's, unchanged |
+
+`cmd_asks` maps a command to the requests of the specification that its segments answer: a prewrite to
+`Prewrite` (and `PrewriteAsync`, `Status` for the push of a fallback, when the command allows an async
+commit); a commit to `Commit`, `CommitKey` and the `Status` the primary tells after it; a rollback, a
+cleanup, a status check and a secondary-lock check to `Status`, `RollbackFenced` and `Rollback`; a resolve
+to one or the other by each lock's status; a pessimistic lock to `Lock`.
+
+Two points of the statement that the survey did not foresee:
+
+* **The joint premise.** `client_all` asks for every request a command may stand for. Some commands stand
+  for different requests at different store states: a rollback of a primary claims a fence when the
+  primary's lock is async, and nothing but the transaction's start when it is classic. A client that holds
+  no fence reply cannot promise the first, and need not: the store claims it only in the first state. So
+  the theorem is stated on the weaker `backed`: for each segment that answers a request, some command
+  handed in earlier asks for it, the client node handed that command out before, and could send that one
+  request then. `lemma_backed` derives `backed` from `rx_req`, `net_req` and `client_all`; a run whose
+  client is not that strong keeps `backed` as one premise of the store's record, the network and the
+  client together (the form `req_ok` had in §5, now in the specification's send guards).
+* **A reply the client relies on is read from the record, not from the result.** `has_before` reads the
+  reply records (`Out::rep`) the client node was handed. W5 and W6 add the records for the prewrite
+  acknowledgements, the abort and the fence; until then `out_says` knows the commit status only, and a
+  run in which a client sends on one of the others does not satisfy the client's premise.
+
+**W3, the receive record per request (done).** `rx_req` is now what the hosts record, for every command
+and with no premise on what a store is handed.
+
+* `src/ports/tikv/surface/asks.rs`: `cmd_asks` (moved from `wide_run.rs`), `segs_ask(cfg, l0, l1, cmd)`
+  (every segment `l1` has past those of `l0` that answers a request answers one `cmd` asks for), and one
+  lemma per log builder of the port (27: the commit, rollback, cleanup, status-check, secondary-lock,
+  resolve, prewrite, async, fallback, one-phase, pessimistic and resumed builders). A builder appends
+  segments by label; `lemma_labels_asked` gives the request of each label function once, and
+  `lemma_cmd_covers` what each command asks for.
+* `effects.rs::effect_ok` (the contract of a command's effect, both hosts) states `segs_ask` beside the
+  first slice's `segs_claim`, unguarded. The four certificate lemmas and the resumed, pessimistic-async
+  and one-phase pessimistic ones prove it from the builder lemmas.
+* The sequential host: `host_call` names, for a call that changed the history, a command handed in whose
+  requests the new segments answer; `lemma_host_rx_req` gives `rx_req` for a run from a fresh store
+  (`theorem_host_run` states it too). The lemma that finds the call and the hand-in of a segment
+  (`lemma_seg_who`) is now shared by the fact-level and the request-level record.
+* The concurrent host: `recv_ok` (a step of the run the atomic invariant holds) has the clause for every
+  step that names the hand-in it served; `ghost_ctx_effect` and `ghost_store_decide_for` require it.
+  `lemma_chost_rx_req` gives `rx_req` for a run whose updates all name a hand-in (`named_updates`).
+
+The status segment a commit records at its transaction's primary is covered as the `Status` request the
+commit asks for. Labels with no request (the pessimistic rollback, the collapse) need nothing.
+
+What W3 does not cover, by construction: the concurrent host has two updates that name no hand-in, a
+read's segment and the async decision recorded by the engine's hook. `named_updates` excludes them; they
+are point 2 below and W7. (W7 has since given the decision its hand-in. W9 has removed `named_updates`:
+an update that names no hand-in is recorded as adding reads' segments alone, and `rx_req` asks nothing
+for a read.)
+
+**W4, the store's own check in the certificate (done).** W1 asked each store, as a premise, that before
+a segment with a request its own check holds (`msg_spec::handle_local`: the rollback record a prewrite
+goes over, a classic lock of the transaction when an async prewrite claims a fallback, the primary lock's
+minimum under an async decision), and that a segment with no request carries no evidence. The local guard
+does not give these: it mirrors the model's guard, where the fallback and the floor are evidence checked
+on the composed state. They are facts of the store's own state all the same, and the port has them where
+it certifies the segment. So the certificate holds them:
+
+* `ghost_log.rs`: `own_ok(cfg, i, s, label)` (`handle_local`, and `no_req_ok`: a collapse and a
+  pessimistic rollback carry no evidence, a primary's rollback not both grounds, a pessimistic lock no
+  decision against). The log protocol's `action_holds` is `local_cert && own_ok`; `local_cert`, the
+  local guard and the node's step of §3 are unchanged, so nothing proved about the specification moves.
+  `lemma_action_seg` (a certified segment appended) requires `own_ok` at the projection the log has
+  reached.
+* The port: of the calls of `lemma_action_seg`, all but seven discharge the new premise by the label
+  alone. The seven are the ones the check is about: an async prewrite after a fallback, optimistic
+  (`segments.rs`, the fallback step's classic lock; the one-phase fallback, `onepc_fb.rs`, the primary's)
+  and pessimistic (`pess_async.rs`, `onepc_pfb.rs`: `pa_fb_held`), each from the witness its proof
+  already carried; and the async decision (`lemma_decide_composed` already asked for the primary lock's
+  minimum). Two client contracts are now stated where they were only used above: an async or a one-phase
+  optimistic prewrite is of a transaction that is not pessimistic (`!cfg.pessimistic.contains(t)`; the
+  composition lemmas had it).
+* `other_step_ok` (another store's step, as this store's host relays it) asks `own_ok` of that step, as
+  it asks the local guard.
+* `msg_stamp.rs`: `lemma_seg_wide` reads `seg_wide` off `certs_ok`; `wide_premises` and
+  `wide_run_premises` no longer have the clause.
+
+**W5, the reply record of a command that told something (done).** The hosts recorded a reply for two
+answers only, the primary's commit status and a point read. A prewrite's result is one value for many
+keys, and it does not spell what the specification's replies carry: a fallback answers with a minimum
+commit timestamp of zero, the conflict point of a pessimistic lock is not in it. So the record does not
+restate the result. It says which replies of the specification the step told:
+
+* `surface/store.rs`: `Reply::Told { reps, at }`, a set of the specification's replies and the length of
+  the history when the result left. `seg_tells(log, e, p)` (segment `e` of the log tells `p`, by
+  `msg_spec::reps_after` on its label and the projection after it; moved here from `wide_run.rs`),
+  `told_since(h, log)` (what the segments of `log` past those of `h` tell). `reply_matched` for the new
+  record: every reply in `reps` is told by a segment that closed by `at`. `lemma_told_since_matched`: a
+  step from `h` to `log` may record `told_since(h, log)`; `lemma_seg_tells_extends` keeps the record
+  across later steps. `reply_says` asks nothing more of the value (the reply interface already asks that
+  the result is the command's success), and a getter may not hand out such a record (`out_fits`).
+* Both hosts: a command that recorded no status reply hands out, with its result, the told record of
+  the step (`Host::effect`; `CHost::on_write_finished`, through `ghost_store_reply` as the status reply
+  goes). No executable line changed.
+* `surface/wide_run.rs`: `out_says` reads the record: the reply says every member of `reps`. With it
+  the client's send guard (`may_send`, `has_before`) sees the acknowledgements of a prewrite, async and
+  pessimistic, and a fence.
+
+What the record does not cover is W6's `Aborted`: no segment of a rollback tells it (`reps_after` tells
+it at an `ObserveStatus` segment of a rolled-back transaction), so the hosts have to record that segment
+first.
+
+**W6, `Aborted` and `Fenced` (done).** A fence is told by the `FenceSecondary` segment itself, so W5's
+record carries `Fenced`. A rollback is different. In the specification the primary's store tells
+`Aborted` when it answers a status request for a rolled-back transaction: the `ObserveStatus` segment
+puts the transaction into the store's abort authority (`abort_auth`), and `reps_after` tells the reply
+there. The hosts recorded that segment after a commit only. So:
+
+* Both hosts record the status segment after a `CheckTxnStatus` as well (the command of the resolver
+  that rolls an expired primary back), under the same lock as the command's effect. Its premises are
+  the command's own (`check_ready_log`: the transaction is known, the key is its primary, it began). No
+  executable line changed beyond the match that names the transaction.
+* `replies.rs`: `lemma_status_observe`, the status segment of any begun transaction at its primary
+  (committed, rolled back or neither): the projection moves in the two authorities alone and both only
+  grow. `lemma_status_tells_aborted`: when the store then holds the abort authority and no commit for
+  the transaction, the segment tells `Aborted`, and it is in the told record of the step that appended
+  it.
+* The frame under which the other commands stay ready said "the abort authority is as it was". It now
+  says "only grows" (`lemma_prim_evidence_kept`, `lemma_stable_decide`, `lemma_store_ok_decide`,
+  `ghost_store_decide`, `ghost_store_decide_for`, `lemma_ready_observe`): readiness reads the authority
+  positively only.
+
+With this the port's own premise for a secondary's rollback by a resolver (`prim_abort_auth`: the
+primary's store holds the abort authority) can be met by a host run. Before, no host step added to
+`abort_auth`.
+
+**W7, the async decision on a request (done).** `CHost` recorded an async decision through a hook that
+named no hand-in (and that nothing in the port called). TiKV has no decision message: the client of an
+async commit takes the maximum of the minima the prewrites told it and sends the commit at that
+timestamp, and a resolver does the same with a resolve. That command is what carries the decision to the
+primary's store. So:
+
+* `asks.rs`: a commit asks for `Req::Decide{t, cts}` beside its `Commit`, `CommitKey` and `Status`
+  (`asks_commit`; a resolve at a commit timestamp reads the same definition).
+* `CHost::env_arrive_decided` replaces the hook. Under the engine's lock the commit command crosses the
+  receive record (`ghost_store_cross`: its ticket out, no arrival token yet), the decision's segment is
+  recorded as served by it (`ghost_store_decide_for`: the segment answers `Req::Decide`, which the
+  command asks for), and the command is then admitted on the evidence the decision made
+  (`ghost_store_admit`, the stable readiness at the history with the decision). A transaction already
+  decided at that timestamp records nothing, as before. The decision's own premises (`decide_fresh`) are
+  unchanged; the store's own part of them is in the certificate since W4.
+* `named_updates` now excludes one kind of update only, a read's segment. (Removed in W9.)
+
+**W8, the assembled theorems (first half done).**
+
+* `wide_run.rs`: `lemma_matched_tells` (a reply whose record is matched in a log says only what a segment
+  of that log tells: a commit status by the `ObserveStatus` segment that closes where the record says, a
+  told record by definition). `client_backs`, the client's premise per answered request: a request that a
+  store's segment answers could be sent when the client handed out a command that asks for it and that
+  reached the store before the segment. It replaces `client_all` in the assembled theorems
+  (`lemma_client_all_backs`); `client_all` asks for every request a command may cause, answered or not,
+  which no client of a classic commit meets once a commit asks for a decision. `lemma_backed_req`,
+  `theorem_exec_tikv_records`: `theorem_exec_tikv_wide` with the joint premise taken apart into the
+  stores' `rx_req` and `tx_wide`, the network's `net_req` and the client's `client_backs`.
+* `sched_store.rs`: `lemma_chost_tx_wide` (`tx_wide` from the run the atomic invariant holds),
+  `cstore_wide_ok` (`cstore_ok` with `named_updates` for `slice_updates`), `theorem_chost_run_wide`,
+  and `theorem_chosts_tikv_wide`: `n` concurrent stores and the environment node's run form a composed
+  run of the specification with `msg_inv` along it.
+* `scheduler.rs`: `theorem_host_run_wide` (no `slice_reqs`), `theorem_hosts_tikv_wide`, the same for
+  the sequential hosts.
+
+The premises left in the two theorems are of the other parties: the network (`net_req`, `net_rep`), the
+client (`client_backs`), the environment node (`env_admitted`, its certificate) and the safe point's
+promise (`sp_admitted`). For the concurrent host there is one scope premise, `named_updates` (no read).
+(W9 removed that scope premise and added the client's premise for reads, `client_reads`.)
+
+**W8, second half (not done).** The plan said the readiness premises that W3–W7 make redundant would be
+removed from the hosts' callers. They are still there: a command is admitted on `cmd_ready` /
+`cmd_stable`, which read a ghost copy of the other stores' logs (`others`) and the environment's. The
+wide theorems do not use them. They conclude from the certificates and the records alone, and the
+truth of every claimed fact comes from `msg_inv` along the run. But a host run exists only if its caller
+met them, because the hosts' own proofs do: every builder lemma certifies its segment through the
+composed state (`store_composed`, `run_wf`), and takes the cross-store evidence from the readiness
+premise. Removing the premises means proving each segment's local certificate (`local_cert`, `own_ok`)
+without the composed state, across `surface/` (the `lemma_*_composed` family and their callers), and
+dropping `others` from the engine interface. That is a rewrite of the port's proof layer, not a step of
+this line. Until then the two layers stand side by side: the readiness premises are what the host's
+caller owes, and the wide theorem shows that a run in which the network and the client keep their
+premises is a run of the specification with messages.
+
+**W9, own-state sends and reads (done).** The two points found while stating W2 (kept below as they
+were stated) are closed.
+
+*A store's send to itself.* `msg_spec.rs`: `can_send` has one more case, `own_send(cfg, s, m)` at some
+store's state `s`. It admits two requests, each on that store's state alone:
+
+| Request | The store's own state | Where the hosts do it |
+|---|---|---|
+| `Decide{t, ts}` | every key of `t` is locked by `t` at this store with an async minimum at most `ts`, one of them equal to `ts` | a one-phase commit: the async prewrites, the decision and the commits are one call's |
+| `CommitKey{t, ts, k}` | the store holds `t`'s commit authority at `ts` (`commit_auth`) | the commits of a one-phase commit; a commit command at a decided transaction's primary, which commits the keys it holds under the store's own decision |
+
+`Send` never said who sends, so nothing else of the specification changes. What had to be proved is
+that such a request says what is true (`lemma_own_send`, used by `lemma_send_good` and by the `Send`
+case of `theorem_msg_step`): the store's async locks are the system's (each key's home is this store),
+so the decision is `async_ready`; an async lock exists only if an async prewrite was requested
+(`async_ok`), which gives the transaction begun and not cancelled, and keeps the invariant's "a decision
+request is of a transaction with an async prewrite request"; the store's commit authority is the
+system's. `msg_spec` 12/0, as before plus the lemma.
+
+`msg_stamp.rs` (W1): a segment's request was sent by a client before the segment's stamp, or the store's
+own state before the segment lets the store send it (`seg_own`: `own_send` at the segment's pre-state,
+read off the log). The network of the state along the schedule holds, beside the clients' sends, the
+requests of that kind of the store segments that ran (`step_reqs`). In the induction
+(`lemma_msg_entry`) a segment whose request no client sent is preceded by the store's `Send` step.
+
+`wide_run.rs` (W2, W8): the joint premise per segment is `backed` or `seg_own` (or `read_ready`, below);
+the clients' sends are built for the backed segments only. `client_backs` asks nothing for a segment
+with `seg_own`: no client has to be able to send the decision of a one-phase commit. The link to the
+hosts is two lemmas: the decision hook's fresh premise is the own-state condition
+(`lemma_decide_fresh_own`: `decide_fresh` gives `own_send` of `Decide` at the history then), and so is
+the store's commit authority (`lemma_authorized_own`). They are not a theorem that every such segment
+of a host run has `seg_own`; the run theorem does not need one, since `seg_own` is a condition on the
+log, and a segment without it falls back on the client's premise.
+
+*Reads.* A point read is not a `Command`; the hosts' receive record holds commands. Of the two ways
+out, the premise of its own was taken, and the hosts record what makes it enough:
+
+* What a read's request says is one fact, that its timestamp is a snapshot the TSO issued
+  (`req_facts`). `read_ready(cfg, runs, i, k)`: the environment node recorded a segment, stamped before
+  the read's segment, after which the timestamp is among the snapshots. The request counts as sent at
+  that segment's stamp (`send_of`). `client_reads` is the client's premise in the assembled theorems:
+  every read a store answered was at a snapshot issued before.
+* `rx_req` asks nothing for a read's segment.
+* The concurrent host: `recv_ok` has a clause for a step that names no hand-in: the segments it adds
+  answer no request but a read's (`asks::segs_read`). `ghost_store_decide`, the one update that names
+  none and changes the history, requires it; `CHost::read_snap` proves it (`lemma_segs_read_push`).
+  So a segment that answers another request was recorded by a step that names a command
+  (`lemma_chost_seg_asked`), and `named_updates` is gone from `cstore_wide_ok`: a concurrent run with
+  reads among its steps is a wide run.
+* The sequential host is as it was: a `host_call` step that changes the history names a command, so
+  its run model has no read step. Its theorem takes `client_reads` for uniformity; no segment of such
+  a run is a read's.
+
+No receive record for reads was added: who asked for a read is not recorded, and nothing in the
+specification depends on it.
+
+The premises left in `theorem_chosts_tikv_wide` and `theorem_hosts_tikv_wide`: the network (`net_req`,
+`net_rep`), the client (`client_backs`, `client_reads`), the environment node (`env_admitted`, its
+certificate) and the safe point's promise (`sp_admitted`). No scope premise.
+
+**Found while stating W2 (both closed by W9):**
+
+1. *Segments that use an authority made in the same call.* A one-phase commit records the async
+   prewrites, the decision and the commits of one transaction in one call; a commit command at a decided
+   transaction's primary records `ResolveCommit` under the store's own decision. Their requests
+   (`Decide`, `CommitKey`) are sent, in the specification, on replies (`PrewrittenAsync`, `Committed`)
+   that no earlier call told. The store has the facts itself (its own locks, its own `commit_auth`). The
+   specification's `Send` does not say who sends, so a store that sends to itself on its own state is a
+   behaviour of it once `can_send` admits it; that is a change to `msg_spec.rs` (an own-state send), not
+   to the hosts. (Closed by W9.)
+2. *Reads.* A point read is not a `Command`, and the hosts' receive record holds commands only. A
+   `ReadKey` segment's request (`Read`) therefore has no hand-in to be backed by. It needs either a
+   receive record for reads in the hosts or a premise of its own (the read's timestamp was issued before
+   the read). (Closed by W9, by the premise.)
+
 ## 8. Records
 
 | Date | What | Check |
@@ -618,3 +951,16 @@ already the one above.
 | 2026-12-03 | M6c, first half (§7.15): `msg_logs.rs` (`theorem_logs_msg_behavior`), `theorem_exec_tikv_msg_behavior`, `theorem_chosts_tikv_msg_behavior` | `msg_logs` 6/0; whole crate 10,803/0 at the default rlimit, 0 trigger notes; audit surface unchanged; negative control `m6c-told` fails as it must (a told commit not known to be in a reply: the secondary's commit request cannot be sent) |
 | 2026-12-03 | gate on `168aeb2f` (M3-c to M3-f, the `req_of` binding, M4, M6c first half) | green, 10,803/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-168aeb2f`) |
 | 2026-12-03 | merge gate on `0ccbf295` (`origin/main` merged in: the Qdrant QD16/QD17 line) | green, 10,862/0, 0 trigger notes (logs `~/gate-logs/tikv-dist-spec-merge-0ccbf295`); merged into `main` |
+| 2026-12-03 | W1 (§7.16): `msg_stamp.rs`, `theorem_stamp_msg` (the run theorem's core on the specification with messages, every store action); the survey of the hosts and the plan W2–W8 | `msg_stamp` 17/0 at the default rlimit; negative controls 6/6 fail as they must (`w1-rx`, `w1-cancel`, `w1-told`, `w1-sp`, `w1-local`, `w1-late`: a segment whose request nobody sent; an async prewrite of a cancelled transaction; a decision without every acknowledgement; the safe-point promise dropped; the store's own check dropped; a reply from a segment stamped after the send) |
+| 2026-12-03 | W2 (§7.16): `surface/wide_run.rs`, `theorem_exec_tikv_wide` (W1 on the run records: `cmd_asks`, `rx_req`, `tx_wide`, `may_send`, the joint premise `backed` and `lemma_backed`) | `wide_run` 15/0 at the default rlimit; negative controls 6/6 fail as they must (`w2-early`, `w2-net`, `w2-client`, `w2-tx`, `w2-cancel`, `w2-got`: the command handed in after the segment's call; handed out after it was handed in; the client's send guard dropped; the store's send record dropped; an async prewrite of a transaction the client cancels; a reply handed to the client after its send) |
+| 2026-12-03 | W3 (§7.16): `surface/asks.rs` (`segs_ask`, one lemma per log builder), `effect_ok` per request, `host_call` / `recv_ok` per request, `lemma_host_rx_req`, `lemma_chost_rx_req` (`rx_req` from both hosts' runs, every command) | `asks`, `effects`, `resumed`, `pess_async`, `onepc_pess_host` 86/0; `scheduler`, `sched_ghost`, `sched_store`, `replies`, `wide_run` 226/0, at the default rlimit; negative controls 6/6 fail as they must (`w3-cmd`, `w3-push`, `w3-effect`, `w3-recv`, `w3-named`, `w3-call`: a commit that does not ask for its keys' commits; a segment appended whatever its label; the concurrent effect step without the clause; the concurrent run's step record without it; a run with updates that name no hand-in; the sequential call contract without it) |
+| 2026-12-03 | W4 (§7.16): `ghost_log.rs` `own_ok` in the log protocol's `action_holds` (the store's own check and no evidence without a request), `lemma_action_seg` requires it; the seven port sites that needed proof; `msg_stamp::lemma_seg_wide`; the store premise removed from `wide_premises` and `wide_run_premises` | `ghost_log`, `t0_instance`, `dist_spec`, `run`, `msg_logs`, `compose` 100/0 and `msg_stamp` 17/0; the port modules that certify segments or use the changed premises (`segments`, `onepc`, `onepc_fb`, `onepc_pfb`, `onepc_pess`, `pess_async`, `mem_table`, `resumed`, `abort`, `replies`, `store`, `drivers`, `effects`, `compose_bridge`, `wide_run`) 0 errors, at the default rlimit; negative controls 5/5 fail as they must (`w4-cert`, `w4-noreq`, `w4-witness`, `w4-decide`, and `w1-local` again: the certificate without the own check; a collapse or pessimistic rollback with evidence; a fallback claimed with no classic lock at the store; a decision whatever the primary lock's minimum; `seg_wide` without the own check) |
+| 2026-12-03 | W5 (§7.16): `Reply::Told` (the replies a step's segments told, `told_since`, matched by `lemma_told_since_matched`), recorded by both hosts for every command that recorded no status reply; `out_says` reads it | `store`, `wide_run`, `run_model`, `replies`, `msg_run` 60/0; `scheduler`, `sched_ghost`, `sched_store` 208/0, at the default rlimit; negative controls 3/3 fail as they must (`w5-told`, `w5-ext`, `w5-host`: a record that lists every reply as told; a record kept across later steps with no argument; the concurrent host handing out a record it did not match) |
+| 2026-12-03 | gate on `2427bf44` (W1 to W4) | 10,933/0; two findings, both fixed in the W6 commit: one trigger note (`msg_stamp.rs`, `lemma_env_mono`, now annotated) and the TiKV audit index not regenerated for `own_ok`, `no_req_ok` (instance) and `handle_local` (spec); the other five jobs pass (logs `~/gate-logs/tikv-run-wide-2427bf44`) |
+| 2026-12-03 | W6 (§7.16): the status segment after a `CheckTxnStatus` in both hosts (`lemma_status_observe`, `lemma_status_tells_aborted`); the abort authority's frame from "as it was" to "only grows"; TiKV audit index regenerated | `replies`, `compose_bridge`, `ready`, `sched_store`, `sched_ghost` 158/0; `scheduler` 136/0; `replies` with `msg_stamp` 23/0, at the default rlimit; negative controls 3/3 fail as they must (`w6-begun`, `w6-aborted`, `w6-host`: the status segment of a transaction that never began; a status segment said to tell a rollback beside a commit authority; the hosts recording the segment with no certificate) |
+| 2026-12-03 | W7 (§7.16): a commit asks for the decision (`asks_commit`); `CHost::env_arrive_decided` in place of the decision hook (`ghost_store_cross`, `ghost_store_decide_for`, `ghost_store_admit`) | `asks`, `wide_run`, `sched_store`, `sched_ghost` 123/0; `scheduler` 136/0, at the default rlimit; negative controls 3/3 fail as they must (`w7-ask`, `w7-admit`, `w7-cross`: a commit that does not ask for the decision; a crossed request admitted with no readiness; a ticket that names another place of the receive record) |
+| 2026-12-03 | W8 first half (§7.16): `lemma_matched_tells`, `client_backs`, `theorem_exec_tikv_records`; `theorem_chosts_tikv_wide` (`lemma_chost_tx_wide`, `cstore_wide_ok`), `theorem_hosts_tikv_wide` (`theorem_host_run_wide`) | `wide_run` and `sched_store` 0 errors (`sched_store` 37/0 after one proof fix), `scheduler` 0 errors, at the default rlimit; negative controls 4/4 fail as they must (`w8-match`, `w8-client`, `w8-named`, `w8-fresh`: a reply with no record in the log; the client's premise dropped; a concurrent run with an unnamed update; a sequential run not from a fresh store). Second half (the readiness premises removed from the hosts' callers) not done, see §7.16 |
+| 2026-12-03 | gate on `33e19690` (W1 to W8 first half) | 10,950/0, 0 trigger notes, audit index matches; one failure, the regression harness's recorded trace lacked the status segment W6 adds after a status check (re-recorded in `c5d21c74`); an earlier run on `ae7a30ba` failed the I/O boundary lint (`ghost_store_cross` not registered; fixed in `c3c59787`) (logs `~/gate-logs/tikv-run-wide-33e19690`) |
+| 2026-12-03 | gate on `c5d21c74` | green, 10,950/0, 0 trigger notes (logs `~/gate-logs/tikv-run-wide-c5d21c74`) |
+| 2026-12-03 | W9 (§7.16): `msg_spec::own_send` (a store's send to itself: the decision over its own async locks, a key's commit under its own commit authority; `lemma_own_send`); `msg_stamp` `seg_own`, `step_reqs`; `wide_run` `read_ready`, `client_reads`, `rx_req` without reads, `lemma_decide_fresh_own`, `lemma_authorized_own`; the concurrent host's record for an update that names no command (`asks::segs_read`, `recv_ok`), `named_updates` removed | `msg_spec` 12/0; `msg_stamp`, `msg_logs` 24/0; `scheduler`, `wide_run` 159/0; `asks`, `sched_ghost` 0 errors; `sched_store` 37/0 after `theorem_chost_recv_sent` got `rlimit(40)` (it ran out at the default in the module run, passed alone); 0 trigger notes; audit index matches; negative controls 10/10 fail as they must (eight new `w9-*`, `w3-recv`, `w8-client`; `w3-named` and `w8-named` removed with the premise) |
+| 2026-12-04 | gate on `c4a93729` (W9) | green, six jobs, 10,955/0, 0 trigger notes (logs `~/gate-logs/tikv-run-wide-c4a93729`) |

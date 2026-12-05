@@ -871,6 +871,36 @@ pub open spec fn local_cert(cfg: TCfg, i: int, s: Proj, s_: Proj, label: TLabel)
     &&& s_ == local_apply(cfg, s, label.ev, label.action)
 }
 
+/// [DS-W4] What a store's segment holds beyond the local certificate: the check the store makes on its own state when
+/// it acts (`msg_spec::handle_local`: the rollback record a prewrite goes over, the classic lock of a fallback, the
+/// primary lock's minimum under a decision), and that an action no request asks for carries no evidence (`no_req_ok`).
+/// The environment node's segments hold nothing more.
+pub open spec fn own_ok(cfg: TCfg, i: int, s: Proj, label: TLabel) -> bool {
+    !is_env(cfg, i) ==> super::msg_spec::handle_local(cfg, s, label.action, label.ev) && no_req_ok(label)
+}
+
+/// [DS-W4] The store's actions that answer no request (`msgs::req_of`) carry no evidence; the others carry evidence a
+/// request can say.
+pub open spec fn no_req_ok(label: TLabel) -> bool {
+    match label.action {
+        Action::Collapse { .. } | Action::PessimisticRollback { .. } => label.ev == no_ev(),
+        Action::AbortPrimary { .. } => !(label.ev.fenced && label.ev.not_all_mins),
+        Action::AcquirePessimistic { .. } => !label.ev.decided_against,
+        _ => true,
+    }
+}
+
+/// [DS-W4] A store's certified segment, read as the message specification reads it: with a request, the store's own
+/// check; with none, no evidence and not a pessimistic prewrite.
+pub proof fn lemma_own_ok(cfg: TCfg, i: int, s: Proj, s_: Proj, label: TLabel)
+    requires local_cert(cfg, i, s, s_, label), own_ok(cfg, i, s, label), !is_env(cfg, i),
+    ensures
+        req_of(label) is Some ==> super::msg_spec::handle_local(cfg, s, label.action, label.ev),
+        req_of(label) is None ==> label.ev == no_ev() && !(label.action is PrewritePessimistic) && !(label.action is PrewritePessimisticAsync),
+{
+    reveal(req_of);
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The protocol, for the core
 // ---------------------------------------------------------------------------------------------------
@@ -895,7 +925,7 @@ impl LogProtocol for TikvP {
     open spec fn apply(s: Proj, f: Field, v: Value) -> Proj { apply_set(s, f, v) }
     open spec fn enabled(s: Proj, e: CEntry<Self>) -> bool { true }
     open spec fn action_holds(label: TLabel, s: Proj, s_: Proj, c: (TCfg, int), sent: Seq<Req>) -> bool {
-        local_cert(c.0, c.1, s, s_, label)
+        local_cert(c.0, c.1, s, s_, label) && own_ok(c.0, c.1, s, label) // [DS-W4]
     }
     open spec fn init_ok(s: Proj, c: (TCfg, int)) -> bool { s == proj_init() }
     open spec fn next(s: Proj, s_: Proj, c: (TCfg, int)) -> bool {
@@ -1214,6 +1244,7 @@ pub proof fn lemma_action_seg(cfg: TCfg, i: int, log: Seq<Entry>, label: TLabel)
         log_inv(cfg, i, log), fully_closed(log),
         supported(label.action),
         local_guard(cfg, i, replay(log), label.ev, label.action),
+        own_ok(cfg, i, replay(log), label), // [DS-W4]
     ensures
         log_inv(cfg, i, action_seg(cfg, log, label)),
         fully_closed(action_seg(cfg, log, label)),

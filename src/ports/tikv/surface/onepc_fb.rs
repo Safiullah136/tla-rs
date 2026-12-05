@@ -580,6 +580,8 @@ pub open spec fn fb_pre(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, b: Seq<
     &&& view_ok(v) && couple(cfg, i, v, replay(log)) && store_facts(cfg, i, replay(log))
     &&& fb_batch_ok(cfg, i, v, b, ms, ms.len() as int, start_ts, primary)
     &&& tx_known(cfg, t) && start_ts.0 > 0 && cfg.one_pc.contains(t)
+    &&& !cfg.pessimistic.contains(t) // [DS-W4] an optimistic transaction: the primary's classic lock is no pessimistic lock
+    &&& cfg.c[t].keys.contains(cfg.c[t].primary) // [DS-W4] the primary is a key of the transaction (`config_ok`)
     &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
     &&& kid(enc_key(primary)) == cfg.c[t].primary && mine(cfg, i, cfg.c[t].primary)
     &&& has_prim(cfg, b, t) || own_classic(v, kof(cfg.c[t].primary), start_ts)
@@ -789,6 +791,9 @@ pub proof fn lemma_onepc_fb_fstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
             lemma_raised_swap(cfg, i, w, s_, kb, lk, bb);
             lemma_prewrite_async_keeps_facts(cfg, i, s, k, t, lock_floor(lk), true);
             assert(label == prewrite_async_label(k, t, lock_floor(lk), true));
+            // [DS-W4] the store's own check: the primary's classic lock stands (`prim_held`), no pessimistic lock
+            assert(cfg.c[t].keys.contains(p));
+            assert(s.locks.dom().contains(p) && s.locks[p] == t && !s.mins.dom().contains(p) && !s.pess.dom().contains(p));
             lemma_action_seg(cfg, i, l, label);
             assert(replay(action_seg(cfg, l, label)) == s_);
         } else {

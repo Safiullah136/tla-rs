@@ -77,6 +77,69 @@ pub open spec fn can_send(cfg: TCfg, ms: MsgState, m: Req) -> bool {
         || (m matches Req::Decide { txn, ts } && decide_guard(cfg, ms, txn, ts))
         // [M3-e] the client's rollback of the primary after a fallback
         || (m matches Req::RollbackSync { txn } && sync_guard(cfg, ms, txn))
+        // [DS-W9] a store sends to itself, on its own state
+        || (exists|j: int| is_store(cfg, j) && #[trigger] own_send(cfg, node_at(ms.ds, j), m))
+}
+
+/// [DS-W9] AN OWN-STATE SEND: what a store may ask of itself, reading its own state alone. The async decision, when
+/// the store holds every key of the transaction under an async lock and `ts` is the largest of their minima (a
+/// one-phase commit: the prewrites and the decision are one call's). The commit of a key, when the store holds the
+/// transaction's commit authority (the decided primary's store commits the keys it holds).
+pub open spec fn own_send(cfg: TCfg, s: NodeState, m: Req) -> bool {
+    match m {
+        Req::Decide { txn: t, ts } => {
+            &&& cfg.c.dom().contains(t)
+            &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==>
+                s.locks.dom().contains(k) && s.locks[k] == t && s.mins.dom().contains(k) && s.mins[k] <= ts
+            &&& exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && s.mins[k] == ts
+        },
+        Req::CommitKey { txn: t, ts, .. } => s.commit_auth.dom().contains(t) && s.commit_auth[t] == ts,
+        _ => false,
+    }
+}
+
+/// [DS-W9] What a store's own state says of the system: its async locks are the system's; so is its commit authority.
+pub proof fn lemma_own_send(cfg: TCfg, ms: MsgState, j: int, m: Req)
+    requires tcfg_ok(cfg), msg_inv(cfg, ms), is_store(cfg, j), own_send(cfg, node_at(ms.ds, j), m),
+    ensures
+        m matches Req::Decide { txn: t, ts } ==> async_req(ms.reqs, t) && async_ready(cfg.c, abs(cfg, ms.ds), t, ts),
+        m matches Req::CommitKey { txn: t, ts, .. } ==> good(cfg.c, abs(cfg, ms.ds), MFact::Commit(t, ts)),
+{
+    let g = global(cfg, ms.ds);
+    let s = ms.ds.stores[j];
+    assert(node_at(ms.ds, j) == s);
+    lemma_global_chars(cfg, ms.ds);
+    match m {
+        Req::Decide { txn: t, ts } => {
+            assert forall|k: int| #![trigger cfg.c[t].keys.contains(k)] cfg.c[t].keys.contains(k)
+                implies owns(g, t, k) && g.mins.dom().contains(k) && g.mins[k] == s.mins[k] by {
+                assert(s.locks.dom().contains(k) && s.mins.dom().contains(k));
+                assert(hosted(cfg, k) && home_of(cfg, k) == j);
+                assert(ms.ds.stores[home_of(cfg, k)] == s);
+                assert(g.locks.dom().contains(k) && g.locks[k] == s.locks[k]);
+                assert(g.mins.dom().contains(k) && g.mins[k] == s.mins[k]);
+            }
+            let kx = choose|k: int| #[trigger] cfg.c[t].keys.contains(k) && s.mins[k] == ts;
+            assert(cfg.c[t].keys.contains(kx));
+            assert(owns(g, t, kx) && g.mins.dom().contains(kx));
+            assert(!async_free(g, t));
+            assert(async_ok(cfg, g, ms.reqs, t));
+            assert(async_req(ms.reqs, t));
+            let k0 = choose|k: int| #[trigger] ms.reqs.contains(Req::PrewriteAsync { txn: t, key: k });
+            assert(req_facts(cfg, Req::PrewriteAsync { txn: t, key: k0 }, MFact::Begun(t)));
+            assert(g.lower.dom().contains(t));
+            assert(all_locked(cfg.c, g, t));
+            assert(all_mins(cfg.c, g, t));
+            assert(g.mins[kx] == ts);
+            assert(max_min(cfg.c, g, t, ts));
+        },
+        Req::CommitKey { txn: t, ts, .. } => {
+            assert(s.commit_auth.dom().contains(t));
+            assert(primary_home(cfg, t) == j);
+            assert(g.commit_auth.dom().contains(t) && g.commit_auth[t] == ts);
+        },
+        _ => {},
+    }
 }
 
 /// [M3-e] What a client reads before it rolls its transaction's primary back after a fallback: the environment node's
@@ -434,18 +497,28 @@ pub proof fn lemma_send_good(cfg: TCfg, ms: MsgState, m: Req, f: MFact)
             }
         },
         Req::CommitKey { txn: t, ts, .. } => {
-            assert(ms.reps.contains(Rep::Committed { txn: t, ts }));
-            assert(rep_true(cfg.c, g, Rep::Committed { txn: t, ts }));
+            if ms.reps.contains(Rep::Committed { txn: t, ts }) {
+                assert(rep_true(cfg.c, g, Rep::Committed { txn: t, ts }));
+            } else {
+                // [DS-W9] the store's own commit authority
+                let j = choose|j: int| is_store(cfg, j) && #[trigger] own_send(cfg, node_at(ms.ds, j), m);
+                lemma_own_send(cfg, ms, j, m);
+            }
         },
         Req::Prewrite { txn: t, .. } => { assert(g.lower.dom().contains(t)); },
         Req::Status { txn: t } => { assert(g.lower.dom().contains(t)); },
         Req::Lock { txn: t, .. } => { assert(g.lower.dom().contains(t)); },
         Req::PrewriteAsync { txn: t, .. } => { assert(g.lower.dom().contains(t)); },
         Req::Decide { txn: t, ts } => {
-            assert(decide_guard(cfg, ms, t, ts));
-            assert(g.lower.dom().contains(t));
-            assert(acks_kept(g, ms.reps, t));
-            lemma_decide_ready(cfg.c, g, ms.reps, t, ts);
+            if decide_guard(cfg, ms, t, ts) {
+                assert(g.lower.dom().contains(t));
+                assert(acks_kept(g, ms.reps, t));
+                lemma_decide_ready(cfg.c, g, ms.reps, t, ts);
+            } else {
+                // [DS-W9] the store's own async locks
+                let j = choose|j: int| is_store(cfg, j) && #[trigger] own_send(cfg, node_at(ms.ds, j), m);
+                lemma_own_send(cfg, ms, j, m);
+            }
         },
         Req::RollbackSync { txn: t } => {
             assert(sync_guard(cfg, ms, t));
@@ -727,7 +800,11 @@ pub proof fn theorem_msg_step(cfg: TCfg, ms: MsgState, ms_: MsgState, l: MsgLabe
             }
             assert forall|t: int, ts: int| #[trigger] ms_.reqs.contains(Req::Decide { txn: t, ts }) implies async_req(ms_.reqs, t) by {
                 lemma_async_req_sent(ms.reqs, m, t);
-                if !ms.reqs.contains(Req::Decide { txn: t, ts }) { assert(decide_guard(cfg, ms, t, ts)); }
+                if !ms.reqs.contains(Req::Decide { txn: t, ts }) && !decide_guard(cfg, ms, t, ts) {
+                    // [DS-W9] an own-state decision: the store's async locks were asked for
+                    let j = choose|j: int| is_store(cfg, j) && #[trigger] own_send(cfg, node_at(ms.ds, j), m);
+                    lemma_own_send(cfg, ms, j, m);
+                }
             }
 
         },
