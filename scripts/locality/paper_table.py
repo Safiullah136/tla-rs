@@ -6,7 +6,8 @@ Counted lines are non-blank, non-comment source lines (SLOC). Every line of a ca
   spec      the protocol spec: spec functions, datatypes and the other non-proof lines of the spec files
             (the safety proof is not part of it; a lemma inside a spec file is safety proof)
   safety    the spec's safety proof: proof functions of the spec files, and the whole of the proof files
-            (their spec functions are invariants)
+            (their spec functions are invariants); and a case's `algorithm` modules: lemma-only files of the
+            port that are about the algorithm, not about a line of code (Timely)
   instance  the protocol-side log instance (labels, action_holds, the composition step), case-specific
   proof     the implementation-side proof: the port's proof modules, and every verification line inside
             the ported code (contracts, proof blocks, asserts, ghost lets and fields, spec/proof items)
@@ -66,7 +67,10 @@ CASES = {
         safety=[P + 'Timely/' + f for f in ('propagate_safety.rs', 'exchange_safety.rs', 'exchange_inv.rs', 'exchange_mono.rs', 'justified.rs')],
         instance=[P + 'Timely/' + f for f in ('ghost_log.rs', 'ghost_log_compose.rs', 'worker.rs', 'run.rs', 'exec.rs')],
         port='src/ports/timely/',
-        proof=['alpha.rs', 'refine.rs', 'outputs.rs', 'outview.rs', 'glog.rs', 'acyclic.rs', 'surface/**'],
+        proof=['alpha.rs', 'outview.rs', 'glog.rs', 'surface/**'],
+        # lemma-only modules about the algorithm (what a propagation pass, the output summary and the cycle check
+        # compute), with no executable line: proof about the specification's side, reported with the safety proof
+        algorithm=['refine.rs', 'outputs.rs', 'acyclic.rs'],
         trusted=['shims.rs'], exclude=[]),
     'tikv': dict(   # branch tikv-txn; the positive witnesses t0/t3a/gc_instance.rs and the client models (client/) are reported apart
         spec=[P + 'TiKV/' + f for f in ('model.rs', 'mod.rs', 'dist_spec.rs', 'msgs.rs', 'msg_spec.rs')],   # the per-node and message specs (DS)
@@ -442,11 +446,13 @@ def measure(name, c):
     root = c['port']
     allf = files(['**'], root)
     excl = set(files(c['exclude'], root))
-    prf = set(files(c['proof'], root)); tr = set(files(c['trusted'], root))
+    prf = set(files(c['proof'], root)); tr = set(files(c['trusted'], root)); alg = set(files(c.get('algorithm', []), root))
     per = {}
     for f in allf:
         if f in excl: continue
         r['files'] += 1
+        if f in alg:
+            r['algorithm'] = r.get('algorithm', 0) + sloc(f); r['safety'] += sloc(f); continue
         ks = classify_port_file(f, 'proof' if f in prf else ('trusted' if f in tr else None))
         cnt = {}
         for k in ks:
