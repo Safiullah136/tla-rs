@@ -66,7 +66,7 @@ The reasons in the last column are from reading the code and `coupling.md` §7.6
 
 ## 3. External contracts
 
-Four contracts, by who owes them.
+Five contracts, by who owes them.
 
 | # | Contract | Owed by | Formal statement | Size |
 |---|---|---|---|---|
@@ -74,6 +74,7 @@ Four contracts, by who owes them.
 | E2 | Every message handed to a node is addressed to it and was handed out earlier by some node; loss, duplication and reordering are allowed | network | P2 and P3 (`net_ok`) | premise of the theorem |
 | E3 | The premises of the entry points | host | thirteen premises, §3.1 | 13 |
 | E4 | The storage returns what it was given | host's storage | the `Storage` trait's contracts (§3.2) | 7 methods / 80 |
+| E5 | Persist before sending: a Ready's `persisted_messages` and a LightReady's messages leave only after the Ready is persisted; a leader's early messages (`Ready.messages`) may leave at once (§3.3) | host | `cut_ok`, inside `hists_ok`, the premise of `theorem_crash_run` | premise of the crash-run theorem |
 
 Two things that look like assumptions and are not:
 
@@ -155,9 +156,9 @@ snapshot, the certificate a restart resumes from); 12 and 13 are overflow guards
 12.
 
 `coupling.md` §7.4 is the host's contract in prose, twelve items. Three of them are not preconditions of a call
-and so are not among the thirteen: persist before sending (item 11), compact only up to the applied index
-(item 9), serve a read only once it is applied (item 12). They are premises of the crash-run and compaction
-theorems, or usage rules.
+and so are not among the thirteen: persist before sending (items 1 and 11), which is E5 (§3.3); compact only up
+to the applied index (item 9); serve a read only once it is applied (item 12). The last two are a premise of the
+compaction theorem and a usage rule.
 
 ### 3.2 E4: the storage
 
@@ -175,6 +176,25 @@ their `ensures` are assumed of every implementation. `MemStorage`, in this tree,
 
 Ten more declarations are the specification functions the contracts are written in (`spec_first_index`,
 `spec_entry_term`, ...): no contract of their own.
+
+### 3.3 E5: persist before sending
+
+The host writes a Ready's hard state, entries and snapshot to stable storage before it sends the Ready's
+`persisted_messages`, and stores a LightReady's commit before it sends the LightReady's messages. The messages
+of a leader in `Ready.messages` (`is_persisted_msg == false`) are the exception: they may leave as soon as
+`ready()` returns them (`coupling.md` §7.4 items 1 and 11, row B45′; `b45.md`).
+
+No entry point can require this: the send and the write both happen in the host, between `ready()` and
+`advance`, and the node sees neither. So it is not one of the thirteen and no call checks it. It matters only
+when a node crashes. Without crashes `theorem_exec_raftrs` does not use it; with crashes it is what makes a
+restarted node's past messages consistent with the state it restarts from.
+
+Formally it is the premise `cut_ok` of `theorem_crash_run` (`crash_run.rs`, reached through `hists_ok` →
+`hist_ok` → `crash_ok`). A crashed incarnation's history is cut at the last Ready whose messages left the node.
+`cut_ok` says that this cut is either the last persisted Ready, or a later Ready of a node that was a leader
+there and from which only early messages left. A host that sends a follower's vote or acknowledgement before
+persisting the Ready that carries it produces a history whose cut is past the durable position without being a
+leader's early one; `cut_ok` is false for it and the theorem says nothing about that run.
 
 ## 4. Scope
 
@@ -201,5 +221,5 @@ From reading, not from a tool: T6's last column, the readings of the thirteen pr
 their definitions, doc comments and `coupling.md` §5), the readings of the storage contracts, and T7.
 
 Not covered here: the composition's own premises beyond P1 to P3 (the shared universe and initial configuration,
-`composition.md` §3 item 2), and the crash-run theorem's premises on the host's persistence order, which this
-document names (§3.1, last paragraph) but does not count.
+`composition.md` §3 item 2), and the crash-run theorem's other premises (`hists_ok` apart from `cut_ok`,
+`crash_run_ok`): E5 states the one on the host's persistence order, the rest are not listed.
