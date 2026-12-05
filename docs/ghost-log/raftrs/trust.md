@@ -73,7 +73,7 @@ sit in exactly three places, and this section counts each place separately.
 |---|---|---|---|---|
 | A. The `requires` of the entry points | what holds when the host makes a call | host | 13 premises | §3.1 |
 | B. The contracts of the `Storage` trait | what the storage returns | host's storage | 7 methods / 80 lines | §3.2 |
-| C. The premises of the two end-to-end theorems | what happens between calls and between nodes; no call sees it | host, network | 5 contracts | §3.3 |
+| C. The premises of the end-to-end theorems | what happens between calls and between nodes; no call sees it | host, network | 6 contracts | §3.3 |
 
 The contracts, by number:
 
@@ -86,9 +86,11 @@ The contracts, by number:
 | E5 | Persist before sending | host | C | `cut_ok` |
 | E6 | A restarted node resumes from what the crashed one persisted | host, storage | C | `crash_ok`, the clauses after `cut_ok` |
 | E7 | One cluster: every node is built with the same set of node ids and the same initial configuration | deployment | C | `cfg0_ok`, `universe() == u` |
+| E8 | Compact only what is applied: the host compacts its store only up to the applied index, and only up to the persisted commit index | host | C | `compact_host_ok` |
 
-E1, E2 and E7 are premises of both theorems. E5 and E6 are premises of `theorem_crash_run` only: a run without
-crashes does not need them.
+E1, E2 and E7 are premises of every theorem. E5 and E6 are premises of `theorem_crash_run` only: a run without
+crashes does not need them. E8 is a premise of `theorem_exec_raftrs_compact` only: a host that never compacts
+does not need it.
 
 Two things that look like assumptions and are not:
 
@@ -171,8 +173,8 @@ snapshot, the certificate a restart resumes from); 12 and 13 are overflow guards
 
 `coupling.md` §7.4 is the host's contract in prose, twelve items. Three of them are not preconditions of a call
 and so are not among the thirteen: persist before sending (items 1 and 11), which is E5 (§3.3); compact only up
-to the applied index (item 9); serve a read only once it is applied (item 12). The last two are a premise of the
-compaction theorem and a usage rule.
+to the applied index (item 9), which is E8 (§3.3); serve a read only once it is applied (item 12), a usage rule
+no theorem here depends on.
 
 ### 3.2 E4: the storage
 
@@ -191,7 +193,7 @@ their `ensures` are assumed of every implementation. `MemStorage`, in this tree,
 Ten more declarations are the specification functions the contracts are written in (`spec_first_index`,
 `spec_entry_term`, ...): no contract of their own.
 
-### 3.3 The premises of the two theorems (E1, E2, E5, E6, E7)
+### 3.3 The premises of the theorems (E1, E2, E5, E6, E7, E8)
 
 These are the contracts no `requires` can carry, because they are about what the host and the network do between
 calls. They are read off the `requires` of the two theorems; every clause of both is listed.
@@ -228,6 +230,21 @@ plus E5 and E6, and is not itself a theorem. Second, E6 at this level overlaps E
 host passes to `new_from_store`) and E4 (the storage returns what it was given): those two are what make E6 true
 in a real host, but no theorem derives E6 from them.
 
+**`theorem_exec_raftrs_compact`** (`compact.rs`), runs in which the host compacts its store between calls. Its
+`requires` is `theorem_exec_raftrs`'s with `rn_call` replaced by `rn_call_h`: before a call the host has left the
+node alone or compacted its store (`rn_host`). One clause is new.
+
+| Clause | Reading | Contract |
+|---|---|---|
+| `rn_host`: `node_compacted` | a compaction changes nothing of the node but the stored window of its log | E1 |
+| `rn_host`: `compact_host_ok` | if the window's start moved, the new start is at or below the applied index and at or below the commit index of the persisted hard state | E8 |
+
+**E8, compact only what is applied.** raft-rs states it as the application's responsibility ("not attempt to
+compact an index greater than `RaftLog.applied`"; `coupling.md` §7.4 item 9, B42). A compaction is the host's
+write to its own store: the node is not called, so no `requires` can carry the condition and no event of the
+ghost log records it. Under E8 a compaction keeps the node's invariant and view (`theorem_compact_keeps_wf`).
+There is no theorem yet for a run with both compaction and crashes.
+
 **E5, persist before sending.** The host writes a Ready's hard state, entries and snapshot to stable storage
 before it sends the Ready's `persisted_messages`, and stores a LightReady's commit before it sends the
 LightReady's messages. The messages of a leader in `Ready.messages` (`is_persisted_msg == false`) are the
@@ -261,6 +278,4 @@ From reading, not from a tool: §3.3 (the clauses of the two theorems' `requires
 their definitions, doc comments and `coupling.md` §5), the readings of the storage contracts, and T7.
 
 Not covered here: the composition's own premises beyond P1 to P3 (the shared universe and initial configuration,
-`composition.md` §3 item 2) where they go beyond E7, and the premises of the variants of the two theorems
-(`theorem_exec_raftrs_compact`, which adds compaction between calls within bounds, and
-`theorem_exec_raftrs_app`).
+`composition.md` §3 item 2) where they go beyond E7, and the premises of `theorem_exec_raftrs_app` (the applications' form of `theorem_exec_raftrs`).
