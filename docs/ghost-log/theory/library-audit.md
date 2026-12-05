@@ -164,6 +164,68 @@ needed the library's environment events.
 | kad | KG1 injective views, KG2 / KG3 inbound axioms (`transport.rs`, 264 lines), the handler and codec, the trusted maintenance handler of KAD-17 | `libp2p/coupling.md` §3, §6 |
 | Timely | G1–G18 (`timely/roadmap.md` §3.2): the transport (G2), trait laws (G4), the operator contract's internals / produceds halves (G5), the two hooks' readings of the counts (§10.1), the parent's deliveries (G16), `initialize` before the first `step` (G15) | `timely/roadmap.md` §3.2, §10.1 |
 
+### 4.1 The trust surface by case, in one table (2026-12-05)
+
+The table above names what is trusted in four cases; this one counts it, from the generated indexes
+(`<case>/audit-surface.md`, regenerated on `c6641b57` with `audit_surface.py`'s split of the same day). A count is
+items / lines of definition.
+
+What the columns are:
+
+- **Platform.** Trusted contracts for std and generated code Verus has no contract for (shims, protobuf accessors),
+  and the codec's uninterpreted readings and axioms. Statements about libraries, not about the protocol: part of
+  the trusted computing base, listed, not audited per case.
+- **Port, body not verified.** Functions of the ported system with an `external_body`, and (in the cases without a
+  kind table, marked \*) every trusted item the default rules do not place. These are the ones to read.
+- **External, as trusted items.** Assumptions about components outside the verified region written as
+  uninterpreted predicates or axioms.
+- **Host's side.** What is assumed of the host in contract form: the entry points with a `requires`, the methods of
+  the traits the host implements (their `ensures` are assumed), and, where the index has the category, the
+  definitions those clauses unfold to (`obligations`).
+- **Views** and **Scope.** Not assumptions: the views are definitions a human audits (how the code's values read
+  as the spec's), the scope says which executions the theorem covers.
+
+| Case | Trusted, all | Platform | Port, body not verified | External, as trusted items | Host's side | Views | Scope |
+|---|---|---|---|---|---|---|---|
+| raft-rs | 69 / 171 | 61 / 146 | 8 / 25 | 0 | 30 of 57 entry points with premises; `Storage`: 17 declarations (7 methods with a contract); `obligations` 30 / 302 (`step_pre` alone 110) | 93 / 371 + generated 2 / 109 | 13 / 75 + generated 4 / 86 |
+| Kademlia | 171 / 496 | 76 / 151 | 95 / 345 \* | not sorted | 18 of 31 entry points with premises; `RecordStore`: 11 declarations | 125 / 275 + generated 1 / 19 | 4 / 32 |
+| Timely | 107 / 300 | 83 / 190 | 24 / 110 \* | not sorted | 1 of 4 entry points with premises; 20 trait declarations | 91 / 332 | 23 / 64 + generated 1 / 50 |
+| TiKV | 213 / 508 | 25 / 37 | 184 / 463 \* | 4 / 8 | 28 of 75 entry points with premises; `Snapshot`, `Engine`: 39 declarations | 87 / 331 | 52 / 237 |
+
+\* No kind table for the case yet: the column holds the unverified bodies of the port together with whatever the
+default rules (`shims` = platform, `surface/codec.rs` = codec, `premise_*` = external) left unplaced. It is an upper
+bound, not the count of unverified port functions.
+
+Reading the table:
+
+- The trusted counts are large because an item is one contract of two or three lines. In raft-rs 61 of 69 are
+  platform statements; the eight port functions are `try_batching` (9 lines), `campaign`, `mut_store`,
+  `request_snapshot`, `send_request_snapshot` (3 each), `mut_prs` (2), `campaign_transfer_context`,
+  `inflight_buffers_size` (1 each).
+- "Trusted" does not contain the external contracts of a case whose host premises are `requires` clauses and trait
+  contracts (raft-rs: none of the 69); it contains some where they are written as uninterpreted predicates (TiKV's
+  four `premise_*`, Kademlia's handler and transport readings in `surface/transport.rs`, not yet sorted out of the
+  port column). The host's side has to be read from the three places named in the column.
+- raft-rs's former `obligations` (49 / 409) is now `obligations` 30 / 302, assumed of the host, and `promises`
+  21 / 114, proved for it. The other three indexes have no such category: their host premises sit in `scope`,
+  `bindings` and `other`, not split yet.
+- TiKV's `other` (251 / 1,354) is definitions its name table does not place; they are in the audit surface but in
+  no column here.
+
+The cases without a generated index record their trusted surface by hand:
+
+| Case | Where |
+|---|---|
+| Mako | `mako/audit-surface.md` (generated from its own crate; not regenerated with the split), `mako/host-contract.md` §1, §3, §7 |
+| OpenRaft | `openraft/contract-audit.md` (§3: the boundary rows the code still trusts), `openraft/port-audit.md`, `openraft/coupling.md` §2.27 (the storage's two reports) |
+| smoltcp | `smoltcp/coupling.md` §7.6, §13.5, `smoltcp/port-audit.md` |
+| quinn-proto | `quinn/coupling.md` §5 (scope and premises), `quinn/port-audit.md` |
+| Qdrant | `qdrant/port-audit.md`, `qdrant/roadmap.md` (the premises of each step) |
+| delta-rs | `delta-rs/port-audit.md` §4 (trusted surface) |
+
+Not done: a kind table for Kademlia, Timely and TiKV (so that the port column is a count, not a bound); the
+obligations / promises split outside raft-rs; a generated index for the five hand-recorded cases.
+
 ## 5. How to reproduce
 
 ```bash

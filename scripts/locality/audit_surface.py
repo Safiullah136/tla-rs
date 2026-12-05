@@ -26,11 +26,11 @@ CASES = {
             + [p for p in by if p == 'lib::ports::raftrs_exec_bridge::theorem_exec_raftrs'],  # [A20-4] the run model's theorem
         names=[
             ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$|store_hs_core_ok'),  # store_hs_core_ok: a gate clause's body (B42)
-            ('obligations', r'persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted|window_as_handed|handed_window|handed_elem|^handed_out$|cert_as_handed|handed_cert'),
+            ('obligations', r'propose_in_universe|persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted|window_as_handed|handed_window|handed_elem|^handed_out$|cert_as_handed|handed_cert'),
             ('bindings', r'^wire_|comps?_recorded|reads_ok|read_witness|outs_ok|local_out|taken_read|read_outs|read_answer'),
-            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok|^ids_ok$|^indexed$'),  # the wf split around `promotable` is structural; ids_ok, indexed: [fix F9] the pending-context index
+            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok|^ids_ok$|^indexed$|^arrow_|^INVALID_|^is_perm$'),  # arrow_: enum accessors Verus generates; INVALID_: raft-rs's constants; is_perm: a sort's contract; the wf split around `promotable` is structural; ids_ok, indexed: [fix F9] the pending-context index
             ('coupling', r'^inv|^tie_|replay_fields|served_ids_in|coupl|frozen|append_state|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor|served_ids_ok|^hlog_inv$'),  # served_ids_ok: [fix F9]; hlog_inv: [A21] the log handle bound to the node's constants
-            ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$|same_as|^arrow_|is_perm|key_of|^id_bytes$|^tag_at$'),  # id_bytes, tag_at: [fix F9] a request id's bytes, a request's payload
+            ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^base$|voters|universe|_ids$|status_at|ctx_at|^len$|same_as|key_of|^id_bytes$|^tag_at$'),  # id_bytes, tag_at: [fix F9] a request id's bytes, a request's payload
         ],
         modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',
                  'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated',
@@ -38,6 +38,12 @@ CASES = {
         entries=[('lib::ports::raftrs::raw_node', 'src/ports/raftrs/raw_node.rs', [])],
         host_traits=['lib::ports::raftrs::storage::Storage'],
         instance_types=['protocol::Raft::ghost_log::RaftP'],
+        # the kinds of the trusted items: raft-proto's generated accessors and the std operations reached outside
+        # `shims.rs` are the platform's; the payload readings in `surface/views.rs` are the codec's
+        trusted_kinds=[
+            ('platform', r'/eraftpb\.rs::|/mod\.rs::VERUS_layout|/tracker\.rs::clear$|/majority\.rs::extend_from$|/util\.rs::iter$|::(cc|config)_error$'),
+            ('codec', r'/surface/views\.rs::'),
+        ],
     ),
     'kad': dict(
         title='libp2p-kad (node port)', port='lib::ports::kad',
@@ -152,16 +158,17 @@ CASES = {
     ),
 }
 
-ORDER = ['views', 'views-generated', 'scope', 'scope-generated', 'obligations', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
+ORDER = ['views', 'views-generated', 'scope', 'scope-generated', 'obligations', 'promises', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
 EXPLAIN = {
     'views': 'how the code\'s values read as the spec\'s (the meaning of every comparison the theorem makes)',
     'views-generated': 'the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code',
     'scope': 'which executions the theorem covers (the gate, the laws and flags it assumes)',
     'scope-generated': 'the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code',
-    'obligations': 'what the host must establish at the public entry points (the names in their `requires`) and the facts the proof keeps for them (certificates, persistence, restart): the host\'s side of the contract',
+    'obligations': 'what the host must establish: the definitions the entry points\' `requires` and the host traits\' `ensures` unfold to (the host\'s side of the contract, assumed of every host)',
+    'promises': 'the facts the proof gives the host or keeps for it (certificates, persistence, restart, the run model): named by `ensures` clauses and the theorems only, proved, not assumed',
     'coupling': 'the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates',
     'bindings': 'what the code emits or consumes against what the log records (the framework\'s obligations 2 and 3)',
-    'trusted': 'contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host)',
+    'trusted': 'contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host); the Kind column says what each one stands for',
     'structural': 'well-formedness of the data structures, pulled in by the invariant; structural, not meaning',
     'other': 'definitions the name table did not place: read them',
     'instance': 'the protocol-side log instance (labels, `action_holds`, the composition step)',
@@ -255,6 +262,34 @@ def classify(case, by, p):
     return 'other'
 
 
+# What a trusted item stands for. `platform`: std / generated code Verus has no contract for (a shim). `codec`: how
+# bytes read as values, left uninterpreted or stated by an axiom. `external`: an assumption about a component outside
+# the verified region (host, client, transport), written as an uninterpreted predicate or an axiom. `port`: a
+# function of the ported system whose body is not verified -- and every item the tables below do not place, so
+# that it is read. A case may add `trusted_kinds`: (kind, regex on "<file>::<name>") pairs, tried first.
+TRUSTED_KINDS = ['platform', 'codec', 'external', 'port']
+TRUSTED_EXPLAIN = {
+    'platform': 'std and generated code without a Verus contract (shims): a statement about the library, not the protocol',
+    'codec': 'how bytes read as values: uninterpreted functions and codec axioms',
+    'external': 'assumptions about components outside the verified region (host, client, transport), as uninterpreted predicates or axioms',
+    'port': 'functions of the ported system whose body is not verified, and items the kind table has not placed: read them',
+}
+TRUSTED_DEFAULT = [
+    ('platform', r'(^|/)shims(\.rs|/)'),
+    ('codec', r'/surface/codec\.rs::'),
+    ('external', r'::premise_'),
+]
+
+
+def trusted_kind(case, by, p):
+    f = by[p]
+    key = rel(f['file']) + '::' + short(p)
+    for kind, rx in list(case.get('trusted_kinds', [])) + TRUSTED_DEFAULT:
+        if re.search(rx, key):
+            return kind
+    return 'port'
+
+
 def entry_points(case, by):
     """The public entry points of the port: the `pub fn`s of the named files (plus the names listed), matched to
     the VIR by module and name. Their contracts are the host's obligations."""
@@ -337,6 +372,20 @@ def surface(case, by):
         if f['mode'] != 'Spec' or 'line_lo' not in f:
             continue
         items.setdefault(classify(case, by, p), []).append(p)
+    # [audit-split] an `obligations` item the host does not owe is a promise: the host's side is what the entry
+    # points' `requires` and the host traits' `ensures` unfold to; the rest is named by `ensures` and theorems only
+    owed = set()
+    for p in entries:
+        owed |= set(by[p]['sections'].get('require', []))
+    for p in traits:
+        owed |= set(by[p]['sections'].get('ensure', []))
+    owed = closure(by, owed, True, stop_pred=lib_opaque, expand=expand)
+    if entries or traits:
+        obl = items.get('obligations', [])
+        items['obligations'] = [p for p in obl if p in owed]
+        kept = [p for p in obl if p not in owed]
+        if kept:
+            items['promises'] = kept
     trusted = [p for p, f in by.items() if (f.get('module') or '').startswith(case['port']) and f.get('external_body') and 'line_lo' in f]
     items['trusted'] = trusted
     # the trusted items' contracts are part of the surface too: unfold what they name
@@ -345,6 +394,8 @@ def surface(case, by):
         f = by[p]
         if f['mode'] == 'Spec' and 'line_lo' in f:
             cat = classify(case, by, p)
+            if cat == 'obligations' and (entries or traits) and p not in owed:
+                cat = 'promises'
             if p not in items.get(cat, []):
                 items.setdefault(cat, []).append(p)
     return starts, items, missing_roots, entries, traits
@@ -394,11 +445,22 @@ def render(case, by, starts, items, missing_roots=(), entries=(), traits=()):
         if not ps:
             continue
         n = len(ps); l = sum(ln(by[p]) for p in ps)
-        if cat in ('views', 'scope', 'obligations', 'coupling', 'bindings', 'trusted', 'other'):
+        if cat in ('views', 'scope', 'obligations', 'promises', 'coupling', 'bindings', 'trusted', 'other'):
             tot_own += l
         out.append(f'| {cat} | {n} | {l} | {EXPLAIN[cat]} |')
-    out.append(f'| **the case\'s own (views + scope + obligations + coupling + bindings + trusted + other)** | | **{tot_own}** | |')
+    out.append(f'| **the case\'s own (views + scope + obligations + promises + coupling + bindings + trusted + other)** | | **{tot_own}** | |')
     out.append('')
+    tr = items.get('trusted', [])
+    if tr:
+        out.append('The trusted items by kind:')
+        out.append('')
+        out.append('| Kind | Items | Lines | What it is |')
+        out.append('|---|---|---|---|')
+        for kind in TRUSTED_KINDS:
+            ps = [p for p in tr if trusted_kind(case, by, p) == kind]
+            if ps:
+                out.append(f'| trusted: {kind} | {len(ps)} | {sum(ln(by[p]) for p in ps)} | {TRUSTED_EXPLAIN[kind]} |')
+        out.append('')
     for cat in ORDER:
         ps = items.get(cat, [])
         if not ps:
@@ -407,12 +469,15 @@ def render(case, by, starts, items, missing_roots=(), entries=(), traits=()):
         out.append('')
         out.append(EXPLAIN[cat] + '.')
         out.append('')
-        out.append('| Definition | Where | Lines | Says |')
-        out.append('|---|---|---|---|')
-        for p in sorted(ps, key=lambda p: (-ln(by[p]), short(p), rel(by[p]['file']), by[p]['line_lo'])):
+        kinded = cat == 'trusted'
+        out.append('| Definition | Where | Lines | Kind | Says |' if kinded else '| Definition | Where | Lines | Says |')
+        out.append('|---|---|---|---|---|' if kinded else '|---|---|---|---|')
+        order = (lambda p: (TRUSTED_KINDS.index(trusted_kind(case, by, p)),)) if kinded else (lambda p: ())
+        for p in sorted(ps, key=lambda p: order(p) + (-ln(by[p]), short(p), rel(by[p]['file']), by[p]['line_lo'])):
             f = by[p]
             where = f"`{rel(f['file'])}:{f['line_lo']}`"
-            out.append(f"| `{short(p)}` | {where} | {ln(f)} | {doc_comment(f).replace('|', '\\|')} |")
+            kind = f" {trusted_kind(case, by, p)} |" if kinded else ''
+            out.append(f"| `{short(p)}` | {where} | {ln(f)} |{kind} {doc_comment(f).replace('|', '\\|')} |")
         out.append('')
     return '\n'.join(out)
 
