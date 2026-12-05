@@ -363,6 +363,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         hide(crate::protocol::ghost_log_core::replay);   // [StateMatch 1b] the step lemmas carry what the body needs of it
+        hide(RaftState::commit_in);   // [contract audit, B row 26] carried over by `lemma_commit_in_frame` (the step changes the ghost state only)
         let ghost e1 = *self;
         let ghost st0 = pre.state;
         let ghost u = st0.universe();
@@ -430,6 +431,7 @@ impl Engine {
                 crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(e1.state, e2.state, self.state, xs);
             }
             Engine::lemma_wf_ghost_only(&e2, self);
+            RaftState::lemma_commit_in_frame(e2.state, self.state);   // [contract audit, B row 26]
             Engine::lemma_wire_ok_frame(e2, *self);
             if self.leader is None { RaftState::lemma_moved_same(e2.state, self.state); }   // [O10-13] else `ghost_send_all` moved the history
             Engine::lemma_resp_ok_kept(e2, *self);

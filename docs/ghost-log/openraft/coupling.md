@@ -1540,7 +1540,7 @@ still trusted: rows 1–5, 8 and 10–27 are `boundary_row` calls, and row 18 go
 and is now finding row 5. The coupling argues several of them (rows 4, 21, 25–27 below), but the handlers they sit
 in do not take `inv`, so each call still stands. Removing a call means threading the fact into its handler's
 precondition from the carrier. Proved since, by that route or a new invariant: rows 2, 10–12, 14–16, 19–21
-(2026-10-31), 3, 13, 22, 23 and 27 (2026-12-05); row 17 is a precondition of the write path since 2026-12-05;
+(2026-10-31), 3, 4, 13, 22, 23, 26 and 27 (2026-12-05); row 17 is a precondition of the write path since 2026-12-05;
 `contract-audit.md` §9 keeps the current list.
 
 ## 3b. The proof in the paper's terms (O10-13, 2026-10-26; the O10-11 text is in the branch `openraft-reflex`)

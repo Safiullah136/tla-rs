@@ -85,7 +85,7 @@ the carrier.
 | 1 | B | a snapshot purge past the log's end lies above the last log id | **violated: N1** | **violated: N1** | §6.1, **checked** |
 | 2 | B | the policy purge target is at or above the scheduled one | **violated** | holds | Engine bug fixed by d3e8d70e (2026-10-18), **checked** |
 | 3 | B | the log holds an id at `purge_end - 1` | scope restriction | same | `purge_batch_size >= 1`; `validate` accepts 0 (N2); **proved** 2026-12-05 (§9), with no configuration premise |
-| 4 | B | a membership entry from the leader lies above the effective one | derived from F-O1 | same | §6.8 |
+| 4 | B | a membership entry from the leader lies above the effective one | derived from F-O1 | same | §6.8; **proved** 2026-12-05 (§9), from row 26 |
 | 5 | B | the snapshot-conflict cut is at or above the purged prefix and the committed membership | derived from F-O4 | holds | §6.8 |
 | 6, 7 | B | snapshot io ≥ accepted io; snapshot ≥ apply and snapshot cursors | discharged | discharged | `following_handler/mod.rs` |
 | 8 | B | a snapshot membership with the committed id is the committed membership | derived from F-O2 | holds | §6.8 |
@@ -99,8 +99,9 @@ the carrier.
 | 18 | K | the quorum-loss probe interval is non-zero | scope restriction | same | `Raft::new` never calls `Config::validate` |
 | 19, 20 | B | the log has an id at the purge index; the purge target is at or above the scheduled one | **violated** | holds | the #2177/#2222 restart state |
 | 23 | K | voters are nodes of the membership | holds | holds | **proved** 2026-12-05 (§9) |
-| 24 | B | a pre-vote winner is still a member | holds | holds | |
-| 25, 26 | B | a conflict lies above the purged prefix and the committed membership; the batch continues the truncated log | derived from F-O1 | same | §6.8 |
+| 24 | B | a pre-vote winner is still a member | holds | looks violable | §9 (2026-12-05): a refused request's commit step can remove the pre-candidate; not witnessed yet |
+| 25 | B | a conflict lies above the purged prefix and the committed membership | derived from F-O1 | same | §6.8; stays (§9) |
+| 26 | B | the batch continues the truncated log | derived from F-O1 | same | §6.8; **proved** 2026-12-05 (§9), from row 25 |
 
 ## 4. Rows 28–60 and the finding rows
 
@@ -463,13 +464,76 @@ port never stated; row 22 needed a postcondition.
   from the invariant (`lemma_inv_probe_ok`, `has_room`). After the cut, the last id is one the log held before, at
   a lower index, so its leader is at most the old last id's (`probe_ok`'s leader order), which is at most the vote.
 
-Whole crate on 67a14ea7 (verus-1018, default rlimit): 10,882 verified, 0 errors, 0 trigger notes. Gate: see the
-entry below.
+Whole crate on 67a14ea7 (verus-1018, default rlimit): 10,882 verified, 0 errors, 0 trigger notes. Gate on 7d265539
+(docs only above 67a14ea7) green: rolling 10,882/0, 0 trigger notes; mako 413/0; format, test, lint pass; drift
+passed on a rerun (the first run lost a race in the shared cargo registry, `clap_builder`'s `.cargo-ok`).
 
-**Status of the 27 O3 rows (2026-10-31; row 9 updated 2026-11-02, rows 3, 13, 17, 22, 23 and 27 2026-12-05):**
-- **Proved:** 2 (with the ported fix), 3, 6, 7, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 27. Row 17 is a K row
-  at the client boundary (a precondition of the write path).
+**Rows 26 and 4: proved (2026-12-05).** Same branch. Both rest on row 25, which stays trusted (see below).
+
+- **Row 26** (the batch after the conflict point continues the truncated log; upstream's `debug_assert!`s in
+  `do_append_entries`). `coupling/follow.rs`, `lemma_conflict_continues`:
+  - The id right below the conflict (the prev, or the batch entry before the conflict) is present, and the request
+    agrees with this log where this node must know it (B row 37, `ids_agree_at`). The conflict lies above the commit
+    and above the purged id (row 25). So that id is this log's id at its index (`lemma_present_held`), the cut log
+    ends exactly there, and the conflict entry is the next one, above it.
+  - After the cut, the effective membership lies below the conflict (`lemma_cut_eff`): a cut-away effective entry
+    reverts to the committed one, which row 25 puts below the conflict. In the log before the cut it is at most the
+    cut log's last id (`probe_ok`: the log's leaders do not decrease), or it is the initialization entry, at term 0.
+    Every batch entry from the conflict on has a leader at least the conflict entry's (`lemma_batch_leaders`).
+  - `append_entries` now requires what the request already promised: K row 36's consecutive indices, its
+    `u64::MAX` bound and terms above index 0; B row 37's agreement; the first entry's leader at least the prev's.
+    It also requires the prev's presence (`ensure_log_consecutive`'s answer) and the invariant's commit and
+    membership clauses. `Engine::handle_append_entries` passes them.
+  - Index 0 needed two new invariant clauses. The initialization entry (index 0) is outside the view, so `lid_in`
+    admitted a commit at index 0 over an empty log, and `id_in` an effective membership there. In either state the
+    row is false, and so are upstream's assertions: an entry at index 1 does not continue an empty log, and an
+    entry at index 0 does not lie above a membership at index 0. `commit_in` and `mem_ids_in` now say that the log
+    then holds index 0 or has purged (`zero_held`), as `acc_ok` already said of the accepted id. The restart's
+    rebuilt state must meet them too: they join K row 41's coupling clauses (`commit_in`) and K row 54
+    (`mem_ids_in`). A store that kept a commit or a membership at index 0 has the entry or a purged id.
+- **Row 4** (a membership entry from the leader lies above the effective one). `append_membership` requires the
+  batch's consecutive indices, which `do_append_entries` has. The first membership entry lies above the effective
+  membership by row 26's last clause. The second lies above the first, since the batch ascends with consecutive
+  indices (`lemma_batch_leaders`).
+- **Row 25 stays.** Its purged half could be proved from the invariant (a conflict lies above the commit, and the
+  purged id at or below it, `commit_in`). Its committed-membership half cannot. The committed membership is the second-to-last
+  configuration entry of the log (`mem_ok_log`), which may lie above this node's commit. That a conflict never cuts
+  it needs "an entry the cluster committed is in every later leader's log", which only B rows 37 and 47 carry, and
+  only at or below this node's own commit. Rows 5 and 8 (the snapshot-side rows) are the same.
+
+Whole crate with rows 4 and 26 (verus-1018, default rlimit): 10,888 verified, 0 errors, 0 trigger notes. The
+`commit_in` clause pushed `ghost_learn_commit` past its rlimit (120); it now hides `commit_in` and carries it over
+with `lemma_commit_in_frame` (the commit step changes neither the log nor the apply progress), with no rlimit change.
+
+**Row 24 stays, and looks violable (2026-12-05).** The row says that a pre-vote round that reaches a quorum belongs
+to a member (in the effective membership, or a voter of the committed one), which `elect` requires. openraft's tick
+checks the membership before `pre_elect`; nothing checks it again when the pre-vote quorum is reached.
+- The attempt: a clause of `Engine::wf`, "a pre-candidate that is not a leader is a member". A leader may be
+  excluded: `do_elect` returns at once on a leader. Every membership change of a non-leader seemed to follow a vote
+  update to another node's vote, whose `become_following` drops the round.
+- It fails at the carrier's commit step. `RaftCore::handle_append_entries_request` runs `update_committed` after
+  `handle_append_entries` whatever its outcome, so a request refused for its lower vote still moves the commit.
+  The commit can commit the effective membership (the committed one becomes the effective one) with the round
+  still open. The verifier rejected the clause there (`lemma_learn_post`), and at the accept and conflict steps,
+  where the round is in fact closed but the lemmas do not say so.
+- A sequence that reaches the row false, not yet witnessed: N is a voter of the committed membership only (the
+  effective one removes it). N grants a vote to a candidate (its vote is no longer committed), its lease expires,
+  and it starts a pre-vote round (`pre_elect` refuses only a live lease of a committed vote). A delayed
+  AppendEntries from the earlier leader is refused for its lower vote, but its commit index is processed: the
+  cluster commit at that leader's vote advances, the local commit with it (`local_commit_spec`: the accepted io is
+  at that vote), and the removing membership becomes the committed one. N is no longer a member. The round reaches
+  its quorum and `elect` starts a real election: a new term, a saved vote, vote requests to the new membership's
+  voters. N cannot lead (`is_leading` reads the membership), so the effect is a removed node's disruption, the one
+  pre-vote is meant to stop.
+- Next: an Engine unit test that drives this sequence (as for F-O1), then the row becomes a finding row or a
+  scope note. The code edits of the attempt are not kept.
+
+**Status of the 27 O3 rows (2026-10-31; row 9 updated 2026-11-02, rows 3, 4, 13, 17, 22, 23, 26 and 27 2026-12-05):**
+- **Proved:** 2 (with the ported fix), 3, 4, 6, 7, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 26, 27. Row 17 is a
+  K row at the client boundary (a precondition of the write path).
 - **Gone:** row 1 (F-O5's fix removed the assertion it served); row 9, which had become finding row 5, deleted with
   upstream's fix #2196 for #2169, ported (`fixes.md`).
-- **Still trusted:** 4, 5, 8, 18, 24, 25, 26.
+- **Still trusted:** 5, 8, 18, 24, 25. Rows 5, 8 and 25 need the cluster-committed prefix in every later leader's
+  log (above this node's commit), which no local fact gives; row 18 is a configuration check (`check_host`); row 24
+  looks violable (above).
 

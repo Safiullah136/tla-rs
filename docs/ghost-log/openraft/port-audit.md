@@ -545,7 +545,7 @@ because its proof needs the log view or a construct Verus cannot follow here).
 | 1 | B | `LogHandler::purge_log` | a purge target past the log's last index lies above the last id (the snapshot's id). **False** (F-O5); removed with the assertion it served on `openraft-fix` (2026-10-31) |
 | 2 | B | `LogHandler::schedule_policy_based_purge` | the policy's purge target is at or above the scheduled one. **False at the pin** (upstream d3e8d70e, 2026-10-18, found by upstream's turmoil fuzzer). On `openraft-fix` the upstream fix is ported (`[fix, B row 2]`: update only a target above the scheduled one) and the row is removed; without the fix and without the row, the verifier rejects `update_purge_upto`'s precondition (2026-10-31) |
 | 3 | B | `LogHandler::calc_purge_upto` | the log has an id at `purge_end - 1`. **Proved** (2026-12-05): from `snap_in` and the snapshot id `update_snapshot` leaves (§24) |
-| 4 | B | `FollowingHandler::append_membership` | a membership entry from the leader lies above the effective one |
+| 4 | B | `FollowingHandler::append_membership` | a membership entry from the leader lies above the effective one. **Proved** (2026-12-05, §25): from row 26's last clause and the batch's consecutive, ascending ids |
 | 5 | B | `FollowingHandler::install_full_snapshot` | a conflict's truncation point lies above the purged prefix and the committed membership |
 | 6 | B | `FollowingHandler::install_full_snapshot` | the snapshot's log io is at least the accepted io (proved in O4-5, 2026-10-08: the leader's vote is the vote, `RaftState::wf`) |
 | 7 | B | `FollowingHandler::install_full_snapshot` | the snapshot's id is at least the apply and snapshot cursors (proved in O4-5, 2026-10-08, from the entry's conditional cursor row: the snapshot is above the commit there) |
@@ -565,9 +565,9 @@ because its proof needs the log view or a construct Verus cannot follow here).
 | 21 | B | `RaftState::update_committed` | the cluster-committed id obeys the commit rule. **Proved** (2026-10-31): `update_committed` requires it, and the carrier proves it (`lemma_learn_lc`, `lemma_commit_ok_here`) |
 | 22 | S | `Leader::update_clock` | the clock progress keeps its ids when it reorders. **Proved** (2026-12-05): `update_at` and `increase_to` ensure `ids_kept` (§23) |
 | 23 | K | the carrier's election, `VoteHandler::update_internal_server_state` | a voter is a node of the membership (openraft's membership validation). **Proved** (2026-12-05): `mem_wf` gains `voters_noded` (upstream's `ensure_voter_nodes`); the election reads its own voter check, `VoteHandler` takes `voter_noded`, proved from the invariant (`contract-audit.md` §9, §23 here) |
-| 24 | B | `Engine::handle_pre_vote_resp` | a node that reaches a pre-vote quorum is a member |
+| 24 | B | `Engine::handle_pre_vote_resp` | a node that reaches a pre-vote quorum is a member. Looks violable (2026-12-05, `contract-audit.md` §9): the commit step of a refused request can remove the pre-candidate |
 | 25 | B | `FollowingHandler::append_entries` | a conflicting entry lies above the purged prefix and the committed membership (S4) |
-| 26 | B | `FollowingHandler::append_entries` | the batch after the conflict point continues the truncated log (indices, order, membership, below `u64::MAX`) |
+| 26 | B | `FollowingHandler::append_entries` | the batch after the conflict point continues the truncated log (indices, order, membership, below `u64::MAX`). **Proved** (2026-12-05, §25): `lemma_conflict_continues`, from row 25, the request's K row 36 and B row 37, and two new invariant clauses at index 0 |
 | 27 | S | `FollowingHandler::truncate_logs` | truncating the log keeps `RaftState::wf` (the new last id is an earlier key's leader at a lower index). **Proved** (2026-12-05): from `probe_ok`'s leader order (§24) |
 
 Entry-level rows stated as `requires` (from §10.1 and since): the log index does not saturate (`RaftState::has_room`,
@@ -1238,3 +1238,19 @@ spec-side additions are in `coupling/member.rs` (`entries_noded`, `lemma_ids_fro
 `lemma_mem_same` also states `voters_noded`), `coupling/quorum.rs` (`ids_from`; `ids_kept` made opaque, with
 `lemma_ids_kept_refl` and `lemma_ids_kept_pointwise`) and `coupling/view.rs` (`lemma_inv_voter_member` also gives
 `voters_noded`).
+
+## 25. Contract-audit rows 4 and 26 (2026-12-05)
+
+Two more trusted rows removed (`contract-audit.md` §9). Edits to ported files, all specification and ghost code (no
+T3 rewrite):
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/handler/following_handler/mod.rs` | `append_entries` requires the request's consecutive indices, their `u64::MAX` bound, terms above index 0, the ids' agreement, the first entry's leader at least the prev's, the prev's presence, `commit_in` and `mem_ids_in`; a ghost binding and a `proof` block replace `boundary_row(26)`. `append_membership` requires consecutive indices; a `proof` block replaces `boundary_row(4)` | contract, ghost |
+| `engine/engine_impl.rs` | `handle_append_entries`: a `proof` block before the handler call (the request's rows against the state after the vote) | ghost |
+
+The spec side: `coupling/follow.rs` gains `lemma_enc_le_leader`, `lemma_present_held`, `lemma_batch_leaders`,
+`lemma_cut_eff` and `lemma_conflict_continues`; `coupling/member.rs` gains `RaftState::zero_held`, a clause of
+`mem_ids_in` for each membership; `coupling/view.rs`'s `commit_in` gains it for the commit, with
+`lemma_commit_in_frame` (what `commit_in` reads). `ghost_learn_commit` (`coupling/fcommit.rs`) hides `commit_in`
+and carries it over by that lemma: the new clause's `at_view(0)` pushed the step past its resource limit (120).

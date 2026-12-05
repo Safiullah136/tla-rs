@@ -571,6 +571,14 @@ impl RaftState {
     pub open spec fn mem_ids_in(&self) -> bool {
         &&& self.mem_id_in((*self.membership_state.effective).log_id)
         &&& self.mem_id_in((*self.membership_state.committed).log_id)
+        &&& self.zero_held((*self.membership_state.effective).log_id)   // [contract audit, B row 26]
+        &&& self.zero_held((*self.membership_state.committed).log_id)
+    }
+
+    /// [contract audit, B row 26] A log id at index 0 is held: the log holds the initialization entry, or is purged.
+    /// (Index 0 is outside the view: `id_in` and `lid_in` admit the initialization entry over an empty log.)
+    pub open spec fn zero_held(&self, l: Option<crate::ports::openraft::type_config::alias::LogIdOf>) -> bool {
+        match l { Some(x) => x.index == 0 ==> (self.log_ids.purged is Some || self.log_ids.at_view(0) is Some), None => true }
     }
 
     /// `mem_ok` against a given shadow log (a restart's: the durable prefix, K row 54).

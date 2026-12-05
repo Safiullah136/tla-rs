@@ -1038,6 +1038,18 @@ impl Engine
         let ghost o1 = self.output;   // [O4-4]
         proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); reveal(crate::ports::openraft::shims::verus_glue::io_demoted); } }   // [O3] the accepted io is at most the (committed) vote ([fix, F-O2] a committed vote is not demoted)
         let ghost st_h = self.state;   // [OCH-5] the state the handler starts from
+        proof {   // [contract audit, B row 26] the request's premises the batch's continuation needs (K row 36, B row 37), against the state that follows its vote; the invariant's commit and membership clauses
+            let u = mid.state.universe();
+            assert(self.state == mid.state);
+            assert(mid.state.commit_in() && mid.state.mem_ids_in());
+            if let Some(p) = seg.prev_log_id { if seg.entries.len() > 0 {
+                crate::ports::openraft::coupling::follow::lemma_enc_le_leader(u, p, seg.entries@[0].log_id);
+            } }
+            assert forall|i: int| 0 <= i < seg.entries.len() implies ((#[trigger] seg.entries[i]).log_id_spec().index > 0 ==> seg.entries[i].log_id_spec().leader_id.term > 0)
+                && mid.state.ids_agree_at(seg.entries[i].log_id_spec()) by {
+                assert(crate::ports::openraft::coupling::view::log_id_wf(u, Some(seg.entries@[i].log_id)));
+            }
+        }
         FollowingHandler::append_entries(&leader_vote, &mut self.config, &mut self.state, &mut self.output, segment.prev_log_id, segment.entries);
         proof { Engine::lemma_out_frame_trans(mid.output, o1, self.output); }   // [O4-4]
         let ghost a0 = *self;   // [A20-7]
