@@ -66,14 +66,45 @@ The reasons in the last column are from reading the code and `coupling.md` §7.6
 
 ## 3. External contracts
 
-An external contract is something the verified node cannot check and somebody else must keep. In the code it can
-sit in exactly three places, and this section counts each place separately.
+An external contract is something the verified node cannot check and somebody else must keep.
 
-| Place | What it constrains | Owed by | Count | Where |
-|---|---|---|---|---|
-| A. The `requires` of the entry points | what holds when the host makes a call | host | 13 premises | §3.1 |
-| B. The contracts of the `Storage` trait | what the storage returns | host's storage | 7 methods / 80 lines | §3.2 |
-| C. The premises of the end-to-end theorems | what happens between calls and between nodes; no call sees it | host, network | 6 contracts | §3.3 |
+### 3.0 The complete list
+
+Fourteen duties. This table is the list; the rest of §3 is detail. It is complete in the following sense, checked
+on 2026-12-05 by reading: every clause of every `requires` of a public `RawNode` entry point (other than `wf`,
+`step_pre` and `outside_gate`, see below), every contract of the `Storage` trait, every premise of the three
+end-to-end theorems, and every item of the host contract in prose (`coupling.md` §7.4, twelve items) falls under
+exactly one row.
+
+| # | Duty | Owed by | §7.4 item | Formal statement | Detail |
+|---|---|---|---|---|---|
+| D1 | Build the node with a gated constructor and change it only by calling entry points, one call at a time; never through `mut_store`, `mut_prs` or the public fields | host | 9 (end) | `rn_run_ok`: `rn_fresh`, `rn_call`, `timing_ok` (P1); `stamps_ok` | §3.3 |
+| D2 | One cluster: every node gets the same set of node ids and the same initial configuration; proposals and configuration changes name only those ids; the node's id is not 0 | deployment, host | 4, 5 | `cfg0_ok`, `universe() == u`; `propose_in_universe`; `config.id != 0` | §3.1, §3.3, §3.4 |
+| D3 | The storage returns what it was given, synchronously, and its window is well shaped | host's storage | 2 | the `Storage` trait (7 methods); `store.wf`, `synchronous`, `persist_storage_ok`; the two store-shape clauses of `new` / `new_from_store` | §3.1, §3.2, §3.4 |
+| D4 | Before handing a Ready back, persist exactly what it carried: snapshot first, then entries, then hard state | host | 1, 9 | `ready_matches`, `persist_contract`, `snap_records_ok` | §3.1 |
+| D5 | Persist before sending: a Ready's `persisted_messages` and a LightReady's messages leave only after it is persisted (a leader's early messages excepted) | host | 1, 11 | `cut_ok` (crash theorem); `singleton_persisted`; the fresh-leader clause of `ready` | §3.1, §3.3, §3.4 |
+| D6 | Apply every committed configuration entry, in log order, before advancing; apply only changes that can be applied | host | 3, 4 | `apply_ok`, `apply_pre` | §3.1 |
+| D7 | `advance_apply_to(idx)`: `applied <= idx <=` the last committed entry handed out | host | 7 | inline clause of `advance_apply_to` | §3.4 |
+| D8 | A read request's context is not empty | host | 6 | inline clause of `read_index` | §3.4 |
+| D9 | A snapshot message handed in carries the snapshot its sender built | host, network | 10 | `snapshot_ok_ghost` | §3.1 |
+| D10 | Compact the store only up to the applied index and the persisted commit index | host | 9 | `compact_host_ok` (compaction theorem) | §3.3 |
+| D11 | Restart from the store as it was persisted, with the applied index and configuration the host stored | host, storage | 11 | `restart_cert_ok`; `crash_ok` after `cut_ok` (crash theorem) | §3.1, §3.3 |
+| D12 | Arithmetic room: terms, indexes, tick counts and read ids stay below the machine bounds | host | none | `headroom`, `index_headroom`; four bounds on `Config` and `term < u64::MAX` in `new`; `next_id < u64::MAX` in `read_index` | §3.1, §3.4 |
+| D13 | The network hands a node only messages addressed to it that some node handed out before; loss, duplication, reordering allowed | network | none | `net_ok` (P2, P3); the causal clause of `crash_run_ok` | §3.3 |
+| D14 | Serve a read at an index only once the application has applied up to it | host | 12 | none: no theorem here speaks about the application's state | none |
+
+Two items of §7.4 are not rows. Item 8 (group ids greater than 0) is a `requires` of `Raft::assign_commit_groups`,
+which is not a `RawNode` entry point: a host reaches it only through the public field `raft`, which D1 excludes.
+The rest of item 11 (how a host obtains `restart_cert_ok`) is a lemma, not a duty.
+
+The same contracts can be sorted by where the code states them. A duty is often stated in more than one place,
+so the counts below are counts of statements, not of duties, and they do not add up to fourteen.
+
+| Place | What it constrains | Count | Where |
+|---|---|---|---|
+| A. The `requires` of the entry points | what holds when the host makes a call | 13 named premises (§3.1) and 6 groups of inline clauses (§3.4) | §3.1, §3.4 |
+| B. The contracts of the `Storage` trait | what the storage returns | 7 methods / 80 lines | §3.2 |
+| C. The premises of the end-to-end theorems | what happens between calls and between nodes; no call sees it | 6 contracts | §3.3 |
 
 The contracts, by number:
 
@@ -252,6 +283,20 @@ exception: they may leave as soon as `ready()` returns them (`coupling.md` §7.4
 `b45.md`). A host that sends a follower's vote or acknowledgement before persisting the Ready that carries it
 produces a history whose cut is past the persisted position without being a leader's early one; `cut_ok` is
 false for it and the theorem says nothing about that run.
+
+### 3.4 The inline clauses of the entry points
+
+The thirteen of §3.1 are the *named* predicates. Six entry points also carry clauses written inline, which the
+count of names misses. All of them:
+
+| Entry point | Clause | Reading | Duty |
+|---|---|---|---|
+| `new` | `config.id != 0` | the node has an id | D2 |
+| `new` | `max_inflight_msgs <= usize::MAX / 2`, `election_tick <= usize::MAX / 2`, `applied < u64::MAX`, `hard_state.term < u64::MAX` | room for the counters | D12 |
+| `new`, `new_from_store` | `first_index - 1 == snapshot_index`; a non-empty hard state's commit lies inside the stored window | the store is well shaped | D3 |
+| `ready` | a node that has just become leader has no Ready with entries or a snapshot still unpersisted | raft-rs's own assertion on a fresh leader (B23); holds when the host persisted before sending the vote requests | D5 |
+| `advance_apply_to` | `applied <= idx <= commit_since_index` | a monotone apply, at most up to what was handed out | D7 |
+| `read_index` | the context is not empty; as a leader, `next_id < u64::MAX` | raft-rs's requirement; room for the id | D8, D12 |
 
 ## 4. Scope
 
