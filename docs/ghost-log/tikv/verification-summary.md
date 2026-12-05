@@ -8,7 +8,7 @@ for it: [`audit-surface.md`](audit-surface.md) (generated: every definition, wit
 messages), and the manifest `src/ports/tikv/surface/trusted.txt` (every item the verifier takes on faith,
 checked both ways by the lint job).
 
-Counts are from the tree at `c6641b57` (2026-12-05). Items are manifest items unless a count is written
+Counts are from the tree of the merge of 2026-12-05 (`tikv-run-wide`, W1 to W9, on `c6641b57`); the sizes, T3 and the wrapper count were recomputed on it, the manifest's 337 items are the same, and §1, §3 and §4 are as read at `c6641b57`, before W1 to W9. Items are manifest items unless a count is written
 items / lines, which is from the VIR dump. The list of external contracts comes from reading. §5 says which is
 which.
 
@@ -16,26 +16,26 @@ which.
 
 | | Lines |
 |---|---:|
-| Specification | 1,113 |
-| Verified implementation | 8,182 |
-| Proof | 46,452 |
+| Specification | 1,165 |
+| Verified implementation | 8,196 |
+| Proof | 48,973 |
 | Trusted code (§2, "Size in lines") | 622 |
-| To audit for I/O (message readings and wrapper clauses) | 211 |
+| To audit for I/O (message readings and wrapper clauses) | 227 |
 
 Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py`.
-*Specification*: the non-proof lines of the specification's files; its safety proof (2,587 lines) is in no
+*Specification*: the non-proof lines of the specification's files; its safety proof (2,602 lines) is in no
 row. *Verified implementation*: the executable lines inside `verus!`, outside the unverified functions.
-*Proof*: the protocol-side log instance (5,780) and the implementation side (40,672): every verification line
+*Proof*: the protocol-side log instance (6,523) and the implementation side (42,450): every verification line
 in the ported code (contracts, proof blocks, assertions, ghost variables, the records added to the ghost log,
 spec and proof functions) and the port's proof modules. A line that mixes executable code with an inline ghost
-argument counts as implementation. The specification is the transaction model (460 lines) and, since the
+argument counts as implementation. The specification is the transaction model (461 lines) and, since the
 distributed specification was added, the per-node and message specifications (`dist_spec.rs`, `msgs.rs`,
-`msg_spec.rs`: 653 lines). The three witness instances and the client models are in no row.
+`msg_spec.rs`: 704 lines). The three witness instances and the client models are in no row.
 
 *To audit for I/O*: what a reader checks by hand to know that the records are the real messages. It is the
-message readings of §2 (T3, 190 lines; `python3 scripts/locality/message_views.py funcs.json tikv`, over the
-VIR dump of the tree) and, for each of the 11 registered I/O wrappers, its signature and the clauses of its
-contract that say what a send or receive record gains (21 lines; `python3 scripts/locality/trust_loc.py tikv
+message readings of §2 (T3, 205 lines; `python3 scripts/locality/message_views.py funcs.json tikv`, over the
+VIR dump of the tree) and, for each of the 12 registered I/O wrappers, its signature and the clauses of its
+contract that say what a send or receive record gains (22 lines; `python3 scripts/locality/trust_loc.py tikv
 --io`, over the wrappers `scripts/io_boundary_lint.py` lists). The forms those clauses use (`sent_gains`,
 `recvd_gains` and the others of `ghost_log_io.rs`) are the common library's and are read once. Not in this
 figure: the top theorem, whose conclusion is the specification and whose premises are the external contracts
@@ -97,7 +97,7 @@ runs of `perf.md`).
 |---|---|---|---|
 | T1 | The tools: Verus, Z3, rustc, and the axioms of Verus's standard library | not ours | not by us |
 | T2 | The common library's visible definitions (contracts, log rules, the composition and run statements) | 102 / 483 (the count of the raft-rs index) | read once, shared by the cases |
-| T3 | The readings of requests and replies: what a request claims, and which replies the specification observes | 30 / 190 | read per case; this is the bridge from real I/O to the model |
+| T3 | The readings of requests and replies: what a request claims, and which replies the specification observes | 31 / 205 | read per case; this is the bridge from real I/O to the model |
 | T4 | Platform contracts: the codec, the engine's key order, the key hash, std operations Verus has no contract for | 82 items | each states library behaviour; listed in the manifest |
 | T5 | Functions of TiKV whose body is not verified | 89 items | listed in the manifest; by group below |
 | T6 | Facts assumed inside verified code | 5 | read; each is named below with what it rests on |
@@ -117,7 +117,7 @@ that comparison goes through are trusted:
 |---|---|---|
 | requests | 5 / 48 | `cmd_facts` (the facts a commit or a prewrite carries: begun, ticket, the primary's commit), `cmd_reqs`, `cmd_ts_pos`, `slice_eff`, `ticketed` |
 | the request a store's step answers | 1 / 30 | `req_of` (`protocol/TiKV/msgs.rs`): a label's request, which the history's `Recv` record must hold |
-| replies | 24 / 112 | `Reply`'s reading: `reply_matched` (a status reply has its `ObserveStatus` record, a read reply its `ReadKey` record), `reply_says` and `out_fits` (the result handed to the client is the one recorded), `read_out` and `read_value_ok` (the value is the newest version's at or below the timestamp), with the view accessors they use |
+| replies | 25 / 127 | `Reply`'s reading: `reply_matched` (a status reply has its `ObserveStatus` record, a read reply its `ReadKey` record), `reply_says` and `out_fits` (the result handed to the client is the one recorded), `read_out` and `read_value_ok` (the value is the newest version's at or below the timestamp), with the view accessors they use |
 
 Five codec functions these go through (`kid`, `dec_key`, `lock_of`, `write_of`, `with_ts`) are counted in T4.
 

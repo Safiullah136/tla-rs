@@ -75,7 +75,7 @@ CASES = {
     'tikv': dict(   # branch tikv-txn; the positive witnesses t0/t3a/gc_instance.rs and the client models (client/) are reported apart
         spec=[P + 'TiKV/' + f for f in ('model.rs', 'mod.rs', 'dist_spec.rs', 'msgs.rs', 'msg_spec.rs')],   # the per-node and message specs (DS)
         safety=[P + 'TiKV/safety.rs', P + 'TiKV/msg_locks.rs'],
-        instance=[P + 'TiKV/' + f for f in ('ghost_log.rs', 'compose.rs', 'compose_ext.rs', 'run.rs', 'msg_logs.rs')],
+        instance=[P + 'TiKV/' + f for f in ('ghost_log.rs', 'compose.rs', 'compose_ext.rs', 'run.rs', 'msg_logs.rs', 'msg_stamp.rs')],
         port='src/ports/tikv/',
         proof=['surface/' + f for f in ('abort.rs', 'compose_bridge.rs', 'couple.rs', 'drivers.rs', 'effects.rs', 'heartbeat.rs', 'mod.rs',
                                         'onepc.rs', 'onepc_fb.rs', 'onepc_host.rs', 'onepc_pess.rs', 'onepc_pess_host.rs', 'onepc_pfb.rs',
