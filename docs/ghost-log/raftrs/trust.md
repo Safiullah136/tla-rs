@@ -21,10 +21,18 @@ Four theorems, all under `src/ports/raftrs/`:
 | `theorem_exec_raftrs_compact` (`compact.rs`) | the same, the hosts compacting their stores between calls | as `theorem_exec_raftrs` |
 | `theorem_crash_run` (`crash_induct.rs`) | histories of nodes that crash and restart | the same schedule exists, and the safety invariant of the spec with restarts (`RaftOR`) holds at a lift of every state |
 
-`theorem_exec_raftrs_app` is the claim in terms of what leaves the nodes: its conclusion speaks only of the
-entries the applications really received. The other three conclude with the invariant over the spec's state as
-the ghost logs replay it. Safety only: nothing here says a step that started will finish, or that a leader is
-elected.
+The claim has two layers, and the second follows from the first:
+
+1. **Refinement.** Every run of the nodes has a legal run of the spec, the one the ghost logs replay, and the
+   Raft safety invariant holds at every state of that spec run (`theorem_exec_raftrs`).
+2. **What the applications observe.** Any two nodes deliver the same entry at every index both deliver
+   (`theorem_exec_raftrs_app`). Its proof calls `theorem_exec_raftrs`, ties each delivery to a position of its
+   node's log where the delivered entries are committed (`delivery_recorded`), and applies the invariant's
+   state-machine safety: two nodes agree on every position both have committed.
+
+The invariant is a statement about the spec run that corresponds to the real one, not about the real nodes'
+fields. Read that way, it needs no trust in how the real state maps to the spec's (§2, T3). Safety only: nothing
+here says a step that started will finish, or that a leader is elected.
 
 What "safety" means is the definition of `RaftSafetyInvariant` (`src/protocol/Raft/refinement_proof/invariants.rs`),
 among whose conjuncts are election safety (at most one leader per term) and the agreement of committed entries.
@@ -72,14 +80,17 @@ The index's `views` category holds 51 more definitions (and `state_view`) that a
   `config_view`, `reads_view`, the ghost fields, the role). It reads the node's state as the spec's, and the
   proof uses it to tie the real state to the replay of the ghost log. The theorem's conclusion is about the
   messages and outputs, which it reads through the I/O views; `state_view` does not occur in it. A wrong state
-  view makes the proof fail, or leaves a proof whose conclusion still holds. This holds for the claim about
-  observable behaviour (`theorem_exec_raftrs_app`, §1). Reading the invariant of the other three theorems as a
-  statement about a real node's fields ("at most one real node has `state == Leader` in a term") needs the
-  state view again.
+  view makes the proof fail, or leaves a proof whose conclusion still holds. This covers both layers of the
+  claim as §1 states them. Only a reading of the invariant as a statement about a real node's fields ("at most
+  one real node has `state == Leader` in a term") would need the state view.
 - **The storage's content model**, 3 / 9 (`spec_conf_state`, `spec_hard_state`, `same_as`): part of the storage
   contract, D3.
 - **Names used only inside the invariant and in lemmas**, 15 / 46 (`match_view`, `votes_view`, `unrank`,
   `rank_key`, `id_bytes`, ...).
+
+One limit of the second layer: a delivery of a snapshot is compared by the snapshot's ghost prefix
+(`delivered_at` reads `sn.prefix`), not by a reading of its bytes. For entries the comparison is `entry_view` of
+the real entries.
 
 The split is by which roots reach a definition in the VIR dump's references (`msg_view`, `msg_view_at`,
 `msg_view_count`; the `Ready` and `LightReady` accessors and `delivered_at`; `state_view`; the `Storage` trait).
