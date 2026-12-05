@@ -32,7 +32,7 @@ Three different things stand under that claim, and they are not the same kind of
 
 | | What it is | Who answers for it | If it is wrong |
 |---|---|---|---|
-| **Trusted computing base** (§2) | statements nobody checks mechanically: the tools, the library, the views, the contracts written for unverified code | us | the theorem may be false of the running code, and nothing reports it |
+| **Trusted computing base** (§2) | statements nobody checks mechanically: the tools, the library, the I/O views, the contracts written for unverified code | us | the theorem may be false of the running code, and nothing reports it |
 | **External contracts** (§3) | premises about components outside the verified code: the host, its storage, the network | whoever owns the component | the theorem does not apply to that deployment; the verified code is not at fault |
 | **Scope** (§4) | executions the theorem does not speak about | nobody: it is a limit, not an assumption | nothing is claimed there |
 
@@ -42,26 +42,36 @@ Three different things stand under that claim, and they are not the same kind of
 |---|---|---|---|
 | T1 | The tools: Verus, Z3, rustc, and the axioms of Verus's standard library | not ours | not by us |
 | T2 | The common library's visible definitions (contracts, log rules, the composition statement) | 102 / 483 | read once, shared by the cases |
-| T3 | The views: how the code's values and messages read as the spec's | 2 views / 109 (`state_view`, `msg_view`; generated, read as the table `views.md`), and the 89 / 317 helper definitions they use | read per case; this is the bridge from real I/O to the model |
+| T3 | The I/O views: how what the node sends, receives and hands to its host reads as the spec's | 37 / 233: the message view 27 / 217 (of which `msg_view`, 91 lines, is generated from a table), the Ready's outputs 10 / 16 | read per case; this is the bridge from real I/O to the model |
 | T4 | Platform contracts: std operations and generated protobuf accessors Verus has no contract for, and the codec's readings | 61 / 146 | each is one or two lines stating library behaviour; listed, read once |
 | T5 | Functions of raft-rs whose body is not verified | 8 / 25 | read; none is reachable inside the scope with an effect on protocol state (below) |
 
 T4 and T5 are the 69 / 171 "trusted" items of the index: every function with an `external_body` and every axiom.
 
-**T3, by view.** There are two views. `msg_view` reads a wire message as the spec's message; `state_view` reads
-a node's state as the spec's per-server state. The 89 helper definitions split by which of the two reaches them
-(computed from the VIR dump's references):
+**T3.** The theorem compares what the node really sends, receives and hands out with the spec's messages and
+entries. Only the definitions those comparisons go through are trusted:
 
 | Part | Definitions / lines | What is in it |
 |---|---|---|
-| `msg_view` itself | 1 / 91 | one arm per message type |
-| helpers of the message view | 26 / 126 | splitting an append with several entries into single-entry messages (`msg_view_at`, `msg_view_count`), reading a payload as a command or a configuration change (`payload_cc`, `last_change`, the shapes), raft id to server index (`rank`), commit info and read contexts (`ci_view`, `ctx_view`) |
-| `state_view` itself | 1 / 18 | one line per field of the spec's state |
-| helpers of the state view | 55 / 201, of which 21 / 85 are also the message view's | the log as the spec reads it (`log_view`, `entry_view_at`, `spec_term_at`), the configuration (`config_view`, `voters`), the pending reads (`reads_view`), the ghost fields (`votes_g`, `match_g`, `next_g`), the role |
-| neither | 29 / 75 | what a Ready hands the host to persist and deliver (`spec_entries`, `spec_hs`, `entry_view`: 9), the storage's content model (3), and names used only inside invariants and contracts (17) |
+| `msg_view` | 1 / 91 | a wire message as the spec's message, one arm per message type. Generated from `surface/view_schema.json`; read as the table of `views.md` §2 (one row per message type), not as code |
+| helpers of `msg_view` | 26 / 126 | an append carrying several entries read as single-entry messages (`msg_view_at`, `msg_view_count`: 32 lines); a payload read as a command or a configuration change (`payload_cc`, `last_change`, `change_view`, the shapes: about 70 lines); raft id to server index (`rank`), commit info, read contexts |
+| the Ready's outputs | 10 / 16 | what a Ready hands the host to persist, deliver and answer: `spec_entries`, `spec_hs`, `spec_snapshot`, `spec_messages`, `spec_read_states`, `entry_view` |
 
-So the message view with everything under it is 27 definitions / 217 lines, and the state view with everything
-under it is 56 / 219; they share 21 / 85.
+The index's `views` category holds 51 more definitions (and `state_view`) that are not in the TCB:
+
+- **The state view**: `state_view` (18 lines) and the 33 / 113 definitions only it uses (`log_view`,
+  `config_view`, `reads_view`, the ghost fields, the role). It reads the node's state as the spec's, and the
+  proof uses it to tie the real state to the replay of the ghost log. The theorem's conclusion is about the
+  messages and outputs, which it reads through the I/O views; `state_view` does not occur in it. A wrong state
+  view makes the proof fail, or leaves a proof whose conclusion still holds. This is so as long as the claim is
+  about observable behaviour: a statement about a real node's internal state would need the state view again.
+- **The storage's content model**, 3 / 9 (`spec_conf_state`, `spec_hard_state`, `same_as`): part of the storage
+  contract, D3.
+- **Names used only inside the invariant and in lemmas**, 15 / 46 (`match_view`, `votes_view`, `unrank`,
+  `rank_key`, `id_bytes`, ...).
+
+The split is by which roots reach a definition in the VIR dump's references (`msg_view`, `msg_view_at`,
+`msg_view_count`; the `Ready` and `LightReady` accessors and `delivered_at`; `state_view`; the `Storage` trait).
 
 **T4 by kind.**
 
@@ -247,12 +257,14 @@ the initial universe; no `request_snapshot`, asynchronous log reads or lease-bas
 Generated, from `docs/ghost-log/raftrs/audit-surface.md` (regenerate with the two commands of
 `theory/library-audit.md` §5):
 
-- T2 to T4, T5's total, the scope: the category table and "The trusted items by kind".
+- T2, T4, T5's total, the scope: the category table and "The trusted items by kind".
 - D3's table of storage methods: the "Host contracts" table; lines are the declarations' spans in the VIR.
 
 Computed for this document from the same VIR dump, not yet part of the generated index:
 
 - T4's split of the platform items into protobuf, std and error text (by file).
+- T3's split of the index's `views` category (87 / 310, and the two generated views) by the roots that reach each
+  definition.
 
 From reading, not from a tool: the fourteen duties of §3 and the check that they are complete (the entry points'
 `requires` in `raw_node.rs`, the `Storage` trait, the three theorems' premises and their unfoldings,

@@ -97,11 +97,11 @@ Method declarations whose contracts every implementation the host supplies is as
 
 | Category | Items | Lines | What it is |
 |---|---|---|---|
-| views | 89 | 317 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
+| views | 87 | 310 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
 | views-generated | 2 | 109 | the message and state views generated from `surface/view_schema.json`: read as the tables `views.md`, not as code |
 | scope | 13 | 75 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | scope-generated | 4 | 86 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
-| obligations | 28 | 295 | what the host must establish: the definitions the entry points' `requires` and the host traits' `ensures` unfold to (the host's side of the contract, assumed of every host) |
+| obligations | 30 | 302 | what the host must establish: the definitions the entry points' `requires` and the host traits' `ensures` unfold to (the host's side of the contract, assumed of every host) |
 | promises | 21 | 114 | the facts the proof gives the host or keeps for it (certificates, persistence, restart, the run model): named by `ensures` clauses and the theorems only, proved, not assumed |
 | coupling | 50 | 200 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 39 | 186 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
@@ -121,7 +121,7 @@ The trusted items by kind:
 | trusted: codec | 4 | 8 | how bytes read as values: uninterpreted functions and codec axioms |
 | trusted: port | 8 | 25 | functions of the ported system whose body is not verified, and items the kind table has not placed: read them |
 
-## views (89 items, 317 lines)
+## views (87 items, 310 lines)
 
 how the code's values read as the spec's (the meaning of every comparison the theorem makes).
 
@@ -148,7 +148,6 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `spec_last_index` | `src/ports/raftrs/raft_log.rs:351` | 5 |  |
 | `id_bytes` | `src/ports/raftrs/read_only.rs:107` | 4 | [fix F9] The context a request id is queued under: its eight little-endian bytes (raft-rs `u64::to_le_bytes`). |
 | `leave_shape` | `src/ports/raftrs/surface/views.rs:120` | 4 | [A9-2] A leave of a joint configuration: an empty V2 change with the Auto transition (raft-rs `ConfChangeV2::leave_joint`; `commit_apply`'s automatic leave i... |
-| `propose_in_universe_of` | `src/ports/raftrs/coupling.rs:321` | 4 | [A9] The proposal contract's body, opaque: it is unfolded only where the proposal is inspected (`step_leader`'s MsgPropose arm), not in the dispatcher `step`... |
 | `removes_of` | `src/ports/raftrs/surface/views.rs:177` | 4 |  |
 | `spec_first_index` | `src/ports/raftrs/raft_log.rs:346` | 4 | The indices `first_index()` / `last_index()` return. |
 | `adds_of` | `src/ports/raftrs/surface/views.rs:173` | 3 | [A9-2] The nodes a batch makes voters (their last change is AddNode) and the ones it takes out of the voters (RemoveNode, or AddLearnerNode: a learner takes ... |
@@ -168,7 +167,6 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `match_ids` | `src/ports/raftrs/surface/views.rs:390` | 3 | The raft ids the match view records. |
 | `outgoing_view` | `src/ports/raftrs/quorum/joint.rs:34` | 3 |  |
 | `outgoing_view` | `src/ports/raftrs/surface/views.rs:348` | 3 | [A9-2] The outgoing half of a joint configuration, as server indices (empty in a stable configuration). |
-| `propose_in_universe` | `src/ports/raftrs/coupling.rs:4508` | 3 | [A9] A configuration proposal names a node of the universe (the universe is ghost, so this is the caller's contract, not the boundary validator's: gate row B... |
 | `rank` | `src/ports/raftrs/surface/views.rs:36` | 3 | The spec's server index of a raft id: its rank in the (static) voter set. The distributed model (refinement_proof/) indexes servers 0..N-1 with `my_id == ind... |
 | `rank_key` | `src/ports/raftrs/surface/views.rs:226` | 3 | The forward / reverse maps between raft ids and index-space keys. |
 | `reads_view` | `src/ports/raftrs/surface/views.rs:369` | 3 | [A8] V4: the leader's read queue, in order. A function of the three fields it reads (not a closure over `self`), so that two states that agree on them have e... |
@@ -257,7 +255,7 @@ the gate generated from `surface/gate_schema.json`: read as the table `gate.md` 
 | `modeled_msg_type` | `src/ports/raftrs/surface/scope_gen.rs:20` | 12 | The wire message types the spec models; every other type is local or a zero-component wire message (no obligation, `wire_msg_ok`). The table: `gate.md` §1. |
 | `gate` | `src/ports/raftrs/surface/scope_gen.rs:35` | 4 | The first-submission gate as state. The table: `gate.md` §2. |
 
-## obligations (28 items, 295 lines)
+## obligations (30 items, 302 lines)
 
 what the host must establish: the definitions the entry points' `requires` and the host traits' `ensures` unfold to (the host's side of the contract, assumed of every host).
 
@@ -282,11 +280,13 @@ what the host must establish: the definitions the entry points' `requires` and t
 | `headroom` | `src/ports/raftrs/raft.rs:568` | 4 | [port, A2] Room for one more election: `become_candidate` bumps the term, `become_leader` appends one entry. raft-rs would wrap here (latent overflow, audit ... |
 | `persist_contract` | `src/ports/raftrs/raw_node.rs:581` | 4 |  |
 | `persisted_witness` | `src/ports/raftrs/certs.rs:792` | 4 | A covered `Ready` mark whose certificate's log reaches `p`, with term `term` there: a persisted index the host reported (`on_persist_entries` raises it to a ... |
+| `propose_in_universe_of` | `src/ports/raftrs/coupling.rs:321` | 4 | [A9] The proposal contract's body, opaque: it is unfolded only where the proposal is inspected (`step_leader`'s MsgPropose arm), not in the dispatcher `step`... |
 | `apply_ok` | `src/ports/raftrs/coupling.rs:4501` | 3 | [A9] What advancing the applied cursor asks of the host: every configuration entry up to `applied` has been applied (in order, through `apply_conf_change`). |
 | `index_headroom` | `src/ports/raftrs/raft.rs:560` | 3 | [port, A2] Room for one more appended entry (`become_leader` appends an empty entry; a proposal appends `entries.len()`). |
 | `log_persisted` | `src/ports/raftrs/raft.rs:593` | 3 | [0b-0 B23] The log is persisted: nothing sits in the unstable window past what the host has acknowledged (raft-rs's `become_leader` asserts it). |
 | `persist_recorded` | `src/ports/raftrs/surface/bindings.rs:442` | 3 |  |
 | `persisted_ok_log` | `src/ports/raftrs/certs.rs:801` | 3 | What a leader's persisted index `p` rests on, read off its log: its log at its election (term `t`), or a covered certificate that agrees with the current log... |
+| `propose_in_universe` | `src/ports/raftrs/coupling.rs:4508` | 3 | [A9] A configuration proposal names a node of the universe (the universe is ghost, so this is the caller's contract, not the boundary validator's: gate row B... |
 | `singleton_persisted` | `src/ports/raftrs/raft.rs:609` | 3 | [0b-0 B23] `log_persisted` where it matters for a campaign: a sole voter becomes leader on its own vote, without a persisted Ready in between. |
 | `start_applied` | `src/ports/raftrs/raw_node.rs:993` | 3 | [A11] The applied index a node starts from (`Raft::new`): the configured one, or the position before the store's window. |
 | `start_commit` | `src/ports/raftrs/raw_node.rs:987` | 3 | [A11] The commit index a node starts from (`Raft::new`): the stored hard state's, or the position before the store's window when nothing was ever persisted. |

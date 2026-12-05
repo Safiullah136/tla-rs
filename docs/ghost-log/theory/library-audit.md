@@ -187,7 +187,7 @@ What the columns are:
 
 | Case | Trusted, all | Platform | Port, body not verified | External, as trusted items | Host's side | Views | Scope |
 |---|---|---|---|---|---|---|---|
-| raft-rs | 69 / 171 | 61 / 146 | 8 / 25 | 0 | 30 of 57 entry points with premises; `Storage`: 17 declarations (7 methods with a contract); `obligations` 28 / 295 (`step_pre` alone 110) | 93 / 371 + generated 2 / 109 | 13 / 75 + generated 4 / 86 |
+| raft-rs | 69 / 171 | 61 / 146 | 8 / 25 | 0 | 30 of 57 entry points with premises; `Storage`: 17 declarations (7 methods with a contract); `obligations` 30 / 302 (`step_pre` alone 110) | 93 / 371 + generated 2 / 109 | 13 / 75 + generated 4 / 86 |
 | Kademlia | 171 / 496 | 76 / 151 | 95 / 345 \* | not sorted | 18 of 31 entry points with premises; `RecordStore`: 11 declarations | 125 / 275 + generated 1 / 19 | 4 / 32 |
 | Timely | 107 / 300 | 83 / 190 | 24 / 110 \* | not sorted | 1 of 4 entry points with premises; 20 trait declarations | 91 / 332 | 23 / 64 + generated 1 / 50 |
 | TiKV | 213 / 508 | 25 / 37 | 184 / 463 \* | 4 / 8 | 28 of 75 entry points with premises; `Snapshot`, `Engine`: 39 declarations | 87 / 331 | 52 / 237 |
@@ -206,7 +206,7 @@ Reading the table:
   contracts (raft-rs: none of the 69); it contains some where they are written as uninterpreted predicates (TiKV's
   four `premise_*`, Kademlia's handler and transport readings in `surface/transport.rs`, not yet sorted out of the
   port column). The host's side has to be read from the three places named in the column.
-- raft-rs's former `obligations` (49 / 409) is now `obligations` 28 / 295, assumed of the host, and `promises`
+- raft-rs's former `obligations` (49 / 409) is now `obligations` 30 / 302, assumed of the host, and `promises`
   21 / 114, proved for it. The other three indexes have no such category: their host premises sit in `scope`,
   `bindings` and `other`, not split yet.
 - TiKV's `other` (251 / 1,354) is definitions its name table does not place; they are in the audit surface but in
