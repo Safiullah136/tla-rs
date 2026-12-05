@@ -72,24 +72,23 @@ Four contracts, by who owes them.
 |---|---|---|---|---|
 | E1 | The node is built by a gated constructor and driven only through the entry points, one call at a time | host | `rn_run_ok`, P1 (`timing_ok`) | premise of the theorem |
 | E2 | Every message handed to a node is addressed to it and was handed out earlier by some node; loss, duplication and reordering are allowed | network | P2 and P3 (`net_ok`) | premise of the theorem |
-| E3 | The premises of the entry points | host | 13 named premises (§3.1) | 13 / 87 themselves; 25 / 173 with the definitions they unfold to |
+| E3 | The premises of the entry points | host | the premises of §3.1 | 25 / 173 |
 | E4 | The storage returns what it was given | host's storage | the `Storage` trait's contracts (§3.2) | 7 methods / 80 |
 
 Two things that look like assumptions and are not:
 
 - **`step_pre`** (110 lines: what a message may ask of a node). `step` requires it; `step_checked` decides it at
   run time and refuses the message, which the spec reads as a packet the network dropped. A host that calls
-  `step_checked` assumes nothing here. The index's `obligations` category is 28 / 295 with it and its two helpers;
-  25 / 173 is the part reached from the checked entry points.
+  `step_checked` assumes nothing here, so it is not in the 25 / 173.
 - **`wf`**, required by every entry point. It is the node's invariant: the constructor establishes it and every
   entry point restores it. It becomes an assumption only if the host changes the node behind the entry points,
   which E1 excludes. raft-rs keeps `RawNode::raft` and `Raft::msgs` public, so the compiler does not enforce E1.
 
 ### 3.1 E3: the premises of the entry points
 
-57 public entry points; 30 have a `requires`; three are outside the scope (`on_entries_fetched`,
-`request_snapshot`, `set_batch_append`); three have a checked counterpart the host should call instead (`new`,
-`step`, `advance`). What the rest ask:
+What the host must establish before a call: 25 definitions, 173 lines. The table lists the premises the entry
+points name; the rest of the 25 are the definitions these unfold to. (The host calls `new_gated`, `step_checked`
+and `advance_checked`, not `new`, `step` and `advance`; the three entry points outside the scope are not called.)
 
 | Premise | Lines | Asked at | What it asks | Whose requirement |
 |---|---|---|---|---|
@@ -141,14 +140,13 @@ Generated, from `docs/ghost-log/raftrs/audit-surface.md` (regenerate with the tw
 `theory/library-audit.md` §5):
 
 - T2 to T5, T6's total, the scope: the category table and "The trusted items by kind".
-- E3's 28 / 295: the `obligations` category (definitions the entry points' `requires` and `Storage`'s `ensures`
-  unfold to). The remaining 21 / 114 of the former category are `promises`: proved, not assumed.
 - E4: the "Host contracts" table; lines are the declarations' spans in the VIR.
 
 Computed for this document from the same VIR dump, not yet part of the generated index:
 
-- E3's 13 / 87 (the premises' own definitions) and 25 / 173 (the `obligations` items reached from the entry points
-  other than `new`, `step`, `advance` and the three outside the gate).
+- E3's 25 / 173: the `obligations` items reached from the `requires` of the entry points other than `new`, `step`,
+  `advance` and the three outside the gate. (The index's `obligations` category, 28 / 295, also holds `step_pre`
+  and its two helpers.)
 - T5's split of the platform items into protobuf, std and error text (by file).
 
 From reading, not from a tool: T6's last column, the "whose requirement" column of §3.1 (from the doc comments and
