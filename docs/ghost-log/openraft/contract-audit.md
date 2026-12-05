@@ -463,7 +463,8 @@ port never stated; row 22 needed a postcondition.
   from the invariant (`lemma_inv_probe_ok`, `has_room`). After the cut, the last id is one the log held before, at
   a lower index, so its leader is at most the old last id's (`probe_ok`'s leader order), which is at most the vote.
 
-Whole crate: see the gate entry below.
+Whole crate on 67a14ea7 (verus-1018, default rlimit): 10,882 verified, 0 errors, 0 trigger notes. Gate: see the
+entry below.
 
 **Status of the 27 O3 rows (2026-10-31; row 9 updated 2026-11-02, rows 3, 13, 17, 22, 23 and 27 2026-12-05):**
 - **Proved:** 2 (with the ported fix), 3, 6, 7, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 27. Row 17 is a K row
