@@ -692,6 +692,12 @@ impl RaftState
         (self.membership_state.contains_spec(id) || (*self.membership_state.committed).membership.is_voter_spec(id)) && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == id
     }
 
+    /// [contract audit, B row 23] `id`, if a voter of the effective membership, is one of its nodes (upstream's
+    /// `ensure_voter_nodes`; from the invariant by `Engine::lemma_inv_voter_member`).
+    pub open spec fn voter_noded(&self, id: crate::ports::openraft::type_config::alias::NodeIdOf) -> bool {
+        (*self.membership_state.effective).membership.is_voter_spec(id) ==> self.membership_state.contains_spec(id)
+    }
+
     pub open spec fn is_leader_spec(&self, id: crate::ports::openraft::type_config::alias::NodeIdOf) -> bool {
         self.is_leading_spec(id) && self.vote.data.committed
     }

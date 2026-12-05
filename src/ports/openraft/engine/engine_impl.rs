@@ -337,7 +337,7 @@ impl Engine
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
             Engine::sent_step(*old(self), *self),   // [A24] IOMatch at the step: the vote request handed out, if any
     {
-        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
+        proof { self.lemma_inv_probe_ok(); self.lemma_inv_voter_member(self.config.id); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader; [B row 23] `become_following`'s check
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         let ghost pre = *self;   // [O4]
         // An election attempt supersedes any in-flight Pre-Vote round.
@@ -520,7 +520,7 @@ impl Engine
             // [O10-13] honest IOMatch: the host holds the reply until the vote's io flushes (`IOId::new(vote)`); by then it is raw-recorded, or it is owed by a ticket on that io now
             self.state.reply_bound(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data)), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),
     {
-        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
+        proof { self.lemma_inv_probe_ok(); self.lemma_inv_voter_member(self.config.id); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader; [B row 23] `become_following`'s check
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost e_rx = *self; proof { self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::vote_req_trx(self.state.universe(), req)); Engine::lemma_inv_grecvd(e_rx, *self); }   // [port, A24] the receive wrapper: the request joins the receive record
         let ghost pre = *self;   // [O4]
@@ -693,7 +693,7 @@ impl Engine
     {
         proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
         let ghost e_rx = *self; proof { self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::vote_resp_trx(self.state.universe(), target, resp)); Engine::lemma_inv_grecvd(e_rx, *self); }   // [port, A24] the receive wrapper: the response joins the receive record
-        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
+        proof { self.lemma_inv_probe_ok(); self.lemma_inv_voter_member(self.config.id); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader; [B row 23] `become_following`'s check
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!(
@@ -801,7 +801,7 @@ impl Engine
     {
         proof { broadcast use Engine::lemma_sent_step_same; }   // [A24]
         let ghost e_rx = *self; proof { self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::prevote_resp_trx(self.state.universe(), target, resp)); Engine::lemma_inv_grecvd(e_rx, *self); }   // [port, A24] the receive wrapper: the reply joins the receive record
-        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
+        proof { self.lemma_inv_probe_ok(); self.lemma_inv_voter_member(self.config.id); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader; [B row 23] `become_following`'s check
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!(
@@ -992,7 +992,7 @@ impl Engine
     {
         hide(crate::protocol::ghost_log_core::replay);   // [StateMatch 1b] the step lemmas carry what the body needs of it
         let ghost e_rx = *self; proof { self.output.grecvd.borrow_mut().cross(crate::ports::openraft::coupling::recv::ae_trx(self.state.universe(), *vote, segment)); Engine::lemma_inv_grecvd(e_rx, *self); }   // [port, A24] the receive wrapper: the request's components join the receive record
-        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
+        proof { self.lemma_inv_probe_ok(); self.lemma_inv_voter_member(self.config.id); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader; [B row 23] `become_following`'s check
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4-4]
         let ghost seg = segment;   // [O4-4]
@@ -1103,6 +1103,7 @@ impl Engine
         let ghost s0 = *self;   // [A20-7]
         proof {
             self.lemma_inv_probe_ok();
+            self.lemma_inv_voter_member(self.config.id);   // [contract audit, B row 23]
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             if refuse {
                 let l = self.state.glog();
@@ -1206,7 +1207,7 @@ impl Engine
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).output.grecvd@@, self.output.grecvd@@),   // [A24] nothing handed in
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
-        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
+        proof { self.lemma_inv_probe_ok(); self.lemma_inv_voter_member(self.config.id); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader; [B row 23] `become_following`'s check
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}", func_name!(), self.config.id);
 
@@ -1477,7 +1478,7 @@ impl Engine
             self.output.gsent == old(self).output.gsent, self.output.grecvd == old(self).output.grecvd,   // [A24] establishing a leader hands nothing out (its appends go by the stream)
     {
         hide(crate::protocol::RaftOR::raft::LRestart); // [B45, M1b/M1c] the widened restart is not read here and tipped this over its limit
-        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
+        proof { self.lemma_inv_probe_ok(); self.lemma_inv_voter_member(self.config.id); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader; [B row 23] `become_following`'s check
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!("{}", func_name!());

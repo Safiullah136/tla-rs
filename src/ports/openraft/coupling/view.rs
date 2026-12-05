@@ -1588,6 +1588,15 @@ impl Engine {
         &&& self.noop_in(self.state.gview())   // [O4-7] the leader's blank entry is in its log
     }
 
+    /// [contract audit, B row 23] Under the invariant a voter of the effective membership is one of its nodes
+    /// (`mem_ok`'s memberships are `mem_wf`).
+    pub(crate) proof fn lemma_inv_voter_member(&self, id: u64)
+        requires self.inv_g1(),
+        ensures self.state.voter_noded(id),
+    {
+        self.state.lemma_voter_member(id, self.state.gview());
+    }
+
     /// [contract audit, B row 15] The invariant gives `probe_ok` (`next_send`'s probe range).
     pub(crate) proof fn lemma_inv_probe_ok(&self)
         requires self.inv_g1(), self.wf(),

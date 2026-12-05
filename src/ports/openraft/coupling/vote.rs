@@ -566,6 +566,7 @@ impl Engine {
             assert(mid.state.gs.tl == s1.gs.tl);
             assert(crate::ports::openraft::raft_state::RaftState::log_grows(&pre.state, &mid.state));
         }
+        proof { pre.state.lemma_qs_conf(pre.candidate.unwrap().progress.quorum_set, pre.state.gview()); }   // [contract audit, B row 23] the quorum set is a copy of the effective membership: `mem_wf`, voters among the nodes
         proof { self.lemma_fresh_leader_ok(); }   // [O4-3] V2 for the new leader
         // [O4-3] the new leader's eager sends (§2.7)
         self.state.ghost_send_all();
