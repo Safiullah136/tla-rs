@@ -212,7 +212,7 @@ impl CoreProtocol
             tx.send(Ok(linearizer)).ok();
             proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now, self.engine.state.gview())); }   // [O4-7, K row 48] no clock entry is past now
             self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(now));   // [O4-7] LReadRequest
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.self_conf()); self.engine.lemma_self_quorum(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1); }   // [O4-7, B row 51, restated 2026-10-31] a single voter: the active configuration is this node
+            proof { self.engine.lemma_self_conf(); self.engine.lemma_self_quorum(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1); }   // [O4-7, B row 51, proved 2026-12-05] a single voter, this leader: the active configuration is this node (`lemma_self_conf`, from `voters_ok`)
             self.engine.ghost_read_answer(Ghost(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1));   // [O4-7] LReadAnswer at once
             return;
         }
@@ -463,6 +463,9 @@ impl CoreProtocol
         requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*self.engine.state.membership_state.effective).log_id == (*self.engine.state.membership_state.committed).log_id,   // [O8-3d] a membership payload comes after `ensure_committed` (`change_membership`, `append_membership`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause
+            // [K row 17, 2026-12-05] a client batch holds at most one membership payload (the host builds client writes as
+            // normal payloads; the two membership paths below pass one payload)
+            forall|k1: int, k2: int| #![trigger payloads@[k1], payloads@[k2]] 0 <= k1 < k2 < payloads@.len() && payloads@[k1] is Membership ==> !(payloads@[k2] is Membership),
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
@@ -997,6 +1000,7 @@ impl CoreProtocol
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+            self.id == self.engine.config.id,   // [contract audit, B row 23] the core's id is its Engine's (`Node::new` builds them so)
         ensures crate::protocol::ghost_log_io::recvd_gains(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@, Self::notify_rx(old(self).engine, self.engine, notify)), Engine::recv_step(old(self).engine, self.engine),   // [A24, phase 2] IOMatch's receive half
             Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::notify_reads(old(self).engine, notify)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the notification
@@ -1075,7 +1079,7 @@ impl CoreProtocol
                     // Rejected vote change is ok.
                     proof { crate::ports::openraft::shims::verus_glue::boundary_row(44, self.engine.higher_vote_ok(target, higher)); }   // [O4-7, K row 44] a refusal's higher vote: greater than this leader's, naming another node
                     let ghost pre = self.engine;   // [O4-7]
-                    proof { pre.lemma_inv_probe_ok(); }   // [contract audit, B row 15]
+                    proof { pre.lemma_inv_probe_ok(); pre.lemma_inv_voter_member(pre.config.id); }   // [contract audit, B rows 15, 23]
                     VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, &higher).ok();
                     proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
                     let ghost mid = self.engine;   // [A20-7]
@@ -1272,6 +1276,7 @@ impl CoreProtocol
     /// timer.
     fn handle_tick(&mut self, i: u64)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+            self.id == self.engine.config.id,   // [contract audit, B row 23] the core's id is its Engine's (`Node::new` builds them so)
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
@@ -1307,6 +1312,7 @@ impl CoreProtocol
 
     fn handle_tick_election(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+            self.id == self.engine.config.id,   // [contract audit, B row 23] the core's id is its Engine's (`Node::new` builds them so)
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             Engine::sent_step(old(self).engine, self.engine),   // [A24] IOMatch at the step: what it handed out, if anything
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room(),
@@ -1325,6 +1331,12 @@ impl CoreProtocol
         if !self.engine.state.membership_state.is_voter_in_effective_or_committed(&self.id) {
             crate::ports::openraft::shims::tracing::debug!("skip election, not a voter in effective or committed membership");
             return;
+        }
+        let ghost e_m = self.engine;   // [contract audit, B row 23] the membership the check read; nothing below changes it
+        proof {   // [contract audit, B row 23] the check passed: a voter of the effective membership is one of its nodes
+            broadcast use vstd::laws_cmp::group_laws_cmp;
+            e_m.lemma_inv_voter_member(e_m.config.id);
+            assert(e_m.state.membership_state.contains_spec(e_m.config.id) || (*e_m.state.membership_state.committed).membership.is_voter_spec(e_m.config.id));
         }
 
         if !crate::ports::openraft::shims::verus_glue::enable_elect(self.runtime_config.as_ref()) {
@@ -1387,11 +1399,11 @@ impl CoreProtocol
 
         if pre_vote {
             crate::ports::openraft::shims::tracing::info!("trigger pre-vote");
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(23, (self.engine.state.membership_state.contains_spec(self.engine.config.id) || (*self.engine.state.membership_state.committed).membership.is_voter_spec(self.engine.config.id))); }   // [O3, B row 23]
+            proof { assert(self.engine.state.membership_state == e_m.state.membership_state && self.engine.config == e_m.config); }   // [contract audit, B row 23] proved: the campaigner passed the check above
             self.engine.pre_elect();
         } else {
             crate::ports::openraft::shims::tracing::info!("trigger election");
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(23, (self.engine.state.membership_state.contains_spec(self.engine.config.id) || (*self.engine.state.membership_state.committed).membership.is_voter_spec(self.engine.config.id))); }   // [O3, B row 23]
+            proof { assert(self.engine.state.membership_state == e_m.state.membership_state && self.engine.config == e_m.config); }   // [contract audit, B row 23] proved: the campaigner passed the check above
             self.engine.elect();
         }
     }

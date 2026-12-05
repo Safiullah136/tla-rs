@@ -197,7 +197,10 @@ where
     }
 
     /// Get the node (either voter or learner) by node id.
-    pub fn get_node(&self, node_id: &NID) -> Option<&N> {
+    pub fn get_node(&self, node_id: &NID) -> (r: Option<&N>)
+        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> (r is Some <==> self.nodes@.contains_key(*node_id)),   // [contract audit, B row 13]
+    {
+        proof { broadcast use vstd::std_specs::btree::group_btree_axioms; }   // [contract audit, B row 13]
         self.nodes.get(node_id)
     }
 
@@ -221,10 +224,18 @@ where
 
     /// Returns an Iterator of all learner node ids. Voters are not included.
     #[verifier::loop_isolation(false)]
-    pub fn learner_ids(&self) -> Vec<NID> {
+    pub fn learner_ids(&self) -> (r: Vec<NID>)
+        ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<NID>() ==> forall|i: int| 0 <= i < r@.len() ==> self.nodes@.contains_key(#[trigger] r@[i]),   // [contract audit, B row 13] every learner is a node
+    {
         let mut v = Vec::<NID>::new();
         let node_keys = crate::ports::openraft::shims::verus_glue::map_keys_vec(&self.nodes);
-        for x in node_keys.iter() {
+        for x in kt: node_keys.iter()   // [contract audit, T3] `kt:` names the iterator for the invariant (B row 13)
+            invariant
+                kt.history@.len() <= node_keys@.len(),
+                forall|k: int| 0 <= k < kt.history@.len() ==> #[trigger] kt.history@[k] == node_keys@[k],
+                crate::ports::openraft::shims::verus_glue::clone_is_identity::<NID>() ==> forall|i: int| 0 <= i < v@.len() ==> self.nodes@.contains_key(#[trigger] v@[i]),
+        {
+            proof { assert(self.nodes@.dom().contains(node_keys@[kt.history@.len() as int])); }   // [contract audit, B row 13] a key of the map
             if !self.is_voter(x) {
                 v.push(x.clone());
             }

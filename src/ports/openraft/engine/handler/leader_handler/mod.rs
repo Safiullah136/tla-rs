@@ -107,6 +107,9 @@ impl<'x> LeaderHandler<'x>
             // [contract audit, B row 10] with a membership payload: the effective membership lies at or below the last
             // log id, of a leader at most this one's (`mem_ids_in`; the caller states it)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> crate::ports::openraft::coupling::member::eff_below_vote(*state),  // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
+            // [K row 17, moved here 2026-12-05 from a `boundary_row` in the loop] a client batch holds at most one membership
+            // payload (the callers build only normal payloads, or one membership payload: `change_membership`, `append_membership`)
+            forall|k1: int, k2: int| #![trigger payloads@[k1], payloads@[k2]] 0 <= k1 < k2 < payloads@.len() && payloads@[k1] is Membership ==> !(payloads@[k2] is Membership),
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
@@ -173,7 +176,12 @@ impl<'x> LeaderHandler<'x>
             crate::ports::openraft::shims::tracing::debug!("assign log id: {}", log_id);
             let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
             if let Some(m) = entry.get_membership() {
-                proof { crate::ports::openraft::shims::verus_glue::boundary_row(17, membership_entry is None); }   // [O3, B row 17]
+                proof {   // [O3, K row 17] a second membership payload would break the caller's contract (`requires`)
+                    if membership_entry is Some {
+                        let k = choose|k: int| #![trigger ps[k]] 0 <= k < it.history@.len() && ps[k] is Membership;
+                        assert(ps[it.history@.len() as int] is Membership);
+                    }
+                }
                 crate::ports::openraft::shims::verus_glue::debug_assert!(
                     membership_entry.is_none(),
                     "only one membership entry is allowed in a batch"

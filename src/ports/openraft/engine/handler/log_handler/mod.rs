@@ -100,6 +100,7 @@ impl<'x> LogHandler<'x>
     /// This method is called after building a snapshot because openraft only purges logs that are
     /// already included in the snapshot.
     pub(crate) fn schedule_policy_based_purge(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput)
+        requires old(state).wf(), old(state).snap_in(), old(state).has_room(), old(state).snapshot_meta.last_log_id is Some,   // [contract audit, B row 3] the snapshot just built, held by the log or purged
         ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, *config == *old(config), old(state).wf() ==> state.wf(),
             *state == (RaftState { purge_upto: state.purge_upto, ..*old(state) }),
             (old(state).wf() && old(state).snap_in() && old(state).has_room()) ==> state.snap_in(),   // [O4-5] the target lies within the snapshot
@@ -134,6 +135,7 @@ impl<'x> LogHandler<'x>
     /// `max_keep` specifies the number of applied logs to keep.
     /// `max_keep==0` means every applied log can be purged.
     pub(crate) fn calc_purge_upto(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput) -> (r: Option<LogIdOf>)
+        requires old(state).wf(), old(state).snap_in(), old(state).has_room(), old(state).snapshot_meta.last_log_id is Some,   // [contract audit, B row 3]
         ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *state == *old(state), *config == *old(config),
             (state.log_ids.wf() && state.log_ids.last_index_view() < u64::MAX) ==> (r matches Some(x) ==> state.log_ids.at_view(x.index as int) == Some(x)
                 && (x.index == 0 || (state.snapshot_meta.last_log_id matches Some(sn) && x.index <= sn.index))),   // [O4-5] a held id within the snapshot
@@ -164,7 +166,27 @@ impl<'x> LogHandler<'x>
         }
 
         let log_id = state.log_ids.ref_at(crate::ports::openraft::shims::verus_glue::sub_sat(purge_end, 1));
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(3, log_id is Some); }   // [O3, B row 3]
+        proof {   // [O3, B row 3; contract audit, proved 2026-12-05] the index lies at or past the purged id (the batch check) and at
+            // or below the snapshot, which the log holds or has purged (`snap_in`): the log has an id there
+            reveal(RaftState::wf);
+            let sn = st.snapshot_meta.last_log_id.unwrap();
+            let i: int = if purge_end >= 1 { purge_end - 1 } else { 0 };
+            assert(st.low_in(sn));
+            assert(i <= sn.index);
+            match st.log_ids.purged {
+                Some(p) => {
+                    reveal(crate::ports::openraft::engine::LogIdList::wf);
+                    crate::ports::openraft::coupling::view::lemma_at_view_beyond(st.log_ids);
+                    assert(st.log_ids.at_view(p.index as int) == Some(p));
+                    assert(p.index as int <= st.log_ids.last_index_view());
+                    assert(p.index < u64::MAX);   // `has_room`: the purged id's successor does not saturate
+                    assert(p.index <= i);
+                    if p.index < i { assert(st.log_ids.at_view(sn.index as int) == Some(sn)); }
+                }
+                None => { assert(st.log_ids.at_view(sn.index as int) == Some(sn)); }
+            }
+            assert(st.log_ids.at_view(i) is Some);
+        }
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             log_id.is_some(),
             "log id not found at {}, engine.state:{:?}",

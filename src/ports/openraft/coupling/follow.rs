@@ -864,6 +864,207 @@ pub proof fn lemma_first_conflict_eq(st: RaftState, es: Seq<EntryT>, r: int, t: 
     if t < r { lemma_first_conflict_eq(st, es, r, t + 1); }
 }
 
+/// [contract audit, B row 26] The request's order of the prev's and the first entry's leaders (`ae_req_ok`, by their
+/// spec terms) is the leader-id order: the first entry lies above index 0, so above term 0.
+pub proof fn lemma_enc_le_leader(u: Set<u64>, p: LogIdOf, x: LogIdOf)
+    requires u.finite(), log_id_wf(u, Some(p)), log_id_wf(u, Some(x)), x.index >= 1,
+        enc(u, p.leader_id.term, p.leader_id.node_id) <= enc(u, x.leader_id.term, x.leader_id.node_id),
+    ensures crate::ports::openraft::coupling::quorum::p_ge(x.leader_id, p.leader_id),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    lemma_enc_order(u, p.leader_id.term, p.leader_id.node_id, x.leader_id.term, x.leader_id.node_id);
+    lemma_enc_order(u, x.leader_id.term, x.leader_id.node_id, p.leader_id.term, p.leader_id.node_id);
+}
+
+/// [contract audit, B row 26] The id right below a conflicting request id (the prev, or the entry before the
+/// conflict): present and agreeing with this log where it must (B row 37), it is this log's id at its index. The
+/// conflict lies above the commit and the purged id, so a present id below the commit is at the commit's index,
+/// which the log holds (`lid_in`), or the initialization entry, which the log holds or has purged (`commit_in`).
+pub proof fn lemma_present_held(st: RaftState, w: LogIdOf, x: LogIdOf)
+    requires
+        st.log_ids.wf(), st.commit_in(), st.log_ids.last_index_view() < u64::MAX,
+        present_at(st, w), st.ids_agree_at(w), !present_at(st, x),
+        x.index as int == w.index as int + 1,
+        x.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&st.log_ids.purged),
+    ensures st.log_ids.at_view(w.index as int) == Some(w),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    let l = st.log_ids;
+    lemma_at_view_beyond(l);
+    if let Some(pp) = l.purged { assert(l.at_view(pp.index as int) == Some(pp)); assert(pp.index as int <= l.last_index_view()); }
+    if l.at_view(w.index as int) != Some(w) {
+        let c = st.io_state.apply_progress.accepted.unwrap();
+        assert(st.lid_in(c));
+        assert(w.index == c.index);
+        if w.index >= 1 {
+            lemma_at_view_holds(l, w.index as int);
+            assert(l.holds_index(w.index as int));
+            assert(st.id_here(w));
+        } else {
+            assert(st.zero_held(Some(c)));
+            if let Some(pp) = l.purged { assert(pp.index == 0); }
+            assert(l.at_view(0) is Some);
+        }
+    }
+}
+
+/// [contract audit, B row 26] Along a consecutive, ascending batch the leaders do not decrease.
+pub proof fn lemma_batch_leaders(es: Seq<EntryT>, a: int, b: int)
+    requires
+        0 <= a <= b < es.len(),
+        forall|i: int, j: int| #![trigger es[i], es[j]] 0 < i < es.len() && j == i - 1 ==> es[i].log_id.index == es[j].log_id.index + 1,
+        forall|i: int, j: int| #![trigger es[i], es[j]] 0 < i < es.len() && j == i - 1 ==> crate::ports::openraft::coupling::quorum::p_gt(es[i].log_id, es[j].log_id),
+    ensures
+        crate::ports::openraft::coupling::quorum::p_ge(es[b].log_id.leader_id, es[a].log_id.leader_id),
+        es[b].log_id.index as int == es[a].log_id.index as int + (b - a),
+    decreases b - a,
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+    if a < b {
+        lemma_batch_leaders(es, a, b - 1);
+        assert(es[b].log_id.index == es[b - 1].log_id.index + 1);
+        assert(crate::ports::openraft::coupling::quorum::p_gt(es[b].log_id, es[b - 1].log_id));
+        crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(es[b].log_id.leader_id, es[b - 1].log_id.leader_id, es[a].log_id.leader_id);
+    }
+}
+
+/// [contract audit, B row 26] After the cut at the conflict the effective membership's id, if any, lies below the
+/// conflict and is a log id of the log before the cut (`mem_ids_in`), held at index 0 if it is there (`zero_held`).
+pub proof fn lemma_cut_eff(st0: RaftState, st1: RaftState, xi: int)
+    requires
+        st0.log_ids.wf(), st0.mem_ids_in(), st0.log_ids.last_index_view() < u64::MAX,
+        0 <= xi < u64::MAX,
+        xi >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&st0.log_ids.purged),
+        xi >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*st0.membership_state.committed).log_id),
+        st1.membership_state == crate::ports::openraft::coupling::member::mem_cut_if(st0.membership_state, xi, st0.log_ids.at_view(xi) is Some),
+    ensures
+        (*st1.membership_state.effective).log_id matches Some(e) ==> (e.index as int) < xi
+            && crate::ports::openraft::coupling::member::id_in(st0.log_ids, e) && st0.zero_held(Some(e)),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    let l = st0.log_ids;
+    let ms0 = st0.membership_state;
+    lemma_at_view_beyond(l);
+    if xi >= 1 { lemma_at_view_holds(l, xi); }
+    if let Some(pp) = l.purged { assert(l.at_view(pp.index as int) == Some(pp)); assert(pp.index as int <= l.last_index_view()); assert(pp.index as int + 1 <= xi); }
+    if let Some(e) = (*st1.membership_state.effective).log_id {
+        if l.at_view(xi) is Some && ((*ms0.effective).log_id matches Some(f) && xi <= f.index) {
+            assert((*st1.membership_state.effective).log_id == (*ms0.committed).log_id);
+        } else {
+            assert((*st1.membership_state.effective).log_id == (*ms0.effective).log_id);
+            assert(crate::ports::openraft::coupling::member::id_in(l, e));
+            if e.index as int >= xi {
+                assert(l.at_view(xi) is None);
+                if e.index >= 1 && l.at_view(e.index as int) == Some(e) { lemma_at_view_holds(l, e.index as int); }
+                assert(false);
+            }
+        }
+    }
+}
+
+/// [contract audit, B row 26, proved 2026-12-05] The batch from the first conflict continues the log the cut leaves.
+/// The id right below the conflict (the prev, or the entry before it) is the cut log's last (`lemma_present_held`);
+/// the effective membership after the cut lies below the conflict in the log before it (`lemma_cut_eff`), so at most
+/// that last id (`probe_ok`: the log's leaders do not decrease), or the initialization entry (term 0). Upstream's
+/// `debug_assert!`s in `do_append_entries` and `MembershipState::append`.
+#[verifier::spinoff_prover]
+pub proof fn lemma_conflict_continues(st0: RaftState, st1: RaftState, es: Seq<EntryT>, sc: int, prev: Option<LogIdOf>)
+    requires
+        st0.log_ids.wf(), st0.commit_in(), st0.mem_ids_in(), st0.probe_ok(), st0.log_ids.last_index_view() < u64::MAX,
+        st1.log_ids.wf(),
+        0 <= sc < es.len(),
+        sc > 0 ==> present_at(st0, es[sc - 1].log_id),
+        !present_at(st0, es[sc].log_id),
+        forall|i: int, j: int| #![trigger es[i], es[j]] 0 < i < es.len() && j == i - 1 ==> es[i].log_id.index == es[j].log_id.index + 1,
+        forall|i: int, j: int| #![trigger es[i], es[j]] 0 < i < es.len() && j == i - 1 ==> crate::ports::openraft::coupling::quorum::p_gt(es[i].log_id, es[j].log_id),
+        forall|i: int| 0 <= i < es.len() ==> (#[trigger] es[i]).log_id.index < u64::MAX,
+        forall|i: int| 0 <= i < es.len() ==> ((#[trigger] es[i]).log_id.index > 0 ==> es[i].log_id.leader_id.term > 0),
+        forall|i: int| 0 <= i < es.len() ==> st0.ids_agree_at((#[trigger] es[i]).log_id),
+        es[0].log_id.index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&prev),
+        prev matches Some(p) ==> present_at(st0, p) && st0.ids_agree_at(p) && crate::ports::openraft::coupling::quorum::p_ge(es[0].log_id.leader_id, p.leader_id),
+        // B row 25 (trusted): the conflict lies above the purged id and the committed membership
+        es[sc].log_id.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&st0.log_ids.purged),
+        es[sc].log_id.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*st0.membership_state.committed).log_id),
+        // `truncate_logs` at the conflict's index
+        forall|j: int| #![trigger st1.log_ids.at_view(j)] j < es[sc].log_id.index ==> st1.log_ids.at_view(j) == st0.log_ids.at_view(j),
+        forall|j: int| #![trigger st1.log_ids.at_view(j)] j >= es[sc].log_id.index ==> st1.log_ids.at_view(j) is None,
+        st1.membership_state == crate::ports::openraft::coupling::member::mem_cut_if(st0.membership_state, es[sc].log_id.index as int, st0.log_ids.at_view(es[sc].log_id.index as int) is Some),
+    ensures ({
+        let ne = es.subrange(sc, es.len() as int);
+        let eff = (*st1.membership_state.effective).log_id;
+        &&& ne[0].log_id.index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&st1.log_ids.last_spec())
+        &&& st1.append_ok(ne[0].log_id)
+        &&& forall|i: int| 0 <= i < ne.len() ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] ne[i]).log_id), &eff) == Some(core::cmp::Ordering::Greater)
+                && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(ne[i].log_id.index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&eff)) == Some(core::cmp::Ordering::Greater)
+    }),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    reveal(probe_ok_of);
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+    crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
+    let l0 = st0.log_ids;
+    let l1 = st1.log_ids;
+    let ne = es.subrange(sc, es.len() as int);
+    let x = es[sc].log_id;
+    let xi = x.index as int;
+    assert(ne[0] == es[sc]);
+    lemma_at_view_beyond(l0);
+    lemma_at_view_beyond(l1);
+    lemma_at_view_last(l1);
+    lemma_cut_eff(st0, st1, xi);
+    let eff = (*st1.membership_state.effective).log_id;
+    if xi >= 1 {
+        // the id right below the conflict is the cut log's last
+        let w = if sc > 0 { es[sc - 1].log_id } else { prev.unwrap() };
+        if sc > 0 { assert(es[sc].log_id.index == es[sc - 1].log_id.index + 1); }
+        lemma_present_held(st0, w, x);
+        assert(l1.at_view(w.index as int) == Some(w));
+        assert(l1.last_spec() is Some);
+        let last = l1.last_spec().unwrap();
+        assert(l1.at_view(last.index as int) == Some(last));
+        assert(last == w);
+        assert(crate::ports::openraft::coupling::quorum::p_gt(x, w)) by {
+            if sc > 0 { assert(crate::ports::openraft::coupling::quorum::p_gt(es[sc].log_id, es[sc - 1].log_id)); }
+        }
+        // the effective membership is at most `w` by leader, below `x` by index, or of term 0
+        if let Some(e) = eff {
+            assert(crate::ports::openraft::coupling::member::id_in(l0, e));
+            assert(e.leader_id.term == 0 || crate::ports::openraft::coupling::quorum::p_ge(w.leader_id, e.leader_id)) by {
+                if !(e.index == 0 && e.leader_id.term == 0) {
+                    if l0.at_view(e.index as int) == Some(e) {
+                        if (e.index as int) < (w.index as int) { assert(l0.at_view(e.index as int) is Some && l0.at_view(w.index as int) is Some); }
+                    } else {
+                        let pp = l0.purged.unwrap();
+                        assert(l0.at_view(pp.index as int) == Some(pp));
+                        if (pp.index as int) < (w.index as int) { assert(l0.at_view(pp.index as int) is Some && l0.at_view(w.index as int) is Some); }
+                        crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(w.leader_id, pp.leader_id, e.leader_id);
+                    }
+                }
+            }
+        }
+        assert forall|i: int| 0 <= i < ne.len() implies <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] ne[i]).log_id), &eff) == Some(core::cmp::Ordering::Greater)
+                && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(ne[i].log_id.index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&eff)) == Some(core::cmp::Ordering::Greater) by {
+            assert(ne[i] == es[sc + i]);
+            lemma_batch_leaders(es, sc, sc + i);
+            let y = es[sc + i].log_id;
+            assert(y.leader_id.term > 0);
+            if let Some(e) = eff {
+                crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(y.leader_id, x.leader_id, w.leader_id);
+                if e.leader_id.term != 0 {
+                    crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(y.leader_id, w.leader_id, e.leader_id);
+                }
+                crate::ports::openraft::shims::verus_glue::lemma_log_id_order(y, e);
+            }
+        }
+    } else {
+        // a conflict at index 0: the cut leaves no log and no membership
+        assert(l1.last_spec() is None) by { if let Some(last) = l1.last_spec() { assert(l1.at_view(last.index as int) == Some(last)); } }
+        assert(eff is None);
+    }
+}
+
 /// [O4-4] What an accept that conflicts at position `sc` does to the log ids: kept below the conflicting entry's
 /// index, the request's ids from there on, none beyond its last.
 #[verifier::opaque]

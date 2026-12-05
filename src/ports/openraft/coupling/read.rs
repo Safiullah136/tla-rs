@@ -997,6 +997,72 @@ impl Engine {
         &&& (self.alpha().outgoing =~= Set::<int>::empty() || self.alpha().outgoing =~= one)
     }
 
+    /// [contract audit, B row 51] `is_self_quorum` in the spec: the read clock has one voter, this leader. The clock's
+    /// voter prefix holds its quorum set's voters (`voters_ok`, in `Leader::wf`), a copy of the effective membership
+    /// (`qs_inv`) whose configurations are not empty (`mem_wf`): each of them is this node alone, so the active
+    /// configuration is, and the outgoing one is empty or this node alone.
+    pub(crate) proof fn lemma_self_conf(&self)
+        requires
+            self.inv(),
+            self.leader is Some,
+            (*self.leader.unwrap()).clock_progress.voter_count == 1,
+            VecProgressEntry::id_spec(&(*self.leader.unwrap()).clock_progress.entries@[0])
+                == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&(*self.leader.unwrap()).committed_vote.leader_id),
+        ensures self.self_conf(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf);
+        broadcast use vstd::laws_cmp::group_laws_cmp;
+        crate::ports::openraft::coupling::quorum::lemma_vp_facts_instant();
+        let l = *self.leader.unwrap();
+        let cp = l.clock_progress;
+        let u = self.state.universe();
+        let me = self.config.id;
+        let one_id = Set::<u64>::empty().insert(me);
+        let one = Set::<int>::empty().insert(self.state.gc().my_id);
+        assert(l.wf());
+        assert(<crate::ports::openraft::proposer::LeaderQuorumSet as QuorumSet>::ids_cond());
+        assert(cp.voters_ok());
+        // the clock's one voter is this node
+        assert(cp.entries@[0].id == me);
+        let ids = crate::ports::openraft::coupling::quorum::ids_upto(cp.entries@, 1);
+        assert(ids =~= one_id) by {
+            assert(Set::<int>::range(0, 1).contains(0));
+            assert forall|x: u64| ids.contains(x) implies x == me by {
+                let j = choose|j: int| #[trigger] Set::<int>::range(0, 1).contains(j) && cp.entries@[j].id_spec() == x;
+                assert(j == 0);
+            }
+        }
+        // the quorum set's voters: the union of its configurations
+        let qc = crate::ports::openraft::coupling::member::qs_mem(cp.quorum_set);
+        assert(crate::ports::openraft::coupling::quorum::union_upto(qc.configs@, qc.configs@.len() as int) == one_id);
+        crate::ports::openraft::coupling::member::lemma_mem_same_trans(qc, crate::ports::openraft::coupling::member::qs_mem(l.progress.quorum_set), crate::ports::openraft::coupling::member::eff_mem(self.state));
+        self.state.lemma_qs_conf(cp.quorum_set, self.state.gview());
+        // every configuration is this node alone (it lies in the union and is not empty)
+        assert forall|i: int| 0 <= i < qc.configs.len() implies #[trigger] qc.configs[i]@ == one_id by {
+            assert forall|x: u64| qc.configs[i]@.contains(x) implies x == me by {
+                crate::ports::openraft::coupling::quorum::lemma_union_contains(qc.configs@, qc.configs@.len() as int, x);
+                assert(qc.configs@[i]@.contains(x));
+            }
+            assert(qc.configs[i]@.len() >= 1);
+            let y = qc.configs[i]@.choose();
+            if !qc.configs[i]@.contains(y) { assert(qc.configs[i]@ =~= Set::<u64>::empty()); }
+            assert(qc.configs[i]@ =~= one_id);
+        }
+        // in ranks: this node's rank, its spec id
+        assert(idx_view(u, one_id) =~= one) by {
+            broadcast use vstd::set::Set::lemma_map_contains;
+            assert forall|r: int| idx_view(u, one_id).contains(r) implies r == self.state.gc().my_id by {
+                let x = choose|x: u64| one_id.contains(x) && #[trigger] rank(u, x) == r;
+            }
+            assert(one_id.contains(me));
+        }
+        if qc.configs.len() >= 2 {
+            assert(qc.configs[1]@ == one_id && qc.configs[0]@ == one_id);
+        } else {
+            assert(qc.configs[0]@ == one_id);
+        }
+    }
+
     /// [O4-7, B row 51] A self quorum: the active configuration is this node alone (and so is the outgoing one, if
     /// any), so its own acknowledgement is a majority of each.
     pub(crate) proof fn lemma_self_quorum(&self, k: int)

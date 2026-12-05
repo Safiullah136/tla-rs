@@ -59,8 +59,17 @@ pub trait QuorumSet {
         ensures r == self.is_quorum_spec(vstd::std_specs::iter::IteratorSpec::remaining(&ids).unref().to_set()),
     ;
 
+    /// [contract audit, B row 51] The voter ids, in specifications.
+    spec fn ids_spec(&self) -> Set<Self::Id>;
+
+    /// [contract audit, B row 51] When `ids` returns exactly `ids_spec`: the id type's order and clone are the
+    /// specified ones (`BTreeSet::insert` is specified under `obeys_cmp`).
+    spec fn ids_cond() -> bool;
+
     /// Return all voter IDs in this quorum set.
-    fn ids(&self) -> BTreeSet<Self::Id>;
+    fn ids(&self) -> (r: BTreeSet<Self::Id>)
+        ensures Self::ids_cond() ==> r@ == self.ids_spec(),   // [contract audit, B row 51]
+    ;
 }
 
 impl<T> QuorumSet for Arc<T>
@@ -80,8 +89,12 @@ where T: QuorumSet
         (**self).is_quorum(ids)   // [O4, T3] `Arc::as_ref` has no specification in Verus; the deref is the same reference
     }
 
+    open spec fn ids_spec(&self) -> Set<Self::Id> { (**self).ids_spec() }   // [contract audit, B row 51]
+
+    open spec fn ids_cond() -> bool { T::ids_cond() }   // [contract audit, B row 51]
+
     fn ids(&self) -> BTreeSet<Self::Id> {
-        self.as_ref().ids()
+        (**self).ids()   // [contract audit, T3] as `is_quorum` above: `Arc::as_ref` has no specification in Verus; the deref is the same reference
     }
 }
 

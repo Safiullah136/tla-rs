@@ -766,6 +766,61 @@ pub proof fn lemma_rotated_members_all<E>(s: Seq<E>, m: int, index: int)
     }
 }
 
+/// [contract audit, S row 22] A rotation keeps every entry, the other way round from `lemma_rotated_members_all`.
+pub proof fn lemma_rotated_members_all_back<E>(s: Seq<E>, m: int, index: int)
+    requires 0 <= m <= index < s.len(),
+    ensures members_of(s, rotated(s, m, index)),
+{
+    let r = rotated(s, m, index);
+    assert forall|t: int| #![trigger s[t]] 0 <= t < s.len() implies r.contains(s[t]) by {
+        let k = if t < m || t > index { t } else if t == index { m } else { t + 1 };
+        assert(r[k] == s[t]);
+    }
+}
+
+/// [contract audit, S row 22] Some entry of `b` has the id `x`.
+pub open spec fn has_id<E: VecProgressEntry>(b: Seq<E>, x: E::Id) -> bool {
+    exists|j: int| #![trigger b[j]] 0 <= j < b.len() && b[j].id_spec() == x
+}
+
+/// [contract audit, S row 22] Every id of `a`'s entries is the id of one of `b`'s. Opaque: the lemmas below carry it.
+#[verifier::opaque]
+pub open spec fn ids_kept<E: VecProgressEntry>(a: Seq<E>, b: Seq<E>) -> bool {
+    forall|i: int| #![trigger a[i]] 0 <= i < a.len() ==> has_id(b, a[i].id_spec())
+}
+
+/// [contract audit, S row 22] Entries kept keep their ids.
+pub proof fn lemma_members_ids_kept<E: VecProgressEntry>(a: Seq<E>, b: Seq<E>)
+    requires members_of(a, b),
+    ensures ids_kept(a, b),
+{
+    reveal(ids_kept);
+    assert forall|i: int| #![trigger a[i]] 0 <= i < a.len() implies has_id(b, a[i].id_spec()) by {
+        assert(b.contains(a[i]));
+        let j = choose|j: int| 0 <= j < b.len() && b[j] == a[i];
+        assert(b[j].id_spec() == a[i].id_spec());
+    }
+}
+
+/// [contract audit, S row 22] A sequence keeps its own ids.
+pub proof fn lemma_ids_kept_refl<E: VecProgressEntry>(a: Seq<E>)
+    ensures ids_kept(a, a),
+{
+    reveal(ids_kept);
+    assert forall|i: int| #![trigger a[i]] 0 <= i < a.len() implies has_id(a, a[i].id_spec()) by {}
+}
+
+/// [contract audit, S row 22] Ids kept in place, then kept by any next step: kept.
+pub proof fn lemma_ids_kept_pointwise<E: VecProgressEntry>(o: Seq<E>, s1: Seq<E>)
+    requires o.len() == s1.len(), forall|k: int| #![trigger o[k]] 0 <= k < o.len() ==> s1[k].id_spec() == o[k].id_spec(),
+    ensures forall|f: Seq<E>| #[trigger] ids_kept(s1, f) ==> ids_kept(o, f),
+{
+    reveal(ids_kept);
+    assert forall|f: Seq<E>| #[trigger] ids_kept(s1, f) implies ids_kept(o, f) by {
+        assert forall|i: int| #![trigger o[i]] 0 <= i < o.len() implies has_id(f, o[i].id_spec()) by { assert(has_id(f, s1[i].id_spec())); }
+    }
+}
+
 /// `e` is a result of `f`.
 pub open spec fn is_fresh<A, E, F: Fn(A) -> E>(f: F, e: E) -> bool {
     exists|x: A| #[trigger] call_ensures(f, (x,), e)
@@ -847,6 +902,186 @@ pub broadcast proof fn lemma_fresh_tally_empty<QS: QuorumSet<Id = u64>>(vp: VecP
     }
     assert(Set::<int>::range(0, vp.voter_count as int).filter(f) =~= Set::<int>::empty());
     assert(vp.at_least(true) =~= Set::<u64>::empty());
+}
+
+
+// ---- [contract audit, B row 51] the quorum set's voters, and the voter prefix that holds them ----------------------
+
+/// The union of the first `n` configs (a joint quorum set's voters, `QuorumSet::ids_spec`).
+pub open spec fn union_upto<ID>(cs: Seq<std::collections::BTreeSet<ID>>, n: int) -> Set<ID>
+    decreases n,
+{
+    if n <= 0 { Set::<ID>::empty() } else { union_upto(cs, n - 1) + cs[n - 1]@ }
+}
+
+pub proof fn lemma_union_zero<ID>(cs: Seq<std::collections::BTreeSet<ID>>)
+    ensures union_upto(cs, 0) == Set::<ID>::empty(),
+{
+}
+
+/// An id is in the union exactly when one of the first `n` configs holds it.
+pub proof fn lemma_union_contains<ID>(cs: Seq<std::collections::BTreeSet<ID>>, n: int, x: ID)
+    requires 0 <= n,
+    ensures union_upto(cs, n).contains(x) <==> exists|i: int| 0 <= i < n && #[trigger] cs[i]@.contains(x),
+    decreases n,
+{
+    if n > 0 {
+        lemma_union_contains(cs, n - 1, x);
+        if union_upto(cs, n).contains(x) && !union_upto(cs, n - 1).contains(x) {
+            assert(cs[n - 1]@.contains(x));
+        }
+        if exists|i: int| 0 <= i < n && #[trigger] cs[i]@.contains(x) {
+            let i = choose|i: int| 0 <= i < n && #[trigger] cs[i]@.contains(x);
+            if i < n - 1 { assert(union_upto(cs, n - 1).contains(x)); }
+        }
+    }
+}
+
+/// The next element of a sequence joins the set of those before it.
+pub proof fn lemma_take_push_set<T>(u: Set<T>, s: Seq<T>, n: int)
+    requires 0 <= n < s.len(),
+    ensures u + s.take(n + 1).to_set() == (u + s.take(n).to_set()).insert(s[n]),
+{
+    assert(s.take(n + 1) =~= s.take(n).push(s[n]));
+    s.take(n).lemma_push_to_set_commute(s[n]);
+    assert(u + s.take(n + 1).to_set() =~= (u + s.take(n).to_set()).insert(s[n]));
+}
+
+/// Nothing of a sequence taken: the set stays.
+pub proof fn lemma_take_zero_set<T>(u: Set<T>, s: Seq<T>)
+    ensures u + s.take(0).to_set() == u,
+{
+    assert(s.take(0).to_set() =~= Set::<T>::empty());
+    assert(u + s.take(0).to_set() =~= u);
+}
+
+/// All of a config's ids (a snapshot of it) join the union.
+pub proof fn lemma_union_step<ID>(cs: Seq<std::collections::BTreeSet<ID>>, n: int, snap: Seq<ID>)
+    requires 0 <= n < cs.len(),
+        forall|i: int| 0 <= i < snap.len() ==> cs[n]@.contains(#[trigger] snap[i]),
+        forall|x: ID| cs[n]@.contains(x) ==> #[trigger] snap.contains(x),
+    ensures union_upto(cs, n) + snap.take(snap.len() as int).to_set() == union_upto(cs, n + 1),
+{
+    assert(snap.take(snap.len() as int) =~= snap);
+    assert forall|x: ID| #[trigger] snap.to_set().contains(x) == cs[n]@.contains(x) by {
+        if snap.to_set().contains(x) {
+            let i = choose|i: int| 0 <= i < snap.len() && snap[i] == x;
+            assert(cs[n]@.contains(snap[i]));
+        }
+    }
+    assert(snap.to_set() =~= cs[n]@);
+    assert(union_upto(cs, n + 1) == union_upto(cs, n) + cs[n]@);
+}
+
+/// A constructor of entries that gives each the id it was called with.
+pub open spec fn keeps_id<E: VecProgressEntry, F: Fn(E::Id) -> E>(f: F) -> bool {
+    forall|i: E::Id, e: E| #[trigger] call_ensures(f, (i,), e) ==> e.id_spec() == i
+}
+
+/// A map of entries keyed by their ids.
+pub open spec fn keyed<E: VecProgressEntry>(m: Map<E::Id, E>) -> bool {
+    forall|k: E::Id| #[trigger] m.dom().contains(k) ==> m[k].id_spec() == k
+}
+
+/// The ids of the first `n` entries of a sequence (`VecProgress::prefix_ids` over a sequence).
+pub open spec fn ids_upto<E: VecProgressEntry>(s: Seq<E>, n: int) -> Set<E::Id> {
+    Set::<int>::range(0, n).map(|j: int| s[j].id_spec())
+}
+
+/// [contract audit, B row 13] Every entry carries one of `vs`'s ids (a voter's) or one of `ls`'s (a learner's).
+pub open spec fn ids_from<E: VecProgressEntry>(es: Seq<E>, vs: Set<E::Id>, ls: Seq<E::Id>) -> bool {
+    forall|t: int| #![trigger es[t]] 0 <= t < es.len() ==> vs.contains(es[t].id_spec()) || ls.contains(es[t].id_spec())
+}
+
+/// Two prefixes holding the same entries (as values, each in the other) have the same ids.
+pub proof fn lemma_ids_upto_members<E: VecProgressEntry>(a: Seq<E>, b: Seq<E>, n: int)
+    requires 0 <= n <= a.len(), n <= b.len(), members_of(a.take(n), b.take(n)), members_of(b.take(n), a.take(n)),
+    ensures ids_upto(a, n) == ids_upto(b, n),
+{
+    assert forall|x: E::Id| ids_upto(a, n).contains(x) implies ids_upto(b, n).contains(x) by {
+        let j = choose|j: int| #[trigger] Set::<int>::range(0, n).contains(j) && a[j].id_spec() == x;
+        assert(a.take(n)[j] == a[j]);
+        assert(b.take(n).contains(a[j]));
+        let k = choose|k: int| 0 <= k < b.take(n).len() && b.take(n)[k] == a[j];
+        assert(b[k] == a[j]);
+        assert(Set::<int>::range(0, n).contains(k));
+    }
+    assert forall|x: E::Id| ids_upto(b, n).contains(x) implies ids_upto(a, n).contains(x) by {
+        let j = choose|j: int| #[trigger] Set::<int>::range(0, n).contains(j) && b[j].id_spec() == x;
+        assert(b.take(n)[j] == b[j]);
+        assert(a.take(n).contains(b[j]));
+        let k = choose|k: int| 0 <= k < a.take(n).len() && a.take(n)[k] == b[j];
+        assert(a[k] == b[j]);
+        assert(Set::<int>::range(0, n).contains(k));
+    }
+    assert(ids_upto(a, n) =~= ids_upto(b, n));
+}
+
+/// Prefixes whose entries have the same ids, position by position, have the same ids.
+pub proof fn lemma_ids_upto_pointwise<E: VecProgressEntry>(a: Seq<E>, b: Seq<E>, n: int)
+    requires 0 <= n <= a.len(), n <= b.len(), forall|j: int| 0 <= j < n ==> #[trigger] a[j].id_spec() == b[j].id_spec(),
+    ensures ids_upto(a, n) == ids_upto(b, n),
+{
+    assert forall|x: E::Id| ids_upto(a, n).contains(x) == ids_upto(b, n).contains(x) by {
+        if ids_upto(a, n).contains(x) {
+            let j = choose|j: int| #[trigger] Set::<int>::range(0, n).contains(j) && a[j].id_spec() == x;
+            assert(b[j].id_spec() == x);
+        }
+        if ids_upto(b, n).contains(x) {
+            let j = choose|j: int| #[trigger] Set::<int>::range(0, n).contains(j) && b[j].id_spec() == x;
+            assert(a[j].id_spec() == x);
+        }
+    }
+    assert(ids_upto(a, n) =~= ids_upto(b, n));
+}
+
+/// Entries whose ids are a sequence's, position by position: their ids are the sequence's elements.
+pub proof fn lemma_ids_upto_seq<E: VecProgressEntry>(s: Seq<E>, v: Seq<E::Id>)
+    requires s.len() == v.len(), forall|j: int| 0 <= j < s.len() ==> #[trigger] s[j].id_spec() == v[j],
+    ensures ids_upto(s, s.len() as int) == v.to_set(),
+{
+    assert forall|x: E::Id| ids_upto(s, s.len() as int).contains(x) == #[trigger] v.to_set().contains(x) by {
+        if ids_upto(s, s.len() as int).contains(x) {
+            let j = choose|j: int| #[trigger] Set::<int>::range(0, s.len() as int).contains(j) && s[j].id_spec() == x;
+            assert(v[j] == x);
+        }
+        if v.to_set().contains(x) {
+            let j = choose|j: int| 0 <= j < v.len() && v[j] == x;
+            assert(s[j].id_spec() == x);
+            assert(Set::<int>::range(0, s.len() as int).contains(j));
+        }
+    }
+    assert(ids_upto(s, s.len() as int) =~= v.to_set());
+}
+
+/// A rotation within the voter prefix keeps the voters, the other way round from `lemma_rotated_members`.
+pub proof fn lemma_rotated_members_back<E>(s: Seq<E>, m: int, index: int, vc: int)
+    requires 0 <= m <= index < vc <= s.len(),
+    ensures members_of(s.take(vc), rotated(s, m, index).take(vc)),
+{
+    let r = rotated(s, m, index);
+    assert forall|t: int| #![trigger s.take(vc)[t]] 0 <= t < vc implies r.take(vc).contains(s.take(vc)[t]) by {
+        let k = if t < m || t > index { t } else if t == index { m } else { t + 1 };
+        assert(r[k] == s[t]);
+        assert(r.take(vc)[k] == r[k]);
+    }
+}
+
+/// A rotation within the voter prefix keeps the prefix's ids.
+pub proof fn lemma_rotated_ids<E: VecProgressEntry>(s: Seq<E>, m: int, index: int, vc: int)
+    requires 0 <= m <= index < vc <= s.len(),
+    ensures ids_upto(rotated(s, m, index), vc) == ids_upto(s, vc),
+{
+    lemma_rotated_members(s, m, index, vc);
+    lemma_rotated_members_back(s, m, index, vc);
+    lemma_ids_upto_members(rotated(s, m, index), s, vc);
+}
+
+impl<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>> VecProgress<Entry, QS> {
+    /// [contract audit, B row 51] The voter prefix holds exactly the quorum set's voters.
+    pub open spec fn voters_ok(&self) -> bool {
+        ids_upto(self.entries@, self.voter_count as int) == self.quorum_set.ids_spec()
+    }
 }
 
 } // verus!

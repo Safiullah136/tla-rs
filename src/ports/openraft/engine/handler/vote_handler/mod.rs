@@ -98,6 +98,8 @@ impl VoteHandler<'_>
                 ==> forall|vs: ValueSender<T>| crate::ports::openraft::coupling::view::msg_cert(*old(state), Command::Respond { when: Some(Condition::IOFlushed { io_id: crate::ports::openraft::raft_state::IOId::of_vote_spec(old(state).vote.data) }), resp: #[trigger] T::respond_of(vs) }, rm),
             forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),   // [O3 contract]
             state.probe_ok(),   // [contract audit, B row 15] (`initiate_replication`, on becoming leader)
+            state.voter_noded(config.id),   // [contract audit, B row 23] (`become_following`'s check, in `update_internal_server_state`)
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*state)),   // [contract audit, B row 13] (`rebuild_replication_streams`, on becoming leader)
         ensures output.grecvd == old(output).grecvd,   // [A24] nothing handed in
             crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, *config == *old(config),
             // [O10-13] the output: unchanged but for the refusal, queued last on the vote's io
@@ -151,6 +153,8 @@ impl VoteHandler<'_>
     pub(crate) fn update_vote(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState, vote: &VoteOf) -> (r: Result<(), RejectVote>)
         requires state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),   // [K row] the log index does not saturate
             state.probe_ok(),   // [contract audit, B row 15] (`initiate_replication`, on becoming leader)
+            state.voter_noded(config.id),   // [contract audit, B row 23] (`become_following`'s check, in `update_internal_server_state`)
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*state)),   // [contract audit, B row 13] (`rebuild_replication_streams`, on becoming leader)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
             (r is Ok && vote.committed && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) == config.id && (old(state).membership_state.contains_spec(config.id) || (*old(state).membership_state.committed).membership.is_voter_spec(config.id)) && (*old(leader) matches Some(l) && l.committed_vote.leader_id == vote.leader_id)) ==> ((*leader) matches Some(nl) && nl.progress == (*old(leader)).unwrap().progress && nl.noop_log_id == (*old(leader)).unwrap().noop_log_id && nl.clock_progress == (*old(leader)).unwrap().clock_progress),   // [O4-3] the same leader keeps its progress
             (r is Ok && (crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id || !vote.committed)) ==> state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(IOId::of_vote_spec(*vote)) } else { old(state).io_state.log_progress.accepted }),   // [O4-4] a greater vote resets the accepted io
@@ -229,6 +233,8 @@ impl VoteHandler<'_>
     pub(crate) fn update_internal_server_state(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState)
         requires state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),
             state.probe_ok(),   // [contract audit, B row 15] (`initiate_replication`, on becoming leader)
+            state.voter_noded(config.id),   // [contract audit, B row 23] (`become_following`'s check, in `update_internal_server_state`)
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*state)),   // [contract audit, B row 13] (`rebuild_replication_streams`, on becoming leader)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
             (old(state).is_leader_spec(config.id) && (*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id)) ==> ((*leader) matches Some(nl) && nl.progress == (*old(leader)).unwrap().progress && nl.noop_log_id == (*old(leader)).unwrap().noop_log_id && nl.clock_progress == (*old(leader)).unwrap().clock_progress),   // [O4-3] the same leader keeps its progress
             state.vote == old(state).vote,
@@ -245,7 +251,8 @@ impl VoteHandler<'_>
         } else if state.is_leading(&config.id) {
             // candidate, nothing to do
         } else {
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(23, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id || !(*state.membership_state.effective).membership.is_voter_spec(config.id)); }   // [O3, B row 23]
+            // [contract audit, B row 23] proved: neither leader nor leading, so the vote is not this node's or this node is no
+            // node of the effective membership, and then no voter of it (`voter_noded`)
             Self::become_following(config, state, output, leader, candidate, pre_candidate);
         }
     }
@@ -261,6 +268,7 @@ impl VoteHandler<'_>
     pub(crate) fn become_leader(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState)
         requires state.wf(), state.has_room(), state.vote.data.committed, crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),
             state.probe_ok(),   // [contract audit, B row 15] (`initiate_replication`, on becoming leader)
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*state)),   // [contract audit, B row 13] (`rebuild_replication_streams`)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), (*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> ((*leader) matches Some(nl) && nl.progress == (*old(leader)).unwrap().progress && nl.noop_log_id == (*old(leader)).unwrap().noop_log_id && nl.clock_progress == (*old(leader)).unwrap().clock_progress),   // [O4-3] the same leader keeps its progress
             state.vote == old(state).vote, *config == *old(config), (*leader) is Some, state.wf(), crate::ports::openraft::engine::Engine::leader_wf(*leader, *state), ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to))), (*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> (state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.cluster_committed == old(state).io_state.cluster_committed && state.io_state.log_progress == old(state).io_state.log_progress && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)),
             !(*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> (crate::ports::openraft::coupling::restart::fresh_lead(*old(state), *state, *leader) && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)),   // [O4-6] a new leader (startup's restore)
@@ -298,6 +306,7 @@ impl VoteHandler<'_>
         proof { reveal(crate::ports::openraft::shims::verus_glue::io_demoted); }   // [fix, F-O2] a leader's vote is committed, so not demoted
         let new_leader = state.new_leader();
         let ghost p0 = new_leader.progress;   // [O4-6]
+        let ghost em0 = crate::ports::openraft::coupling::member::eff_mem(*state);   // [contract audit, B row 13] the leader's entries are its nodes
         let leader_vote = new_leader.committed_vote_ref().clone();
         *leader = Some(Box::new(new_leader));
 
@@ -318,6 +327,7 @@ impl VoteHandler<'_>
         });
 
         ServerStateHandler::update_server_state_if_changed(&*config, state);
+        proof { assert(crate::ports::openraft::coupling::member::eff_mem(*state) == em0); assert(crate::ports::openraft::coupling::member::entries_noded((*leader).unwrap().progress.entries@, em0)); }   // [contract audit, B row 13] the membership stays
         ReplicationHandler::rebuild_replication_streams(config, (match leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } }), state, output, true);
         let ghost p1 = (*leader).unwrap().progress;   // [O4-6]
 

@@ -899,6 +899,18 @@ impl RaftState {
     pub open spec fn commit_in(&self) -> bool {
         &&& match self.io_state.apply_progress.accepted { Some(c) => self.lid_in(c), None => true }
         &&& match self.log_ids.purged { Some(p) => p.index as int <= self.commit_view(), None => true }
+        // [contract audit, B row 26] a commit at the initialization entry: the log holds it (or is purged), as `acc_ok`
+        // says of the accepted id (index 0 is outside the view: `lid_in` alone admits it over an empty log)
+        &&& self.zero_held(self.io_state.apply_progress.accepted)
+    }
+
+    /// [contract audit, B row 26] `commit_in` reads the log ids, the commit, the universe and the vote only (for a
+    /// step that hides it: `ghost_learn_commit`).
+    pub proof fn lemma_commit_in_frame(a: RaftState, b: RaftState)
+        requires a.commit_in(), b.log_ids == a.log_ids, b.io_state.apply_progress == a.io_state.apply_progress,
+            b.gs.universe == a.gs.universe, b.vote == a.vote,
+        ensures b.commit_in(),
+    {
     }
 
     /// [O4-4] The accepted io is the spec's accepted prefix (S6): an io of the current vote (a vote change resets it),
@@ -1586,6 +1598,17 @@ impl Engine {
         &&& self.wf()
         &&& self.inv_g()
         &&& self.noop_in(self.state.gview())   // [O4-7] the leader's blank entry is in its log
+    }
+
+    /// [contract audit, B row 23] Under the invariant a voter of the effective membership is one of its nodes
+    /// (`mem_ok`'s memberships are `mem_wf`).
+    pub(crate) proof fn lemma_inv_voter_member(&self, id: u64)
+        requires self.inv_g1(),
+        ensures self.state.voter_noded(id),
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(self.state)),   // [contract audit, B row 13]
+    {
+        self.state.lemma_voter_member(id, self.state.gview());
+        self.state.lemma_eff_voters_noded(self.state.gview());
     }
 
     /// [contract audit, B row 15] The invariant gives `probe_ok` (`next_send`'s probe range).

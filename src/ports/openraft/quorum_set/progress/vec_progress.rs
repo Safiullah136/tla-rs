@@ -118,8 +118,11 @@ where
             (crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>()) ==> r.inv(),   // [O4-Q]
             vstd::laws_cmp::obeys_cmp::<Entry::Id>() ==> crate::ports::openraft::coupling::quorum::all_fresh(default_entry, r.entries@, r.entries@.len() as int),   // [O4-Q] fresh entries ([O8-3d] the learners' too)
             r.quorum_set == quorum_set,   // [O4-3]
+            (QS::ids_cond() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::coupling::quorum::keeps_id::<Entry, _>(default_entry)) ==> r.voters_ok(),   // [contract audit, B row 51]
+            (QS::ids_cond() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::coupling::quorum::keeps_id::<Entry, _>(default_entry)) ==> crate::ports::openraft::coupling::quorum::ids_from(r.entries@, quorum_set.ids_spec(), learner_ids@),   // [contract audit, B row 13]
     {
         let mut no_old_entries = BTreeMap::<Entry::Id, Entry>::new();
+        proof { assert(crate::ports::openraft::coupling::quorum::keyed(no_old_entries@)); }   // [contract audit, B row 51] no entries
         let r = Self::new_from(quorum_set, learner_ids, &mut no_old_entries, default_entry);
         proof {   // [O8-3d] nothing is kept from no old entries: every entry is fresh
             if vstd::laws_cmp::obeys_cmp::<Entry::Id>() {
@@ -147,15 +150,25 @@ where
             r.quorum_set == quorum_set,   // [O4-3]
             old(old_entries)@ == Map::<Entry::Id, Entry>::empty() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() ==> crate::ports::openraft::coupling::quorum::all_fresh(default_entry, r.entries@, r.voter_count as int),
             vstd::laws_cmp::obeys_cmp::<Entry::Id>() ==> crate::ports::openraft::coupling::quorum::kept_or_fresh_map(default_entry, old(old_entries)@, r.entries@),   // [O8-3d] the old entries found stay as they were
+            (QS::ids_cond() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::coupling::quorum::keeps_id::<Entry, _>(default_entry) && crate::ports::openraft::coupling::quorum::keyed(old(old_entries)@)) ==> r.voters_ok(),   // [contract audit, B row 51] the voter prefix is the quorum set's voters
+            (QS::ids_cond() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::coupling::quorum::keeps_id::<Entry, _>(default_entry) && crate::ports::openraft::coupling::quorum::keyed(old(old_entries)@)) ==> crate::ports::openraft::coupling::quorum::ids_from(r.entries@, quorum_set.ids_spec(), learner_ids@),   // [contract audit, B row 13] every entry is a voter's or a given learner's
     {
         let ghost cond = crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>();   // [O4-Q]
         proof { broadcast use vstd::std_specs::btree::group_btree_axioms; }   // [O4-Q]
         let ghost fresh = old_entries@ == Map::<Entry::Id, Entry>::empty() && vstd::laws_cmp::obeys_cmp::<Entry::Id>();   // [O4-Q]
         let ghost kof = vstd::laws_cmp::obeys_cmp::<Entry::Id>();   // [O8-3d]
         let ghost m0 = old_entries@;   // [O8-3d] the old entries as given
+        let ghost vok = (QS::ids_cond() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::coupling::quorum::keeps_id::<Entry, _>(default_entry) && crate::ports::openraft::coupling::quorum::keyed(m0));   // [contract audit, B row 51]
         let voter_ids = quorum_set.ids();
+        let ghost l0 = learner_ids@;   // [contract audit, B row 13] the learners as given
         let mut learner_id_set = BTreeSet::<Entry::Id>::new();
-        for id in learner_ids.into_iter() {
+        for id in at: learner_ids.into_iter()   // [contract audit, T3] `at:` names the iterator for the invariant (B row 13)
+            invariant
+                at.history@.len() <= l0.len(),
+                forall|k: int| 0 <= k < at.history@.len() ==> #[trigger] at.history@[k] == l0[k],
+                vok ==> forall|x: Entry::Id| #[trigger] learner_id_set@.contains(x) ==> l0.contains(x),
+        {
+            proof { assert(l0[at.history@.len() as int] == id); }   // [contract audit, B row 13] the next learner given
             if !voter_ids.contains(&id) {
                 learner_id_set.insert(id);
             }
@@ -164,10 +177,15 @@ where
 
         let mut entries = Vec::<Entry>::new();
         let voter_ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&voter_ids);
-        for id in voter_ids_snap.iter()
+        for id in it: voter_ids_snap.iter()   // [contract audit, T3] `it:` names the iterator for the invariant (B row 51)
             invariant forall|id: Entry::Id| default_entry.requires((id,)),
                 fresh ==> old_entries@ == Map::<Entry::Id, Entry>::empty() && crate::ports::openraft::coupling::quorum::all_fresh(default_entry, entries@, entries.len() as int),   // [O4-Q]
                 kof ==> old_entries@.dom().subset_of(m0.dom()) && (forall|k: Entry::Id| #[trigger] old_entries@.dom().contains(k) ==> old_entries@[k] == m0[k]) && crate::ports::openraft::coupling::quorum::kept_or_fresh_map(default_entry, m0, entries@),   // [O8-3d]
+                // [contract audit, B row 51] the entry at `t` is the `t`-th voter's
+                it.history@.len() <= voter_ids_snap@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == voter_ids_snap@[k],
+                entries@.len() == it.history@.len(),
+                vok ==> forall|t: int| 0 <= t < entries@.len() ==> #[trigger] entries@[t].id_spec() == voter_ids_snap@[t],
         {
             entries.push(match old_entries.remove(id) {   // [O4-Q, T3] the renamed parameter
                 Some(entry) => entry,
@@ -176,12 +194,29 @@ where
         }
 
         let voter_count = entries.len();
+        proof {   // [contract audit, B row 51] the voters' ids are the quorum set's
+            if vok {
+                crate::ports::openraft::coupling::quorum::lemma_ids_upto_seq(entries@, voter_ids_snap@);
+                assert(voter_ids_snap@.to_set() =~= voter_ids@) by {
+                    assert forall|x: Entry::Id| #[trigger] voter_ids@.contains(x) implies voter_ids_snap@.to_set().contains(x) by { assert(voter_ids_snap@.contains(x)); }
+                }
+            }
+        }
 
         // Initial progress is not necessarily `Progress::default()`: sort voters
         // in descending progress order and find the greatest accepted value.
         let ghost presort = entries@;   // [O4-Q]
         crate::ports::openraft::shims::verus_glue::sort_progress_desc(&mut entries);   // [O4-Q, T6] the sort with its closure, in the glue
         let ghost sorted = entries@;   // [O4-Q]
+        proof {   // [contract audit, B row 51] the sort only reorders the voters
+            if vok {
+                crate::ports::openraft::coupling::quorum::lemma_perm_member(presort, sorted);
+                crate::ports::openraft::coupling::quorum::lemma_perm_member(sorted, presort);
+                assert(presort.take(voter_count as int) =~= presort);
+                assert(sorted.take(voter_count as int) =~= sorted);
+                crate::ports::openraft::coupling::quorum::lemma_ids_upto_members(sorted, presort, voter_count as int);
+            }
+        }
         proof { if fresh { crate::ports::openraft::coupling::quorum::lemma_perm_member(presort, sorted); crate::ports::openraft::coupling::quorum::lemma_fresh_perm(default_entry, presort, sorted); } }   // [O4-Q]
         proof { if kof { crate::ports::openraft::coupling::quorum::lemma_perm_member(presort, sorted); crate::ports::openraft::coupling::quorum::lemma_kept_perm(default_entry, m0, presort, sorted); } }   // [O8-3d]
         proof { if cond { assert forall|i: int, j: int| #![trigger sorted[i], sorted[j]] 0 <= i < j < voter_count implies crate::ports::openraft::coupling::quorum::p_ge(sorted[i].progress_spec(), sorted[j].progress_spec()) by {
@@ -211,8 +246,11 @@ where
         }
 
         let learner_ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&learner_ids);
-        for id in learner_ids_snap.iter()
+        for id in lt: learner_ids_snap.iter()   // [contract audit, T3] `lt:` names the iterator for the invariant (B row 13)
             invariant
+                lt.history@.len() <= learner_ids_snap@.len(),
+                forall|k: int| 0 <= k < lt.history@.len() ==> #[trigger] lt.history@[k] == learner_ids_snap@[k],
+                vok ==> forall|t: int| #![trigger entries@[t]] voter_count <= t < entries@.len() ==> learner_ids@.contains(entries@[t].id_spec()),   // [contract audit, B row 13] the learners' entries carry learners' ids
                 entries.len() >= voter_count,
                 forall|id: Entry::Id| default_entry.requires((id,)),
                 entries@.subrange(0, voter_count as int) == sorted, voter_count == sorted.len(),   // [O4-Q]
@@ -237,7 +275,25 @@ where
             crate::ports::openraft::coupling::quorum::lemma_sorted_inv(r, hit);
             if hit != -1 { assert(r.entries@[hit].progress_spec() == r.quorum_accepted); }   // [O8-3d] a voter's
         } }
+        proof {   // [contract audit, B row 51] the learners follow the sorted voters
+            if vok {
+                assert forall|t: int| 0 <= t < voter_count implies #[trigger] r.entries@[t].id_spec() == sorted[t].id_spec() by { assert(r.entries@.subrange(0, voter_count as int)[t] == r.entries@[t]); }
+                crate::ports::openraft::coupling::quorum::lemma_ids_upto_pointwise(r.entries@, sorted, voter_count as int);
+            }
+        }
         proof { if fresh { assert forall|t: int| #![trigger r.entries@[t]] 0 <= t < voter_count implies crate::ports::openraft::coupling::quorum::is_fresh(default_entry, r.entries@[t]) by { assert(r.entries@.subrange(0, voter_count as int)[t] == r.entries@[t]); assert(sorted[t] == r.entries@[t]); } } }   // [O4-Q]
+        proof {   // [contract audit, B row 13] a voter's entry carries a voter's id, a learner's a given learner's
+            if vok {
+                assert forall|t: int| #![trigger r.entries@[t]] 0 <= t < r.entries@.len() implies r.quorum_set.ids_spec().contains(r.entries@[t].id_spec()) || l0.contains(r.entries@[t].id_spec()) by {
+                    if t < voter_count {
+                        assert(Set::<int>::range(0, voter_count as int).contains(t));
+                        assert(crate::ports::openraft::coupling::quorum::ids_upto(r.entries@, voter_count as int).contains(r.entries@[t].id_spec()));
+                    } else {
+                        assert(learner_ids@.contains(r.entries@[t].id_spec()));
+                    }
+                }
+            }
+        }
         r   // [O4-Q, T3]
     }
 
@@ -549,6 +605,8 @@ where
             old(self).wf() ==> crate::ports::openraft::coupling::quorum::members_of(self.entries@.take(self.voter_count as int), old(self).entries@.take(old(self).voter_count as int)),   // [O4-3] the voters are the old ones, reordered
             forall|t: int| old(self).voter_count <= t < self.entries.len() ==> #[trigger] self.entries@[t] == old(self).entries@[t],   // [O8-3d] the learners stay in place
             crate::ports::openraft::coupling::quorum::members_of(self.entries@, old(self).entries@),   // [O8-3d] every entry is one of the old ones
+            old(self).wf() ==> crate::ports::openraft::coupling::quorum::ids_upto(self.entries@, self.voter_count as int) == crate::ports::openraft::coupling::quorum::ids_upto(old(self).entries@, old(self).voter_count as int),   // [contract audit, B row 51] the voters' ids stay
+            crate::ports::openraft::coupling::quorum::ids_kept(old(self).entries@, self.entries@),   // [contract audit, S row 22] every id stays
     {
         let ghost pre = *self;   // [O4-Q]
         let ghost cond = pre.inv_with(index as int, prev_progress) && crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Progress>();
@@ -557,7 +615,7 @@ where
         // No change, return early
         if &prev_progress == self.entries[index].progress() {
             self.debug_assert_progress_valid();
-            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_inv_same(pre, index as int); } crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@); }   // [O4-Q]
+            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_inv_same(pre, index as int); } crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@); crate::ports::openraft::coupling::quorum::lemma_members_ids_kept(pre.entries@, pre.entries@); }   // [O4-Q]
             return &self.quorum_accepted;
         }
 
@@ -565,7 +623,7 @@ where
         // And it won't be moved up to adjust the order.
         if index >= self.voter_count {
             self.debug_assert_progress_valid();
-            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@); }   // [O4-Q]
+            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@); crate::ports::openraft::coupling::quorum::lemma_members_ids_kept(pre.entries@, pre.entries@); }   // [O4-Q]
             return &self.quorum_accepted;
         }
 
@@ -627,6 +685,8 @@ where
         proof { if cond && !new_gt_qa { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } if new_gt_qa { if pre.wf() { crate::ports::openraft::coupling::quorum::lemma_rotate_at_least(pre, mid, r_g, index as int); } crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*self, mid); } else { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*self, pre); } }   // [O4-Q]
         proof { if new_gt_qa && pre.wf() { crate::ports::openraft::coupling::quorum::lemma_rotated_members(pre.entries@, r_g, index as int, pre.voter_count as int); } else { crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); } }   // [O4-3]
         proof { if new_gt_qa { crate::ports::openraft::coupling::quorum::lemma_rotated_members_all(pre.entries@, r_g, index as int); } else { crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@); } }   // [O8-3d] every entry (a learner's too) is one of the old ones
+        proof { if new_gt_qa && pre.wf() { crate::ports::openraft::coupling::quorum::lemma_rotated_ids(pre.entries@, r_g, index as int, pre.voter_count as int); } }   // [contract audit, B row 51] a rotation within the voters
+        proof { if new_gt_qa { crate::ports::openraft::coupling::quorum::lemma_rotated_members_all_back(pre.entries@, r_g, index as int); } else { crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@); } crate::ports::openraft::coupling::quorum::lemma_members_ids_kept(pre.entries@, self.entries@); }   // [contract audit, S row 22] every entry stays
         self.debug_assert_progress_valid();
         &self.quorum_accepted
     }
@@ -698,11 +758,14 @@ where
             // [O8-3d] every entry after (a learner's too) is one of the old ones, or `id`'s at `value`
             forall|t: int| 0 <= t < self.entries.len() ==> old(self).entries@.contains(#[trigger] self.entries@[t]) || (self.entries@[t].id_spec() == *id && self.entries@[t].progress_spec() == value),
             (old(self).inv() && crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Progress>()) ==> self.inv(),   // [O4-7] the quorum invariant kept (the read clock)
+            old(self).wf() ==> crate::ports::openraft::coupling::quorum::ids_upto(self.entries@, self.voter_count as int) == crate::ports::openraft::coupling::quorum::ids_upto(old(self).entries@, old(self).voter_count as int),   // [contract audit, B row 51] the voters' ids stay
+            crate::ports::openraft::coupling::quorum::ids_kept(old(self).entries@, self.entries@),   // [contract audit, S row 22] every id stays
     {
         // [O2, T3] `update_progress_with(id, |x| if value > *x { *x = value })` written out
         self.count_update();
         let ghost s0 = *self;   // [O4-7]
         proof { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*old(self), s0); if old(self).inv() { crate::ports::openraft::coupling::quorum::lemma_inv_frame(*old(self), s0, -1, old(self).quorum_accepted); } }   // [O4-7]
+        proof { crate::ports::openraft::coupling::quorum::lemma_ids_kept_refl(s0.entries@); }   // [contract audit, S row 22] no id is lost if `id` is not found
         let index = self.index(id)?;
         let prev_progress = self.entries[index].progress().clone();
         if value > *self.entries[index].progress() {
@@ -714,11 +777,25 @@ where
             if s1.entries@ == s0.entries@ { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(s1, s0); } else if old(self).wf() { crate::ports::openraft::coupling::quorum::lemma_set_progress_at(s0, s1, index as int); }
         }
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);
+        proof {   // [contract audit, B row 51] setting the progress keeps every id
+            if old(self).wf() {
+                assert forall|k: int| 0 <= k < s1.voter_count implies #[trigger] s1.entries@[k].id_spec() == old(self).entries@[k].id_spec() by {
+                    if k != index || s1.entries@ == s0.entries@ { assert(s1.entries@[k] == old(self).entries@[k]); }
+                }
+                crate::ports::openraft::coupling::quorum::lemma_ids_upto_pointwise(s1.entries@, old(self).entries@, s1.voter_count as int);
+            }
+        }
         proof {   // [O8-3d] every entry of `s1` is one of `s0`'s, or the one at `index`, at `value` (`update_at` then only reorders)
             assert forall|k: int| 0 <= k < s1.entries@.len() implies old(self).entries@.contains(#[trigger] s1.entries@[k]) || (s1.entries@[k].id_spec() == *id && s1.entries@[k].progress_spec() == value) by {
                 if k != index || s1.entries@ == s0.entries@ { assert(s1.entries@[k] == old(self).entries@[k]); }
             }
         }
+        proof {   // [contract audit, S row 22] setting the progress keeps every id in place (`update_at` then keeps them all)
+            assert forall|k: int| #![trigger old(self).entries@[k]] 0 <= k < old(self).entries@.len() implies s1.entries@[k].id_spec() == old(self).entries@[k].id_spec() by {
+                if k != index || s1.entries@ == s0.entries@ { assert(s1.entries@[k] == old(self).entries@[k]); }
+            }
+        }
+        proof { crate::ports::openraft::coupling::quorum::lemma_ids_kept_pointwise(old(self).entries@, s1.entries@); }   // [contract audit, S row 22] `update_at` keeps `s1`'s ids, so the old ones
         Some(self.update_at(index, prev_progress))
     }
 
@@ -791,6 +868,8 @@ where
             (crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>()) ==> ((forall|p: Entry::Progress| #[trigger] crate::ports::openraft::coupling::quorum::p_ge(p, r.quorum_accepted)) || r.qa_of_voter()),   // [O8-3d] the accepted value: the bottom, or a voter's progress
             vstd::laws_cmp::obeys_cmp::<Entry::Id>() ==> crate::ports::openraft::coupling::quorum::kept_or_fresh(default_entry, self.entries@, r.entries@),   // [O8-3d] the entries that stay keep their progress; the new ones start fresh
             r.quorum_set == quorum_set,   // [O8-3d]
+            (QS::ids_cond() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::coupling::quorum::keeps_id::<Entry, _>(default_entry)) ==> r.voters_ok(),   // [contract audit, B row 51] the new voter prefix is the new quorum set's voters
+            (QS::ids_cond() && vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::coupling::quorum::keeps_id::<Entry, _>(default_entry)) ==> crate::ports::openraft::coupling::quorum::ids_from(r.entries@, quorum_set.ids_spec(), learner_ids@),   // [contract audit, B row 13] every entry is a new voter's or a given learner's
     {
         let ghost es0 = self.entries@;   // [O8-3d]
         let mut old_map = BTreeMap::<Entry::Id, Entry>::new();   // [O8-3d, T3] renamed from `old` (Verus's pre-state function)
@@ -799,6 +878,7 @@ where
             invariant   // [O8-3d] every value of the map is one of the entries
                 forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == es0[k],
                 vstd::laws_cmp::obeys_cmp::<Entry::Id>() ==> forall|k: Entry::Id| #[trigger] old_map@.dom().contains(k) ==> es0.contains(old_map@[k]),
+                (vstd::laws_cmp::obeys_cmp::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>()) ==> crate::ports::openraft::coupling::quorum::keyed(old_map@),   // [contract audit, B row 51]
         {
             old_map.insert(entry.id().clone(), entry);
         }

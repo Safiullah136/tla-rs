@@ -134,7 +134,9 @@ where
     ///
     /// A removed voter may need to regain leadership to finish the membership change.
     /// This does not add it to the election quorum, which uses only effective voters.
-    pub(crate) fn is_voter_in_effective_or_committed(&self, id: &NID) -> bool {
+    pub(crate) fn is_voter_in_effective_or_committed(&self, id: &NID) -> (r: bool)
+        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> r == ((*self.effective).membership.is_voter_spec(*id) || (*self.committed).membership.is_voter_spec(*id)),   // [contract audit, B row 23]
+    {
         self.effective.is_voter(id) || self.committed.is_voter(id)
     }
 

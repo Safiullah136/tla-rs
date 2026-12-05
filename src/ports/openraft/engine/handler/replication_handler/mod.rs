@@ -105,6 +105,7 @@ impl<'x> ReplicationHandler<'x>
             // leader at least its (the caller states it from `mem_ids_in`)
             (*state.membership_state.effective).log_id matches Some(e) ==> e.index < log_id.index
                 && crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&log_id.leader_id, &e.leader_id)),
+            crate::ports::openraft::coupling::member::voters_noded(*m),   // [contract audit, B row 13] the new membership's voters are its nodes (the caller has it from B row 55's `mem_wf`)
         ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state == old(state).io_state, state.log_ids == old(state).log_ids, leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, *config == *old(config), old(state).wf() ==> state.wf(),
             // [O8-3d] the membership appended: the previous effective one becomes the committed one, the new entry the effective one; the progress rebuilt on it
             state.membership_state.committed == old(state).membership_state.effective,
@@ -146,6 +147,10 @@ impl<'x> ReplicationHandler<'x>
         // committed.
 
         Self::rebuild_progresses(config, leader, state, output);
+        proof {   // [contract audit, B row 13] the effective membership is a copy of `m`: its voters are its nodes
+            assert(crate::ports::openraft::coupling::member::mem_same((*state.membership_state.effective).membership, *m));
+            crate::ports::openraft::coupling::member::lemma_mem_same(state.universe(), crate::ports::openraft::coupling::member::eff_mem(*state), *m);
+        }
         let ghost p1 = leader.progress;   // [O8-3d]
         Self::rebuild_replication_streams(config, leader, state, output, false);
         Self::initiate_replication(config, leader, state, output);
@@ -169,6 +174,7 @@ impl<'x> ReplicationHandler<'x>
             forall|t: int| #![trigger leader.progress.entries@[t]] 0 <= t < leader.progress.entries@.len() ==> crate::ports::openraft::coupling::member::kept_matching(old(leader).progress.entries@, leader.progress.entries@[t]) || leader.progress.entries@[t].matching is None,
             (forall|p: Option<LogIdOf>| #[trigger] crate::ports::openraft::coupling::quorum::p_ge(p, leader.progress.quorum_accepted)) || leader.progress.qa_of_voter(),   // [O8-3d] the accepted value after the rebuild: the bottom, or a voter's
             forall|t: int| #![trigger leader.clock_progress.entries@[t]] 0 <= t < leader.clock_progress.entries@.len() ==> old(leader).clock_progress.entries@.contains(leader.clock_progress.entries@[t]) || (forall|p: Option<InstantOf>| #[trigger] crate::ports::openraft::coupling::quorum::p_ge(p, leader.clock_progress.entries@[t].val)),
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*state)) ==> crate::ports::openraft::coupling::member::entries_noded(leader.progress.entries@, crate::ports::openraft::coupling::member::eff_mem(*state)),   // [contract audit, B row 13] every entry is one of the effective membership's nodes
     {
         proof { reveal(RaftState::wf); }
         proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id(); }   // [O4-3]
@@ -189,11 +195,23 @@ impl<'x> ReplicationHandler<'x>
                 ProgressEntry::empty(id, progress_id, end)
             };
 
+            let learner_ids_c = learner_ids.clone();   // [contract audit, T3] the copy named for its proof (B row 13)
             leader.progress = (old_progress.upgrade_quorum_set(
                 Arc::new((*em.membership()).clone()),
-                learner_ids.clone(),
+                learner_ids_c,
                 default_entry,
             ));
+            proof {   // [contract audit, B row 13] the entries are the new voters' (a copy of the effective membership) or its learners' (its nodes)
+                broadcast use vstd::laws_cmp::group_laws_cmp;
+                assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {}
+                assert(learner_ids_c@ =~= learner_ids@);
+                assert(<crate::ports::openraft::proposer::LeaderQuorumSet as crate::ports::openraft::quorum_set::QuorumSet>::ids_cond());
+                assert forall|i: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, e: ProgressEntry| #[trigger] call_ensures(default_entry, (i,), e)
+                    implies crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&e) == i by {}
+                if crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*state)) {
+                    crate::ports::openraft::coupling::member::lemma_ids_from_noded(leader.progress.entries@, crate::ports::openraft::coupling::member::qs_mem(leader.progress.quorum_set), learner_ids_c@, crate::ports::openraft::coupling::member::eff_mem(*state));
+                }
+            }
             proof {   // [O8-3d] kept, or fresh (matching nothing)
                 assert(old_progress == p0);
                 assert forall|t: int| #![trigger leader.progress.entries@[t]] 0 <= t < leader.progress.entries@.len() implies crate::ports::openraft::coupling::member::kept_matching(p0.entries@, leader.progress.entries@[t]) || leader.progress.entries@[t].matching is None by {
@@ -221,6 +239,12 @@ impl<'x> ReplicationHandler<'x>
             ));
             proof {   // [O8-3d] kept, or fresh (at the bottom)
                 assert(old_progress == c0);
+                // [contract audit, B row 51] a fresh clock carries the id it is made for, so the voters are the quorum set's
+                broadcast use vstd::laws_cmp::group_laws_cmp;
+                assert forall|i: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, e: IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>|
+                    #[trigger] call_ensures(IdVal::<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>::new_default, (i,), e)
+                    implies crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&e) == i by {}
+                assert(<crate::ports::openraft::proposer::LeaderQuorumSet as crate::ports::openraft::quorum_set::QuorumSet>::ids_cond());
                 assert forall|t: int| #![trigger leader.clock_progress.entries@[t]] 0 <= t < leader.clock_progress.entries@.len() implies c0.entries@.contains(leader.clock_progress.entries@[t]) || (forall|p: Option<InstantOf>| #[trigger] crate::ports::openraft::coupling::quorum::p_ge(p, leader.clock_progress.entries@[t].val)) by {
                     if !c0.entries@.contains(leader.clock_progress.entries@[t]) { let x = choose|x: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| #[trigger] call_ensures(IdVal::<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>::new_default, (x,), leader.clock_progress.entries@[t]); }
                 }
@@ -632,6 +656,7 @@ impl<'x> ReplicationHandler<'x>
     #[verifier::loop_isolation(false)]
     pub(crate) fn rebuild_replication_streams(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, close_old: bool)
         requires leader.wf(),
+            crate::ports::openraft::coupling::member::entries_noded(old(leader).progress.entries@, crate::ports::openraft::coupling::member::eff_mem(*old(state))),   // [contract audit, B row 13] every target is one of the effective membership's nodes
         ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress.same_values(old(leader).progress),   // [O4-3]
             *state == *old(state), *config == *old(config), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, leader.clock_progress == old(leader).clock_progress,
     {
@@ -643,14 +668,16 @@ impl<'x> ReplicationHandler<'x>
         for idx in 0..n
             invariant state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress.entries.len() == n, leader.progress.voter_count == old(leader).progress.voter_count, leader.clock_progress == old(leader).clock_progress, leader.progress.quorum_accepted == old(leader).progress.quorum_accepted, leader.progress.quorum_set == old(leader).progress.quorum_set, forall|j: int| 0 <= j < n ==> (#[trigger] leader.progress.entries@[j]).id == old(leader).progress.entries@[j].id && leader.progress.entries@[j].matching == old(leader).progress.entries@[j].matching && leader.progress.entries@[j].data.searching_end == old(leader).progress.entries@[j].data.searching_end, leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, leader.clock_progress == old(leader).clock_progress, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
         {
+            let ghost id0 = leader.progress.entries@[idx as int].id;   // [contract audit, B row 13]
+            proof { assert(crate::ports::openraft::coupling::member::eff_mem(*state).nodes@.contains_key(id0)) by { assert(id0 == old(leader).progress.entries@[idx as int].id); } }
             let item = &mut leader.progress.entries[idx];
             if item.id != config.id {
                 if close_old {
                     item.data.inflight = Inflight::None;
                 }
 
-                let target_node_ref = membership.get_node(&item.id);   // [O3, T3] the result named for the boundary row
-                proof { crate::ports::openraft::shims::verus_glue::boundary_row(13, target_node_ref is Some); }   // [O3, B row 13]
+                let target_node_ref = membership.get_node(&item.id);   // [O3, T3] the result named for the proof after it
+                proof { broadcast use vstd::laws_cmp::group_laws_cmp; assert(item.id == id0); assert(target_node_ref is Some); }   // [O3, B row 13, proved 2026-12-05] every entry is one of the effective membership's nodes (`entries_noded`)
                 let target_node = target_node_ref.unwrap_glue().clone();
 
                 targets.push(TargetProgress {

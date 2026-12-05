@@ -42,10 +42,48 @@ pub open spec fn pay_change(u: Set<u64>, p: PayloadOf) -> LConfChange {
 }
 
 /// [K row] A membership the protocol builds: one or two configurations (a uniform or a joint one), of nodes of the
-/// universe (K1).
+/// universe (K1), every voter one of its nodes.
 pub open spec fn mem_wf(u: Set<u64>, m: MembershipOf) -> bool {
     &&& 1 <= m.configs.len() <= 2
     &&& forall|i: int| #![trigger m.configs[i]] 0 <= i < m.configs.len() ==> m.configs[i]@.subset_of(u) && m.configs[i]@.len() >= 1   // [O8-3d] a quorum is defined (`ensure_quorum_defined`)
+    &&& voters_noded(m)   // [contract audit, B row 23]
+}
+
+/// [contract audit, B row 23] Every voter of the membership is one of its nodes: upstream's `ensure_voter_nodes`, the
+/// third check of `Membership::ensure_valid` (the other two are `mem_wf`'s second clause). Opaque: only the row's
+/// sites and the copy lemma read it.
+#[verifier::opaque]
+pub open spec fn voters_noded(m: MembershipOf) -> bool {
+    forall|i: int, x: u64| #![trigger m.configs[i]@.contains(x)] 0 <= i < m.configs.len() && m.configs[i]@.contains(x) ==> m.nodes@.contains_key(x)
+}
+
+/// [contract audit, B row 13] Every progress entry is one of the membership's nodes (`rebuild_replication_streams`
+/// finds each target's node).
+pub open spec fn entries_noded(es: Seq<crate::ports::openraft::progress::entry::ProgressEntry>, m: MembershipOf) -> bool {
+    forall|t: int| #![trigger es[t]] 0 <= t < es.len() ==> m.nodes@.contains_key(es[t].id)
+}
+
+/// [contract audit, B row 13] Entries carrying the voters of a copy of `m` or the ids of `ls`, with `m`'s voters
+/// and `ls`'s ids among `m`'s nodes: every entry is one of `m`'s nodes.
+pub proof fn lemma_ids_from_noded(es: Seq<crate::ports::openraft::progress::entry::ProgressEntry>, qs: MembershipOf, ls: Seq<u64>, m: MembershipOf)
+    requires crate::ports::openraft::coupling::quorum::ids_from(es, crate::ports::openraft::coupling::quorum::union_upto(qs.configs@, qs.configs@.len() as int), ls),
+        mem_same(qs, m), voters_noded(m), forall|i: int| 0 <= i < ls.len() ==> m.nodes@.contains_key(#[trigger] ls[i]),
+    ensures entries_noded(es, m),
+{
+    reveal(voters_noded);
+    assert forall|t: int| #![trigger es[t]] 0 <= t < es.len() implies m.nodes@.contains_key(es[t].id) by {
+        let x = es[t].id;
+        if crate::ports::openraft::coupling::quorum::union_upto(qs.configs@, qs.configs@.len() as int).contains(x) {
+            crate::ports::openraft::coupling::quorum::lemma_union_contains(qs.configs@, qs.configs@.len() as int, x);
+            let i = choose|i: int| 0 <= i < qs.configs@.len() && #[trigger] qs.configs@[i]@.contains(x);
+            assert(qs.configs[i]@ == m.configs[i]@);
+            assert(m.configs[i]@.contains(x));
+        } else {
+            assert(ls.contains(x));
+            let i = choose|i: int| 0 <= i < ls.len() && ls[i] == x;
+            assert(m.nodes@.contains_key(ls[i]));
+        }
+    }
 }
 
 /// [contract audit, B rows 10, 12 and 21] `x` is the list's log id at its index; or at most the purged id, in the
@@ -353,9 +391,15 @@ pub open spec fn mem_same<NID: crate::ports::openraft::node::NodeId, N: crate::p
 pub proof fn lemma_mem_same(u: Set<u64>, a: MembershipOf, b: MembershipOf)
     requires mem_same(a, b),
     ensures mem_view(u, a) == mem_view(u, b), mem_wf(u, a) == mem_wf(u, b), mem_change(u, a) == mem_change(u, b),
+        voters_noded(a) == voters_noded(b),   // [contract audit, B row 13]
 {
     if a.configs.len() >= 1 { assert(a.configs[0]@ == b.configs[0]@); }
     if a.configs.len() >= 2 { assert(a.configs[1]@ == b.configs[1]@); }
+    assert(voters_noded(a) == voters_noded(b)) by {   // [contract audit, B row 23] the same voters and nodes
+        reveal(voters_noded);
+        assert forall|i: int, x: u64| 0 <= i < b.configs.len() && #[trigger] b.configs[i]@.contains(x) implies a.configs[i]@.contains(x) by { assert(a.configs[i]@ == b.configs[i]@); }
+        assert forall|i: int, x: u64| 0 <= i < a.configs.len() && #[trigger] a.configs[i]@.contains(x) implies b.configs[i]@.contains(x) by { assert(a.configs[i]@ == b.configs[i]@); }
+    }
     assert(mem_wf(u, a) ==> mem_wf(u, b)) by {
         if mem_wf(u, a) { assert forall|i: int| #![trigger b.configs[i]] 0 <= i < b.configs.len() implies b.configs[i]@.subset_of(u) && b.configs[i]@.len() >= 1 by { assert(a.configs[i]@ == b.configs[i]@); } }
     }
@@ -527,6 +571,14 @@ impl RaftState {
     pub open spec fn mem_ids_in(&self) -> bool {
         &&& self.mem_id_in((*self.membership_state.effective).log_id)
         &&& self.mem_id_in((*self.membership_state.committed).log_id)
+        &&& self.zero_held((*self.membership_state.effective).log_id)   // [contract audit, B row 26]
+        &&& self.zero_held((*self.membership_state.committed).log_id)
+    }
+
+    /// [contract audit, B row 26] A log id at index 0 is held: the log holds the initialization entry, or is purged.
+    /// (Index 0 is outside the view: `id_in` and `lid_in` admit the initialization entry over an empty log.)
+    pub open spec fn zero_held(&self, l: Option<crate::ports::openraft::type_config::alias::LogIdOf>) -> bool {
+        match l { Some(x) => x.index == 0 ==> (self.log_ids.purged is Some || self.log_ids.at_view(0) is Some), None => true }
     }
 
     /// `mem_ok` against a given shadow log (a restart's: the durable prefix, K row 54).
@@ -1082,6 +1134,35 @@ impl RaftState {
             assert(eff_mem(*self).nodes@ =~= Map::<u64, crate::ports::openraft::EmptyNode>::empty());
             assert(!self.membership_state.contains_spec(id));
             assert(com_of(self.membership_state).membership.configs.len() == 0);
+        }
+    }
+
+    /// [contract audit, B row 13] The effective membership's voters are its nodes: an entry's membership is `mem_wf`,
+    /// and with no entry there is no voter.
+    pub proof fn lemma_eff_voters_noded(&self, s: LState)
+        requires self.mem_ok(s),
+        ensures voters_noded(eff_mem(*self)),
+    {
+        if (*self.membership_state.effective).log_id is None {
+            assert(eff_mem(*self).configs.len() == 0);
+            reveal(voters_noded);
+        }
+    }
+
+    /// [contract audit, B row 23] A voter of the effective membership is one of its nodes: an entry's membership is
+    /// `mem_wf` (`voters_noded`), and with no entry there is no voter.
+    pub proof fn lemma_voter_member(&self, id: u64, s: LState)
+        requires self.mem_ok(s),
+        ensures eff_mem(*self).is_voter_spec(id) ==> self.membership_state.contains_spec(id),
+    {
+        if eff_mem(*self).is_voter_spec(id) {
+            let i = choose|i: int| 0 <= i < eff_mem(*self).configs.len() && #[trigger] eff_mem(*self).configs[i]@.contains(id);
+            if (*self.membership_state.effective).log_id is None {
+                assert(eff_mem(*self).configs.len() == 0);
+            } else {
+                reveal(voters_noded);
+                assert(eff_mem(*self).configs[i]@.contains(id));
+            }
         }
     }
 
