@@ -6,16 +6,25 @@ definition, with its lines), [`coupling.md`](coupling.md) §5 and §7 (the gate 
 prose), [`gate.md`](gate.md) (the scope, one row per clause), [`composition.md`](composition.md) §3 (the
 assumptions of the composition).
 
-Counts are items / lines of definition, from the index regenerated on `c6641b57` (2026-12-05). The classification
-of the trusted items and of the host's premises is `scripts/locality/audit_surface.py`'s; §5 says how to reproduce
-each number and which statements here come from reading instead.
+Counts are items / lines of definition, from the index generated from the tree at `c6641b57` (2026-12-05). The
+sizes of the trusted computing base come from `scripts/locality/audit_surface.py`; the list of external contracts
+comes from reading. §5 says which is which and how to reproduce the numbers.
 
 ## 1. The claim and the three things under it
 
-`theorem_exec_raftrs` (`src/ports/raftrs/exec_bridge.rs`): for every run of fresh nodes of one universe in which
-each call is one of the wrapped entry points, the closed segments of the nodes' ghost logs have a schedule along
-which the Raft safety invariant holds after every step. `theorem_crash_run` (`crash_induct.rs`) is the same for
-runs with restarts. Safety only: nothing here says a step that started will finish, or that a leader is elected.
+Four theorems, all under `src/ports/raftrs/`:
+
+| Theorem | Runs it covers | Conclusion |
+|---|---|---|
+| `theorem_exec_raftrs` (`exec_bridge.rs`) | fresh nodes of one cluster, each call one of the entry points | the closed segments of the nodes' ghost logs have a schedule along which the Raft safety invariant holds after every step |
+| `theorem_exec_raftrs_app` (`app_bridge.rs`) | the same | any two deliveries any two nodes made to their applications hand out the same entry at every index both cover |
+| `theorem_exec_raftrs_compact` (`compact.rs`) | the same, the hosts compacting their stores between calls | as `theorem_exec_raftrs` |
+| `theorem_crash_run` (`crash_induct.rs`) | histories of nodes that crash and restart | the same schedule exists, and the safety invariant of the spec with restarts (`RaftOR`) holds at a lift of every state |
+
+`theorem_exec_raftrs_app` is the claim in terms of what leaves the nodes: its conclusion speaks only of the
+entries the applications really received. The other three conclude with the invariant over the spec's state as
+the ghost logs replay it. Safety only: nothing here says a step that started will finish, or that a leader is
+elected.
 
 What "safety" means is the definition of `RaftSafetyInvariant` (`src/protocol/Raft/refinement_proof/invariants.rs`),
 among whose conjuncts are election safety (at most one leader per term) and the agreement of committed entries.
@@ -63,8 +72,10 @@ The index's `views` category holds 51 more definitions (and `state_view`) that a
   `config_view`, `reads_view`, the ghost fields, the role). It reads the node's state as the spec's, and the
   proof uses it to tie the real state to the replay of the ghost log. The theorem's conclusion is about the
   messages and outputs, which it reads through the I/O views; `state_view` does not occur in it. A wrong state
-  view makes the proof fail, or leaves a proof whose conclusion still holds. This is so as long as the claim is
-  about observable behaviour: a statement about a real node's internal state would need the state view again.
+  view makes the proof fail, or leaves a proof whose conclusion still holds. This holds for the claim about
+  observable behaviour (`theorem_exec_raftrs_app`, §1). Reading the invariant of the other three theorems as a
+  statement about a real node's fields ("at most one real node has `state == Leader` in a term") needs the
+  state view again.
 - **The storage's content model**, 3 / 9 (`spec_conf_state`, `spec_hard_state`, `same_as`): part of the storage
   contract, D3.
 - **Names used only inside the invariant and in lemmas**, 15 / 46 (`match_view`, `votes_view`, `unrank`,
@@ -106,8 +117,8 @@ storage, the network. There are fourteen.
 | # | Duty | Owed by | §7.4 item | Formal statement |
 |---|---|---|---|---|
 | D1 | Build the node with a gated constructor and change it only by calling entry points, one call at a time; never through `mut_store`, `mut_prs` or the public fields | host | 9 (end) | `rn_run_ok`: `rn_fresh`, `rn_call`, `timing_ok` (P1); `stamps_ok` |
-| D2 | One cluster: every node gets the same set of node ids and the same initial configuration; proposals and configuration changes name only those ids; the node's id is not 0 | deployment, host | 4, 5 | `cfg0_ok`, `universe() == u`; `propose_in_universe`; `config.id != 0` |
-| D3 | The storage returns what it was given, synchronously, and its window is well shaped | host's storage | 2 | the `Storage` trait (7 methods); `store.wf`, `synchronous`, `persist_storage_ok`; the two store-shape clauses of `new` / `new_from_store` |
+| D2 | One cluster: every node gets the same set of node ids and the same initial configuration; proposals and configuration changes name only those ids | deployment, host | 4, 5 | `cfg0_ok`, `universe() == u`; `propose_in_universe` |
+| D3 | The storage returns what it was given, synchronously, and its window is well shaped | host's storage | 2 | the `Storage` trait (7 methods); `store.wf`, `synchronous`, `persist_storage_ok`; the store-shape clause of `new_from_store` |
 | D4 | Before handing a Ready back, persist exactly what it carried: snapshot first, then entries, then hard state | host | 1, 9 | `ready_matches`, `persist_contract`, `snap_records_ok` |
 | D5 | Persist before sending: a Ready's `persisted_messages` and a LightReady's messages leave only after it is persisted (a leader's early messages excepted) | host | 1, 11 | `cut_ok` (crash theorem); `singleton_persisted`; the fresh-leader clause of `ready` |
 | D6 | Apply every committed configuration entry, in log order, before advancing; apply only changes that can be applied | host | 3, 4 | `apply_ok`, `apply_pre` |
@@ -116,7 +127,7 @@ storage, the network. There are fourteen.
 | D9 | A snapshot message handed in carries the snapshot its sender built | host, network | 10 | `snapshot_ok_ghost` |
 | D10 | Compact the store only up to the applied index and the persisted commit index | host | 9 | `compact_host_ok` (compaction theorem) |
 | D11 | Restart from the store as it was persisted, with the applied index and configuration the host stored | host, storage | 11 | `restart_cert_ok`; `crash_ok` after `cut_ok` (crash theorem) |
-| D12 | Arithmetic room: terms, indexes, tick counts and read ids stay below the machine bounds | host | none | `headroom`, `index_headroom`; four bounds on `Config` and `term < u64::MAX` in `new`; `next_id < u64::MAX` in `read_index` |
+| D12 | Arithmetic room: terms, indexes and read ids stay below the machine bounds | host | none | `headroom`, `index_headroom`; `next_id < u64::MAX` in `read_index` |
 | D13 | The network hands a node only messages addressed to it that some node handed out before; loss, duplication, reordering allowed | network | none | `net_ok` (P2, P3); the causal clause of `crash_run_ok` |
 | D14 | Serve a read at an index only once the application has applied up to it | host | 12 | none: no theorem here speaks about the application's state |
 
@@ -128,9 +139,11 @@ are not contracts:
 
 - **`wf`**, required by every entry point, is the node's own invariant: the constructor establishes it and every
   entry point restores it. It holds as long as D1 does.
-- **`step_pre`** (what a message may ask of a node) is decided at run time by `step_checked`, which refuses the
-  message; the spec reads that as a packet the network dropped. Likewise `new_gated` and `advance_checked` check
-  what `new` and `advance` would require. The host is assumed to call the checked forms.
+- **What the checked entry points decide at run time.** The host is assumed to call `new_gated`, `step_checked`
+  and `advance_checked` (`coupling.md` §7.2). `step_checked` decides `step_pre` (what a message may ask of a
+  node) and refuses the message; the spec reads that as a packet the network dropped. `new_gated` decides every
+  clause of `new` (the id is not 0, the bounds on `Config`, the shape of the store) and returns an error.
+  `advance_checked` decides the checkable half of `persist_contract` and `snap_records_ok`.
 - **`outside_gate`** marks three entry points the proof does not cover (§4).
 - §7.4 item 8 (group ids greater than 0) is a `requires` of `Raft::assign_commit_groups`, which is not a `RawNode`
   entry point: a host reaches it only through the public field `raft`, which D1 excludes.
@@ -142,16 +155,20 @@ The rest of this section says, for each duty, what it asks and where the code st
 
 **D1. Drive the node only through the entry points.** The node is built by `new_gated` or `new_from_store`;
 after that every change of it is one call of an entry point, and the calls of one node do not overlap. The host
-does not write through `mut_store`, `mut_prs` or the public fields. Stated as `rn_run_ok` in the theorems:
+does not write through `mut_store`, `mut_prs` or the public fields. Two public methods of `RawNode` are plain
+Rust outside the verified block and are not entry points in this sense: `propose_conf_change` and
+`apply_conf_change`. A host proposes a configuration change by handing a `MsgPropose` to `step_checked` and
+applies one with `apply_conf_change_v2`. (`status`, also outside, only reads.) Stated as `rn_run_ok` in the
+theorems:
 `rn_fresh` (the first state is a freshly built node), `rn_call` (each next state is the result of one call),
 `timing_ok` (P1: no overlap); for runs with crashes, `stamps_ok`. raft-rs keeps `RawNode::raft` and `Raft::msgs`
 public, so the compiler does not enforce this.
 
 **D2. One cluster.** Every node is built with the same set of node ids and the same non-empty initial
-configuration (`cfg0_ok`, `universe() == u` in the theorems), and its own id is not 0 (`new`). A
-configuration-change proposal handed to `step_checked`, `propose_conf_change` or `apply_conf_change` names only
-nodes of that set (`propose_in_universe`). The set is ghost state, so no run-time check can see it. The limit to
-the initial set comes from the scope of the proof; raft-rs allows any node.
+configuration (`cfg0_ok`, `universe() == u` in the theorems). A configuration-change proposal handed to
+`step_checked` names only nodes of that set (`propose_in_universe`); so does a change passed to
+`apply_conf_change_v2` (part of `apply_pre`, D6). The set is ghost state, so no run-time check can see it. The
+limit to the initial set comes from the scope of the proof; raft-rs allows any node.
 
 **D3. The storage is reliable.** The `Storage` trait is implemented by the host (in TiKV, on RocksDB). The node
 calls it through seven contracts; their `ensures` are assumed of every implementation. `MemStorage`, in this
@@ -168,8 +185,8 @@ tree, is verified against them.
 
 Beside the trait: the store answers reads of entries it holds at once, never "temporarily unavailable"
 (`synchronous`, asked by `new_gated` and `new_from_store`; raft-rs aborts on that answer); the store is well
-shaped when the node is built (`store.wf`, `first_index - 1 == snapshot_index`, a non-empty hard state's commit
-inside the window); and after the host persisted a Ready the store holds what the Ready carried
+shaped when the node is built (`store.wf`; for `new_from_store` also `first_index - 1 == snapshot_index`); and
+after the host persisted a Ready the store holds what the Ready carried
 (`persist_storage_ok`, asked by `advance_checked`: entries read back as handed out, a carried snapshot applied,
 the hard state the one handed out).
 
@@ -233,9 +250,8 @@ and D3; and `theorem_crash_run` is stated over logs, so that a real run with res
 `Raft::lemma_inc_ok` per life plus D5 and D11, not on a theorem of its own.
 
 **D12. Arithmetic room.** The last log index is at least two below 2^64 (`index_headroom`: `propose`, the
-`advance` family); also the term (`headroom`: `tick`, `campaign`); four bounds on `Config` and
-`term < u64::MAX` in `new`; `next_id < u64::MAX` in `read_index`. All hold in any real run; raft-rs would wrap
-silently.
+`advance` family); also the term (`headroom`: `tick`, `campaign`); `next_id < u64::MAX` in `read_index`. All
+hold in any real run; raft-rs would wrap silently.
 
 **D13. The network.** Every message handed to a node is addressed to it, and some call of some node had handed
 it out and returned before (`net_ok`, P2 and P3; for runs with crashes the second conjunct of `crash_run_ok`).
@@ -270,5 +286,9 @@ From reading, not from a tool: the fourteen duties of §3 and the check that the
 `requires` in `raw_node.rs`, the `Storage` trait, the three theorems' premises and their unfoldings,
 `coupling.md` §7.4), and T5's last column.
 
-Not covered here: the premises of `theorem_exec_raftrs_app` (the applications' form of `theorem_exec_raftrs`)
-beyond those of `theorem_exec_raftrs`.
+`theorem_exec_raftrs_app` has the premises of `theorem_exec_raftrs` and, beyond them, only the ranges of the
+two deliveries it compares; it adds no contract.
+
+Not covered here: functions outside the `verus!` blocks do not appear in the VIR dump, so T5 does not count
+them. In `raw_node.rs` these are four public methods: the three named under D1 and `RawNode::mut_store`
+(which D1 forbids). `raft.rs` has none; the other files were not swept for this.
