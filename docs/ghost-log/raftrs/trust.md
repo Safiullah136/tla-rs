@@ -12,24 +12,16 @@ comes from reading. §5 says which is which and how to reproduce the numbers.
 
 ## 1. The claim and the three things under it
 
-Four theorems, all under `src/ports/raftrs/`:
+Three theorems, all under `src/ports/raftrs/`:
 
 | Theorem | Runs it covers | Conclusion |
 |---|---|---|
 | `theorem_exec_raftrs` (`exec_bridge.rs`) | fresh nodes of one cluster, each call one of the entry points | the closed segments of the nodes' ghost logs have a schedule along which the Raft safety invariant holds after every step |
-| `theorem_exec_raftrs_app` (`app_bridge.rs`) | the same | any two deliveries any two nodes made to their applications hand out the same entry at every index both cover |
 | `theorem_exec_raftrs_compact` (`compact.rs`) | the same, the hosts compacting their stores between calls | as `theorem_exec_raftrs` |
 | `theorem_crash_run` (`crash_induct.rs`) | histories of nodes that crash and restart | the same schedule exists, and the safety invariant of the spec with restarts (`RaftOR`) holds at a lift of every state |
 
-The claim has two layers, and the second follows from the first:
-
-1. **Refinement.** Every run of the nodes has a legal run of the spec, the one the ghost logs replay, and the
-   Raft safety invariant holds at every state of that spec run (`theorem_exec_raftrs`).
-2. **What the applications observe.** Any two nodes deliver the same entry at every index both deliver
-   (`theorem_exec_raftrs_app`). Its proof calls `theorem_exec_raftrs`, ties each delivery to a position of its
-   node's log where the delivered entries are committed (`delivery_recorded`), and applies the invariant's
-   state-machine safety: two nodes agree on every position both have committed.
-
+The claim is refinement: every run of the nodes has a legal run of the spec, the one the ghost logs replay,
+with the same messages sent and received, and the Raft safety invariant holds at every state of that spec run.
 The invariant is a statement about the spec run that corresponds to the real one, not about the real nodes'
 fields. Read that way, it needs no trust in how the real state maps to the spec's (§2, T3). Safety only: nothing
 here says a step that started will finish, or that a leader is elected.
@@ -49,7 +41,7 @@ Three different things stand under that claim, and they are not the same kind of
 
 | | What it is | Who answers for it | If it is wrong |
 |---|---|---|---|
-| **Trusted computing base** (§2) | statements nobody checks mechanically: the tools, the library, the I/O views, the contracts written for unverified code | us | the theorem may be false of the running code, and nothing reports it |
+| **Trusted computing base** (§2) | statements nobody checks mechanically: the tools, the library, the message view, the contracts written for unverified code | us | the theorem may be false of the running code, and nothing reports it |
 | **External contracts** (§3) | premises about components outside the verified code: the host, its storage, the network | whoever owns the component | the theorem does not apply to that deployment; the verified code is not at fault |
 | **Scope** (§4) | executions the theorem does not speak about | nobody: it is a limit, not an assumption | nothing is claimed there |
 
@@ -59,38 +51,36 @@ Three different things stand under that claim, and they are not the same kind of
 |---|---|---|---|
 | T1 | The tools: Verus, Z3, rustc, and the axioms of Verus's standard library | not ours | not by us |
 | T2 | The common library's visible definitions (contracts, log rules, the composition statement) | 102 / 483 | read once, shared by the cases |
-| T3 | The I/O views: how what the node sends, receives and hands to its host reads as the spec's | 37 / 233: the message view 27 / 217 (of which `msg_view`, 91 lines, is generated from a table), the Ready's outputs 10 / 16 | read per case; this is the bridge from real I/O to the model |
+| T3 | The message view: how a message the node sends or receives reads as the spec's | 27 / 217, of which `msg_view` (91 lines) is generated from a table | read per case; this is the bridge from real I/O to the model |
 | T4 | Platform contracts: std operations and generated protobuf accessors Verus has no contract for, and the codec's readings | 61 / 146 | each is one or two lines stating library behaviour; listed, read once |
 | T5 | Functions of raft-rs whose body is not verified | 8 / 25 | read; none is reachable inside the scope with an effect on protocol state (below) |
 
 T4 and T5 are the 69 / 171 "trusted" items of the index: every function with an `external_body` and every axiom.
 
-**T3.** The theorem compares what the node really sends, receives and hands out with the spec's messages and
-entries. Only the definitions those comparisons go through are trusted:
+**T3.** The theorem compares the messages the node really sends and receives with the spec's. Only the
+definitions that comparison goes through are trusted:
 
 | Part | Definitions / lines | What is in it |
 |---|---|---|
 | `msg_view` | 1 / 91 | a wire message as the spec's message, one arm per message type. Generated from `surface/view_schema.json`; read as the table of `views.md` §2 (one row per message type), not as code |
 | helpers of `msg_view` | 26 / 126 | an append carrying several entries read as single-entry messages (`msg_view_at`, `msg_view_count`: 32 lines); a payload read as a command or a configuration change (`payload_cc`, `last_change`, `change_view`, the shapes: about 70 lines); raft id to server index (`rank`), commit info, read contexts |
-| the Ready's outputs | 10 / 16 | what a Ready hands the host to persist, deliver and answer: `spec_entries`, `spec_hs`, `spec_snapshot`, `spec_messages`, `spec_read_states`, `entry_view` |
 
-The index's `views` category holds 51 more definitions (and `state_view`) that are not in the TCB:
+The index's `views` category holds 61 more definitions (and `state_view`) that are not in the TCB:
 
 - **The state view**: `state_view` (18 lines) and the 33 / 113 definitions only it uses (`log_view`,
   `config_view`, `reads_view`, the ghost fields, the role). It reads the node's state as the spec's, and the
-  proof uses it to tie the real state to the replay of the ghost log. The theorem's conclusion is about the
-  messages and outputs, which it reads through the I/O views; `state_view` does not occur in it. A wrong state
-  view makes the proof fail, or leaves a proof whose conclusion still holds. This covers both layers of the
-  claim as §1 states them. Only a reading of the invariant as a statement about a real node's fields ("at most
-  one real node has `state == Leader` in a term") would need the state view.
+  proof uses it to tie the real state to the replay of the ghost log. The claim is about the spec run and the
+  messages, which it reads through the message view; `state_view` does not occur in it. A wrong state view makes
+  the proof fail, or leaves a proof whose conclusion still holds. Only a reading of the invariant as a statement
+  about a real node's fields ("at most one real node has `state == Leader` in a term") would need the state
+  view.
+- **The Ready's other outputs**, 10 / 16 (`spec_entries`, `spec_hs`, `spec_snapshot`, `spec_read_states`,
+  `entry_view`, ...): what a Ready hands the host to persist and to deliver. The contracts of D4 are written in
+  them; the refinement claim does not compare them with anything.
 - **The storage's content model**, 3 / 9 (`spec_conf_state`, `spec_hard_state`, `same_as`): part of the storage
   contract, D3.
 - **Names used only inside the invariant and in lemmas**, 15 / 46 (`match_view`, `votes_view`, `unrank`,
   `rank_key`, `id_bytes`, ...).
-
-One limit of the second layer: a delivery of a snapshot is compared by the snapshot's ghost prefix
-(`delivered_at` reads `sn.prefix`), not by a reading of its bytes. For entries the comparison is `entry_view` of
-the real entries.
 
 The split is by which roots reach a definition in the VIR dump's references (`msg_view`, `msg_view_at`,
 `msg_view_count`; the `Ready` and `LightReady` accessors and `delivered_at`; `state_view`; the `Storage` trait).
@@ -296,9 +286,6 @@ Computed for this document from the same VIR dump, not yet part of the generated
 From reading, not from a tool: the fourteen duties of §3 and the check that they are complete (the entry points'
 `requires` in `raw_node.rs`, the `Storage` trait, the three theorems' premises and their unfoldings,
 `coupling.md` §7.4), and T5's last column.
-
-`theorem_exec_raftrs_app` has the premises of `theorem_exec_raftrs` and, beyond them, only the ranges of the
-two deliveries it compares; it adds no contract.
 
 Not covered here: functions outside the `verus!` blocks do not appear in the VIR dump, so T5 does not count
 them. In `raw_node.rs` these are four public methods: the three named under D1 and `RawNode::mut_store`
