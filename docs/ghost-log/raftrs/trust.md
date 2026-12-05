@@ -17,11 +17,17 @@ each call is one of the wrapped entry points, the closed segments of the nodes' 
 which the Raft safety invariant holds after every step. `theorem_crash_run` (`crash_induct.rs`) is the same for
 runs with restarts. Safety only: nothing here says a step that started will finish, or that a leader is elected.
 
+What "safety" means is the definition of `RaftSafetyInvariant` (`src/protocol/Raft/refinement_proof/invariants.rs`),
+among whose conjuncts are election safety (at most one leader per term) and the agreement of committed entries.
+That definition is the statement of the claim and is to be read as such. The rest of the specification, its
+initial states and actions, is not trusted: its safety is proved, and the code is proved to follow it, so an
+action written wrongly fails one proof or the other.
+
 Three different things stand under that claim, and they are not the same kind of risk:
 
 | | What it is | Who answers for it | If it is wrong |
 |---|---|---|---|
-| **Trusted computing base** (§2) | statements nobody checks mechanically: the tools, the reading of the spec, the views, the contracts written for unverified code | us | the theorem may be false of the running code, and nothing reports it |
+| **Trusted computing base** (§2) | statements nobody checks mechanically: the tools, the library, the views, the contracts written for unverified code | us | the theorem may be false of the running code, and nothing reports it |
 | **External contracts** (§3) | premises about components outside the verified code: the host, its storage, the network | whoever owns the component | the theorem does not apply to that deployment; the verified code is not at fault |
 | **Scope** (§4) | executions the theorem does not speak about | nobody: it is a limit, not an assumption | nothing is claimed there |
 
@@ -30,16 +36,15 @@ Three different things stand under that claim, and they are not the same kind of
 | # | Item | Size | How it is checked |
 |---|---|---|---|
 | T1 | The tools: Verus, Z3, rustc, and the axioms of Verus's standard library | not ours | not by us |
-| T2 | The specification and the statement of safety (`src/protocol/Raft/`) | 185 / 2,149 hand-written, 20 / 740 generated accessors | read: its safety is proved, that it says what is wanted is not |
-| T3 | The common library's visible definitions (contracts, log rules, the composition statement) | 102 / 483 | read once, shared by the cases |
-| T4 | The views: how the code's values and messages read as the spec's | 93 / 371, and 2 / 109 generated (read as the table `views.md`) | read per case; this is the bridge from real I/O to the model |
-| T5 | Platform contracts: std operations and generated protobuf accessors Verus has no contract for, and the codec's readings | 61 / 146 | each is one or two lines stating library behaviour; listed, read once |
-| T6 | Functions of raft-rs whose body is not verified | 8 / 25 | read; none is reachable inside the scope with an effect on protocol state (below) |
-| T7 | The port is raft-rs: the changes made to get it through Verus change no logic | the change ledger, `port-audit.md` | upstream's tests on the port, the conformance and performance runs; not a proof |
+| T2 | The common library's visible definitions (contracts, log rules, the composition statement) | 102 / 483 | read once, shared by the cases |
+| T3 | The views: how the code's values and messages read as the spec's | 93 / 371, and 2 / 109 generated (read as the table `views.md`) | read per case; this is the bridge from real I/O to the model |
+| T4 | Platform contracts: std operations and generated protobuf accessors Verus has no contract for, and the codec's readings | 61 / 146 | each is one or two lines stating library behaviour; listed, read once |
+| T5 | Functions of raft-rs whose body is not verified | 8 / 25 | read; none is reachable inside the scope with an effect on protocol state (below) |
+| T6 | The port is raft-rs: the changes made to get it through Verus change no logic | the change ledger, `port-audit.md` | upstream's tests on the port, the conformance and performance runs; not a proof |
 
-T5 and T6 are the 69 / 171 "trusted" items of the index: every function with an `external_body` and every axiom.
+T4 and T5 are the 69 / 171 "trusted" items of the index: every function with an `external_body` and every axiom.
 
-**T5 by kind.**
+**T4 by kind.**
 
 | Kind | Items / lines | Examples |
 |---|---|---|
@@ -51,7 +56,7 @@ T5 and T6 are the 69 / 171 "trusted" items of the index: every function with an 
 The codec functions are uninterpreted: the proof holds for any one reading of a payload, used at both ends. The one
 axiom says an empty payload decodes to the default message.
 
-**T6, one by one.**
+**T5, one by one.**
 
 | Function | Lines | What it is | Why it does not carry the proof |
 |---|---|---|---|
@@ -223,16 +228,16 @@ the initial universe; no `request_snapshot`, asynchronous log reads or lease-bas
 Generated, from `docs/ghost-log/raftrs/audit-surface.md` (regenerate with the two commands of
 `theory/library-audit.md` §5):
 
-- T2 to T5, T6's total, the scope: the category table and "The trusted items by kind".
+- T2 to T4, T5's total, the scope: the category table and "The trusted items by kind".
 - D3's table of storage methods: the "Host contracts" table; lines are the declarations' spans in the VIR.
 
 Computed for this document from the same VIR dump, not yet part of the generated index:
 
-- T5's split of the platform items into protobuf, std and error text (by file).
+- T4's split of the platform items into protobuf, std and error text (by file).
 
 From reading, not from a tool: the fourteen duties of §3 and the check that they are complete (the entry points'
 `requires` in `raw_node.rs`, the `Storage` trait, the three theorems' premises and their unfoldings,
-`coupling.md` §7.4), T6's last column, and T7.
+`coupling.md` §7.4), T5's last column, and T6.
 
 Not covered here: the premises of `theorem_exec_raftrs_app` (the applications' form of `theorem_exec_raftrs`)
 beyond those of `theorem_exec_raftrs`.
