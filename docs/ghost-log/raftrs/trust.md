@@ -66,151 +66,62 @@ The reasons in the last column are from reading the code and `coupling.md` §7.6
 
 ## 3. External contracts
 
-An external contract is something the verified node cannot check and somebody else must keep.
+An external contract is something the verified node cannot check and somebody else must keep: the host, its
+storage, the network. There are fourteen.
 
-### 3.0 The complete list
-
-Fourteen duties. This table is the list; the rest of §3 is detail. It is complete in the following sense, checked
-on 2026-12-05 by reading: every clause of every `requires` of a public `RawNode` entry point (other than `wf`,
-`step_pre` and `outside_gate`, see below), every contract of the `Storage` trait, every premise of the three
-end-to-end theorems, and every item of the host contract in prose (`coupling.md` §7.4, twelve items) falls under
-exactly one row.
-
-| # | Duty | Owed by | §7.4 item | Formal statement | Detail |
-|---|---|---|---|---|---|
-| D1 | Build the node with a gated constructor and change it only by calling entry points, one call at a time; never through `mut_store`, `mut_prs` or the public fields | host | 9 (end) | `rn_run_ok`: `rn_fresh`, `rn_call`, `timing_ok` (P1); `stamps_ok` | §3.3 |
-| D2 | One cluster: every node gets the same set of node ids and the same initial configuration; proposals and configuration changes name only those ids; the node's id is not 0 | deployment, host | 4, 5 | `cfg0_ok`, `universe() == u`; `propose_in_universe`; `config.id != 0` | §3.1, §3.3, §3.4 |
-| D3 | The storage returns what it was given, synchronously, and its window is well shaped | host's storage | 2 | the `Storage` trait (7 methods); `store.wf`, `synchronous`, `persist_storage_ok`; the two store-shape clauses of `new` / `new_from_store` | §3.1, §3.2, §3.4 |
-| D4 | Before handing a Ready back, persist exactly what it carried: snapshot first, then entries, then hard state | host | 1, 9 | `ready_matches`, `persist_contract`, `snap_records_ok` | §3.1 |
-| D5 | Persist before sending: a Ready's `persisted_messages` and a LightReady's messages leave only after it is persisted (a leader's early messages excepted) | host | 1, 11 | `cut_ok` (crash theorem); `singleton_persisted`; the fresh-leader clause of `ready` | §3.1, §3.3, §3.4 |
-| D6 | Apply every committed configuration entry, in log order, before advancing; apply only changes that can be applied | host | 3, 4 | `apply_ok`, `apply_pre` | §3.1 |
-| D7 | `advance_apply_to(idx)`: `applied <= idx <=` the last committed entry handed out | host | 7 | inline clause of `advance_apply_to` | §3.4 |
-| D8 | A read request's context is not empty | host | 6 | inline clause of `read_index` | §3.4 |
-| D9 | A snapshot message handed in carries the snapshot its sender built | host, network | 10 | `snapshot_ok_ghost` | §3.1 |
-| D10 | Compact the store only up to the applied index and the persisted commit index | host | 9 | `compact_host_ok` (compaction theorem) | §3.3 |
-| D11 | Restart from the store as it was persisted, with the applied index and configuration the host stored | host, storage | 11 | `restart_cert_ok`; `crash_ok` after `cut_ok` (crash theorem) | §3.1, §3.3 |
-| D12 | Arithmetic room: terms, indexes, tick counts and read ids stay below the machine bounds | host | none | `headroom`, `index_headroom`; four bounds on `Config` and `term < u64::MAX` in `new`; `next_id < u64::MAX` in `read_index` | §3.1, §3.4 |
-| D13 | The network hands a node only messages addressed to it that some node handed out before; loss, duplication, reordering allowed | network | none | `net_ok` (P2, P3); the causal clause of `crash_run_ok` | §3.3 |
-| D14 | Serve a read at an index only once the application has applied up to it | host | 12 | none: no theorem here speaks about the application's state | none |
-
-Two items of §7.4 are not rows. Item 8 (group ids greater than 0) is a `requires` of `Raft::assign_commit_groups`,
-which is not a `RawNode` entry point: a host reaches it only through the public field `raft`, which D1 excludes.
-The rest of item 11 (how a host obtains `restart_cert_ok`) is a lemma, not a duty.
-
-The same contracts can be sorted by where the code states them. A duty is often stated in more than one place,
-so the counts below are counts of statements, not of duties, and they do not add up to fourteen.
-
-| Place | What it constrains | Count | Where |
-|---|---|---|---|
-| A. The `requires` of the entry points | what holds when the host makes a call | 13 named premises (§3.1) and 6 groups of inline clauses (§3.4) | §3.1, §3.4 |
-| B. The contracts of the `Storage` trait | what the storage returns | 7 methods / 80 lines | §3.2 |
-| C. The premises of the end-to-end theorems | what happens between calls and between nodes; no call sees it | 6 contracts | §3.3 |
-
-The contracts, by number:
-
-| # | Contract | Owed by | Place | Formal statement |
+| # | Duty | Owed by | §7.4 item | Formal statement |
 |---|---|---|---|---|
-| E1 | The node is built by a gated constructor and driven only through the entry points, one call at a time | host | C | `rn_run_ok` (with P1, `timing_ok`) |
-| E2 | Every message handed to a node is addressed to it and was handed out earlier by some node; loss, duplication and reordering are allowed | network | C | P2 and P3 (`net_ok`) |
-| E3 | The premises of the entry points | host | A | thirteen premises, §3.1 |
-| E4 | The storage returns what it was given | host's storage | B | the `Storage` trait's contracts, §3.2 |
-| E5 | Persist before sending | host | C | `cut_ok` |
-| E6 | A restarted node resumes from what the crashed one persisted | host, storage | C | `crash_ok`, the clauses after `cut_ok` |
-| E7 | One cluster: every node is built with the same set of node ids and the same initial configuration | deployment | C | `cfg0_ok`, `universe() == u` |
-| E8 | Compact only what is applied: the host compacts its store only up to the applied index, and only up to the persisted commit index | host | C | `compact_host_ok` |
+| D1 | Build the node with a gated constructor and change it only by calling entry points, one call at a time; never through `mut_store`, `mut_prs` or the public fields | host | 9 (end) | `rn_run_ok`: `rn_fresh`, `rn_call`, `timing_ok` (P1); `stamps_ok` |
+| D2 | One cluster: every node gets the same set of node ids and the same initial configuration; proposals and configuration changes name only those ids; the node's id is not 0 | deployment, host | 4, 5 | `cfg0_ok`, `universe() == u`; `propose_in_universe`; `config.id != 0` |
+| D3 | The storage returns what it was given, synchronously, and its window is well shaped | host's storage | 2 | the `Storage` trait (7 methods); `store.wf`, `synchronous`, `persist_storage_ok`; the two store-shape clauses of `new` / `new_from_store` |
+| D4 | Before handing a Ready back, persist exactly what it carried: snapshot first, then entries, then hard state | host | 1, 9 | `ready_matches`, `persist_contract`, `snap_records_ok` |
+| D5 | Persist before sending: a Ready's `persisted_messages` and a LightReady's messages leave only after it is persisted (a leader's early messages excepted) | host | 1, 11 | `cut_ok` (crash theorem); `singleton_persisted`; the fresh-leader clause of `ready` |
+| D6 | Apply every committed configuration entry, in log order, before advancing; apply only changes that can be applied | host | 3, 4 | `apply_ok`, `apply_pre` |
+| D7 | `advance_apply_to(idx)`: `applied <= idx <=` the last committed entry handed out | host | 7 | inline clause of `advance_apply_to` |
+| D8 | A read request's context is not empty | host | 6 | inline clause of `read_index` |
+| D9 | A snapshot message handed in carries the snapshot its sender built | host, network | 10 | `snapshot_ok_ghost` |
+| D10 | Compact the store only up to the applied index and the persisted commit index | host | 9 | `compact_host_ok` (compaction theorem) |
+| D11 | Restart from the store as it was persisted, with the applied index and configuration the host stored | host, storage | 11 | `restart_cert_ok`; `crash_ok` after `cut_ok` (crash theorem) |
+| D12 | Arithmetic room: terms, indexes, tick counts and read ids stay below the machine bounds | host | none | `headroom`, `index_headroom`; four bounds on `Config` and `term < u64::MAX` in `new`; `next_id < u64::MAX` in `read_index` |
+| D13 | The network hands a node only messages addressed to it that some node handed out before; loss, duplication, reordering allowed | network | none | `net_ok` (P2, P3); the causal clause of `crash_run_ok` |
+| D14 | Serve a read at an index only once the application has applied up to it | host | 12 | none: no theorem here speaks about the application's state |
 
-E1, E2 and E7 are premises of every theorem. E5 and E6 are premises of `theorem_crash_run` only: a run without
-crashes does not need them. E8 is a premise of `theorem_exec_raftrs_compact` only: a host that never compacts
-does not need it.
+The list is complete in the following sense, checked on 2026-12-05 by reading: every clause of every `requires`
+of a public `RawNode` entry point, every contract of the `Storage` trait, every premise of the three end-to-end
+theorems (`theorem_exec_raftrs`, `theorem_crash_run`, `theorem_exec_raftrs_compact`), and every item of the host
+contract in prose (`coupling.md` §7.4, twelve items) falls under exactly one row, with these exceptions, which
+are not contracts:
 
-Two things that look like assumptions and are not:
+- **`wf`**, required by every entry point, is the node's own invariant: the constructor establishes it and every
+  entry point restores it. It holds as long as D1 does.
+- **`step_pre`** (what a message may ask of a node) is decided at run time by `step_checked`, which refuses the
+  message; the spec reads that as a packet the network dropped. Likewise `new_gated` and `advance_checked` check
+  what `new` and `advance` would require. The host is assumed to call the checked forms.
+- **`outside_gate`** marks three entry points the proof does not cover (§4).
+- §7.4 item 8 (group ids greater than 0) is a `requires` of `Raft::assign_commit_groups`, which is not a `RawNode`
+  entry point: a host reaches it only through the public field `raft`, which D1 excludes.
 
-- **`step_pre`** (110 lines: what a message may ask of a node). `step` requires it; `step_checked` decides it at
-  run time and refuses the message, which the spec reads as a packet the network dropped. A host that calls
-  `step_checked` assumes nothing here, so it is not among the thirteen.
-- **`wf`**, required by every entry point. It is the node's invariant: the constructor establishes it and every
-  entry point restores it. It becomes an assumption only if the host changes the node behind the entry points,
-  which E1 excludes. raft-rs keeps `RawNode::raft` and `Raft::msgs` public, so the compiler does not enforce E1.
+Which theorem needs which: D5 and D11 matter only for runs with crashes (`theorem_crash_run`), D10 only for
+hosts that compact (`theorem_exec_raftrs_compact`), D14 for no theorem. The rest are needed by every run.
 
-### 3.1 E3: the thirteen premises of the entry points
+The rest of this section says, for each duty, what it asks and where the code states it.
 
-What the host must make true before it calls an entry point. These are the names in the entry points' `requires`
-clauses, apart from the node's own invariant (`wf`). The host is assumed to call `new_gated`, `step_checked` and
-`advance_checked`, which check at run time what `new`, `step` and `advance` would require.
+**D1. Drive the node only through the entry points.** The node is built by `new_gated` or `new_from_store`;
+after that every change of it is one call of an entry point, and the calls of one node do not overlap. The host
+does not write through `mut_store`, `mut_prs` or the public fields. Stated as `rn_run_ok` in the theorems:
+`rn_fresh` (the first state is a freshly built node), `rn_call` (each next state is the result of one call),
+`timing_ok` (P1: no overlap); for runs with crashes, `stamps_ok`. raft-rs keeps `RawNode::raft` and `Raft::msgs`
+public, so the compiler does not enforce this.
 
-**Handing a `Ready` back** (the host took a `Ready`, persisted what it carried, and now reports it done)
+**D2. One cluster.** Every node is built with the same set of node ids and the same non-empty initial
+configuration (`cfg0_ok`, `universe() == u` in the theorems), and its own id is not 0 (`new`). A
+configuration-change proposal handed to `step_checked`, `propose_conf_change` or `apply_conf_change` names only
+nodes of that set (`propose_in_universe`). The set is ghost state, so no run-time check can see it. The limit to
+the initial set comes from the scope of the proof; raft-rs allows any node.
 
-1. **`ready_matches`** — the `Ready` handed back is the last one this node gave out, and no message was stepped in
-   between. Asked by `advance_checked`, `advance_append`, `advance_append_async`. raft-rs's documented usage.
-2. **`persist_storage_ok`** — the store now holds what that `Ready` asked to persist: its entries read back as
-   handed out, a snapshot it carried has been applied to the store, and the persisted hard state is the one the
-   node handed out. Asked by `advance_checked`. A property of the storage, so the node cannot check it: this is the
-   clause of the persist contract that stays an assumption.
-3. **`persist_contract`** — premise 2 together with its checkable half (the store ends where the `Ready`'s entries
-   end, with the same term; a pending snapshot is the recorded one). Asked by `advance_append` and
-   `advance_append_async`, the asynchronous interface, which has no checked form; `advance_checked` checks that
-   half itself and asks only for premise 2.
-4. **`snap_records_ok`** — every snapshot the node handed out and has not yet been told is persisted lies at or
-   below the commit index and below the unstable entries. Asked by `advance_append` and `on_persist_ready`. True in
-   every run in which the host reports each `Ready`; `advance_checked` decides it.
-
-**Applying committed entries**
-
-5. **`apply_ok`** — when the host moves the applied index forward, it has already applied every configuration
-   entry up to that index, in log order, through `apply_conf_change_v2`. Asked by `advance_checked`,
-   `advance_apply`, `advance_apply_to`. raft-rs's own contract ("the application must call this when it applies a
-   configuration change").
-6. **`apply_pre`** — the change passed to `apply_conf_change_v2` is the next committed configuration entry not yet
-   applied, has a shape inside the scope (a voter change, a joint entry, a leave) and names nodes of the initial
-   set. raft-rs's contract, plus the scope's limit to the initial node set.
-
-**Messages handed in**
-
-7. **`propose_in_universe`** — a configuration-change proposal handed to `step_checked` names nodes of the initial
-   set. The initial set is ghost state, so the run-time check cannot see it. Introduced by the scope of the proof;
-   raft-rs allows any node.
-8. **`snapshot_ok_ghost`** — a snapshot message handed to `step_checked` carries the snapshot its sender built:
-   beyond what the wire shows (position, term, a configuration), the log prefix it stands for and its
-   configuration are the sender's. The node cannot check the sender's state; when the sender is a verified node
-   and the network delivers only what was sent (E2), the sender's proof supplies it.
-
-**Elections**
-
-9. **`singleton_persisted`** — in a cluster whose only voter is this node, the log is fully persisted before `tick`
-   or `campaign` can elect it. With one voter the node becomes leader on its own vote, with no `Ready` in between,
-   and raft-rs asserts that a new leader's log is persisted.
-
-**Starting and restarting**
-
-10. **`synchronous`** — the store answers reads of entries it holds at once, never "temporarily unavailable". Asked
-    by `new_gated` and `new_from_store`. raft-rs aborts on that answer when it gathers committed entries.
-11. **`restart_cert_ok`** — the store a node restarts from is what its previous incarnation persisted: the hard
-    state, the entries and the configuration are those of a `Ready` that node handed out, and the configured
-    applied index is not past a configuration entry the host has not applied. Asked by `new_from_store`. The host
-    meets it by persisting each `Ready` in order and storing the configuration it applied
-    (`lemma_restart_cert_of_store`); `new_from_store` itself refuses a store no node can have written.
-
-**Arithmetic room**
-
-12. **`index_headroom`** — the last log index is at least two below 2^64. Asked by `propose` and the `advance`
-    family.
-13. **`headroom`** — premise 12, and the term is at least two below 2^64. Asked by `tick` and `campaign`. Both hold
-    in any real run; raft-rs would wrap silently.
-
-Where they come from: 1 to 5, 9 and 10 are raft-rs's own usage rules written down as preconditions; 6 is raft-rs's
-rule narrowed by the scope; 7, 8 and 11 exist because of the proof (the initial node set, the sender's side of a
-snapshot, the certificate a restart resumes from); 12 and 13 are overflow guards. 3 contains 2, and 13 contains
-12.
-
-`coupling.md` §7.4 is the host's contract in prose, twelve items. Three of them are not preconditions of a call
-and so are not among the thirteen: persist before sending (items 1 and 11), which is E5 (§3.3); compact only up
-to the applied index (item 9), which is E8 (§3.3); serve a read only once it is applied (item 12), a usage rule
-no theorem here depends on.
-
-### 3.2 E4: the storage
-
-The `Storage` trait is implemented by the host (in TiKV, on RocksDB). The node calls it through seven contracts;
-their `ensures` are assumed of every implementation. `MemStorage`, in this tree, is verified against them.
+**D3. The storage is reliable.** The `Storage` trait is implemented by the host (in TiKV, on RocksDB). The node
+calls it through seven contracts; their `ensures` are assumed of every implementation. `MemStorage`, in this
+tree, is verified against them.
 
 | Method | Lines | Promises |
 |---|---|---|
@@ -221,82 +132,84 @@ their `ensures` are assumed of every implementation. `MemStorage`, in this tree,
 | `initial_state` | 4 | the stored hard state and configuration |
 | `lemma_index_facts` | 6 | the bounds of a well-formed store, for proofs |
 
-Ten more declarations are the specification functions the contracts are written in (`spec_first_index`,
-`spec_entry_term`, ...): no contract of their own.
+Beside the trait: the store answers reads of entries it holds at once, never "temporarily unavailable"
+(`synchronous`, asked by `new_gated` and `new_from_store`; raft-rs aborts on that answer); the store is well
+shaped when the node is built (`store.wf`, `first_index - 1 == snapshot_index`, a non-empty hard state's commit
+inside the window); and after the host persisted a Ready the store holds what the Ready carried
+(`persist_storage_ok`, asked by `advance_checked`: entries read back as handed out, a carried snapshot applied,
+the hard state the one handed out).
 
-### 3.3 The premises of the theorems (E1, E2, E5, E6, E7, E8)
+**D4. Persist a Ready before handing it back.** The host took a Ready, wrote what it carried (snapshot first,
+then entries, then hard state), and reports it done. Three preconditions of the `advance` family:
 
-These are the contracts no `requires` can carry, because they are about what the host and the network do between
-calls. They are read off the `requires` of the two theorems; every clause of both is listed.
+- `ready_matches`: the Ready handed back is the last one this node gave out, and no message was stepped in
+  between (`advance_checked`, `advance_append`, `advance_append_async`).
+- `persist_contract`: the store ends where the Ready's entries end, with the same term, a pending snapshot is
+  the recorded one, and D3's `persist_storage_ok` holds (`advance_append`, `advance_append_async`;
+  `advance_checked` checks the checkable half itself).
+- `snap_records_ok`: every snapshot the node handed out and has not yet been told is persisted lies at or below
+  the commit index and below the unstable entries (`advance_append`, `on_persist_ready`). True in every run in
+  which the host reports each Ready.
 
-**`theorem_exec_raftrs`** (`exec_bridge.rs`), runs without crashes.
+**D5. Persist before sending.** The host writes a Ready before it sends the Ready's `persisted_messages`, and
+stores a LightReady's commit before it sends the LightReady's messages. A leader's messages in `Ready.messages`
+(`is_persisted_msg == false`) are the exception: they may leave as soon as `ready()` returns them. The send and
+the write both happen in the host, between `ready()` and `advance`, so no entry point can require the order
+itself. It is stated in three places:
 
-| Clause | Reading | Contract |
-|---|---|---|
-| `0 < u.len() <= u64::MAX`, `cfg0_ok` | the cluster is not empty and its initial configuration is a non-empty set of its nodes | E7 |
-| `rn_run_ok`: `rn_fresh(st[0])`, `universe() == u`, `rank(..) == i` | node `i` starts as a freshly built node of the cluster `u` | E1, E7 |
-| `rn_run_ok`: `rn_call(st[c], st[c + 1])` for every `c` | every change of the node is one call of an entry point | E1 |
-| `rn_run_ok`: `timing_ok` (P1) | the calls of one node do not overlap | E1 |
-| `net_ok` (P2, P3) | a message handed to node `i` is addressed to `i`, and some call had handed it out and returned before | E2 |
-| the three `len` equalities | bookkeeping: one run per node | none |
+- `cut_ok`, a premise of `theorem_crash_run`: a crashed node's history is cut at the last Ready whose messages
+  left; the cut is the last persisted Ready, or a later Ready of a node that was leader there and from which only
+  early messages left. A host that sends a follower's vote or acknowledgement before persisting gives a history
+  for which `cut_ok` is false, and the theorem says nothing about that run.
+- the inline clause of `ready`: a node that has just become leader has no Ready with entries or a snapshot still
+  unpersisted (raft-rs's own assertion on a fresh leader, B23).
+- `singleton_persisted` (`tick`, `campaign`): in a cluster whose only voter is this node, the log is persisted
+  before the node can elect itself, since no Ready lies between its vote and its leadership.
 
-**`theorem_crash_run`** (`crash_induct.rs`), runs with crashes and restarts. It is stated over histories: per node
-a sequence of incarnations (the ghost log of each life of the node) and a cut for each crashed one (the last
-Ready whose messages left the node).
+**D6. Apply configuration changes in order.** When the host moves the applied index forward it has already
+applied every configuration entry up to that index, in log order, through `apply_conf_change_v2` (`apply_ok`,
+asked by `advance_checked`, `advance_apply`, `advance_apply_to`). The change passed to `apply_conf_change_v2` is
+the next committed configuration entry not yet applied, has a shape inside the scope (a voter change, a joint
+entry, a leave) and names nodes of the initial set (`apply_pre`). raft-rs's own contract, narrowed by the scope.
 
-| Clause | Reading | Contract |
-|---|---|---|
-| `hists_ok`: `0 < n <= u64::MAX`, `cfg0_ok` | as above | E7 |
-| `hist_ok`: `inc_ok` of every incarnation | each life's log is one the verified node produces. Proved for the port's node at every handler boundary (`Raft::lemma_inc_ok`); that each life is a run of that node is E1 | E1 |
-| `crash_ok`: `cut_ok` | the cut is the last persisted Ready, or a later Ready of a node that was a leader there and from which only early messages left | E5 |
-| `crash_ok`: the next incarnation's log begins with the restart log of the persisted certificate (two clauses) | the restart reads back exactly what the crashed node last persisted | E6 |
-| `crash_ok`: `p_of(h, j) >= rl_of(h, j - 1).len()`; `hists_ok`: `p_of(..) > 0` | a crashed incarnation had persisted a Ready of its own. One that had not sent nothing and is left out of the history: the next life starts from the same store | E6 (a convention of the history, not a duty) |
-| `crash_run_ok`: `stamps_ok` | each node's events are ordered in time (P1 for events) | E1 |
-| `crash_run_ok`: every consumed packet was emitted by an earlier event | P2 and P3 for events | E2 |
+**D7. The range of `advance_apply_to`.** `applied <= idx <= commit_since_index`: a monotone apply, at most up to
+what the node handed out. An inline clause of `advance_apply_to`; raft-rs's `applied_to` contract.
 
-Two differences between the theorems matter for trust. First, `theorem_exec_raftrs` is stated over the nodes'
-real states (`RawNode<T>`), so that the logs are the verified node's is part of the theorem. `theorem_crash_run`
-is stated over logs; that the logs of a real run with restarts are such histories is by `lemma_inc_ok` per life
-plus E5 and E6, and is not itself a theorem. Second, E6 at this level overlaps E3's `restart_cert_ok` (what the
-host passes to `new_from_store`) and E4 (the storage returns what it was given): those two are what make E6 true
-in a real host, but no theorem derives E6 from them.
+**D8. A read's context is not empty.** An inline clause of `read_index`; raft-rs's requirement.
 
-**`theorem_exec_raftrs_compact`** (`compact.rs`), runs in which the host compacts its store between calls. Its
-`requires` is `theorem_exec_raftrs`'s with `rn_call` replaced by `rn_call_h`: before a call the host has left the
-node alone or compacted its store (`rn_host`). One clause is new.
+**D9. Snapshots handed in.** A snapshot message handed to `step_checked` carries the snapshot its sender built:
+beyond what the wire shows (position, term, a configuration), the log prefix it stands for and its configuration
+are the sender's (`snapshot_ok_ghost`). The node cannot check the sender's state; when the sender is a verified
+node and D13 holds, the sender's proof supplies it.
 
-| Clause | Reading | Contract |
-|---|---|---|
-| `rn_host`: `node_compacted` | a compaction changes nothing of the node but the stored window of its log | E1 |
-| `rn_host`: `compact_host_ok` | if the window's start moved, the new start is at or below the applied index and at or below the commit index of the persisted hard state | E8 |
+**D10. Compact only what is applied.** If a compaction moves the start of the stored window, the new start is at
+or below the applied index and at or below the commit index of the persisted hard state (`compact_host_ok`, a
+premise of `theorem_exec_raftrs_compact`, with `node_compacted`: the compaction changes nothing else). A
+compaction is the host's write to its own store, so no entry point can require it. raft-rs states the first half
+as the application's responsibility. Under it a compaction keeps the node's invariant and view
+(`theorem_compact_keeps_wf`). There is no theorem yet for a run with both compaction and crashes.
 
-**E8, compact only what is applied.** raft-rs states it as the application's responsibility ("not attempt to
-compact an index greater than `RaftLog.applied`"; `coupling.md` §7.4 item 9, B42). A compaction is the host's
-write to its own store: the node is not called, so no `requires` can carry the condition and no event of the
-ghost log records it. Under E8 a compaction keeps the node's invariant and view (`theorem_compact_keeps_wf`).
-There is no theorem yet for a run with both compaction and crashes.
+**D11. Restart from what was persisted.** The store a node restarts from is what its previous life persisted:
+the hard state, entries and configuration are those of a Ready that node handed out, and the configured applied
+index is not past a configuration entry the host has not applied (`restart_cert_ok`, asked by
+`new_from_store`; the host meets it by persisting each Ready in order and storing the configuration it applied,
+`lemma_restart_cert_of_store`). In `theorem_crash_run` the same duty is the rest of `crash_ok`: the next life's
+log begins with the restart log of the last persisted Ready. No theorem derives the second form from the first
+and D3; and `theorem_crash_run` is stated over logs, so that a real run with restarts gives such logs rests on
+`Raft::lemma_inc_ok` per life plus D5 and D11, not on a theorem of its own.
 
-**E5, persist before sending.** The host writes a Ready's hard state, entries and snapshot to stable storage
-before it sends the Ready's `persisted_messages`, and stores a LightReady's commit before it sends the
-LightReady's messages. The messages of a leader in `Ready.messages` (`is_persisted_msg == false`) are the
-exception: they may leave as soon as `ready()` returns them (`coupling.md` §7.4 items 1 and 11, row B45′;
-`b45.md`). A host that sends a follower's vote or acknowledgement before persisting the Ready that carries it
-produces a history whose cut is past the persisted position without being a leader's early one; `cut_ok` is
-false for it and the theorem says nothing about that run.
+**D12. Arithmetic room.** The last log index is at least two below 2^64 (`index_headroom`: `propose`, the
+`advance` family); also the term (`headroom`: `tick`, `campaign`); four bounds on `Config` and
+`term < u64::MAX` in `new`; `next_id < u64::MAX` in `read_index`. All hold in any real run; raft-rs would wrap
+silently.
 
-### 3.4 The inline clauses of the entry points
+**D13. The network.** Every message handed to a node is addressed to it, and some call of some node had handed
+it out and returned before (`net_ok`, P2 and P3; for runs with crashes the second conjunct of `crash_run_ok`).
+Loss, duplication and reordering are allowed.
 
-The thirteen of §3.1 are the *named* predicates. Six entry points also carry clauses written inline, which the
-count of names misses. All of them:
-
-| Entry point | Clause | Reading | Duty |
-|---|---|---|---|
-| `new` | `config.id != 0` | the node has an id | D2 |
-| `new` | `max_inflight_msgs <= usize::MAX / 2`, `election_tick <= usize::MAX / 2`, `applied < u64::MAX`, `hard_state.term < u64::MAX` | room for the counters | D12 |
-| `new`, `new_from_store` | `first_index - 1 == snapshot_index`; a non-empty hard state's commit lies inside the stored window | the store is well shaped | D3 |
-| `ready` | a node that has just become leader has no Ready with entries or a snapshot still unpersisted | raft-rs's own assertion on a fresh leader (B23); holds when the host persisted before sending the vote requests | D5 |
-| `advance_apply_to` | `applied <= idx <= commit_since_index` | a monotone apply, at most up to what was handed out | D7 |
-| `read_index` | the context is not empty; as a leader, `next_id < u64::MAX` | raft-rs's requirement; room for the id | D8, D12 |
+**D14. Serve a read only once it is applied.** A `ReadState { index, .. }` means the read may be served at
+`index`; the host answers it from its state machine only after applying up to `index`. raft-rs's documented
+usage. No formal statement: the application's state is not in the model and no theorem here depends on it.
 
 ## 4. Scope
 
@@ -311,16 +224,15 @@ Generated, from `docs/ghost-log/raftrs/audit-surface.md` (regenerate with the tw
 `theory/library-audit.md` §5):
 
 - T2 to T5, T6's total, the scope: the category table and "The trusted items by kind".
-- E4: the "Host contracts" table; lines are the declarations' spans in the VIR.
+- D3's table of storage methods: the "Host contracts" table; lines are the declarations' spans in the VIR.
 
 Computed for this document from the same VIR dump, not yet part of the generated index:
 
-- E3's thirteen: the names in the `requires` of the entry points other than `new`, `step`, `advance` and the
-  three outside the gate, without `wf` and the four storage accessors `new_from_store` names.
 - T5's split of the platform items into protobuf, std and error text (by file).
 
-From reading, not from a tool: §3.3 (the clauses of the two theorems' `requires` and their unfoldings), T6's last column, the readings of the thirteen premises in §3.1 and where each comes from (from
-their definitions, doc comments and `coupling.md` §5), the readings of the storage contracts, and T7.
+From reading, not from a tool: the fourteen duties of §3 and the check that they are complete (the entry points'
+`requires` in `raw_node.rs`, the `Storage` trait, the three theorems' premises and their unfoldings,
+`coupling.md` §7.4), T6's last column, and T7.
 
-Not covered here: the composition's own premises beyond P1 to P3 (the shared universe and initial configuration,
-`composition.md` §3 item 2) where they go beyond E7, and the premises of `theorem_exec_raftrs_app` (the applications' form of `theorem_exec_raftrs`).
+Not covered here: the premises of `theorem_exec_raftrs_app` (the applications' form of `theorem_exec_raftrs`)
+beyond those of `theorem_exec_raftrs`.
