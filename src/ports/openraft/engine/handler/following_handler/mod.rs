@@ -76,6 +76,7 @@ impl FollowingHandler<'_>
     pub(crate) fn append_entries(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, prev_log_id: Option<LogIdOf>, mut entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)
         requires
             state.wf(), leader_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,
+            state.probe_ok(), state.log_ids.last_index_view() < u64::MAX,   // [contract audit, S row 27] (`truncate_logs`) the log's leaders do not decrease; the last index has room
             // [B row] the entries follow `prev` consecutively and ascend; the leader's vote is at least the accepted io's; a prev below the commit is at most the committed id (S4)
             entries.len() > 0 ==> entries[0].log_id_spec().index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&prev_log_id),
             forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(entries[i]).log_id_spec(), &entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater),
@@ -180,7 +181,9 @@ impl FollowingHandler<'_>
         output: &mut EngineOutput,
         prev_log_id: Option<&LogIdOf>,
     ) -> (r: Result<(), RejectAppendEntries>)
-        requires state.wf(), match prev_log_id {
+        requires state.wf(),
+            state.probe_ok(), state.log_ids.last_index_view() < u64::MAX,   // [contract audit, S row 27] (`truncate_logs`) the log's leaders do not decrease; the last index has room
+            match prev_log_id {
             None => true,
             // [B row, S4] a prev below the local commit index is at most the committed id; a conflicting prev lies above the purged prefix and the committed membership
             Some(p) => (p.index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(*p), &state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal))
@@ -295,6 +298,7 @@ impl FollowingHandler<'_>
     fn truncate_logs(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, since: u64)
         requires
             state.wf(),
+            state.probe_ok(), state.log_ids.last_index_view() < u64::MAX,   // [contract audit, S row 27] the log's leaders do not decrease; the last index has room
             // [B row] a truncation point lies above the purged prefix and above the committed membership entry
             since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.purged),
             since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*state.membership_state.committed).log_id),
@@ -323,7 +327,20 @@ impl FollowingHandler<'_>
         let after = state.prev_log_id(since);
 
         state.log_ids.truncate(since);
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(27, state.wf()); }   // [O3, S row 27] truncating the log keeps the state invariant (the new last id is an earlier key's leader at a lower index; proved with O4's log view)
+        proof {   // [O3, S row 27, proved 2026-12-05] truncating the log keeps the state invariant: the new last id is an id held before, at a lower index, so its leader is at most the old last's (`probe_ok`), which is at most the vote
+            reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(crate::ports::openraft::coupling::view::probe_ok_of);
+            crate::ports::openraft::coupling::view::lemma_at_view_last(old(state).log_ids);
+            crate::ports::openraft::coupling::view::lemma_at_view_last(state.log_ids);
+            crate::ports::openraft::coupling::view::lemma_at_view_beyond(old(state).log_ids);
+            if let Some(x) = state.log_ids.last_spec() {
+                let l = old(state).log_ids.last_spec().unwrap();
+                assert(state.log_ids.at_view(x.index as int) == Some(x));
+                assert(old(state).log_ids.at_view(x.index as int) == Some(x));
+                assert(old(state).log_ids.at_view(l.index as int) == Some(l));
+                if x.index < l.index { assert(crate::ports::openraft::coupling::quorum::p_ge(old(state).log_ids.at_view(l.index as int).unwrap().leader_id, old(state).log_ids.at_view(x.index as int).unwrap().leader_id)); }
+                crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&state.vote.data.leader_id), l.leader_id, x.leader_id);
+            }
+        }
         output.hand_store(&*state, Command::TruncateLog { after }, Ghost(*old(state)));   // [port, OCH-2]
 
         let changed = state.membership_state.truncate(since);
@@ -419,6 +436,7 @@ impl FollowingHandler<'_>
         requires
             state.wf(),
             leader_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,   // [O4-5] the leader's vote is the (committed) vote
+            state.probe_ok(), state.log_ids.last_index_view() < u64::MAX,   // [contract audit, S row 27] (`truncate_logs`) the log's leaders do not decrease; the last index has room
             // [B rows] the snapshot's last id is not beyond the installing leader's vote and lies above the local commit's index; the leader's vote is at least the accepted io's; the cursors do not go backwards; the same log id carries the same membership
             match snapshot.meta.last_log_id { None => true, Some(s) =>
                 <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s.leader_id, &crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader_vote.leader_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)

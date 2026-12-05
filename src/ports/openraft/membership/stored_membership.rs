@@ -118,12 +118,16 @@ where
     }
 
     /// Returns an Iterator of all learner node ids. Voters are not included.
-    pub(crate) fn learner_ids(&self) -> Vec<NID> {
+    pub(crate) fn learner_ids(&self) -> (r: Vec<NID>)
+        ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<NID>() ==> forall|i: int| 0 <= i < r@.len() ==> self.membership.nodes@.contains_key(#[trigger] r@[i]),   // [contract audit, B row 13]
+    {
         self.membership.learner_ids()
     }
 
     /// Get the node (either voter or learner) by node id.
-    pub fn get_node(&self, node_id: &NID) -> Option<&N> {
+    pub fn get_node(&self, node_id: &NID) -> (r: Option<&N>)
+        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> (r is Some <==> self.membership.nodes@.contains_key(*node_id)),   // [contract audit, B row 13]
+    {
         self.membership.get_node(node_id)
     }
 
@@ -170,6 +174,10 @@ where
     fn is_quorum<'a, I: Iterator<Item = &'a NID> + Clone>(&self, ids: I) -> bool {
         self.membership.is_quorum(ids)
     }
+
+    open spec fn ids_spec(&self) -> Set<NID> { self.membership.ids_spec() }   // [contract audit, B row 51]
+
+    open spec fn ids_cond() -> bool { <Membership<NID, N> as QuorumSet>::ids_cond() }   // [contract audit, B row 51]
 
     fn ids(&self) -> BTreeSet<NID> {
         self.membership.ids()

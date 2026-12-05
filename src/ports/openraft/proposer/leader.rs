@@ -111,6 +111,7 @@ where
             && self.progress.inv()   // [O4-3] the replication progress's quorum invariant (O4-Q)
             && self.clock_progress.inv()   // [O4-7] the read clock's quorum invariant (O4-Q)
             && self.ends_ok()   // [contract audit, B row 14]
+            && (QS::ids_cond() ==> self.clock_progress.voters_ok())   // [contract audit, B row 51] the read clock's voters are its quorum set's
     }
 
     /// [contract audit, B row 14] Every progress entry's search window ends at most one past this leader's last log
@@ -138,6 +139,7 @@ where
             r.noop_log_id.leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id),
             forall|t: int| 0 <= t < r.clock_progress.entries@.len() ==> (#[trigger] r.clock_progress.entries@[t]).val is None || r.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id),   // [O4-7] a new leader's clock: only its own ([O8-3d] per entry, a learner's too)
             match last_leader_log_ids { None => r.noop_log_id.index == 0, Some(l) => if l.committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id) { r.noop_log_id.index == l.first } else { r.noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(l.last) } },
+            QS::ids_cond() ==> crate::ports::openraft::coupling::quorum::ids_from(r.progress.entries@, r.progress.quorum_set.ids_spec(), learner_ids@),   // [contract audit, B row 13] every entry is a voter's or a given learner's
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); reveal(ends_le); }
         let cl_id = vote.committed_leader_id();
@@ -176,7 +178,9 @@ where
         let last_log_id = match last_ref { Some(r) => Some(r.into_log_id()), None => None };
 
         proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id(); }   // [O4-3]
-        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| -> (e: ProgressEntry) ensures e.id == id, e.matching is None, e.data.searching_end == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&last_log_id) {   // [O4-3, T3] the closure's contract: a fresh entry matches nothing
+        let learner_ids_c = learner_ids.clone();   // [contract audit, T3] the copy named for its proof (B row 13)
+        proof { assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {} assert(learner_ids_c@ =~= learner_ids@); }   // [contract audit, B row 13] a copy of the learners
+        let progress = VecProgress::new(quorum_set.clone(), learner_ids_c, |id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| -> (e: ProgressEntry) ensures e.id == id, e.matching is None, e.data.searching_end == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&last_log_id) {   // [O4-3, T3] the closure's contract: a fresh entry matches nothing
             let stream_id = StreamId::new(id_gen.next_id());
             ProgressEntry::empty(id, stream_id, last_log_id.next_index())
         });
@@ -291,7 +295,7 @@ where
     pub(crate) fn update_clock(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, sending_time: InstantOf) -> Option<InstantOf>
         requires exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target,
         ensures self.progress == old(self).progress, self.committed_vote == old(self).committed_vote, self.last_log_id == old(self).last_log_id, self.noop_log_id == old(self).noop_log_id, self.transfer_to == old(self).transfer_to,
-            old(self).wf() ==> self.wf(),   // [O4-7] only the clock progress moves
+            old(self).wf() ==> self.wf(),   // [O4-7] only the clock progress moves ([contract audit, B row 51] its voters' ids stay)
             self.clock_progress.quorum_set == old(self).clock_progress.quorum_set,   // [O4-7]
             // [O4-7] every clock entry after is one before, or this leader's or the target's, set to `sending_time` ([O8-3d] per entry, a learner's too)
             forall|t: int| 0 <= t < self.clock_progress.entries.len() ==> old(self).clock_progress.entries@.contains(#[trigger] self.clock_progress.entries@[t])
@@ -302,7 +306,14 @@ where
         self.clock_progress.increase_to(&leader_node_id, Some(sending_time));
         let ghost c1 = self.clock_progress;   // [O8-3d]
 
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(22, exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target); }   // [O3, B row 22]
+        proof {   // [O3, S row 22; contract audit, proved 2026-12-05] the first increase keeps every id (`ids_kept`), the target's too
+            let i = choose|i: int| 0 <= i < old(self).clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&old(self).clock_progress.entries[i]) == *target;
+            assert(old(self).clock_progress.entries@[i] == old(self).clock_progress.entries[i]);
+            reveal(crate::ports::openraft::coupling::quorum::ids_kept);
+            assert(crate::ports::openraft::coupling::quorum::has_id(c1.entries@, *target));
+            let j = choose|j: int| 0 <= j < c1.entries@.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&c1.entries@[j]) == *target;
+            assert(crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[j]) == *target);
+        }
         let r = *self   // [O8-3d, T3] the result named: the per-entry clause is proved after the second increase
             .clock_progress
             .increase_to(target, Some(sending_time))
@@ -378,8 +389,10 @@ where
     }
 
     /// Return whether this leader alone constitutes a quorum.
-    pub(crate) fn is_self_quorum(&self) -> bool
+    pub(crate) fn is_self_quorum(&self) -> (r: bool)
         requires self.clock_progress.voter_count <= self.clock_progress.entries.len(),
+        ensures r == (self.clock_progress.voter_count == 1   // [contract audit, B row 51] one voter, this leader
+            && crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries@[0]) == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.committed_vote.leader_id)),
     {
         if self.clock_progress.voter_count() != 1 {
             return false;

@@ -84,21 +84,21 @@ the carrier.
 |---|---|---|---|---|---|
 | 1 | B | a snapshot purge past the log's end lies above the last log id | **violated: N1** | **violated: N1** | §6.1, **checked** |
 | 2 | B | the policy purge target is at or above the scheduled one | **violated** | holds | Engine bug fixed by d3e8d70e (2026-10-18), **checked** |
-| 3 | B | the log holds an id at `purge_end - 1` | scope restriction | same | `purge_batch_size >= 1`; `validate` accepts 0 (N2) |
+| 3 | B | the log holds an id at `purge_end - 1` | scope restriction | same | `purge_batch_size >= 1`; `validate` accepts 0 (N2); **proved** 2026-12-05 (§9), with no configuration premise |
 | 4 | B | a membership entry from the leader lies above the effective one | derived from F-O1 | same | §6.8 |
 | 5 | B | the snapshot-conflict cut is at or above the purged prefix and the committed membership | derived from F-O4 | holds | §6.8 |
 | 6, 7 | B | snapshot io ≥ accepted io; snapshot ≥ apply and snapshot cursors | discharged | discharged | `following_handler/mod.rs` |
 | 8 | B | a snapshot membership with the committed id is the committed membership | derived from F-O2 | holds | §6.8 |
 | 9 | B | `append_membership` runs on a leader in its membership | **violated** | **violated** (asserts removed) | #2169, #2196; now finding row 5, **checked** |
 | 10 | B | the leader's new membership entry lies above the effective one | holds | holds | the entry goes at last + 1 |
-| 11, 22, 27 | S | progress updater keeps ids; clock reorder keeps ids; truncation keeps `wf` | holds | holds | structural |
+| 11, 22, 27 | S | progress updater keeps ids; clock reorder keeps ids; truncation keeps `wf` | holds | holds | structural; 11 **proved** 2026-10-31, 22 and 27 **proved** 2026-12-05 (§9) |
 | 12, 21 | B | the commit rule (leader; follower) | holds | holds | `min` with the accepted id keeps the follower's commit in its own log even under F-O1 |
-| 13 | K | every progress target is a node of the effective membership | holds | holds (default `Membership`) | the membership type is pluggable on main |
+| 13 | K | every progress target is a node of the effective membership | holds | holds (default `Membership`) | the membership type is pluggable on main; **proved** 2026-12-05 for the port's `Membership` (§9) |
 | 14, 15, 16 | B | `searching_end` ≤ next index; `next_send` non-empty; matching moves the right way | holds | holds | #2120's fix predates the pin |
-| 17 | K | a client batch holds at most one membership entry | holds | holds | callers build only `Payload::normal` |
+| 17 | K | a client batch holds at most one membership entry | holds | holds | callers build only `Payload::normal`; 2026-12-05 a precondition of the write path, no longer a call (§9) |
 | 18 | K | the quorum-loss probe interval is non-zero | scope restriction | same | `Raft::new` never calls `Config::validate` |
 | 19, 20 | B | the log has an id at the purge index; the purge target is at or above the scheduled one | **violated** | holds | the #2177/#2222 restart state |
-| 23 | K | voters are nodes of the membership | holds | holds | |
+| 23 | K | voters are nodes of the membership | holds | holds | **proved** 2026-12-05 (§9) |
 | 24 | B | a pre-vote winner is still a member | holds | holds | |
 | 25, 26 | B | a conflict lies above the purged prefix and the committed membership; the batch continues the truncated log | derived from F-O1 | same | §6.8 |
 
@@ -123,7 +123,7 @@ the carrier.
 | K48 | K | ReadIndex and a monotone clock | scope restriction (LeaseRead) | same | there is no default; the caller picks per read |
 | K49 | K | the credited time is the answered RPC's | violated (F-O3) | violated (F-O3) | #2246 |
 | K50, K52, K53, K57, K58 | K | read queue; commit channel; log reader; one leader state per request; heartbeat shape | holds | holds | main's new `.await` in `next_request` comes after the request is built |
-| B51 | B | a self quorum means a one-node universe | **false, upstream correct** | same | §6.4, fixed |
+| B51 | B | a self quorum means a one-node universe | **false, upstream correct** | same | §6.4, fixed; **proved** 2026-12-05 (§9) |
 | K54 | K | `get_membership`: the committed one is the earlier of the last two | **too narrow** | same | §6.5, fixed |
 | B55, B56 | B | the proposed membership is well formed; its quorums meet the active one's | holds (K1 aside) | holds for the default type | |
 | B59 | B | the leader's cluster commit lies within its local commit | derived (F-O1, leader variant) | same | |
@@ -220,8 +220,8 @@ acknowledgement is a quorum, stays true.
 Restated as `self_conf`: the active configuration is this node, and the outgoing one is empty or this node.
 `lemma_self_quorum` reads it (351dd942).
 
-It is still trusted, because no `VecProgress` invariant yet ties `voter_count` and the first entries to the quorum
-set's voters.
+It was still trusted, because no `VecProgress` invariant tied `voter_count` and the first entries to the quorum
+set's voters. Proved on 2026-12-05 with such an invariant, `voters_ok` (§9).
 
 ### 6.5 K54: restarts after an applied membership change
 
@@ -307,7 +307,7 @@ The touched modules verify (95 + 244 items, 0 errors, 0 trigger notes).
 - **N1 (F-O5):** decide on reporting (witnessed; no upstream issue).
 - **The 25 trusted O3 rows:** discharge each by adding its fact to the handler's precondition and proving it at the
   carrier from `inv`, as the coupling already argues for rows 4, 21 and 25–27.
-- **B51:** a `VecProgress` invariant would let the row be proved.
+- ~~**B51:** a `VecProgress` invariant would let the row be proved.~~ Done 2026-12-05 (§9).
 - **K13c:** list it as a third lossy window, or widen `LRestart` to an applied prefix.
 - **K53:** the split above.
 - **A K row for the host's writes to Engine cursors.**
@@ -407,9 +407,68 @@ S row 34 (the updater at the acknowledgement site) is proved the same way. One l
 split into three `assert ... by {}` queries (no rlimit change). Whole crate 7,217 verified, 0 errors, 0 trigger
 notes (verus-1018).
 
-**Status of the 27 O3 rows (2026-10-31; row 9 updated 2026-11-02):**
-- **Proved:** 2 (with the ported fix), 6, 7, 10, 11, 12, 14, 15, 16, 19, 20, 21.
+**Rows 22, 23 and B51: proved (2026-12-05).** Rows 23 and B51 each needed an invariant that upstream checks and the
+port never stated; row 22 needed a postcondition.
+
+- **Row 23** (a voter is a node of the membership). `mem_wf` gains `voters_noded`: upstream's `ensure_voter_nodes`,
+  the third check of `Membership::ensure_valid`. Every membership the invariant holds is `mem_wf`, so
+  `RaftState::lemma_voter_member` gives the row for the effective membership. The three calls are gone:
+  - the election reads its own `is_voter_in_effective_or_committed` check, which now has a postcondition;
+  - `VoteHandler::accept_vote`, `update_vote` and `update_internal_server_state` take `voter_noded(config.id)`, and
+    the Engine's callers prove it from the invariant (`lemma_inv_voter_member`).
+
+  The inputs that hand in a membership now state the check as well, since they say `mem_wf`: K rows 36 and 47 (a
+  membership entry or a snapshot's membership from the network), K row 54 (the restart's rebuilt memberships) and
+  B row 55 (the proposed membership; upstream's `change_membership` builds it through `ensure_valid`).
+- **B51** (a single voter: the active configuration is this node, the outgoing one empty or this node).
+  - `QuorumSet` gains `ids_spec`, its voters as a set, and `ids` is specified against it. The two `ids` loops got
+    iterator labels for their invariants (T3, `port-audit.md` §23).
+  - `VecProgress::voters_ok`: the voter prefix holds exactly the quorum set's voters. `Leader::wf` requires it of
+    the read clock. `new` and `upgrade_quorum_set` establish it: a fresh entry carries the id it is made for, and
+    the sort is a permutation. `update_at` and `increase_to` keep it: a rotation stays within the prefix.
+  - `is_self_quorum` is specified. `Engine::lemma_self_conf` derives `self_conf` from it: the one voter is the
+    quorum set's only voter; the quorum set is a copy of the effective membership (`qs_inv`); that membership's
+    configurations are non-empty (`mem_wf`); so each of them is this node alone.
+- **Row 22** (the read clock keeps the target's entry when the leader's own entry moves). `update_at` and
+  `increase_to` now ensure `ids_kept`: every id before is the id of an entry after. A rotation keeps every entry
+  (`lemma_rotated_members_all_back`); setting a progress keeps the ids in place. `update_clock` reads it after its
+  first increase.
+
+**Rows 3, 13, 17 and 27: proved (2026-12-05).** Same day, same branch.
+
+- **Row 3** (the log holds an id at `purge_end - 1`). `update_snapshot` now says that a `true` answer leaves a
+  snapshot id (`None` is below every id, so only a newer, real id replaces the old one). `calc_purge_upto` and
+  `schedule_policy_based_purge` require the state's invariant parts `snap_in` and `has_room` and that snapshot id.
+  The index then lies at or past the purged id (the batch check) and at or below the snapshot, which the log holds
+  or has purged (`low_in`). No configuration premise is needed: with `purge_batch_size = 0` the batch check still
+  keeps the index at or past the purged id. The N2 underflow (`purge_end - 1` in the assertion's message) is never
+  evaluated, since the assertion is proved.
+- **Row 13** (every progress target is a node of the effective membership). `rebuild_replication_streams` requires
+  `entries_noded` of the leader's progress, and `get_node` and `learner_ids` are specified. The progress is built
+  in one place, `VecProgress::new_from`, which now ensures `ids_from`: every entry carries a voter id of the quorum
+  set or one of the learner ids it was given (its learner loops got iterator labels, T3). The three callers each
+  show the targets are nodes:
+  - `RaftState::new_leader` and `rebuild_progresses` count a copy of the effective membership and pass its learners;
+    the effective membership's voters are nodes (`voters_noded`, row 23's clause, from the invariant through
+    `lemma_inv_voter_member`, or after a membership append from B row 55's `mem_wf`).
+  - `establish_leader` builds the leader from the candidate. `candidate_wf` gains a clause: the candidate's learners
+    are nodes of the membership it counts. `new_candidate` establishes it; `grant_by` now says it leaves the
+    learners alone.
+- **Row 17** (a client batch holds at most one membership entry) is now a precondition of
+  `LeaderHandler::leader_append_entries` and of `CoreProtocol::write_entries`, the loop invariant it already was. The
+  callers in `verus!` pass a single payload; `Node::write_entries` is outside `verus!`, so its host bears the clause.
+  The row is now a K row at the client boundary.
+- **Row 27** (truncating the log keeps the state invariant). `truncate_logs` and its three callers (`append_entries`,
+  `ensure_log_consecutive`, `install_full_snapshot`) require `probe_ok` and room below `u64::MAX`; the Engine has both
+  from the invariant (`lemma_inv_probe_ok`, `has_room`). After the cut, the last id is one the log held before, at
+  a lower index, so its leader is at most the old last id's (`probe_ok`'s leader order), which is at most the vote.
+
+Whole crate: see the gate entry below.
+
+**Status of the 27 O3 rows (2026-10-31; row 9 updated 2026-11-02, rows 3, 13, 17, 22, 23 and 27 2026-12-05):**
+- **Proved:** 2 (with the ported fix), 3, 6, 7, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 27. Row 17 is a K row
+  at the client boundary (a precondition of the write path).
 - **Gone:** row 1 (F-O5's fix removed the assertion it served); row 9, which had become finding row 5, deleted with
   upstream's fix #2196 for #2169, ported (`fixes.md`).
-- **Still trusted:** 3, 4, 5, 8, 13, 17, 18, 22–27.
+- **Still trusted:** 4, 5, 8, 18, 24, 25, 26.
 

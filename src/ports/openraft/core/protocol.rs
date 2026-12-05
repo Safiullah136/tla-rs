@@ -212,7 +212,7 @@ impl CoreProtocol
             tx.send(Ok(linearizer)).ok();
             proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now, self.engine.state.gview())); }   // [O4-7, K row 48] no clock entry is past now
             self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(now));   // [O4-7] LReadRequest
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.self_conf()); self.engine.lemma_self_quorum(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1); }   // [O4-7, B row 51, restated 2026-10-31] a single voter: the active configuration is this node
+            proof { self.engine.lemma_self_conf(); self.engine.lemma_self_quorum(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1); }   // [O4-7, B row 51, proved 2026-12-05] a single voter, this leader: the active configuration is this node (`lemma_self_conf`, from `voters_ok`)
             self.engine.ghost_read_answer(Ghost(crate::protocol::RaftOR::ghost_log::replay(self.engine.state.glog()).pending_reads.len() - 1));   // [O4-7] LReadAnswer at once
             return;
         }
@@ -463,6 +463,9 @@ impl CoreProtocol
         requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*self.engine.state.membership_state.effective).log_id == (*self.engine.state.membership_state.committed).log_id,   // [O8-3d] a membership payload comes after `ensure_committed` (`change_membership`, `append_membership`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause
+            // [K row 17, 2026-12-05] a client batch holds at most one membership payload (the host builds client writes as
+            // normal payloads; the two membership paths below pass one payload)
+            forall|k1: int, k2: int| #![trigger payloads@[k1], payloads@[k2]] 0 <= k1 < k2 < payloads@.len() && payloads@[k1] is Membership ==> !(payloads@[k2] is Membership),
         ensures crate::protocol::ghost_log_io::recvd_same(old(self).engine.output.grecvd@@, self.engine.output.grecvd@@),   // [A24] nothing handed in
             crate::protocol::ghost_log_io::sent_same(old(self).engine.output.gsent@@, self.engine.output.gsent@@),   // [A24] IOMatch at the step: nothing handed out
             crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),

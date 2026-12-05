@@ -70,6 +70,7 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
         ensures state.gs == old(state).gs, state.io_state.log_progress.flushed == old(state).io_state.log_progress.flushed /* [OCH-12] */, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.purge_upto == old(state).purge_upto, r ==> state.snapshot_meta == meta, !r ==> *state == *old(state), old(state).wf() ==> state.wf(),
             *state == (RaftState { snapshot_meta: state.snapshot_meta, ..*old(state) }),   // [O4-5]
             !r ==> !crate::ports::openraft::coupling::quorum::p_gt(meta.last_log_id, old(state).snapshot_meta.last_log_id),   // [O4-5] not above the current snapshot
+            r ==> state.snapshot_meta.last_log_id is Some,   // [contract audit, B row 3] a newer snapshot is one (`None` is below every id)
     {
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::info!("update_snapshot: {:?}", meta);
@@ -84,6 +85,7 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
             return false;
         }
 
+        proof { broadcast use vstd::laws_cmp::group_laws_cmp; }   // [contract audit, B row 3] `None` is at most anything
         state.snapshot_meta = meta;
 
         true

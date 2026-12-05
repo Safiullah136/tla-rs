@@ -41,6 +41,7 @@ impl<'x> EstablishHandler<'x>
                 && (*l).progress.quorum_set == candidate.quorum_set
                 && (*l).clock_progress.quorum_set == (*l).progress.quorum_set   // [O4-7]
                 && (forall|j: int| 0 <= j < (*l).progress.entries@.len() ==> (#[trigger] (*l).progress.entries@[j]).matching is None)   // [O4-3] its voters match nothing ([O8-3d] its learners too)
+                && crate::ports::openraft::coupling::quorum::ids_from((*l).progress.entries@, <LeaderQuorumSet as crate::ports::openraft::quorum_set::QuorumSet>::ids_spec(&(*l).progress.quorum_set), candidate.learner_ids@)   // [contract audit, B row 13] every entry is a voter's or one of the candidate's learners
                 && (*l).noop_log_id.leader_id == candidate.vote.leader_id   // [O4-7] the blank entry
                 && match candidate.last_log_id { None => (*l).noop_log_id.index == 0, Some(x) => if x.leader_id == candidate.vote.leader_id { (*l).noop_log_id == x } else { (*l).noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(x.index) } }),
             !r ==> *leader == *old(leader),
@@ -64,7 +65,7 @@ impl<'x> EstablishHandler<'x>
             }
         }
 
-        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); }   // [O4-3]
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); broadcast use vstd::laws_cmp::group_laws_cmp; assert(<LeaderQuorumSet as crate::ports::openraft::quorum_set::QuorumSet>::ids_cond()); }   // [O4-3]; [contract audit, B row 13] the ids' order and copy
         let new_leader = candidate.into_leader();
         *leader = Some(Box::new(new_leader));
 

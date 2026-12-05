@@ -139,6 +139,7 @@ impl Engine
     pub(crate) fn new_candidate(&mut self, vote: VoteOf)   // [O3, T3] no `&mut` return (it has no contract): callers read `self.candidate`
         ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.pre_candidate == old(self).pre_candidate, self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf() && c.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] an empty tally
             self.candidate matches Some(c) && crate::ports::openraft::coupling::member::mem_same(*c.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(self.state)) && c.quorum_set == c.progress.quorum_set,   // [O8-3c] the effective membership (was static voters, boundary row 30)
+            self.candidate matches Some(c) && (forall|i: int| 0 <= i < c.learner_ids@.len() ==> (*c.quorum_set).nodes@.contains_key(#[trigger] c.learner_ids@[i])),   // [contract audit, B row 13] the learners are the membership's nodes
     {
         let now = crate::ports::openraft::shims::verus_glue::now();
         let last_log_id = self.state.last_log_id().cloned();
@@ -154,6 +155,7 @@ impl Engine
             self.state.progress_id_gen.clone(),
         ));
         proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); }   // [O8-3c] the candidate counts the effective membership (boundary row 30 retired)
+        proof { assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {} }   // [contract audit, B row 13] the learners are the membership's nodes
 
     }
 
@@ -1492,6 +1494,15 @@ impl Engine
             return
         }
 
+        proof {   // [contract audit, B row 13] the new leader's entries are the effective membership's voters (a copy of it counts the votes) or the candidate's learners (its nodes)
+            let c = pre.candidate.unwrap();
+            let l = self.leader.unwrap();
+            assert(crate::ports::openraft::coupling::member::mem_same(crate::ports::openraft::coupling::member::qs_mem(c.quorum_set), crate::ports::openraft::coupling::member::eff_mem(pre.state)));
+            assert forall|i: int| 0 <= i < c.learner_ids@.len() implies crate::ports::openraft::coupling::member::eff_mem(pre.state).nodes@.contains_key(#[trigger] c.learner_ids@[i]) by {
+                assert(crate::ports::openraft::coupling::member::qs_mem(c.quorum_set).nodes@.contains_key(c.learner_ids@[i]));
+            }
+            crate::ports::openraft::coupling::member::lemma_ids_from_noded(l.progress.entries@, crate::ports::openraft::coupling::member::qs_mem(l.progress.quorum_set), c.learner_ids@, crate::ports::openraft::coupling::member::eff_mem(pre.state));
+        }
         // [O4] (ghost) the election is won: LBecomeLeader
         proof { pre.lemma_tally_quorum(); }   // [O4-Q] the tally's quorum is the spec's majority
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(31, pre.state.log_ids.last_spec() is Some); }   // [O4, boundary row 31] the winner holds a log
@@ -1834,6 +1845,7 @@ impl Engine
                 &&& c.last_log_id == state.log_ids.last_spec()
                 &&& crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&c.vote.leader_id) == id
                 &&& (state.membership_state.contains_spec(id) || (*state.membership_state.committed).membership.is_voter_spec(id))   // the campaigner is a member (openraft elects only a voter of the effective or committed membership)
+                &&& forall|i: int| 0 <= i < c.learner_ids@.len() ==> (*c.quorum_set).nodes@.contains_key(#[trigger] c.learner_ids@[i])   // [contract audit, B row 13] the learners are nodes of the membership counted
                 &&& match state.log_ids.last_spec() { None => true, Some(l) => crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&c.vote.leader_id), &l.leader_id)) }
             }
         }

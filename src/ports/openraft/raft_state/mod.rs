@@ -602,6 +602,7 @@ impl RaftState
             r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7] the read clock counts the same voters
             crate::ports::openraft::coupling::member::mem_same(*r.progress.quorum_set, crate::ports::openraft::coupling::member::eff_mem(*self)),   // [O8-3c] the leader counts the effective membership
             forall|t: int| 0 <= t < r.clock_progress.entries@.len() ==> (#[trigger] r.clock_progress.entries@[t]).val is None || r.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id),   // [O4-7] a new clock: only the leader own ([O8-3d] per entry)
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*self)) ==> crate::ports::openraft::coupling::member::entries_noded(r.progress.entries@, crate::ports::openraft::coupling::member::eff_mem(*self)),   // [contract audit, B row 13] every entry is one of the effective membership's nodes
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let em = self.membership_state.effective().membership();
@@ -609,13 +610,22 @@ impl RaftState
         let last_leader_log_ids = self.log_ids.by_last_leader();
         proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); }   // [O4-7]
 
-        Leader::new(
+        let learners = em.learner_ids();   // [contract audit, T3] the argument named for its proof (B row 13)
+        let r = Leader::new(   // [contract audit, T3] the result named for its proof (B row 13)
             self.vote_ref().to_committed(),
             Arc::new((*em).clone()),
-            em.learner_ids(),
+            learners,
             last_leader_log_ids,
             self.progress_id_gen.clone(),
-        )
+        );
+        proof {   // [contract audit, B row 13] the voters are a copy of the effective membership's, the learners its nodes
+            broadcast use vstd::laws_cmp::group_laws_cmp;
+            assert(<LeaderQuorumSet as crate::ports::openraft::quorum_set::QuorumSet>::ids_cond());
+            if crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(*self)) {
+                crate::ports::openraft::coupling::member::lemma_ids_from_noded(r.progress.entries@, crate::ports::openraft::coupling::member::qs_mem(r.progress.quorum_set), learners@, crate::ports::openraft::coupling::member::eff_mem(*self));
+            }
+        }
+        r
     }
 
     /// Build a ForwardToLeader error that contains the leader id and node it knows.

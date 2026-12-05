@@ -1593,8 +1593,10 @@ impl Engine {
     pub(crate) proof fn lemma_inv_voter_member(&self, id: u64)
         requires self.inv_g1(),
         ensures self.state.voter_noded(id),
+            crate::ports::openraft::coupling::member::voters_noded(crate::ports::openraft::coupling::member::eff_mem(self.state)),   // [contract audit, B row 13]
     {
         self.state.lemma_voter_member(id, self.state.gview());
+        self.state.lemma_eff_voters_noded(self.state.gview());
     }
 
     /// [contract audit, B row 15] The invariant gives `probe_ok` (`next_send`'s probe range).

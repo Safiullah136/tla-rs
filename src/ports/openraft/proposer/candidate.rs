@@ -88,6 +88,7 @@ where
         ensures r.vote == vote, r.last_log_id == last_log_id, r.wf(),
             r.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] a new tally is empty
             r.quorum_set == quorum_set, crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == quorum_set,   // [O4-3]
+            r.learner_ids == learner_ids,   // [contract audit, B row 13]
     {
         proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_bool(); }   // [O4-Q]
         let progress = VecProgress::new(quorum_set.clone(), Vec::new(), IdVal::new_default);   // [O4-Q, T3] the tally named for its proof
@@ -134,6 +135,7 @@ where
             // [O4-Q] the granted voters gain at most `target`; a granted quorum is the tally's value
             self.progress.quorum_set == old(self).progress.quorum_set,
             self.quorum_set == old(self).quorum_set,   // [O4-3]
+            self.learner_ids == old(self).learner_ids,   // [contract audit, B row 13]
             self.progress.at_least(true).subset_of(old(self).progress.at_least(true).insert(*target)),
             r ==> self.progress.quorum_accepted == true,
     {
@@ -166,6 +168,7 @@ where
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == self.quorum_set,   // [O4-3]
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.clock_progress.quorum_set == r.progress.quorum_set,   // [O4-7]
             forall|j: int| 0 <= j < r.progress.entries@.len() ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O8-3d] its learners too
+            QS::ids_cond() ==> crate::ports::openraft::coupling::quorum::ids_from(r.progress.entries@, r.progress.quorum_set.ids_spec(), self.learner_ids@),   // [contract audit, B row 13] every entry is a voter's or one of the candidate's learners
             // [O4-7] the blank entry: the last log id when it is the vote's, else past it
             r.noop_log_id.leader_id == self.vote.leader_id,
             match self.last_log_id { None => r.noop_log_id.index == 0, Some(x) => if x.leader_id == self.vote.leader_id { r.noop_log_id == x } else { r.noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(x.index) } },

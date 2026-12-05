@@ -40,14 +40,34 @@ where
         true
     }
 
+    /// [contract audit, B row 51] The voters: the union of the configs.
+    open spec fn ids_spec(&self) -> Set<NID> { crate::ports::openraft::coupling::quorum::union_upto(self.configs@, self.configs@.len() as int) }
+
+    open spec fn ids_cond() -> bool { vstd::laws_cmp::obeys_cmp::<NID>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<NID>() }   // [contract audit, B row 51]
+
     #[verifier::loop_isolation(false)]
     fn ids(&self) -> BTreeSet<NID> {
         let mut ids = BTreeSet::new();
-        for config in self.configs.iter() {
+        proof { crate::ports::openraft::coupling::quorum::lemma_union_zero(self.configs@); }   // [contract audit, B row 51]
+        for config in it: self.configs.iter()   // [contract audit, T3] `it:` names the iterator for the invariant (B row 51)
+            invariant
+                it.history@.len() <= self.configs@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.configs@[k],
+                Self::ids_cond() ==> ids@ == crate::ports::openraft::coupling::quorum::union_upto(self.configs@, it.history@.len() as int),
+        {
+            let ghost n = it.history@.len() as int;
             let config_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(config);
-            for id in config_snap.iter() {
+            proof { crate::ports::openraft::coupling::quorum::lemma_take_zero_set(ids@, config_snap@); }   // [contract audit, B row 51]
+            for id in jt: config_snap.iter()   // [contract audit, T3] `jt:` (B row 51)
+                invariant
+                    jt.history@.len() <= config_snap@.len(),
+                    forall|k: int| 0 <= k < jt.history@.len() ==> #[trigger] jt.history@[k] == config_snap@[k],
+                    Self::ids_cond() ==> ids@ == crate::ports::openraft::coupling::quorum::union_upto(self.configs@, n) + config_snap@.take(jt.history@.len() as int).to_set(),
+            {
+                proof { crate::ports::openraft::coupling::quorum::lemma_take_push_set(crate::ports::openraft::coupling::quorum::union_upto(self.configs@, n), config_snap@, jt.history@.len() as int); }   // [contract audit, B row 51]
                 ids.insert(id.clone());
             }
+            proof { crate::ports::openraft::coupling::quorum::lemma_union_step(self.configs@, n, config_snap@); }   // [contract audit, B row 51]
         }
         ids
     }
