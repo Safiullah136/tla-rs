@@ -23,6 +23,11 @@ That definition is the statement of the claim and is to be read as such. The res
 initial states and actions, is not trusted: its safety is proved, and the code is proved to follow it, so an
 action written wrongly fails one proof or the other.
 
+The claim is about the port: the code in `src/ports/raftrs/`, which is what is verified and what the experiments
+run. That the port behaves as upstream raft-rs is not part of the claim and nothing here trusts it. The evidence
+for it is separate: the ledger of every change made to get raft-rs through Verus (`port-audit.md`), upstream's
+tests on the port, and the conformance and performance runs.
+
 Three different things stand under that claim, and they are not the same kind of risk:
 
 | | What it is | Who answers for it | If it is wrong |
@@ -40,7 +45,6 @@ Three different things stand under that claim, and they are not the same kind of
 | T3 | The views: how the code's values and messages read as the spec's | 93 / 371, and 2 / 109 generated (read as the table `views.md`) | read per case; this is the bridge from real I/O to the model |
 | T4 | Platform contracts: std operations and generated protobuf accessors Verus has no contract for, and the codec's readings | 61 / 146 | each is one or two lines stating library behaviour; listed, read once |
 | T5 | Functions of raft-rs whose body is not verified | 8 / 25 | read; none is reachable inside the scope with an effect on protocol state (below) |
-| T6 | The port is raft-rs: the changes made to get it through Verus change no logic | the change ledger, `port-audit.md` | upstream's tests on the port, the conformance and performance runs; not a proof |
 
 T4 and T5 are the 69 / 171 "trusted" items of the index: every function with an `external_body` and every axiom.
 
@@ -237,7 +241,7 @@ Computed for this document from the same VIR dump, not yet part of the generated
 
 From reading, not from a tool: the fourteen duties of §3 and the check that they are complete (the entry points'
 `requires` in `raw_node.rs`, the `Storage` trait, the three theorems' premises and their unfoldings,
-`coupling.md` §7.4), T5's last column, and T6.
+`coupling.md` §7.4), and T5's last column.
 
 Not covered here: the premises of `theorem_exec_raftrs_app` (the applications' form of `theorem_exec_raftrs`)
 beyond those of `theorem_exec_raftrs`.
