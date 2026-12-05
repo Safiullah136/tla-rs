@@ -501,7 +501,8 @@ passed on a rerun (the first run lost a race in the shared cargo registry, `clap
   it needs "an entry the cluster committed is in every later leader's log", which only B rows 37 and 47 carry, and
   only at or below this node's own commit. Rows 5 and 8 (the snapshot-side rows) are the same.
 
-Whole crate with rows 4 and 26 (verus-1018, default rlimit): 10,888 verified, 0 errors, 0 trigger notes. The
+Whole crate with rows 4 and 26 on d6b6384e (verus-1018, default rlimit): 10,888 verified, 0 errors, 0 trigger
+notes. Gate on d6b6384e green: rolling 10,888/0, 0 trigger notes; mako 413/0; format, test, lint, drift pass. The
 `commit_in` clause pushed `ghost_learn_commit` past its rlimit (120); it now hides `commit_in` and carries it over
 with `lemma_commit_in_frame` (the commit step changes neither the log nor the apply progress), with no rlimit change.
 
