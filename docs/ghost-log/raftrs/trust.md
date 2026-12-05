@@ -48,13 +48,20 @@ Three different things stand under that claim, and they are not the same kind of
 
 T4 and T5 are the 69 / 171 "trusted" items of the index: every function with an `external_body` and every axiom.
 
-**T3.** There are two views: `state_view` reads a node's state as the spec's per-server state, and `msg_view`
-reads a wire message as the spec's message. The 89 other definitions are what those two are written in. 65 of
-them are three lines or fewer, 31 a single line: mostly accessors of private fields (`spec_hs`, `spec_entries`,
-`votes_g`) and the maps between raft ids and the spec's server indices (`rank`, `unrank`). The longer ones read
-log entries (`entry_view_at`), split an append carrying several entries into the spec's single-entry messages
-(`msg_view_at`, `msg_view_count`), and read configuration changes (`last_change`, `payload_cc`) and pending
-reads (`read_req_view_of`).
+**T3, by view.** There are two views. `msg_view` reads a wire message as the spec's message; `state_view` reads
+a node's state as the spec's per-server state. The 89 helper definitions split by which of the two reaches them
+(computed from the VIR dump's references):
+
+| Part | Definitions / lines | What is in it |
+|---|---|---|
+| `msg_view` itself | 1 / 91 | one arm per message type |
+| helpers of the message view | 26 / 126 | splitting an append with several entries into single-entry messages (`msg_view_at`, `msg_view_count`), reading a payload as a command or a configuration change (`payload_cc`, `last_change`, the shapes), raft id to server index (`rank`), commit info and read contexts (`ci_view`, `ctx_view`) |
+| `state_view` itself | 1 / 18 | one line per field of the spec's state |
+| helpers of the state view | 55 / 201, of which 21 / 85 are also the message view's | the log as the spec reads it (`log_view`, `entry_view_at`, `spec_term_at`), the configuration (`config_view`, `voters`), the pending reads (`reads_view`), the ghost fields (`votes_g`, `match_g`, `next_g`), the role |
+| neither | 29 / 75 | what a Ready hands the host to persist and deliver (`spec_entries`, `spec_hs`, `entry_view`: 9), the storage's content model (3), and names used only inside invariants and contracts (17) |
+
+So the message view with everything under it is 27 definitions / 217 lines, and the state view with everything
+under it is 56 / 219; they share 21 / 85.
 
 **T4 by kind.**
 
