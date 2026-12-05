@@ -42,11 +42,19 @@ Three different things stand under that claim, and they are not the same kind of
 |---|---|---|---|
 | T1 | The tools: Verus, Z3, rustc, and the axioms of Verus's standard library | not ours | not by us |
 | T2 | The common library's visible definitions (contracts, log rules, the composition statement) | 102 / 483 | read once, shared by the cases |
-| T3 | The views: how the code's values and messages read as the spec's | 93 / 371, and 2 / 109 generated (read as the table `views.md`) | read per case; this is the bridge from real I/O to the model |
+| T3 | The views: how the code's values and messages read as the spec's | 2 views / 109 (`state_view`, `msg_view`; generated, read as the table `views.md`), and the 89 / 317 helper definitions they use | read per case; this is the bridge from real I/O to the model |
 | T4 | Platform contracts: std operations and generated protobuf accessors Verus has no contract for, and the codec's readings | 61 / 146 | each is one or two lines stating library behaviour; listed, read once |
 | T5 | Functions of raft-rs whose body is not verified | 8 / 25 | read; none is reachable inside the scope with an effect on protocol state (below) |
 
 T4 and T5 are the 69 / 171 "trusted" items of the index: every function with an `external_body` and every axiom.
+
+**T3.** There are two views: `state_view` reads a node's state as the spec's per-server state, and `msg_view`
+reads a wire message as the spec's message. The 89 other definitions are what those two are written in. 65 of
+them are three lines or fewer, 31 a single line: mostly accessors of private fields (`spec_hs`, `spec_entries`,
+`votes_g`) and the maps between raft ids and the spec's server indices (`rank`, `unrank`). The longer ones read
+log entries (`entry_view_at`), split an append carrying several entries into the spec's single-entry messages
+(`msg_view_at`, `msg_view_count`), and read configuration changes (`last_change`, `payload_cc`) and pending
+reads (`read_req_view_of`).
 
 **T4 by kind.**
 
