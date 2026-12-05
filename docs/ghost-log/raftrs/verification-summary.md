@@ -1,14 +1,43 @@
-# raft-rs: what the theorem rests on
+# raft-rs: verification summary
 
-The trusted computing base and the external contracts of the raft-rs case, in one place, with sizes. The other
-documents hold the detail and stay the authority for it: [`audit-surface.md`](audit-surface.md) (generated: every
-definition, with its lines), [`coupling.md`](coupling.md) §5 and §7 (the gate rows and the usage conventions in
-prose), [`gate.md`](gate.md) (the scope, one row per clause), [`composition.md`](composition.md) §3 (the
-assumptions of the composition).
+What is verified, how large it is, and what it rests on: the sizes, the trusted computing base and the
+external contracts of the raft-rs case, in one place. The other documents hold the detail and stay the
+authority for it: [`audit-surface.md`](audit-surface.md) (generated: every definition, with its lines),
+[`coupling.md`](coupling.md) §5 and §7 (the gate rows and the usage conventions in prose),
+[`gate.md`](gate.md) (the scope, one row per clause), [`composition.md`](composition.md) §3 (the assumptions
+of the composition).
 
 Counts are items / lines of definition, from the index generated from the tree at `c6641b57` (2026-12-05). The
 sizes of the trusted computing base come from `scripts/locality/audit_surface.py`; the list of external contracts
 comes from reading. §5 says which is which and how to reproduce the numbers.
+
+## Sizes
+
+| | Lines |
+|---|---:|
+| Specification | 1,318 |
+| Verified implementation | 6,563 |
+| Proof | 21,041 |
+| Trusted code (§2, "Size in lines") | 270 |
+| To audit for I/O (message readings and wrapper clauses) | 242 |
+
+Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py`.
+*Specification*: the non-proof lines of the specification's files; its safety proof (15,414 lines) is in no
+row. *Verified implementation*: the executable lines inside `verus!`, outside the unverified functions.
+*Proof*: the protocol-side log instance (2,327) and the implementation side (18,714): every verification line
+in the ported code (contracts, proof blocks, assertions, ghost variables, the records added to the ghost log,
+spec and proof functions) and the port's proof modules. A line that mixes executable code with an inline ghost
+argument counts as implementation.
+
+*To audit for I/O*: what a reader checks by hand to know that the records are the real messages. It is the
+message readings of §2 (T3, 217 lines; `python3 scripts/locality/message_views.py funcs.json raft-rs`, over
+the VIR dump of the tree) and, for each of the 6 registered I/O wrappers, its signature and the clauses of its
+contract that say what a send or receive record gains (25 lines; `python3 scripts/locality/trust_loc.py
+raft-rs --io`, over the wrappers `scripts/io_boundary_lint.py` lists). The forms those clauses use
+(`sent_gains`, `recvd_gains` and the others of `ghost_log_io.rs`) are the common library's and are read once.
+Not in this figure: the top theorem, whose conclusion is the specification and whose premises are the external
+contracts of §3; the instance's interface, one-line definitions that name the specification; and whether an
+entrance or exit exists that no wrapper covers, which a count does not answer.
 
 ## 1. The claim and the three things under it
 
@@ -109,6 +138,18 @@ axiom says an empty payload decodes to the default message.
 | `inflight_buffers_size` | 1 | sums buffer capacities for metrics | reads only, no contract |
 
 The reasons in the last column are from reading the code and `coupling.md` §7.6, not from the verifier.
+
+**Size in lines: 270.** The bodies of the port's own unverified functions, the code that runs and that Verus
+does not check, are 110 lines in 15 functions: `raft.rs` 73 (nine functions, `request_snapshot` 34),
+`confchange/changer.rs` 17, `config.rs` 10, four other files 10. The external APIs particular to this case are
+160 lines in 36 items (81 statement lines, 79 lines of forwarding bodies): the generated protobuf accessors
+(`eraftpb.rs`). Not counted: the specifications of std operations that every case needs (collections, time,
+shared cells), here 100 lines in 23 items (`shims.rs`), which state library behaviour and nothing about this
+system; and the statements of the port's own unverified functions (signatures, `requires`, `ensures`). With
+everything counted, all 78 trusted items of the port come to 207 statement lines and 216 body lines. The split
+is by file: `shims.rs` is the common part, `eraftpb.rs` the external APIs, the rest the port's own; the items
+were not placed one by one for this count. Blank lines, comment lines and lines holding only a brace are not
+counted; code outside the `verus!` blocks is not in the count.
 
 ## 3. External contracts
 
@@ -270,6 +311,14 @@ within `new_gated`'s range (`Safe` reads, no `batch_append`, voters only at the 
 the initial universe; no `request_snapshot`, asynchronous log reads or lease-based reads; no liveness.
 
 ## 5. Where the numbers come from
+
+The line counts of §2 ("Size in lines"): `python3 scripts/locality/trust_loc.py raftrs --own -v` for the
+port's own unverified bodies, `python3 scripts/locality/trust_loc.py raftrs` for the statement and body lines;
+both read the source, with the manifest lint's detection of trusted items.
+
+T3, the message readings: `python3 scripts/locality/message_views.py funcs.json raft-rs -v` lists the
+definitions and their lines; the roots and the files it stays in are in the script. `funcs.json` is
+`scripts/locality/parse_vir.py` on a VIR log of the tree.
 
 Generated, from `docs/ghost-log/raftrs/audit-surface.md` (regenerate with the two commands of
 `theory/library-audit.md` §5):

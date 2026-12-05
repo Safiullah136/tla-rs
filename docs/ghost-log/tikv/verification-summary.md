@@ -1,15 +1,46 @@
-# TiKV (the transaction layer): what the theorems rest on
+# TiKV (the transaction layer): verification summary
 
-The trusted computing base and the external contracts of the TiKV case, in one place, with sizes. The other
-documents hold the detail and stay the authority for it: [`audit-surface.md`](audit-surface.md) (generated: every
-definition, with its lines), [`host-contract.md`](host-contract.md) (what the port takes from its host, by
-component), [`gate.md`](gate.md) (the scope, one row per clause), [`dist-spec.md`](dist-spec.md) (the
-specification per node and with messages), and the manifest `src/ports/tikv/surface/trusted.txt` (every item the
-verifier takes on faith, checked both ways by the lint job).
+What is verified, how large it is, and what it rests on: the sizes, the trusted computing base and the
+external contracts of the TiKV case, in one place. The other documents hold the detail and stay the authority
+for it: [`audit-surface.md`](audit-surface.md) (generated: every definition, with its lines),
+[`host-contract.md`](host-contract.md) (what the port takes from its host, by component), [`gate.md`](gate.md)
+(the scope, one row per clause), [`dist-spec.md`](dist-spec.md) (the specification per node and with
+messages), and the manifest `src/ports/tikv/surface/trusted.txt` (every item the verifier takes on faith,
+checked both ways by the lint job).
 
 Counts are from the tree at `c6641b57` (2026-12-05). Items are manifest items unless a count is written
 items / lines, which is from the VIR dump. The list of external contracts comes from reading. §5 says which is
 which.
+
+## Sizes
+
+| | Lines |
+|---|---:|
+| Specification | 1,113 |
+| Verified implementation | 8,182 |
+| Proof | 46,452 |
+| Trusted code (§2, "Size in lines") | 622 |
+| To audit for I/O (message readings and wrapper clauses) | 211 |
+
+Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py`.
+*Specification*: the non-proof lines of the specification's files; its safety proof (2,587 lines) is in no
+row. *Verified implementation*: the executable lines inside `verus!`, outside the unverified functions.
+*Proof*: the protocol-side log instance (5,780) and the implementation side (40,672): every verification line
+in the ported code (contracts, proof blocks, assertions, ghost variables, the records added to the ghost log,
+spec and proof functions) and the port's proof modules. A line that mixes executable code with an inline ghost
+argument counts as implementation. The specification is the transaction model (460 lines) and, since the
+distributed specification was added, the per-node and message specifications (`dist_spec.rs`, `msgs.rs`,
+`msg_spec.rs`: 653 lines). The three witness instances and the client models are in no row.
+
+*To audit for I/O*: what a reader checks by hand to know that the records are the real messages. It is the
+message readings of §2 (T3, 190 lines; `python3 scripts/locality/message_views.py funcs.json tikv`, over the
+VIR dump of the tree) and, for each of the 11 registered I/O wrappers, its signature and the clauses of its
+contract that say what a send or receive record gains (21 lines; `python3 scripts/locality/trust_loc.py tikv
+--io`, over the wrappers `scripts/io_boundary_lint.py` lists). The forms those clauses use (`sent_gains`,
+`recvd_gains` and the others of `ghost_log_io.rs`) are the common library's and are read once. Not in this
+figure: the top theorem, whose conclusion is the specification and whose premises are the external contracts
+of §3; the instance's interface, one-line definitions that name the specification; and whether an entrance or
+exit exists that no wrapper covers, which a count does not answer.
 
 ## 1. The claim and the three things under it
 
@@ -68,14 +99,16 @@ runs of `perf.md`).
 | T2 | The common library's visible definitions (contracts, log rules, the composition and run statements) | 102 / 483 (the count of the raft-rs index) | read once, shared by the cases |
 | T3 | The readings of requests and replies: what a request claims, and which replies the specification observes | 30 / 190 | read per case; this is the bridge from real I/O to the model |
 | T4 | Platform contracts: the codec, the engine's key order, the key hash, std operations Verus has no contract for | 82 items | each states library behaviour; listed in the manifest |
-| T5 | Functions of TiKV whose body is not verified | 92 items | listed in the manifest; by group below |
+| T5 | Functions of TiKV whose body is not verified | 89 items | listed in the manifest; by group below |
 | T6 | Facts assumed inside verified code | 5 | read; each is named below with what it rests on |
 
-T4 and T5 together are 174 of the manifest's 337 items. The rest of the manifest: 30 items are the engine's
-cursor and snapshot contracts (an external contract, D3); 1 is the client's premise of D9; 59 mark features
-excluded at the signature level (scope, §4); 68 carry no claim (type shells, labels, metrics, clocks read either
-way, arms proved unreachable); and 5 are T6's (two of its facts are contracts of the `Engine` trait as well). In the VIR dump the functions with an `external_body` are 213 / 508 over all of
-these groups.
+T4 and T5 together are 171 of the manifest's 337 items. The rest of the manifest: 30 items are the engine's
+cursor and snapshot contracts (an external contract, D3); 1 is the client's premise of D9; 5 are T6's (two of
+its facts are contracts of the `Engine` trait as well); 33 mark features excluded at the signature level (scope,
+§4); and 97 carry no claim a proof reads: 47 opaque type shells, 19 reply builders and labels, 16 metrics and
+clocks, 15 arms proved unreachable (`requires false`, or dead under the gate). Every item is placed by name in
+`scripts/locality/trust_manifest_tikv.py`, which fails when the manifest and the placement differ. In the VIR
+dump the functions with an `external_body` are 213 / 508 over all of these groups.
 
 **T3.** The run theorems compare what really crossed with the specification's messages. Only the definitions
 that comparison goes through are trusted:
@@ -97,19 +130,20 @@ still holds. What the engine's content is taken to be is part of the engine's co
 
 | Group | Items | What it says |
 |---|---|---|
-| the codec (C1) | 50 | the key encoding is injective and order-preserving; the timestamp suffix's append, decode and truncate invert each other; `Lock` and `Write` parse back what `to_bytes` wrote, within the stated byte lengths |
-| the engine's key order | 4 | `least_ge`, `least_gt` and their axioms |
-| the key hash of the latches | 2 | farmhash, used for equality of equal keys only |
-| std and vstd gaps | 26 | `cmp::max`, `mem::take`, `to_vec`, `clone`, sort and dedup helpers, `TimeStamp` as a hash-table key (an `assume` vstd asks for) |
+| the codec (C1) | 40 | the key encoding is injective; the timestamp suffix's append, decode and truncate invert each other, and versions of a key descend by timestamp; `Lock` and `Write` parse back what `to_bytes` wrote, within the stated byte lengths; `kid` / `kof`, the bijection between encoded keys and the specification's keys |
+| the engine's key order | 7 | `lex_lt` is a strict total order; `least_ge`, `least_gt` are the least key at or above, and above, a target |
+| the key hash of the latches | 3 | farmhash (`key_hash`, `gen_hash`, `hash_key`), used for equality of equal keys only |
+| std and vstd gaps | 32 | `mem::take`, `mem::drop`, `Option::replace`, `to_vec`, `to_owned`, `clone`, `Vec::extend`, derived `Default`s, `Cow`, sort and dedup, `next_power_of_two`, the `TsSet` hash set, `TimeStamp` as a hash-table key (an `assume` vstd asks for) |
 
 **T5 by group.**
 
 | Group | Items | What it is |
 |---|---|---|
-| the concurrency manager (`shims/concurrency_manager.rs`) | 16 | the key and slot locks, `max_ts` read under the slot, a memory lock published, a read's check, the `update_max_ts_*` bumps, and the fence argument `lemma_fence` |
-| error kinds | 31 | the blanket `From` conversions and the error builders: each yields one fixed kind, never `NotInShrinkMode` or `CommitTsTooLarge` |
-| the scheduler's, pool's and latches' shims | 21 | the constructor's fields, the callbacks, the pool's futures, the task dispatch, the slots' mutex, the status cache's insert |
-| MVCC helpers | 19 | the snapshot reader's value readers and cursor builders, `has_data_in_range`, `put_pessimistic_lock`'s append, the sort by key |
+| the concurrency manager | 12 | `shims/concurrency_manager.rs` (7): the key and slot locks, `max_ts` read under the slot, a memory lock published, a read's check, and the fence argument `lemma_fence`; the five `update_max_ts_*` bumps in the commands |
+| error kinds | 25 | the blanket `From` conversions and the error builders: each yields one fixed kind, never `NotInShrinkMode` or `CommitTsTooLarge` |
+| the scheduler's, pool's and latches' shims | 29 | the constructor's fields, the callbacks, the pool's futures, the task dispatch and `gen_lock`, the slots' mutex and map, `pipelined_for` and `in_memory_for` (where a batch goes), the status cache's insert, a resolve's continuation |
+| MVCC and key helpers | 16 | the snapshot reader's value readers, `has_data_in_range`, `put_pessimistic_lock`'s append, `into_prewriter`, `Modify::size`, `Key`'s equality and copies, the protected-rollback marker |
+| the resumed acquire's arms | 2 | `waiting_arm` (the item waits again) and `failed_arm` (the item fails alone, no entry written) |
 | `Send` / `Sync` claims | 5 | two of the port, three upstream's own |
 
 **T6, one by one.** Each is a statement the verified code uses and no proof here establishes.
@@ -124,6 +158,21 @@ still holds. What the engine's content is taken to be is part of the engine's co
 
 The first three are about TiKV's own unverified code (the concurrency manager), which is why they are here and
 not in §3. If one fails, the fault is in TiKV or in our model of it, not in a client.
+
+**Size in lines: 622.** The bodies of the port's own unverified functions, the code that runs and that Verus
+does not check, are 590 lines in 78 functions: the record codecs 253 (`Lock::parse` 92, `Write::parse` 50,
+`Lock::to_bytes` 49), the scheduler's, pool's and latches' shims 128, MVCC and key helpers 103, the
+concurrency manager's helpers 52, error kinds 45, the resumed acquire's arms 9. The external APIs particular
+to this case are 32 lines in 10 items (30 statement lines, 2 lines of forwarding bodies): the key order and
+the key hash. Not counted: the specifications of std operations that every case needs (collections, time,
+shared cells), here 103 lines in 32 items (the std gaps), which state library behaviour and nothing about this
+system; and the statements of the port's own unverified functions (signatures, `requires`, `ensures`). With
+everything counted, the 176 items of T4, T5 and T6 come to 397 statement lines and 621 body lines. The split
+is by item: the port's own functions are the groups of T5 and T4's codec group, which is the transaction
+layer's own code carried over unverified. The 52 lines of the concurrency manager are the stand-in's bodies; a
+build inside TiKV links the real manager with a 29-line slot extension instead (`perf.md` §3.2). Blank lines,
+comment lines and lines holding only a brace are not counted; code outside the `verus!` blocks is not in the
+count.
 
 ## 3. External contracts
 
@@ -292,7 +341,7 @@ the composed run (`other_step_ok`); each store's own proof establishes that of i
 ## 4. Scope
 
 Not assumptions: places the theorems do not reach. [`gate.md`](gate.md) has one row per clause and
-`host-contract.md` the rows by component; the index's `scope` category is 52 / 237, and 59 manifest items mark
+`host-contract.md` the rows by component; the index's `scope` category is 52 / 237, and 33 manifest items mark
 excluded features at the signature level. In short:
 
 - The run theorems cover the first slice only (classic prewrite and commit, the status reply, point reads); the
@@ -310,18 +359,26 @@ excluded features at the signature level. In short:
 
 ## 5. Where the numbers come from
 
+The line counts of §2 ("Size in lines"): `python3 scripts/locality/trust_loc.py tikv --own -v` for the port's
+own unverified bodies, `python3 scripts/locality/trust_loc.py tikv --groups` for the statement and body lines;
+both read the source, with the manifest lint's detection of trusted items.
+
+T3, the message readings: `python3 scripts/locality/message_views.py funcs.json tikv -v` lists the definitions
+and their lines; the roots and the files it stays in are in the script. `funcs.json` is
+`scripts/locality/parse_vir.py` on a VIR log of the tree.
+
 Generated:
 
 - The index's categories quoted here (`coupling` 70 / 323, `scope` 52 / 237, the 213 / 508 `external_body`
   functions): `docs/ghost-log/tikv/audit-surface.md`. Its roots are the one-store theorems and the certificates;
   the run theorems are not among them yet.
 - D3's method counts: the index's "Host contracts" table.
+- T4, T5 and the split of the manifest's 337 items: `scripts/locality/trust_manifest_tikv.py`. Each item of
+  the manifest as it stands on this tree was read and placed by name; the script holds the placement and
+  checks it against the manifest (an item not placed, or placed and gone, is an error).
 
 Computed for this document, not part of a checked-in tool on this branch:
 
-- T4, T5 and the split of the manifest's 337 items: `scripts/locality/trust_tikv.py` of branch `paper-numbers`
-  (the classification of 2026-11-01), run on this tree's manifest. It groups by file, name and stated reason;
-  items added since November fall where its rules put them and were not re-read one by one.
 - T3: the definitions reachable in the VIR dump from `cmd_facts`, `cmd_reqs`, `cmd_ts_pos`, `slice_eff` and
   from `reply_matched`, `reply_says`, `out_fits`, `out_rec`, `io_out`, `read_out`, `status_out`, `is_status`,
   `status_is`, `read_admitted`, inside `src/ports/tikv/`, with `req_of` added by hand.

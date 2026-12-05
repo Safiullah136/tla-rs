@@ -1,13 +1,43 @@
-# OpenRaft: what the theorem rests on
+# OpenRaft: verification summary
 
-The trusted computing base and the external contracts of the OpenRaft case, in one place, with sizes. Same layout
-as [`raftrs/trust.md`](../raftrs/trust.md). The other documents hold the detail and stay the authority for it:
-[`coupling.md`](coupling.md) §2.17 to §2.28 (the channels and the host's door) and §10 (the rows),
-[`port-audit.md`](port-audit.md) §10.2 (rows 1 to 27), [`contract-audit.md`](contract-audit.md) (which rows
-upstream meets), [`roadmap.md`](roadmap.md) §3 (the gate and K1 to K13).
+What is verified, how large it is, and what it rests on: the sizes, the trusted computing base and the
+external contracts of the OpenRaft case, in one place. Same layout as
+[`raftrs/verification-summary.md`](../raftrs/verification-summary.md). The other documents hold the detail and
+stay the authority for it: [`coupling.md`](coupling.md) §2.17 to §2.28 (the channels and the host's door) and
+§10 (the rows), [`port-audit.md`](port-audit.md) §10.2 (rows 1 to 27),
+[`contract-audit.md`](contract-audit.md) (which rows upstream meets), [`roadmap.md`](roadmap.md) §3 (the gate
+and K1 to K13).
 
 Counts are items / lines of definition, computed from the VIR dump of the tree at `c6641b57` (2026-12-05) and from
 the source. OpenRaft has no generated audit index yet; §5 says how each number was obtained.
+
+## Sizes
+
+| | Lines |
+|---|---:|
+| Specification | 1,635 |
+| Verified implementation | 10,435 |
+| Proof | 24,199 |
+| Trusted code (§2, "Size in lines") | 238 |
+| To audit for I/O (message readings and wrapper clauses) | 136 |
+
+Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py`.
+*Specification*: the non-proof lines of the specification's files; its safety proof (28,838 lines) is in no
+row. *Verified implementation*: the executable lines inside `verus!`, outside the unverified functions.
+*Proof*: the protocol-side log instance (1,905) and the implementation side (22,294): every verification line
+in the ported code (contracts, proof blocks, assertions, ghost variables, the records added to the ghost log,
+spec and proof functions) and the port's proof modules. A line that mixes executable code with an inline ghost
+argument counts as implementation.
+
+*To audit for I/O*: what a reader checks by hand to know that the records are the real messages. It is the
+message readings of §2 (T3, 93 lines; `python3 scripts/locality/message_views.py funcs.json openraft`, over
+the VIR dump of the tree) and, for each of the 14 registered I/O wrappers, its signature and the clauses of
+its contract that say what a send or receive record gains (43 lines; `python3 scripts/locality/trust_loc.py
+openraft --io`, over the wrappers `scripts/io_boundary_lint.py` lists). The forms those clauses use
+(`sent_gains`, `recvd_gains` and the others of `ghost_log_io.rs`) are the common library's and are read once.
+Not in this figure: the top theorem, whose conclusion is the specification and whose premises are the external
+contracts of §3; the instance's interface, one-line definitions that name the specification; and whether an
+entrance or exit exists that no wrapper covers, which a count does not answer.
 
 ## 1. The claim and the three things under it
 
@@ -82,7 +112,7 @@ refusal's higher vote, a learned commit and a read context are read by the recei
 (`PMsg::Ann`, `PMsg::Other`). Those readings are not in T3: they are rows of the external contracts (D4, D5).
 
 The state view (`Engine::alpha`, `gview` and what they use) is not in the TCB, for the reason given in
-`raftrs/trust.md` §2: the claim is about the spec run and the messages, and the state view does not occur in it.
+`raftrs/verification-summary.md` §2: the claim is about the spec run and the messages, and the state view does not occur in it.
 
 **T5 by kind.**
 
@@ -110,17 +140,28 @@ the state machine's command type and the client responder queue (`assume_specifi
 | 3 | the log holds an id at `purge_end - 1` | `log_handler` | the original's `debug_assert!` right after; needs `purge_batch_size >= 1` |
 | 13 | every replication target is a node of the effective membership | `replication_handler` | an `unwrap` of the target's node |
 | 22 | the clock reorder keeps the target's entry | `proposer/leader` | an `expect` right after |
-| 23 (three calls) | a node whose vote names it is a member or a voter of the committed membership | `vote_handler`, `core/protocol` | the member clause the election steps require |
+| 23, at the election tick (two calls) | this node is in its membership or a voter of the committed one | `core/protocol`, `handle_tick_election` | the member clause of `pre_elect` and `elect`. The function tests exactly this a few lines above (`is_voter_in_effective_or_committed`, which returns when it fails); the test has no postcondition, so its result does not reach the proof |
+| 23, on the following path (one call) | the vote names another node, or this node is not a voter of the effective membership | `vote_handler`, `update_internal_server_state` | the precondition of `become_following`. The branch is the one where `is_leading` returned false; what is missing is that a voter of the effective membership is in the membership |
 | 24 | a Pre-Vote winner is still a member | `engine_impl` | the precondition of `elect()` |
 | 27 | truncating the log keeps the state well formed | `following_handler` | the state's structural invariant |
 | 31 | the winner of an election holds a log | `engine_impl` | `ghost_become_leader`: the spec's `LBecomeLeader` |
-| 43 | the conflict updater keeps an entry's id and matching | `replication_handler` | a `&mut` handle Verus did not follow |
+| 43 | the conflict updater keeps an entry's id and matching | `replication_handler` | a `&mut` handle Verus did not follow. The id half and "the matching does not rise" are proved just above; that the matching does not fall holds only with log reversion off (K8, scope) |
 | 51 | a single voter means the active configuration is this node | `core/protocol` | the single-voter read path |
 
-Six of these nine guard a panic or a structural property (3, 13, 22, 27, 43, and 24 as far as `elect`'s
-precondition goes). Rows 23, 31 and 51 feed the refinement proof itself: the action the ghost log records is
-certified under them. Proving the nine was deferred on 2026-11-01; `contract-audit.md` §9 has the planned order.
-Row 24 is to be checked first: it may be false when a membership change does not drop the pre-candidate.
+The table has ten lines because row 23 is used for two different facts; the count stays nine rows, eleven calls.
+
+Read at the call sites on this tree, the nine fall into three kinds:
+
+- **Checked at run time, the check not tied to the proof** (row 23, both facts; row 3, whose `debug_assert!`
+  follows; row 22, whose `expect` follows; row 13, whose `unwrap` follows). A false fact here stops the node in
+  a debug build or at the `unwrap`; in row 23's case the code has already returned.
+- **Structural, about a value the code just built** (rows 27 and 43).
+- **About the protocol's state, with no check in the code** (rows 24, 31 and 51). These feed the refinement
+  proof itself: `elect()` after a Pre-Vote is certified under row 24, the spec's `LBecomeLeader` under row 31,
+  the single-voter read answer under row 51. Row 24 is the one to check first: the membership can change
+  between `pre_elect` and the reply that completes the quorum, and nothing on that path tests it again.
+
+None of the nine is proved; `contract-audit.md` §9 has the planned order.
 
 **T6, second group: what a leader sent agrees with this node's log** (8 rows, one call each).
 
@@ -132,10 +173,11 @@ Row 24 is to be checked first: it may be false when a membership change does not
 | 25, 26 | a conflicting entry lies above the purged prefix and the committed membership; the batch continues the truncated log | `following_handler` |
 | 39 | the request's commit lies in one log with this node's accepted id | `core/protocol` |
 | 47 | a snapshot lies in one log with this node's ids (`snap_agree_ok`) | `engine_impl` |
-| 59 | a leader's cluster commit of an earlier vote lies within its local commit | `core/protocol` |
+| 59 | a leader's cluster commit of an earlier vote lies within its local commit (the sender's side: the heartbeat's commit) | `core/protocol` |
 
-Each is about what another node sent, but no outside party answers for it: the sender runs the same verified
-code. Each is a consequence of Raft's safety for a cluster of correct nodes (a committed entry is in every later
+Seven are about what another node sent; row 59 is about this node's own commit when it sends a heartbeat as
+leader (the cluster's commit it learned at an earlier vote against its local commit). No outside party answers
+for any of them: every node runs the same verified code. Each is a consequence of Raft's safety for a cluster of correct nodes (a committed entry is in every later
 leader's log). The per-node proof assumes them at the receiver instead of deriving them from the cluster's
 invariant, which only the composition theorem establishes. So the argument is not closed at these eight places.
 Rows 4, 5, 8, 25 and 26 guard preconditions of the follower's truncation, append and install; rows 39, 47 and 59
@@ -145,6 +187,20 @@ A T6 fact that is false on a reachable run makes the theorem vacuous for that ru
 `contract-audit.md` records that rows 4, 8, 25, 26 and 39 fail on upstream as consequences of findings F-O1 and
 F-O2 (`findings.md`, `fixes.md`), and that row 3 needs
 `purge_batch_size >= 1`.
+
+**Size in lines: 238.** The bodies of the port's own unverified functions, the code that runs and that Verus
+does not check, are 238 lines in 35 functions: spread over 24 files; the largest are `validate_voter_order`
+(39), the quorum sets' `is_quorum` (24), the inflight queue (23), `entry/payload.rs` (22),
+`display_lease_info` (22), the replication context (20). There are no external APIs particular to this case.
+Not counted: the specifications of std operations that every case needs (collections, time, shared cells),
+here 168 lines in 81 items (`shims/verus_glue.rs`: std, time and collection operations), which state library
+behaviour and nothing about this system; and the statements of the port's own unverified functions
+(signatures, `requires`, `ensures`). With everything counted, all trusted items of the port (the 21 type
+shells state nothing) come to 223 statement lines and 263 body lines. The split is by file:
+`shims/verus_glue.rs` is the common part, the rest the port's own; the items were not placed one by one for
+this count. The 33 calls of `boundary_row` (T6) are one line each and are not in these figures. Blank lines,
+comment lines and lines holding only a brace are not counted; code outside the `verus!` blocks is not in the
+count.
 
 ## 3. External contracts
 
@@ -255,7 +311,7 @@ K41). Two rows at the crash (`or_restart`): a campaign's request that left was c
 store holds what the recorded commands wrote is assumed, not derived from the record of commands.
 
 **D9. Reads.** Reads are ReadIndex (`max_quorum_ack_age == 0`) and the clock is monotone, so no acknowledgement
-the leader recorded lies after "now" (row 48, K6). The host's pending-read queue answers exactly the queued
+the leader recorded lies after "now" (row 48, K6). Row 48 has three calls. Two state that fact at the point a read is recorded. The third is `boundary_row(48, false)` on the branch that answers a read from a recorded acknowledgement: under the duty that branch is not taken, and the code on it is not verified at all (LeaseRead, scope). The host's pending-read queue answers exactly the queued
 reads below a key, each with the log id it was queued with, and holds only reads the spec has pending (K50; the
 queue is host code with no contract).
 
@@ -286,6 +342,14 @@ are recorded but carry no certificate. No liveness.
 
 ## 5. Where the numbers come from
 
+The line counts of §2 ("Size in lines"): `python3 scripts/locality/trust_loc.py openraft --own -v` for the
+port's own unverified bodies, `python3 scripts/locality/trust_loc.py openraft` for the statement and body
+lines; both read the source, with the manifest lint's detection of trusted items.
+
+T3, the message readings: `python3 scripts/locality/message_views.py funcs.json openraft -v` lists the
+definitions and their lines; the roots and the files it stays in are in the script. `funcs.json` is
+`scripts/locality/parse_vir.py` on a VIR log of the tree.
+
 Computed for this document from the VIR dump of `c6641b57` (the dump the raft-rs index was generated from):
 
 - T4, T5: the functions under `src/ports/openraft/` with `external_body`, and proof functions without a body
@@ -293,9 +357,10 @@ Computed for this document from the VIR dump of `c6641b57` (the dump the raft-rs
   shims/verus_glue.rs`.
 - T3: the spec functions under `src/ports/openraft/` reachable from `pread`, `cmd_pmsg`, `seg_comps`, `proj`,
   `tg` in the dump's references.
-- T6 and the other rows: `grep boundary_row(` over the port, 33 call sites; the first group of T6 is the
-  classification of 2026-11-01 (`contract-audit.md` §9), the second group the rows of `coupling.md` §10 and
-  `port-audit.md` §10.2 about a leader's content.
+- T6 and the other rows: `grep boundary_row(` over the port, 33 call sites; each of the 33 was read
+  at its call site on this tree (the fact, the code around it, who could answer for it) and placed in T6's
+  first group, T6's second group or a duty of §3. The same sweep found no other device in use: no `assume`, no
+  `admit`, no call of `finding_row` or `o4_pending`.
 
 From reading, not from a tool: the thirteen duties and their sources, T5's kinds, T6's facts, the scope.
 

@@ -31,11 +31,36 @@ us; B0 is not the released binary.
 - **Cluster** (AWS, one placement group; in run 3 the TiKV nodes outside it, §7): three TiKV nodes (c6id.4xlarge, the data on the local NVMe), one node
   for PD and TiDB, one client machine. Deployed with `tiup cluster` at v8.5.8 with the build's `tikv-server`
   (the witnesses of `fixes.md` ran a patched binary the same way, under `tiup playground --kv.binpath`).
-- **go-ycsb** against TiKV's transactional API (client-go, optimistic transactions: `Prewrite` / `Commit`):
+- **go-ycsb** against TiKV's transactional API (client-go, optimistic transactions; one-phase commit, see the
+  measurement below):
   workloads A (50% reads, 50% updates), B (95/5), C (reads only), F (read-modify-write); Zipfian keys.
 - **sysbench through TiDB** (TiDB's default pessimistic transactions: `AcquirePessimisticLock`, `Prewrite` with
-  the pessimistic checks, `Commit`; the PL line's commands): `oltp_point_select`, `oltp_read_write`,
+  the pessimistic checks, `Commit`; the PL line's commands; async commit and one-phase commit, see below): `oltp_point_select`, `oltp_read_write`,
   `oltp_update_index`.
+- **Which commit path the workloads take** was not recorded during the cluster runs. It was measured afterwards
+  (2026-12-05) on one machine: a `tiup playground` at v8.5.8 with three stock TiKV nodes and default settings,
+  the same go-ycsb commit and the same commands, 64 threads, 20 s per workload, smaller data (200,000 records; 16
+  tables of 100,000 rows); counters read before and after each workload (TiKV's `tikv_grpc_msg_duration_seconds_count`
+  and `tikv_scheduler_stage_total`, TiDB's `tidb_tikvclient_async_commit_txn_counter` and
+  `tidb_tikvclient_one_pc_txn_counter`). Script: `scripts/bench/tikv/perf/paths_local.sh`. The settings found:
+  `tidb_txn_mode = pessimistic`, `tidb_enable_async_commit = 1`, `tidb_enable_1pc = 1`; TiKV
+  `pessimistic-txn.in-memory = true`, `pipelined = true`; go-ycsb's driver sets async commit and one-phase commit
+  on by default (`tikv.async_commit`, `tikv.one_pc`, `db/tikv/txn.go`).
+
+  | Workload | Path | Evidence (requests at TiKV in 20 s) |
+  |---|---|---|
+  | go-ycsb A, B, F (and the load) | optimistic, one-phase commit | A: 304,187 `kv_prewrite`, 0 `kv_commit`, 0 `kv_pessimistic_lock`; the same shape for B, F and the load |
+  | go-ycsb C | reads only | `kv_get` only |
+  | sysbench `oltp_point_select` | reads only | `kv_get` only |
+  | sysbench `oltp_read_write` | pessimistic, async commit | 39,418 transactions: 39,272 async commit, 146 one-phase; 117,070 `kv_pessimistic_lock`, 109,932 `kv_prewrite`, 109,762 `kv_commit` (a transaction spans several regions) |
+  | sysbench `oltp_update_index` | optimistic, one-phase commit (about 1% pessimistic, also one-phase) | 440,736 transactions: 440,663 one-phase; 437,677 `kv_prewrite`, 1,160 `kv_commit`, 1,643 `kv_pessimistic_lock`. TiDB's `pessimistic-txn.pessimistic-auto-commit` is `false`: an autocommit statement runs as an optimistic transaction and is retried as a pessimistic one after a conflict. A second run (one TiKV node, 15 s) by TiDB's `tidb_session_transaction_duration_seconds_count`: 210,267 optimistic commits, 2,224 pessimistic, all 212,491 one-phase |
+
+  So no workload of this study runs the classic two-phase commit in any volume, and the pessimistic one-phase
+  path sees little: the retries of `oltp_update_index` (about 1% of its transactions) and under 2% of
+  `oltp_read_write`'s. The split between async commit
+  and one-phase commit for `oltp_read_write` depends on how many regions a transaction touches; the cluster's
+  tables were ten times larger, so its transactions spanned at least as many regions. Whether an acquired lock
+  stayed in memory or went to the engine is not visible in these counters.
 - **Load levels**: closed-loop client threads from light to saturation (e.g. 16, 64, 256, 1,024), as the raft-rs
   study's group 4; throughput and latency (p50, p99) per level; CPU of the TiKV processes.
 - **Method**: one data set loaded once per cluster; the builds swapped in turn on the same data (the port does not
@@ -425,7 +450,7 @@ Bold: the interval excludes 1.
 
 **Where B1's sysbench cost can come from (not isolated).** `oltp_read_write` runs explicit transactions, TiDB's
 pessimistic path: per transaction several `AcquirePessimisticLock` commands, then `Prewrite` and `Commit`, each
-through the scheduler. go-ycsb's optimistic transactions send `Prewrite` and `Commit` only; its reads, like
+through the scheduler. go-ycsb's optimistic transactions send `Prewrite` only (one-phase commit, §2); its reads, like
 `oltp_point_select`'s, do not pass the scheduler. What B1 changes on that path (§3.3):
 - the locks are spin locks with no backoff, and the pool cell is one lock per TiKV that every enqueue, dequeue and
   glue drain takes, where TiKV has per-slot `parking_lot` mutexes and hands a ready task straight to its pool;
