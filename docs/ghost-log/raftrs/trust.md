@@ -72,43 +72,92 @@ Four contracts, by who owes them.
 |---|---|---|---|---|
 | E1 | The node is built by a gated constructor and driven only through the entry points, one call at a time | host | `rn_run_ok`, P1 (`timing_ok`) | premise of the theorem |
 | E2 | Every message handed to a node is addressed to it and was handed out earlier by some node; loss, duplication and reordering are allowed | network | P2 and P3 (`net_ok`) | premise of the theorem |
-| E3 | The premises of the entry points | host | the premises of §3.1 | 25 / 173 |
+| E3 | The premises of the entry points | host | thirteen premises, §3.1 | 13 |
 | E4 | The storage returns what it was given | host's storage | the `Storage` trait's contracts (§3.2) | 7 methods / 80 |
 
 Two things that look like assumptions and are not:
 
 - **`step_pre`** (110 lines: what a message may ask of a node). `step` requires it; `step_checked` decides it at
   run time and refuses the message, which the spec reads as a packet the network dropped. A host that calls
-  `step_checked` assumes nothing here, so it is not in the 25 / 173.
+  `step_checked` assumes nothing here, so it is not among the thirteen.
 - **`wf`**, required by every entry point. It is the node's invariant: the constructor establishes it and every
   entry point restores it. It becomes an assumption only if the host changes the node behind the entry points,
   which E1 excludes. raft-rs keeps `RawNode::raft` and `Raft::msgs` public, so the compiler does not enforce E1.
 
-### 3.1 E3: the premises of the entry points
+### 3.1 E3: the thirteen premises of the entry points
 
-What the host must establish before a call: 25 definitions, 173 lines. The table lists the premises the entry
-points name; the rest of the 25 are the definitions these unfold to. (The host calls `new_gated`, `step_checked`
-and `advance_checked`, not `new`, `step` and `advance`; the three entry points outside the scope are not called.)
+What the host must make true before it calls an entry point. These are the names in the entry points' `requires`
+clauses, apart from the node's own invariant (`wf`). The host is assumed to call `new_gated`, `step_checked` and
+`advance_checked`, which check at run time what `new`, `step` and `advance` would require.
 
-| Premise | Lines | Asked at | What it asks | Whose requirement |
-|---|---|---|---|---|
-| `ready_matches` | 5 | `advance_checked`, `advance_append`, `advance_append_async` | the `Ready` handed back is the last one taken, and nothing was stepped since | raft-rs's documented usage |
-| `persist_storage_ok` | 13 | `advance_checked` | what the host persisted reads back as the entries it was given | raft-rs's; not decidable in the node, the one clause of the persist contract that stays trusted |
-| `persist_contract` | 4 | `advance_append`, `advance_append_async` | what the last `Ready` asked to persist is in the store (the unchecked form of the two above) | raft-rs's |
-| `snap_records_ok` | 5 | `advance_append`, `on_persist_ready` | snapshot records not yet reported persisted lie at or below the commit index | true in every run; `advance_checked` decides it |
-| `apply_ok` | 3 | `advance_checked`, `advance_apply`, `advance_apply_to` | every configuration entry up to the applied index has been applied, in order | raft-rs's |
-| `apply_pre` | 9 | `apply_conf_change_v2` | the change is the next committed configuration entry's, of a gated shape, naming nodes of the universe | raft-rs's, plus the proof's universe (B34, B35) |
-| `propose_in_universe` | 3 | `step_checked` | a configuration proposal names nodes of the universe | the proof's (B34): the universe is ghost, so the boundary cannot check it |
-| `snapshot_ok_ghost` | 7 | `step_checked` | a snapshot message carries the snapshot its sender built (the ghost prefix describes it) | the proof's (B40): the sender's side, which E2 supplies when the sender is a verified node |
-| `singleton_persisted` | 3 | `tick`, `campaign` | a sole voter's log is persisted before it elects itself | raft-rs's (it asserts it; B23) |
-| `restart_cert_ok` | 27 | `new_from_store` | the store is what the previous incarnation persisted: its hard state, entries and configuration are a certificate's | the proof's (B46, B47); `lemma_restart_cert_of_store` gives it from a certificate the node handed out plus four facts about the store |
-| `synchronous` | 1 | `new_gated`, `new_from_store` | the store serves in-range reads at once | raft-rs aborts otherwise; a property of the storage |
-| `headroom`, `index_headroom` | 4, 3 | `tick`, `campaign`, `propose`, the `advance` family | the term and the indices have room below 2^64 | overflow guards; hold in practice |
+**Handing a `Ready` back** (the host took a `Ready`, persisted what it carried, and now reports it done)
 
-`coupling.md` §7.4 is the same contract in prose, twelve items. Not every item there is a `requires` clause: the
-order "persist, then send" (item 11), compaction only up to the applied index (item 9) and serving a read only
-once it is applied (item 12) are premises of the crash-run and compaction theorems or usage rules for the host,
-not preconditions of a call.
+1. **`ready_matches`** — the `Ready` handed back is the last one this node gave out, and no message was stepped in
+   between. Asked by `advance_checked`, `advance_append`, `advance_append_async`. raft-rs's documented usage.
+2. **`persist_storage_ok`** — the store now holds what that `Ready` asked to persist: its entries read back as
+   handed out, a snapshot it carried has been applied to the store, and the persisted hard state is the one the
+   node handed out. Asked by `advance_checked`. A property of the storage, so the node cannot check it: this is the
+   clause of the persist contract that stays an assumption.
+3. **`persist_contract`** — premise 2 together with its checkable half (the store ends where the `Ready`'s entries
+   end, with the same term; a pending snapshot is the recorded one). Asked by `advance_append` and
+   `advance_append_async`, the asynchronous interface, which has no checked form; `advance_checked` checks that
+   half itself and asks only for premise 2.
+4. **`snap_records_ok`** — every snapshot the node handed out and has not yet been told is persisted lies at or
+   below the commit index and below the unstable entries. Asked by `advance_append` and `on_persist_ready`. True in
+   every run in which the host reports each `Ready`; `advance_checked` decides it.
+
+**Applying committed entries**
+
+5. **`apply_ok`** — when the host moves the applied index forward, it has already applied every configuration
+   entry up to that index, in log order, through `apply_conf_change_v2`. Asked by `advance_checked`,
+   `advance_apply`, `advance_apply_to`. raft-rs's own contract ("the application must call this when it applies a
+   configuration change").
+6. **`apply_pre`** — the change passed to `apply_conf_change_v2` is the next committed configuration entry not yet
+   applied, has a shape inside the scope (a voter change, a joint entry, a leave) and names nodes of the initial
+   set. raft-rs's contract, plus the scope's limit to the initial node set.
+
+**Messages handed in**
+
+7. **`propose_in_universe`** — a configuration-change proposal handed to `step_checked` names nodes of the initial
+   set. The initial set is ghost state, so the run-time check cannot see it. Introduced by the scope of the proof;
+   raft-rs allows any node.
+8. **`snapshot_ok_ghost`** — a snapshot message handed to `step_checked` carries the snapshot its sender built:
+   beyond what the wire shows (position, term, a configuration), the log prefix it stands for and its
+   configuration are the sender's. The node cannot check the sender's state; when the sender is a verified node
+   and the network delivers only what was sent (E2), the sender's proof supplies it.
+
+**Elections**
+
+9. **`singleton_persisted`** — in a cluster whose only voter is this node, the log is fully persisted before `tick`
+   or `campaign` can elect it. With one voter the node becomes leader on its own vote, with no `Ready` in between,
+   and raft-rs asserts that a new leader's log is persisted.
+
+**Starting and restarting**
+
+10. **`synchronous`** — the store answers reads of entries it holds at once, never "temporarily unavailable". Asked
+    by `new_gated` and `new_from_store`. raft-rs aborts on that answer when it gathers committed entries.
+11. **`restart_cert_ok`** — the store a node restarts from is what its previous incarnation persisted: the hard
+    state, the entries and the configuration are those of a `Ready` that node handed out, and the configured
+    applied index is not past a configuration entry the host has not applied. Asked by `new_from_store`. The host
+    meets it by persisting each `Ready` in order and storing the configuration it applied
+    (`lemma_restart_cert_of_store`); `new_from_store` itself refuses a store no node can have written.
+
+**Arithmetic room**
+
+12. **`index_headroom`** — the last log index is at least two below 2^64. Asked by `propose` and the `advance`
+    family.
+13. **`headroom`** — premise 12, and the term is at least two below 2^64. Asked by `tick` and `campaign`. Both hold
+    in any real run; raft-rs would wrap silently.
+
+Where they come from: 1 to 5, 9 and 10 are raft-rs's own usage rules written down as preconditions; 6 is raft-rs's
+rule narrowed by the scope; 7, 8 and 11 exist because of the proof (the initial node set, the sender's side of a
+snapshot, the certificate a restart resumes from); 12 and 13 are overflow guards. 3 contains 2, and 13 contains
+12.
+
+`coupling.md` §7.4 is the host's contract in prose, twelve items. Three of them are not preconditions of a call
+and so are not among the thirteen: persist before sending (item 11), compact only up to the applied index
+(item 9), serve a read only once it is applied (item 12). They are premises of the crash-run and compaction
+theorems, or usage rules.
 
 ### 3.2 E4: the storage
 
@@ -144,13 +193,12 @@ Generated, from `docs/ghost-log/raftrs/audit-surface.md` (regenerate with the tw
 
 Computed for this document from the same VIR dump, not yet part of the generated index:
 
-- E3's 25 / 173: the `obligations` items reached from the `requires` of the entry points other than `new`, `step`,
-  `advance` and the three outside the gate. (The index's `obligations` category, 28 / 295, also holds `step_pre`
-  and its two helpers.)
+- E3's thirteen: the names in the `requires` of the entry points other than `new`, `step`, `advance` and the
+  three outside the gate, without `wf` and the four storage accessors `new_from_store` names.
 - T5's split of the platform items into protobuf, std and error text (by file).
 
-From reading, not from a tool: T6's last column, the "whose requirement" column of §3.1 (from the doc comments and
-`coupling.md` §5), the one-line readings of the premises and of the storage contracts, and T7.
+From reading, not from a tool: T6's last column, the readings of the thirteen premises in §3.1 and where each comes from (from
+their definitions, doc comments and `coupling.md` §5), the readings of the storage contracts, and T7.
 
 Not covered here: the composition's own premises beyond P1 to P3 (the shared universe and initial configuration,
 `composition.md` §3 item 2), and the crash-run theorem's premises on the host's persistence order, which this
