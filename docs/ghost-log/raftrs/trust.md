@@ -66,15 +66,29 @@ The reasons in the last column are from reading the code and `coupling.md` §7.6
 
 ## 3. External contracts
 
-Five contracts, by who owes them.
+An external contract is something the verified node cannot check and somebody else must keep. In the code it can
+sit in exactly three places, and this section counts each place separately.
 
-| # | Contract | Owed by | Formal statement | Size |
+| Place | What it constrains | Owed by | Count | Where |
 |---|---|---|---|---|
-| E1 | The node is built by a gated constructor and driven only through the entry points, one call at a time | host | `rn_run_ok`, P1 (`timing_ok`) | premise of the theorem |
-| E2 | Every message handed to a node is addressed to it and was handed out earlier by some node; loss, duplication and reordering are allowed | network | P2 and P3 (`net_ok`) | premise of the theorem |
-| E3 | The premises of the entry points | host | thirteen premises, §3.1 | 13 |
-| E4 | The storage returns what it was given | host's storage | the `Storage` trait's contracts (§3.2) | 7 methods / 80 |
-| E5 | Persist before sending: a Ready's `persisted_messages` and a LightReady's messages leave only after the Ready is persisted; a leader's early messages (`Ready.messages`) may leave at once (§3.3) | host | `cut_ok`, inside `hists_ok`, the premise of `theorem_crash_run` | premise of the crash-run theorem |
+| A. The `requires` of the entry points | what holds when the host makes a call | host | 13 premises | §3.1 |
+| B. The contracts of the `Storage` trait | what the storage returns | host's storage | 7 methods / 80 lines | §3.2 |
+| C. The premises of the two end-to-end theorems | what happens between calls and between nodes; no call sees it | host, network | 5 contracts | §3.3 |
+
+The contracts, by number:
+
+| # | Contract | Owed by | Place | Formal statement |
+|---|---|---|---|---|
+| E1 | The node is built by a gated constructor and driven only through the entry points, one call at a time | host | C | `rn_run_ok` (with P1, `timing_ok`) |
+| E2 | Every message handed to a node is addressed to it and was handed out earlier by some node; loss, duplication and reordering are allowed | network | C | P2 and P3 (`net_ok`) |
+| E3 | The premises of the entry points | host | A | thirteen premises, §3.1 |
+| E4 | The storage returns what it was given | host's storage | B | the `Storage` trait's contracts, §3.2 |
+| E5 | Persist before sending | host | C | `cut_ok` |
+| E6 | A restarted node resumes from what the crashed one persisted | host, storage | C | `crash_ok`, the clauses after `cut_ok` |
+| E7 | One cluster: every node is built with the same set of node ids and the same initial configuration | deployment | C | `cfg0_ok`, `universe() == u` |
+
+E1, E2 and E7 are premises of both theorems. E5 and E6 are premises of `theorem_crash_run` only: a run without
+crashes does not need them.
 
 Two things that look like assumptions and are not:
 
@@ -177,24 +191,50 @@ their `ensures` are assumed of every implementation. `MemStorage`, in this tree,
 Ten more declarations are the specification functions the contracts are written in (`spec_first_index`,
 `spec_entry_term`, ...): no contract of their own.
 
-### 3.3 E5: persist before sending
+### 3.3 The premises of the two theorems (E1, E2, E5, E6, E7)
 
-The host writes a Ready's hard state, entries and snapshot to stable storage before it sends the Ready's
-`persisted_messages`, and stores a LightReady's commit before it sends the LightReady's messages. The messages
-of a leader in `Ready.messages` (`is_persisted_msg == false`) are the exception: they may leave as soon as
-`ready()` returns them (`coupling.md` §7.4 items 1 and 11, row B45′; `b45.md`).
+These are the contracts no `requires` can carry, because they are about what the host and the network do between
+calls. They are read off the `requires` of the two theorems; every clause of both is listed.
 
-No entry point can require this: the send and the write both happen in the host, between `ready()` and
-`advance`, and the node sees neither. So it is not one of the thirteen and no call checks it. It matters only
-when a node crashes. Without crashes `theorem_exec_raftrs` does not use it; with crashes it is what makes a
-restarted node's past messages consistent with the state it restarts from.
+**`theorem_exec_raftrs`** (`exec_bridge.rs`), runs without crashes.
 
-Formally it is the premise `cut_ok` of `theorem_crash_run` (`crash_run.rs`, reached through `hists_ok` →
-`hist_ok` → `crash_ok`). A crashed incarnation's history is cut at the last Ready whose messages left the node.
-`cut_ok` says that this cut is either the last persisted Ready, or a later Ready of a node that was a leader
-there and from which only early messages left. A host that sends a follower's vote or acknowledgement before
-persisting the Ready that carries it produces a history whose cut is past the durable position without being a
-leader's early one; `cut_ok` is false for it and the theorem says nothing about that run.
+| Clause | Reading | Contract |
+|---|---|---|
+| `0 < u.len() <= u64::MAX`, `cfg0_ok` | the cluster is not empty and its initial configuration is a non-empty set of its nodes | E7 |
+| `rn_run_ok`: `rn_fresh(st[0])`, `universe() == u`, `rank(..) == i` | node `i` starts as a freshly built node of the cluster `u` | E1, E7 |
+| `rn_run_ok`: `rn_call(st[c], st[c + 1])` for every `c` | every change of the node is one call of an entry point | E1 |
+| `rn_run_ok`: `timing_ok` (P1) | the calls of one node do not overlap | E1 |
+| `net_ok` (P2, P3) | a message handed to node `i` is addressed to `i`, and some call had handed it out and returned before | E2 |
+| the three `len` equalities | bookkeeping: one run per node | none |
+
+**`theorem_crash_run`** (`crash_induct.rs`), runs with crashes and restarts. It is stated over histories: per node
+a sequence of incarnations (the ghost log of each life of the node) and a cut for each crashed one (the last
+Ready whose messages left the node).
+
+| Clause | Reading | Contract |
+|---|---|---|
+| `hists_ok`: `0 < n <= u64::MAX`, `cfg0_ok` | as above | E7 |
+| `hist_ok`: `inc_ok` of every incarnation | each life's log is one the verified node produces. Proved for the port's node at every handler boundary (`Raft::lemma_inc_ok`); that each life is a run of that node is E1 | E1 |
+| `crash_ok`: `cut_ok` | the cut is the last persisted Ready, or a later Ready of a node that was a leader there and from which only early messages left | E5 |
+| `crash_ok`: the next incarnation's log begins with the restart log of the persisted certificate (two clauses) | the restart reads back exactly what the crashed node last persisted | E6 |
+| `crash_ok`: `p_of(h, j) >= rl_of(h, j - 1).len()`; `hists_ok`: `p_of(..) > 0` | a crashed incarnation had persisted a Ready of its own. One that had not sent nothing and is left out of the history: the next life starts from the same store | E6 (a convention of the history, not a duty) |
+| `crash_run_ok`: `stamps_ok` | each node's events are ordered in time (P1 for events) | E1 |
+| `crash_run_ok`: every consumed packet was emitted by an earlier event | P2 and P3 for events | E2 |
+
+Two differences between the theorems matter for trust. First, `theorem_exec_raftrs` is stated over the nodes'
+real states (`RawNode<T>`), so that the logs are the verified node's is part of the theorem. `theorem_crash_run`
+is stated over logs; that the logs of a real run with restarts are such histories is by `lemma_inc_ok` per life
+plus E5 and E6, and is not itself a theorem. Second, E6 at this level overlaps E3's `restart_cert_ok` (what the
+host passes to `new_from_store`) and E4 (the storage returns what it was given): those two are what make E6 true
+in a real host, but no theorem derives E6 from them.
+
+**E5, persist before sending.** The host writes a Ready's hard state, entries and snapshot to stable storage
+before it sends the Ready's `persisted_messages`, and stores a LightReady's commit before it sends the
+LightReady's messages. The messages of a leader in `Ready.messages` (`is_persisted_msg == false`) are the
+exception: they may leave as soon as `ready()` returns them (`coupling.md` §7.4 items 1 and 11, row B45′;
+`b45.md`). A host that sends a follower's vote or acknowledgement before persisting the Ready that carries it
+produces a history whose cut is past the persisted position without being a leader's early one; `cut_ok` is
+false for it and the theorem says nothing about that run.
 
 ## 4. Scope
 
@@ -217,9 +257,10 @@ Computed for this document from the same VIR dump, not yet part of the generated
   three outside the gate, without `wf` and the four storage accessors `new_from_store` names.
 - T5's split of the platform items into protobuf, std and error text (by file).
 
-From reading, not from a tool: T6's last column, the readings of the thirteen premises in §3.1 and where each comes from (from
+From reading, not from a tool: §3.3 (the clauses of the two theorems' `requires` and their unfoldings), T6's last column, the readings of the thirteen premises in §3.1 and where each comes from (from
 their definitions, doc comments and `coupling.md` §5), the readings of the storage contracts, and T7.
 
 Not covered here: the composition's own premises beyond P1 to P3 (the shared universe and initial configuration,
-`composition.md` §3 item 2), and the crash-run theorem's other premises (`hists_ok` apart from `cut_ok`,
-`crash_run_ok`): E5 states the one on the host's persistence order, the rest are not listed.
+`composition.md` §3 item 2) where they go beyond E7, and the premises of the variants of the two theorems
+(`theorem_exec_raftrs_compact`, which adds compaction between calls within bounds, and
+`theorem_exec_raftrs_app`).
