@@ -6701,9 +6701,35 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let ghost s0 = replay(self.log@@);
+        // [experiment] the permission, before anything is recorded: the action (FollowerHeartbeat), its one write
+        // (the commit index the heartbeat leaves) and its one message (the response), from the state and the message
+        let ghost rc0: int = if m.context@.len() > 0 { ctx_view(m.context@) } else { 0int };
+        let ghost newc: int = if m.commit > self.r.raft_log.committed { m.commit as int } else { self.r.raft_log.committed as int };
+        let ghost label0 = ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int, ae_read_ctx: rc0 };
+        let ghost post0 = crate::protocol::Raft::ghost_log_fields::apply_set(s0, LogField::CommitIndex, LogValue::VInt(newc));
+        let ghost reply0 = LRaftMessage::AppendResponse { term: m.term as int, success: true, match_index: 0int, follower: self.c@.my_id, read_ctx: rc0 };
+        let ghost perm0 = RPerm { label: label0, post: post0, sends: seq![reply0] };
+        let ghost w1 = Seq::<(LogField, LogValue)>::empty();
+        let ghost w0 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::CommitIndex, LogValue::VInt(newc), w1);
+        proof {
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(s0, true, LogField::CommitIndex, LogValue::VInt(newc), w1);
+            assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(post0, w1) == post0);
+            assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
+            assert(s0.served_ctxs == Set::<int>::empty());
+            assert(LFollowerHeartbeat(s0, post0, self.c@, m.term as int, m.commit as int, rc0, perm0.sends));
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(perm0.sends.take(0) =~= seg_sends(self.log@@));
+            assert(certified(self.log@@, self.c@, perm0));
+            self.log.borrow_mut().certify_with(perm0, w0);
+        }
         self.r.raft_log.commit_to(m.commit);
         proof { assert(self.log_view() =~= s0.log); }
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(self.r.raft_log.committed as int)));
+        proof { // [experiment] the write was the permission's: the state is the permission's, from the handle's invariant
+            assert(self.log@.owed() == Some(w1));
+            self.log.borrow().lemma_owed();
+            assert(replay(self.log@@) == post0);
+        }
         if self.pending_request_snapshot != INVALID_INDEX {
             self.send_request_snapshot();
             return;
@@ -6724,8 +6750,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost src = rank(voters, m.from);
         let ghost label = ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int, ae_read_ctx: rc };
         // [SR] the action is certified before its send is recorded
-        let ghost perm = RPerm { label: label, post: replay(self.log@@), sends: seq![msg_view(voters, sent_msg)] };
+        let ghost perm = perm0; // [experiment] the permission given at the start
         proof {
+            assert(msg_view(voters, sent_msg) == reply0);
+            assert(label == label0);
             assert(sent_msg.context@ == ctx0);
             assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
             assert(s0.served_ctxs == Set::<int>::empty());
