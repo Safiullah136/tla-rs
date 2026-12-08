@@ -2250,6 +2250,19 @@ impl<T: Storage> Raft<T> {
         }
     }
 
+    /// [experiment] What a segment's permission still expects after `reset(term)`, given what it expected before:
+    /// the writes `reset` records, in the order it records them, taken off the front.
+    pub open spec fn reset_owed(pre: &Raft<T>, term: u64) -> Option<Seq<(LogField, LogValue)>> {
+        let o0 = pre.log@.owed();
+        let o1 = if pre.r.term != term {
+            crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o0, true, LogField::CurrentTerm, LogValue::VInt(term as int)),
+                true, LogField::HasVoted, LogValue::VBool(false)), true, LogField::VotedFor, LogValue::VInt(0int))
+        } else { o0 };
+        let o2 = crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o1, pre.votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+        let o3 = crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o2, pre.reads_view() != Seq::<LReadReq>::empty(), LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()));
+        crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o3, pre.served_g() != Set::<int>::empty(), LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()))
+    }
+
     /// Resets the current node to a given term.
     // [A3] Marked writes: term (Set CurrentTerm), vote (Set HasVoted /
     // VotedFor) when the term changes, the vote tally (Set VotesGranted, and
@@ -2275,6 +2288,7 @@ impl<T: Storage> Raft<T> {
             crate::ports::raftrs::certs::marks_kept(old(self).log@@, self.log@@),
             Self::seg_frame(old(self), self),
             self.r.term == term,
+            self.log@.owed() == Self::reset_owed(old(self), term), // [experiment] the permission's writes, followed in order
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
             self.r == (RaftCore {
                 term: self.r.term, vote: self.r.vote, leader_id: self.r.leader_id,
@@ -2334,6 +2348,12 @@ impl<T: Storage> Raft<T> {
         }
         proof { assert(log_grows(lg0, self.log@@)) by { if self.log@@ == lg0 { assert(lg0.take(lg0.len() as int) =~= lg0); } } }
         let ghost lg4 = self.log@@;
+        // [experiment] the permission's writes so far
+        let ghost ow0 = old(self).log@.owed();
+        let ghost ow1 = if old(self).r.term != term {
+            crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(ow0, true, LogField::CurrentTerm, LogValue::VInt(term as int)), true, LogField::HasVoted, LogValue::VBool(false)), true, LogField::VotedFor, LogValue::VInt(0int))
+        } else { ow0 };
+        proof { assert(self.log@.owed() == ow1); assert(self.votes_g() == old(self).votes_g()); assert(self.reads_view() == old(self).reads_view()); assert(self.served_g() == old(self).served_g()); }
         self.r.leader_id = INVALID_ID;
         self.reset_randomized_election_timeout();
         self.r.election_elapsed = 0;
@@ -2355,6 +2375,8 @@ impl<T: Storage> Raft<T> {
             lemma_log_grows_trans(lg0, lg4, self.log@@);
         }
 
+        let ghost ow2 = crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(ow1, old(self).votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+        proof { assert(self.log@.owed() == ow2); assert(self.reads_view() == old(self).reads_view()); assert(self.served_g() == old(self).served_g()); }
         self.r.pending_conf_index = 0;
         // [A8] the read bookkeeping is recreated: a Set is recorded for each modeled
         // field that changes (the queue, the answered contexts)
@@ -2381,6 +2403,7 @@ impl<T: Storage> Raft<T> {
             lemma_log_grows_trans(lg5, lg6, self.log@@);
             lemma_log_grows_trans(lg0, lg5, self.log@@);
         }
+        proof { assert(self.log@.owed() == Self::reset_owed(old(self), term)); } // [experiment]
         self.r.pending_request_snapshot = INVALID_INDEX;
 
         let last_index = self.raft_log.last_index();
@@ -3045,9 +3068,48 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost s0 = replay(self.log@@);
         proof { assert(election_quorum_ok(s0)); }
         let term = self.term;
+        // [experiment] the permission, before anything is recorded: the action (BecomeLeader), the state it ends
+        // in, and every write this function and `reset` will record, in their order
+        let ghost vgc = self.votes_g() != Set::<int>::empty();
+        let ghost rc = self.reads_view() != Seq::<LReadReq>::empty();
+        let ghost sc = self.served_g() != Set::<int>::empty();
+        let ghost w7 = Seq::<(LogField, LogValue)>::empty();
+        let ghost w6 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted), w7);
+        let ghost w5 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w6);
+        let ghost w4 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w5);
+        let ghost w3 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::Role, LogValue::VRole(LServerRole::Leader), w4);
+        let ghost w2 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), w3);
+        let ghost w1 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w2);
+        let ghost w0 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(vgc, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w1);
+        let ghost post0 = LState { role: LServerRole::Leader, match_index: Map::<u64, u64>::empty(), next_index: Map::<u64, u64>::empty(),
+            pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s0 };
+        let ghost perm0 = RPerm { label: ActionLabel::BecomeLeader, post: post0, sends: seg_sends(self.log@@) };
+        let ghost t1 = if vgc { crate::protocol::Raft::ghost_log_fields::apply_set(s0, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())) } else { s0 };
+        let ghost t2 = if rc { crate::protocol::Raft::ghost_log_fields::apply_set(t1, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())) } else { t1 };
+        let ghost t3 = if sc { crate::protocol::Raft::ghost_log_fields::apply_set(t2, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())) } else { t2 };
+        let ghost t4 = crate::protocol::Raft::ghost_log_fields::apply_set(t3, LogField::Role, LogValue::VRole(LServerRole::Leader));
+        let ghost t5 = crate::protocol::Raft::ghost_log_fields::apply_set(t4, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()));
+        let ghost t6 = crate::protocol::Raft::ghost_log_fields::apply_set(t5, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()));
+        let ghost t7 = crate::protocol::Raft::ghost_log_fields::apply_set(t6, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted));
+        proof {
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(s0, vgc, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w1);
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t1, rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w2);
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t2, sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), w3);
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t3, true, LogField::Role, LogValue::VRole(LServerRole::Leader), w4);
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t4, true, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w5);
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t5, true, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w6);
+            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t6, true, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted), w7);
+            assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(t7, w7) == t7);
+            assert(t7 == post0);
+            assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(s0, w0) == post0);
+            assert(LBecomeLeader(s0, post0, self.c@, seg_sends(self.log@@)));
+            assert(perm0.sends.take(seg_sends(self.log@@).len() as int) =~= seg_sends(self.log@@));
+            self.log.borrow_mut().certify_with(perm0, w0);
+        }
         let ghost pre_reset = *self;
         self.reset(term);
         proof { Raft::<T>::lemma_core_frame(&pre_reset, self); } // [A14 L3]
+        proof { assert(self.log@.owed() == Some(w3)); } // [experiment] `reset` recorded the permission's first writes
         self.r.leader_id = self.id;
         self.r.state = StateRole::Leader;
         self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Leader)));
@@ -3058,10 +3120,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(s0.votes_granted)));
         proof {
             assert(self.match_view() =~= Map::<u64, u64>::empty());
-            assert(LBecomeLeader(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
+            // [experiment] every write of the permission is recorded: the state is the permission's, from the
+            // handle's own invariant (the action was shown before the first write, not here)
+            assert(self.log@.owed() == Some(w7));
+            self.log.borrow().lemma_owed();
+            assert(replay(self.log@@) == post0);
         }
         let ghost pre_close_log = self.log@@; // [B45, R2' (P3)]
-        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::BecomeLeader, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_cert(Ghost(perm0));
         proof {
             // [B45, R2' (P3)] the leader's persisted index stands at its log at its election
             assert(self.r.raft_log.persisted == old(self).r.raft_log.persisted);

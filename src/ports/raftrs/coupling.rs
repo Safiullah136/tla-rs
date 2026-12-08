@@ -2686,9 +2686,10 @@ impl<T: Storage> Raft<T> {
             routed(old(self).log@@) ==> routed(self.log@@),
             forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
+            self.log@.owed() == crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(old(self).log@.owed(), true, f, v), // [experiment]
     {
         let ghost l = self.log@@;
-        proof { self.log.borrow_mut().set(f, v); lemma_seg_set(l, f, v, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Set(f, v)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Set(f, v)); } // [A21]
+        proof { reveal(crate::protocol::ghost_log_handle::after_set); if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } lemma_seg_set(l, f, v, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Set(f, v)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Set(f, v)); } // [A21]
         proof {
             if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Set(f, v)); }
             assert forall|d: int| #[trigger] seg_sends_to(l, d) implies seg_sends_to(self.log@@, d) by {
@@ -2810,9 +2811,10 @@ impl<T: Storage> Raft<T> {
             routed(old(self).log@@) ==> routed(self.log@@),
             forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
+            self.log@.owed() == crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(old(self).log@.owed(), cond, f, v), // [experiment]
     {
         let ghost l = self.log@@;
-        proof { if cond { self.log.borrow_mut().set(f, v); } } // [A21]
+        proof { reveal(crate::protocol::ghost_log_handle::after_set); if cond { if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } } } // [A21]
         proof {
             if cond {
                 lemma_seg_set(l, f, v, self.c@);

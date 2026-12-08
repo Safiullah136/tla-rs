@@ -67,6 +67,29 @@ pub open spec fn owed_ok<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, perm: Op
     owed matches Some(w) ==> perm is Some && apply_all::<P>(replay_from::<P>(s0, log), w) == perm.unwrap().post
 }
 
+/// [experiment] What is still expected after a write is recorded (when `cond`): the rest, if the write was the
+/// next one expected; nothing (`None`: the segment falls back to the check at the close) if it was not.
+#[verifier::opaque]
+pub open spec fn after_set<P: LogProtocol>(o: Option<Seq<(P::Field, P::Value)>>, cond: bool, f: P::Field, v: P::Value) -> Option<Seq<(P::Field, P::Value)>> {
+    if !cond { o } else if o is Some && o.unwrap().len() > 0 && o.unwrap()[0] == (f, v) { Some(o.unwrap().drop_first()) } else { None }
+}
+
+/// [experiment] The writes `rest` with the write `(f, v)` before them when `cond`.
+pub open spec fn pre_if<P: LogProtocol>(cond: bool, f: P::Field, v: P::Value, rest: Seq<(P::Field, P::Value)>) -> Seq<(P::Field, P::Value)> {
+    if cond { seq![(f, v)] + rest } else { rest }
+}
+
+pub proof fn lemma_after_pre<P: LogProtocol>(s: P::State, cond: bool, f: P::Field, v: P::Value, rest: Seq<(P::Field, P::Value)>)
+    ensures
+        after_set::<P>(Some(pre_if::<P>(cond, f, v, rest)), cond, f, v) == Some(rest),
+        apply_all::<P>(s, pre_if::<P>(cond, f, v, rest)) == apply_all::<P>(if cond { P::apply(s, f, v) } else { s }, rest),
+{
+    reveal(after_set);
+    if cond {
+        assert((seq![(f, v)] + rest).drop_first() =~= rest);
+    }
+}
+
 /// A ghost log that changes only through the operations below.
 #[verifier::reject_recursive_types(P)]
 pub tracked struct GLog<P: LocalInv> {
@@ -200,7 +223,7 @@ impl<P: LocalInv> GLog<P> {
 
     /// Records one write to protocol state. A write needs no certification: what it must be is settled at the close.
     pub proof fn set(tracked &mut self, f: P::Field, v: P::Value)
-        ensures self@ == old(self)@.push(Entry::<P>::Set(f, v)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() == old(self).perm(),
+        ensures self@ == old(self)@.push(Entry::<P>::Set(f, v)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() == old(self).perm(), self.owed() is None,
     {
         use_type_invariant(&*self);
         lemma_seg_set_from::<P>(self.s0, self.log, f, v, self.c);
@@ -282,6 +305,28 @@ impl<P: LocalInv> GLog<P> {
         lemma_seg_open_from::<P>(self.s0, self.log, e, self.c);
         assert(perm.sends.take(0) =~= Seq::<P::Msg>::empty());
         *self = GLog { s0: self.s0, log: self.log.push(e), c: self.c, cert: Some((perm, Some(sets))) };
+    }
+
+    /// [experiment] Gives the open segment its permission together with the writes it has still to record, in
+    /// order (a segment with no opener of its own, or one that names its action after its first records).
+    pub proof fn certify_with(tracked &mut self, perm: Perm<P>, sets: Seq<(P::Field, P::Value)>)
+        requires
+            certified_from::<P>(old(self).start(), old(self)@, old(self).consts(), perm),
+            seg_sends::<P>(old(self)@).len() <= perm.sends.len(),
+            perm.sends.take(seg_sends::<P>(old(self)@).len() as int) == seg_sends::<P>(old(self)@),
+            apply_all::<P>(replay_from::<P>(old(self).start(), old(self)@), sets) == perm.post,
+        ensures self@ == old(self)@, self.consts() == old(self).consts(), self.start() == old(self).start(),
+            self.perm() == Some(perm), self.owed() == Some(sets),
+    {
+        use_type_invariant(&*self);
+        *self = GLog { s0: self.s0, log: self.log, c: self.c, cert: Some((perm, Some(sets))) };
+    }
+
+    /// [experiment] What the type guarantees of the writes still expected, for a caller to use.
+    pub proof fn lemma_owed(tracked &self)
+        ensures owed_ok::<P>(self.start(), self@, self.perm(), self.owed()),
+    {
+        use_type_invariant(self);
     }
 
     /// [experiment] Records one write to protocol state: the next write the segment's permission expects.
