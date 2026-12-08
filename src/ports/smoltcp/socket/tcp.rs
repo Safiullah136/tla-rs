@@ -1228,7 +1228,7 @@ impl<'a> Socket<'a> {
             lemma_push(tcp_cfg(), self.gh.log@@, r);
             crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, self.ep(), r.post, r.recv, r.sent, r.step);
         }
-        proof { self.gh.log.borrow_mut().extend_closed(rec_entries(r)); } // [A21]
+        proof { record_segment(self.gh.log.borrow_mut(), r); } // [experiment] permission at the open, every record checked against it
     }
 
     /// [N3] Close a run of segments (possibly none). Ghost only.
@@ -3211,6 +3211,45 @@ pub proof fn lemma_wrap32_edge(l: i32, r: i32, w: int)
 {
 }
 
+/// [experiment] One spec step recorded event by event under a permission given at the open: the permission
+/// is the step (its label, its end state, the segment it sends, its one write), shown to be an action from
+/// the current endpoint before anything is recorded; the write and the send are then the permission's next
+/// ones, and the close has nothing left to show.
+proof fn record_segment(tracked g: &mut GLog<TcpP>, r: Rec)
+    requires hlog_inv(*old(g)),
+        endpoint_step(tcp_cfg(), r.now, replay(old(g)@), r.post, r.recv, r.sent, r.step),
+    ensures *g == GLog::<TcpP>::spec_of(old(g)@ + rec_entries(r), tcp_cfg()),
+{
+    let l0 = g@;
+    g.lemma_ok();
+    crate::protocol::ghost_log_local::lemma_fully_closed_props::<TcpP>(l0);
+    let sends = match r.sent { Some(seg) => seq![seg], None => Seq::<Segment>::empty() };
+    let perm = crate::protocol::ghost_log_node::Perm::<TcpP> { label: crate::protocol::Tcp::ghost_log::label_of(r), post: r.post, sends: sends };
+    let sets = seq![(crate::protocol::Tcp::ghost_log::Field::Ep(r.post), ())];
+    assert(crate::protocol::Tcp::ghost_log::opt_sent(sends) == r.sent);
+    assert(sets.drop_first() =~= Seq::<(crate::protocol::Tcp::ghost_log::Field, ())>::empty());
+    assert(crate::protocol::ghost_log_handle::apply_all::<TcpP>(replay(l0), sets) == r.post) by {
+        reveal_with_fuel(crate::protocol::ghost_log_handle::apply_all, 2);
+    }
+    g.open_with(Entry::Tick, perm, sets);
+    g.set_next(crate::protocol::Tcp::ghost_log::Field::Ep(r.post), ());
+    if let Some(seg) = r.sent {
+        crate::protocol::ghost_log_local::lemma_seg_open_from::<TcpP>(g.start(), l0, Entry::Tick, tcp_cfg());
+        crate::protocol::ghost_log_local::lemma_seg_set_from::<TcpP>(g.start(), l0.push(Entry::Tick), crate::protocol::Tcp::ghost_log::Field::Ep(r.post), (), tcp_cfg());
+        assert(sends.take(0) =~= Seq::<Segment>::empty());
+        g.send(crate::protocol::Tcp::ghost_log::peer_dst(), seg);
+        crate::protocol::ghost_log_local::lemma_seg_send_from::<TcpP>(g.start(), l0.push(Entry::Tick).push(Entry::Set(crate::protocol::Tcp::ghost_log::Field::Ep(r.post), ())), crate::protocol::Tcp::ghost_log::peer_dst(), seg, tcp_cfg());
+        assert(crate::protocol::ghost_log_local::seg_sends::<TcpP>(g@) =~= sends);
+    } else {
+        crate::protocol::ghost_log_local::lemma_seg_open_from::<TcpP>(g.start(), l0, Entry::Tick, tcp_cfg());
+        crate::protocol::ghost_log_local::lemma_seg_set_from::<TcpP>(g.start(), l0.push(Entry::Tick), crate::protocol::Tcp::ghost_log::Field::Ep(r.post), (), tcp_cfg());
+        assert(crate::protocol::ghost_log_local::seg_sends::<TcpP>(g@) =~= sends);
+    }
+    g.close_done();
+    assert(g@ =~= l0 + rec_entries(r));
+    GLog::<TcpP>::lemma_of_view(*g);
+}
+
 /// [N3] `Socket::log_step` on the ghost field alone, for a caller that holds a borrow of another
 /// field. Ghost only.
 fn log_push(gh: &mut SocketGhost, Ghost(r): Ghost<Rec>)
@@ -3223,7 +3262,7 @@ fn log_push(gh: &mut SocketGhost, Ghost(r): Ghost<Rec>)
         lemma_push(tcp_cfg(), gh.log@@, r);
         crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, replay(gh.log@@), r.post, r.recv, r.sent, r.step);
     }
-    proof { gh.log.borrow_mut().extend_closed(rec_entries(r)); } // [A21]
+    proof { record_segment(gh.log.borrow_mut(), r); } // [experiment]
 }
 
 /// [N4, N10-4] The network contract (NG-host, NG-net), over the two sockets' logs and a schedule of their
@@ -3391,6 +3430,17 @@ proof fn lemma_recvd_logged_one(r0: Seq<TcpIo>, r1: Seq<TcpIo>, x: TcpIo, l0: Se
     requires recvd_logged(r0, l0), r1 == r0 + seq![x], grows_by(l0, l1, rs), consumes_seg(rs, x.seg),
     ensures recvd_logged(r1, l1),
 {
+    lemma_recvd_logged_one_fwd(r0, r1, x, l0, l1, rs);
+    lemma_recvd_logged_one_bwd(r0, r1, x, l0, l1, rs);
+}
+
+/// [experiment] The first half of `lemma_recvd_logged_one`, apart (the two together went over the resource limit
+/// once the log handle's definition changed).
+proof fn lemma_recvd_logged_one_fwd(r0: Seq<TcpIo>, r1: Seq<TcpIo>, x: TcpIo, l0: Seq<Entry>, l1: Seq<Entry>, rs: Seq<Rec>)
+    requires recvd_logged(r0, l0), r1 == r0 + seq![x], grows_by(l0, l1, rs), consumes_seg(rs, x.seg),
+    ensures forall|q: int| #![trigger consumed_at(l1, q)] consumed_at(l1, q) is Some
+        ==> exists|t: int| 0 <= t < r1.len() && consumed_at(l1, q) == Some((#[trigger] r1[t]).seg),
+{
     crate::protocol::Tcp::ghost_log::lemma_consumed_entries(l0, rs);
     assert(r1[r0.len() as int] == x);
     assert forall|q: int| #![trigger consumed_at(l1, q)] consumed_at(l1, q) is Some
@@ -3405,6 +3455,15 @@ proof fn lemma_recvd_logged_one(r0: Seq<TcpIo>, r1: Seq<TcpIo>, x: TcpIo, l0: Se
             assert(r1[t] == r0[t]);
         }
     }
+}
+
+/// [experiment] The second half.
+proof fn lemma_recvd_logged_one_bwd(r0: Seq<TcpIo>, r1: Seq<TcpIo>, x: TcpIo, l0: Seq<Entry>, l1: Seq<Entry>, rs: Seq<Rec>)
+    requires recvd_logged(r0, l0), r1 == r0 + seq![x], grows_by(l0, l1, rs), consumes_seg(rs, x.seg),
+    ensures forall|t: int| #![trigger r1[t]] 0 <= t < r1.len() ==> exists|q: int| #[trigger] consumed_at(l1, q) == Some(r1[t].seg),
+{
+    crate::protocol::Tcp::ghost_log::lemma_consumed_entries(l0, rs);
+    assert(r1[r0.len() as int] == x);
     assert forall|t: int| #![trigger r1[t]] 0 <= t < r1.len() implies exists|q: int| #[trigger] consumed_at(l1, q) == Some(r1[t].seg) by {
         if t < r0.len() {
             assert(r1[t] == r0[t]);
