@@ -3557,6 +3557,72 @@ impl<T: Storage> Raft<T> {
         ensures
             action_holds(label, s0, replay(self.log@@), self.c@, sent),
     {
+        assert(self.log_view() == self.r.raft_log.log_view_over(s0.log)); // [A14 H3] the replay's log is that view, a fixpoint
+        self.lemma_follower_append_action_at(s0, replay(self.log@@), rl0, m, accepted, label, sent);
+    }
+
+    /// [experiment] `lemma_follower_append_action` for an end state given as a value (`s1`), so that it can be
+    /// used before the writes are recorded: the permission is shown to be the action first.
+    pub proof fn lemma_follower_append_action_at(
+        &self, s0: LState, s1: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, m: Message,
+        accepted: bool, label: ActionLabel, sent: Seq<LRaftMessage>,
+    )
+        requires
+            rl0.wf(), rl0.spec_last_index() >= 0,
+            self.r.raft_log.wf(),
+            rl0.universe@ == self.universe(), self.r.raft_log.universe@ == self.universe(), // [A9]
+            s0.log == rl0.log_view_over(s0.log),
+            s0.commit_index == rl0.committed as int,
+            s0.current_term == m.term as int,
+            s0.role is Follower,
+            // [A8] a follower's read state is empty (role_inv): the accept keeps it so
+            s0.pending_reads == Seq::<LReadReq>::empty(),
+            s0.served_ctxs == Set::<int>::empty(),
+            self.c@.my_id == rank(self.universe(), self.r.id),
+            m.msg_type == MessageType::MsgAppend,
+            crate::ports::raftrs::raft::append_msg_wf(m),
+            accepted ==> m.entries@.len() <= 1, // [A7-5] a longer accept is decomposed (`ghost_accept_append`)
+            m.index > 0 ==> m.log_term > 0,
+            m.index == 0 ==> m.log_term == 0,
+            m.index >= rl0.committed,
+            // maybe_append's answer, and its contract instantiated at rl0 -> self.r.raft_log
+            accepted == rl0.spec_match_term(m.index as int, m.log_term as int),
+            !accepted ==> self.r.raft_log == rl0,
+            accepted ==> ({
+                let ents = m.entries@;
+                let lni = m.index + ents.len();
+                let to_commit = if m.commit < lni { m.commit as int } else { lni };
+                exists|conflict: int| #[trigger] append_conflict(rl0, self.r.raft_log, m, conflict)
+                    && self.r.raft_log.committed == (if to_commit > rl0.committed { to_commit } else { rl0.committed as int })
+            }),
+            self.log_view() == self.r.raft_log.log_view_over(s0.log),
+            s1 == (if accepted {
+                LState { log: self.r.raft_log.log_view_over(s0.log), commit_index: self.r.raft_log.committed as int, ..s0 }
+            } else { s0 }),
+            // [A7] an accepted entry-less append at prev 0 answers with index 0, which
+            // reads as a refusal at 0 (msg_view): LRejectAppendEntries's fourth guard
+            label == (if accepted && m.index + m.entries@.len() > 0 {
+                ActionLabel::FollowerAppendEntries {
+                    ae_term: m.term as int, ae_leader: rank(self.universe(), m.from), ae_prev_index: m.index as int,
+                    ae_prev_term: m.log_term as int, ae_entry_term: msg_view(self.universe(), m)->AppendEntries_entry_term,
+                    ae_value: msg_view(self.universe(), m)->AppendEntries_value, ae_change: msg_view(self.universe(), m)->AppendEntries_entry_change, ae_has_entry: m.entries@.len() > 0,
+                    ae_leader_commit: m.commit as int,
+                }
+            } else {
+                ActionLabel::RejectAppendEntries {
+                    ae_term: m.term as int, ae_prev_index: m.index as int,
+                    ae_prev_term: m.log_term as int, ae_has_entry: m.entries@.len() > 0,
+                }
+            }),
+            sent == seq![LRaftMessage::AppendResponse {
+                term: m.term as int, success: accepted && m.index + m.entries@.len() > 0,
+                match_index: if accepted { m.index + m.entries@.len() } else { 0int },
+                follower: self.c@.my_id,
+                read_ctx: 0int,
+            }],
+        ensures
+            action_holds(label, s0, s1, self.c@, sent),
+    {
         let idx = m.index as int;
         let lt = m.log_term as int;
         let ents = m.entries@;
@@ -3573,8 +3639,8 @@ impl<T: Storage> Raft<T> {
             assert(conflict == 0);
             assert(self.log_view() == s0.log);
             assert(self.r.raft_log.committed == rl0.committed);
-            assert(replay(self.log@@) == s0);
-            assert(LRejectAppendEntries(s0, replay(self.log@@), self.c@, m.term as int, idx, lt, has_entry, sent));
+            assert(s1 == s0);
+            assert(LRejectAppendEntries(s0, s1, self.c@, m.term as int, idx, lt, has_entry, sent));
         } else if accepted {
             let conflict = choose|conflict: int| #[trigger] append_conflict(rl0, self.r.raft_log, m, conflict);
             let lni = idx + ents.len();
@@ -3630,7 +3696,7 @@ impl<T: Storage> Raft<T> {
             assert(ae_log_after(s0, idx, et, ev, ec, has_entry) == self.log_view());
             assert(ae_commit_after(s0, m.commit as int, lni) == self.r.raft_log.committed as int);
             assert(step_down_if_needed(s0, m.term as int) == s0);
-            assert(LFollowerAppendEntries(s0, replay(self.log@@), self.c@, m.term as int, rank(self.universe(), m.from), idx, lt,
+            assert(LFollowerAppendEntries(s0, s1, self.c@, m.term as int, rank(self.universe(), m.from), idx, lt,
                 et, ev, ec, has_entry, m.commit as int, sent));
         } else {
             assert(!rl0.spec_match_term(idx, lt));
@@ -3642,9 +3708,9 @@ impl<T: Storage> Raft<T> {
                 assert(idx > last);
                 assert(!prev_log_ok(s0, idx, lt));
             }
-            assert(LRejectAppendEntries(s0, replay(self.log@@), self.c@, m.term as int, idx, lt, has_entry, sent));
+            assert(LRejectAppendEntries(s0, s1, self.c@, m.term as int, idx, lt, has_entry, sent));
         }
-    }
+        }
 
     /// Ends a message group that turned out to be a no-op: if the log is
     /// exactly `l0` plus a dangling opener, the opener is rolled back
@@ -3853,7 +3919,9 @@ impl<T: Storage> Raft<T> {
                 && replay(self.log@@) == (LState { log: self.r.raft_log.log_view_over(s0.log), commit_index: self.r.raft_log.committed as int, ..s0 })
                 && seg_state(self.log@@) == seg_state(old(self).log@@)
                 && seg_sends(self.log@@) == seg_sends(old(self).log@@)
-                && seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
+                && seg_trigger(self.log@@) == seg_trigger(old(self).log@@)
+                && self.log@.owed() == crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(old(self).log@.owed(), true, LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view_over(s0.log))), true, LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int))
+                && self.log@.perm() == old(self).log@.perm(), // [experiment]
     {
         let ghost l = self.log@@;
         let ghost voters = self.universe();
@@ -3881,7 +3949,7 @@ impl<T: Storage> Raft<T> {
                 assert(l.push(e_log).push(e_ci).take(l.len() as int) =~= l);
             }
         }
-        proof { if k >= 2 { self.log.borrow_mut().extend_to(append_groups(voters, my_id, src, l, s0, *m, k)); } else { self.log.borrow_mut().set(LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view_over(s0.log))); self.log.borrow_mut().set(LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int)); } } // [A21]
+        proof { if k >= 2 { self.log.borrow_mut().extend_to(append_groups(voters, my_id, src, l, s0, *m, k)); } else { reveal(crate::protocol::ghost_log_handle::after_set); let f1 = LogField::RaftLog; let v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log)); let f2 = LogField::CommitIndex; let v2 = LogValue::VInt(self.r.raft_log.committed as int); if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f1, v1) is Some { self.log.borrow_mut().set_next(f1, v1); } else { self.log.borrow_mut().set(f1, v1); } if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f2, v2) is Some { self.log.borrow_mut().set_next(f2, v2); } else { self.log.borrow_mut().set(f2, v2); } } } // [A21] [experiment] the permission's next writes, when there is one
         proof {
             let e = self.log@@;
             assert(log_grows(l, e)); // [A11]

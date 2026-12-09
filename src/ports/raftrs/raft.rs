@@ -6486,6 +6486,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         to_send.to = m.from;
         to_send.set_msg_type(MessageType::MsgAppendResponse);
         let ghost mut accepted: bool = false;
+        let ghost mut gperm: RPerm = RPerm { label: ActionLabel::BecomeLeader, post: s0, sends: Seq::<LRaftMessage>::empty() }; // [experiment] set below
         let ghost rl0 = self.r.raft_log;
 
         let ma = self
@@ -6563,7 +6564,61 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(self.replay_fields_inv(replay(self.log@@)));
                 assert(self.gate()); assert(self.c_bound()); assert(self.role_inv()); assert(self.wire_ok());
             }
+            // [experiment] an accept of at most one entry: the permission before the first record. The action (its
+            // label, the state it ends in, the response) and its two writes are read from the message and from what
+            // `maybe_append` left; it is shown to be the action here, not after the writes.
+            let ghost single = m.entries@.len() <= 1;
+            let ghost claims0 = m.index + m.entries@.len() > 0;
+            let ghost mv0 = msg_view(self.universe(), *m);
+            let ghost label0 = if claims0 {
+                ActionLabel::FollowerAppendEntries {
+                    ae_term: m.term as int, ae_leader: rank(self.universe(), m.from), ae_prev_index: m.index as int,
+                    ae_prev_term: m.log_term as int, ae_entry_term: mv0->AppendEntries_entry_term,
+                    ae_value: mv0->AppendEntries_value, ae_change: mv0->AppendEntries_entry_change, ae_has_entry: m.entries@.len() > 0,
+                    ae_leader_commit: m.commit as int,
+                }
+            } else {
+                ActionLabel::RejectAppendEntries {
+                    ae_term: m.term as int, ae_prev_index: m.index as int,
+                    ae_prev_term: m.log_term as int, ae_has_entry: m.entries@.len() > 0,
+                }
+            };
+            let ghost f1 = LogField::RaftLog;
+            let ghost v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log));
+            let ghost f2 = LogField::CommitIndex;
+            let ghost v2 = LogValue::VInt(self.r.raft_log.committed as int);
+            let ghost s1 = LState { log: self.r.raft_log.log_view_over(s0.log), commit_index: self.r.raft_log.committed as int, ..s0 };
+            let ghost reply0 = seq![LRaftMessage::AppendResponse {
+                term: m.term as int, success: claims0, match_index: m.index + m.entries@.len(), follower: self.c@.my_id, read_ctx: 0int,
+            }];
+            let ghost w2 = Seq::<(LogField, LogValue)>::empty();
+            let ghost w1 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, f2, v2, w2);
+            let ghost w0 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, f1, v1, w1);
+            proof {
+                if single {
+                    crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(s0, true, f1, v1, w1);
+                    crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::Raft::ghost_log_fields::apply_set(s0, f1, v1), true, f2, v2, w2);
+                    assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(s1, w2) == s1);
+                    assert(crate::protocol::Raft::ghost_log_fields::apply_set(crate::protocol::Raft::ghost_log_fields::apply_set(s0, f1, v1), f2, v2) == s1);
+                    assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
+                    assert(s0.served_ctxs =~= Set::<int>::empty());
+                    self.lemma_follower_append_action_at(s0, s1, rl0, *m, true, label0, reply0);
+                    gperm = RPerm { label: label0, post: s1, sends: reply0 };
+                    assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                    assert(gperm.sends.take(0) =~= seg_sends(self.log@@));
+                    assert(certified(self.log@@, self.c@, gperm));
+                    self.log.borrow_mut().certify_with(gperm, w0);
+                }
+            }
             self.ghost_accept_append(Ghost(s0), Ghost(rl0), Ghost(ma.unwrap().0 as int), m);
+            proof {
+                if single { // [experiment] both writes were the permission's: nothing is still expected
+                    assert(self.log@.owed() == Some(w2));
+                    assert(self.log@.perm() == Some(gperm));
+                    self.log.borrow().lemma_owed();
+                    assert(replay(self.log@@) == gperm.post);
+                }
+            }
         } else {
             debug!(
                 self.logger,
@@ -6629,10 +6684,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // [SR] certified, then recorded, then handed out (a decomposed append's answer is its last component's,
         // recorded and closed with it: nothing to certify here)
         let ghost sent = self.r.spec_sent(to_send);
-        let ghost aperm = RPerm { label, post: replay(self.log@@), sends: seq![msg_view(self.universe(), sent)] };
+        let ghost aperm = if accepted && !decomposed { gperm } else { RPerm { label, post: replay(self.log@@), sends: seq![msg_view(self.universe(), sent)] } }; // [experiment] an accept's permission is the one given before its writes
         proof {
             if !dec {
-                assert(aperm.sends =~= seq![LRaftMessage::AppendResponse {
+                assert(seq![msg_view(self.universe(), sent)] =~= seq![LRaftMessage::AppendResponse {
                     term: m.term as int, success: claims,
                     match_index: if accepted { m.index + m.entries@.len() } else { 0int },
                     follower: self.c@.my_id,
@@ -6641,7 +6696,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // [A8] a follower's read state is empty (role_inv)
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
                 assert(s0.served_ctxs =~= Set::<int>::empty());
-                self.lemma_follower_append_action(s0, rl0, *m, accepted, label, aperm.sends);
+                assert(aperm.sends =~= seq![msg_view(self.universe(), sent)]);
+                assert(aperm.label == label);
+                if !accepted { self.lemma_follower_append_action(s0, rl0, *m, accepted, label, aperm.sends); } // [experiment] an accept was shown before its writes
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(aperm.sends.take(0) =~= seg_sends(self.log@@));
                 assert(certified(self.log@@, self.c@, aperm));
@@ -6677,7 +6734,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // [A8] a follower's read state is empty (role_inv)
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
                 assert(s0.served_ctxs =~= Set::<int>::empty());
-                self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@@));
+                if !accepted { self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@@)); } // [experiment]
                 self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), label);
             }
         }
