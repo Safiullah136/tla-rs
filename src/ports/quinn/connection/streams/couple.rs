@@ -190,8 +190,6 @@ pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog
     else { assert(crate::protocol::ghost_log_exec::picks(glog@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r) =~= crate::protocol::ghost_log_exec::picks(glog@, sent_of()).push(r.sent->Some_0)); }
     // [experiment] the segment recorded event by event under its permission
     let es = crate::protocol::Quic::ghost_log::rec_entries(r);
-    assert forall|k: int| 0 <= k < es.len() implies !crate::protocol::ghost_log_core::is_mark::<crate::protocol::Quic::ghost_log::QuicP>(#[trigger] es[k]) by {}
-    crate::protocol::ghost_log_stepwise::lemma_marks_plain_none::<crate::protocol::Quic::ghost_log::QuicP>(glog@, es);
     crate::protocol::ghost_log_stepwise::record_closed::<crate::protocol::Quic::ghost_log::QuicP>(glog, es);
     recvd.cross(recv_seq(r)); // [A24] the frame the segment consumes, if any, crosses into the receive record
     crate::protocol::ghost_log_io::lemma_recvd_equal_as_is(old(recvd)@, recvd@, recv_seq(r));

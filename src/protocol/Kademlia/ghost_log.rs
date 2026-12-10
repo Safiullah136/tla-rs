@@ -112,23 +112,7 @@ pub open spec fn replay(id: PeerId, log: Seq<Entry>) -> Node {
 /// What the node certifies between its entry points: every closed segment is one `node_step`
 /// (the core's `log_inv_from`), with the library's shape conditions.
 pub open spec fn log_inv(c: Config, id: PeerId, log: Seq<Entry>) -> bool {
-    &&& group_ok_from::<KadNodeP>(init_node(id), log, c)
-    &&& no_marks(log)
-}
-
-/// [experiment] The node records no host-boundary mark: its log is segments only.
-pub open spec fn no_marks(log: Seq<Entry>) -> bool {
-    forall|t: int| 0 <= t < log.len() ==> !crate::protocol::ghost_log_core::is_mark::<KadNodeP>(#[trigger] log[t])
-}
-
-/// A record that is no mark keeps `no_marks`.
-pub proof fn lemma_no_marks_push(log: Seq<Entry>, e: Entry)
-    requires no_marks(log), !crate::protocol::ghost_log_core::is_mark::<KadNodeP>(e),
-    ensures no_marks(log.push(e)),
-{
-    assert forall|t: int| 0 <= t < log.push(e).len() implies !crate::protocol::ghost_log_core::is_mark::<KadNodeP>(#[trigger] log.push(e)[t]) by {
-        if t < log.len() { assert(log.push(e)[t] == log[t]); }
-    }
+    group_ok_from::<KadNodeP>(init_node(id), log, c)
 }
 
 /// No segment is in progress.
@@ -193,7 +177,6 @@ proof fn lemma_push_sets(c: Config, id: PeerId, log: Seq<Entry>, fs: Seq<Field>)
         let l1 = push_sets(log, fs.drop_last());
         lemma_push_sets(c, id, log, fs.drop_last());
         lemma_group_set_from::<KadNodeP>(init_node(id), l1, fs.last(), (), c);
-        lemma_no_marks_push(l1, Entry::Set(fs.last(), ()));
     }
 }
 
@@ -216,7 +199,6 @@ pub proof fn lemma_local_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, f
     let s0 = init_node(id);
     let l1 = log.push(Entry::Tick);
     lemma_group_open_from::<KadNodeP>(s0, log, Entry::Tick, c);
-    lemma_no_marks_push(log, Entry::Tick);
     lemma_push_sets(c, id, l1, fs);
     let l2 = push_sets(l1, fs);
     let label = KadLabel { step, now, recv: None };
@@ -224,7 +206,6 @@ pub proof fn lemma_local_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, f
     assert(KadNodeP::action_holds(label, seg_state_from::<KadNodeP>(s0, l2), replay_from::<KadNodeP>(s0, l2), c, seg_sends::<KadNodeP>(l2)));
     lemma_dsts_ok(l2, label);
     lemma_group_close_from::<KadNodeP>(s0, l2, label, c);
-    lemma_no_marks_push(l2, Entry::Close(label));
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -263,7 +244,6 @@ proof fn lemma_push_sends(c: Config, id: PeerId, log: Seq<Entry>, ps: Seq<Packet
         let l1 = push_sends(log, ps.drop_last());
         lemma_push_sends(c, id, log, ps.drop_last());
         lemma_group_send_from::<KadNodeP>(init_node(id), l1, ps.last().dst as int, ps.last(), c);
-        lemma_no_marks_push(l1, Entry::Send(ps.last().dst as int, ps.last()));
         assert(seg_sends::<KadNodeP>(log) + ps =~= (seg_sends::<KadNodeP>(log) + ps.drop_last()).push(ps.last()));
     }
 }
@@ -282,7 +262,6 @@ pub proof fn lemma_full_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, re
     let s0 = init_node(id);
     let l1 = log.push(Entry::Tick);
     lemma_group_open_from::<KadNodeP>(s0, log, Entry::Tick, c);
-    lemma_no_marks_push(log, Entry::Tick);
     lemma_push_sets(c, id, l1, fs);
     let l2 = push_sets(l1, fs);
     lemma_push_sends(c, id, l2, ps);
@@ -292,7 +271,6 @@ pub proof fn lemma_full_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, re
     assert(KadNodeP::action_holds(label, seg_state_from::<KadNodeP>(s0, l3), replay_from::<KadNodeP>(s0, l3), c, seg_sends::<KadNodeP>(l3)));
     lemma_dsts_ok(l3, label);
     lemma_group_close_from::<KadNodeP>(s0, l3, label, c);
-    lemma_no_marks_push(l3, Entry::Close(label));
 }
 
 // ---------------------------------------------------------------------------------------------------

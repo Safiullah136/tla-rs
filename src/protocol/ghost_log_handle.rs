@@ -115,6 +115,18 @@ impl<P: LocalInv> Checkpoint<P> {
     spec fn inv(self) -> bool { handle_ok::<P>(self.at.s0, self.at.log, self.at.c, self.at.perm()) && owed_ok::<P>(self.at.s0, self.at.log, self.at.perm(), self.at.owed()) }
 }
 
+/// [experiment] A push leaves the messages of the positions before it as they were.
+proof fn lemma_sends_push<P: LogProtocol>(l: Seq<Entry<P>>, e: Entry<P>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= l.len(),
+    ensures crate::protocol::ghost_log_core::sends_between::<P>(l.push(e), lo, hi) == crate::protocol::ghost_log_core::sends_between::<P>(l, lo, hi),
+    decreases hi - lo,
+{
+    if lo < hi {
+        assert(l.push(e)[hi - 1] == l[hi - 1]);
+        lemma_sends_push::<P>(l, e, lo, hi - 1);
+    }
+}
+
 impl<P: LocalInv> GLog<P> {
     /// The log's records.
     pub closed spec fn view(&self) -> Seq<Entry<P>> { self.log }
@@ -320,6 +332,49 @@ impl<P: LocalInv> GLog<P> {
     {
         use_type_invariant(&*self);
         *self = GLog { s0: self.s0, log: self.log, c: self.c, cert: Some((perm, Some(sets))) };
+    }
+
+    /// [experiment] Records a host-boundary mark as the entry `e`, at any point of the log. A mark is no event of
+    /// an action (it changes no state and sends nothing), so an open segment's permission and the writes it still
+    /// expects stand.
+    pub proof fn mark_at(tracked &mut self, e: Entry<P>)
+        requires crate::protocol::ghost_log_core::is_mark::<P>(e),
+        ensures self@ == old(self)@.push(e), self.consts() == old(self).consts(), self.start() == old(self).start(),
+            self.perm() == old(self).perm(), self.owed() == old(self).owed(),
+            seg_sends::<P>(self@) == seg_sends::<P>(old(self)@),
+    {
+        use_type_invariant(&*self);
+        let l = self.log;
+        let l1 = l.push(e);
+        let n = l.len() as int;
+        crate::protocol::ghost_log_core::lemma_log_inv_push_non_close_from::<P>(self.s0, l, e, self.c);
+        crate::protocol::ghost_log_core::lemma_replay_from_push_passive::<P>(self.s0, l, e);
+        crate::protocol::ghost_log_core::lemma_group_trigger_push::<P>(l, e, n);
+        crate::protocol::ghost_log_core::lemma_last_boundary_is_boundary::<P>(l);
+        assert(l1[n] == e);
+        assert forall|k: int| 0 <= k < l1.len() && is_opener::<P>(#[trigger] l1[k]) implies crate::protocol::ghost_log_core::is_boundary::<P>(l1, k) by {
+            assert(k < n);
+            assert(l1[k] == l[k]);
+            crate::protocol::ghost_log_core::lemma_is_boundary_push::<P>(l, e, k);
+        }
+        assert forall|k: int| 0 <= k < l1.len() && crate::protocol::ghost_log_core::is_close::<P>(#[trigger] l1[k]) implies
+            P::label_compatible(crate::protocol::ghost_log_core::close_label::<P>(l1[k]), crate::protocol::ghost_log_core::group_trigger::<P>(l1, k)) by {
+            assert(k < n);
+            assert(l1[k] == l[k]);
+            crate::protocol::ghost_log_core::lemma_group_trigger_push::<P>(l, e, k);
+        }
+        let b = last_boundary::<P>(l);
+        if fully_closed::<P>(l) {
+            assert(l1.take(n + 1) =~= l1);
+            assert(l.take(n) =~= l);
+            assert(seg_sends::<P>(l1) =~= Seq::<P::Msg>::empty());
+            assert(seg_sends::<P>(l) =~= Seq::<P::Msg>::empty());
+        } else {
+            assert(l1.take(b) =~= l.take(b));
+            lemma_sends_push::<P>(l, e, b, n);
+            assert(seg_sends::<P>(l1) == seg_sends::<P>(l));
+        }
+        *self = GLog { s0: self.s0, log: l1, c: self.c, cert: self.cert };
     }
 
     /// [experiment] Gives up the certification of an open segment that has recorded no send under it (its writes

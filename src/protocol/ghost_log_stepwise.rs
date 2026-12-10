@@ -4,12 +4,11 @@
 //! appends the same run with the handle's event operations only: for each segment it gives the permission first
 //! (`open_with`, or `certify_with` for a segment that has no opener of its own), then records each write as the
 //! permission's next write (`set_next`), each message as its next message (`send`), and closes with nothing left
-//! to show (`close_done`); a mark between segments is recorded by `mark`. So the whole-segment form is a short
+//! to show (`close_done`). So the whole-segment form is a short
 //! way of writing the event-by-event form, and every event a case records that way is an event of a permission.
 //!
-//! Two things `extend_closed` accepts cannot be recorded by the event operations, and `record_closed` asks that
-//! the run has neither (`marks_plain`): a mark inside a segment, and a mark in the direction its protocol does
-//! not declare.
+//! A mark is recorded where it stands (`mark_at`): it is no event of an action, so it leaves the permission and
+//! what it still expects as they are.
 //!
 //! This module uses the handle through its public operations only.
 
@@ -43,12 +42,6 @@ pub open spec fn next_close<P: LogProtocol>(l: Seq<Entry<P>>, k: int) -> int
     decreases l.len() - k,
 {
     if k >= l.len() { l.len() as int } else if is_close(l[k]) { k } else { next_close::<P>(l, k + 1) }
-}
-
-/// From position `from` on, every mark sits at a boundary and is in its protocol's direction: the marks the
-/// handle's `mark` records.
-pub open spec fn marks_plain<P: LogProtocol>(l: Seq<Entry<P>>, from: int) -> bool {
-    forall|t: int| from <= t < l.len() && is_mark(#[trigger] l[t]) ==> is_boundary(l, t) && l[t] == mark_entry::<P>(mark_of(l[t]))
 }
 
 proof fn lemma_next_close<P: LogProtocol>(l: Seq<Entry<P>>, k: int)
@@ -162,7 +155,7 @@ proof fn seg_tail<P: LocalInv>(tracked g: &mut GLog<P>, l: Seq<Entry<P>>, i: int
         0 <= i <= k < j <= l.len(),
         is_close(l[j - 1]),
         forall|t: int| k <= t < j - 1 ==> !is_close(#[trigger] l[t]),
-        forall|t: int| k <= t < j ==> !is_opener(#[trigger] l[t]) && !is_mark(l[t]),
+        forall|t: int| k <= t < j ==> !is_opener(#[trigger] l[t]),
         old(g)@ == l.take(k),
         old(g).perm() == Some(perm),
         old(g).owed() == Some(sets_from::<P>(l, k, j)),
@@ -207,7 +200,13 @@ proof fn seg_tail<P: LocalInv>(tracked g: &mut GLog<P>, l: Seq<Entry<P>>, i: int
             g.close_done();
         },
         _ => {
-            assert(is_opener(e) || is_mark(e));
+            // a mark inside the segment: no event of the action, the permission and what it expects stand
+            assert(is_mark(e));
+            assert(k < j - 1);
+            g.mark_at(e);
+            assert(sends_between::<P>(l, i, k + 1) == sends_between::<P>(l, i, k));
+            assert(sets_from::<P>(l, k, j) == sets_from::<P>(l, k + 1, j));
+            seg_tail::<P>(g, l, i, j, k + 1, perm);
         },
     }
 }
@@ -218,7 +217,7 @@ pub open spec fn seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry
     &&& 0 <= i < j <= l.len()
     &&& is_close(l[j - 1])
     &&& forall|t: int| i <= t < j - 1 ==> !is_close(#[trigger] l[t])
-    &&& forall|t: int| i < t < j ==> !is_opener(#[trigger] l[t]) && (t >= k ==> !is_mark(l[t]))
+    &&& forall|t: int| i < t < j ==> !is_opener(#[trigger] l[t])
     &&& P::action_holds(close_label(l[j - 1]), replay_from::<P>(s0, l.take(i)), replay_from::<P>(s0, l.take(j)), c, sends_between::<P>(l, i, j))
     &&& P::label_compatible(close_label::<P>(l[j - 1]), group_trigger::<P>(l, j - 1))
     &&& apply_all::<P>(replay_from::<P>(s0, l.take(i)), sets_from::<P>(l, i, j)) == replay_from::<P>(s0, l.take(j))
@@ -227,7 +226,7 @@ pub open spec fn seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry
 proof fn lemma_seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry<P>>, i: int, k: int)
     requires
         0 <= i < l.len(), i <= k, is_boundary(l, i), !is_mark(l[i]),
-        log_inv_from::<P>(s0, l, c), wf::<P>(l), fully_closed::<P>(l), marks_plain::<P>(l, k),
+        log_inv_from::<P>(s0, l, c), wf::<P>(l), fully_closed::<P>(l),
     ensures seg_facts::<P>(s0, c, l, i, k, next_close::<P>(l, i) + 1),
 {
     lemma_next_close::<P>(l, i);
@@ -241,7 +240,7 @@ proof fn lemma_seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry<P
     assert(adjacent_boundaries(l, i, j));
     assert(l.take(last_boundary(l)) =~= l);
     assert(segment_refines_from::<P>(s0, l, i, j, c)) by { reveal(refines_from); }
-    assert forall|t: int| i < t < j implies !is_opener(#[trigger] l[t]) && (t >= k ==> !is_mark(l[t])) by {
+    assert forall|t: int| i < t < j implies !is_opener(#[trigger] l[t]) by {
         lemma_no_inner_boundary::<P>(l, i, t);
     }
     lemma_apply_sets::<P>(s0, l, i, j);
@@ -286,23 +285,12 @@ proof fn record_segment<P: LocalInv>(tracked g: &mut GLog<P>, l: Seq<Entry<P>>, 
     }
 }
 
-/// A run with no mark in it satisfies `marks_plain` on any log.
-pub proof fn lemma_marks_plain_none<P: LogProtocol>(l0: Seq<Entry<P>>, es: Seq<Entry<P>>)
-    requires forall|k: int| 0 <= k < es.len() ==> !is_mark(#[trigger] es[k]),
-    ensures marks_plain::<P>(l0 + es, l0.len() as int),
-{
-    assert forall|t: int| l0.len() <= t < (l0 + es).len() && is_mark(#[trigger] (l0 + es)[t]) implies false by {
-        assert((l0 + es)[t] == es[t - l0.len()]);
-    }
-}
-
 /// A run of closed segments, shown legal together, recorded with the handle's event operations: the result is
 /// what `GLog::extend_closed` gives.
 pub proof fn record_closed<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P>>)
     requires
         fully_closed::<P>(old(g)@),
         log_inv_from::<P>(old(g).start(), old(g)@ + es, old(g).consts()), wf::<P>(old(g)@ + es), fully_closed::<P>(old(g)@ + es),
-        marks_plain::<P>(old(g)@ + es, old(g)@.len() as int),
     ensures *g == GLog::<P>::spec_of_from(old(g).start(), old(g)@ + es, old(g).consts()),
     decreases es.len(),
 {
@@ -320,7 +308,7 @@ pub proof fn record_closed<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P
         let e0 = l[i];
         assert(l.take(i) =~= l0);
         if is_mark(e0) {
-            g.mark(mark_of(e0));
+            g.mark_at(e0);
             assert(g@ =~= l.take(i + 1));
             assert(g@.drop_last() =~= l0);
             assert(fully_closed::<P>(g@));
@@ -384,7 +372,6 @@ pub proof fn record_to<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>)
         old(g)@.is_prefix_of(l2),
         log_inv_from::<P>(old(g).start(), l2, old(g).consts()), wf::<P>(l2), fully_closed::<P>(l2),
         seg_sends::<P>(old(g)@) == Seq::<P::Msg>::empty(),
-        marks_plain::<P>(l2, old(g)@.len() as int),
     ensures *g == GLog::<P>::spec_of_from(old(g).start(), l2, old(g).consts()),
 {
     let l0 = g@;
@@ -431,43 +418,6 @@ pub proof fn record_to<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>)
         assert(g@ + es2 =~= l2);
         record_closed::<P>(g, es2);
     }
-}
-
-/// A record that is no mark keeps `marks_plain`.
-pub proof fn lemma_marks_plain_push<P: LogProtocol>(l: Seq<Entry<P>>, e: Entry<P>, from: int)
-    requires marks_plain::<P>(l, from), !is_mark(e),
-    ensures marks_plain::<P>(l.push(e), from),
-{
-    let l1 = l.push(e);
-    assert forall|t: int| from <= t < l1.len() && is_mark(#[trigger] l1[t]) implies is_boundary(l1, t) && l1[t] == mark_entry::<P>(mark_of(l1[t])) by {
-        assert(t < l.len());
-        assert(l1[t] == l[t]);
-        assert(l1.take(l.len() as int) =~= l);
-        lemma_is_boundary_take::<P>(l1, l.len() as int, t);
-    }
-}
-
-/// A mark recorded on a closed log, in its protocol's direction, keeps `marks_plain`.
-pub proof fn lemma_marks_plain_push_mark<P: LogProtocol>(l: Seq<Entry<P>>, m: P::Mark, from: int)
-    requires marks_plain::<P>(l, from), fully_closed::<P>(l),
-    ensures marks_plain::<P>(l.push(mark_entry::<P>(m)), from),
-{
-    let l1 = l.push(mark_entry::<P>(m));
-    lemma_last_boundary_is_boundary::<P>(l);
-    assert(l1.take(l.len() as int) =~= l);
-    assert forall|t: int| from <= t < l1.len() && is_mark(#[trigger] l1[t]) implies is_boundary(l1, t) && l1[t] == mark_entry::<P>(mark_of(l1[t])) by {
-        lemma_is_boundary_take::<P>(l1, l.len() as int, t);
-        if t < l.len() {
-            assert(l1[t] == l[t]);
-        }
-    }
-}
-
-/// `marks_plain` from an earlier position gives it from a later one.
-pub proof fn lemma_marks_plain_later<P: LogProtocol>(l: Seq<Entry<P>>, a: int, b: int)
-    requires marks_plain::<P>(l, a), a <= b,
-    ensures marks_plain::<P>(l, b),
-{
 }
 
 } // verus!

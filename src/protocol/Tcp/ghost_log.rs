@@ -145,21 +145,6 @@ pub open spec fn entries_of(rs: Seq<Rec>) -> Seq<Entry>
     if rs.len() == 0 { Seq::<Entry>::empty() } else { rec_entries(rs[0]) + entries_of(rs.drop_first()) }
 }
 
-/// [experiment] The records of a run hold no mark.
-pub proof fn lemma_entries_no_marks(rs: Seq<Rec>)
-    ensures forall|k: int| 0 <= k < entries_of(rs).len() ==> !crate::protocol::ghost_log_core::is_mark::<TcpP>(#[trigger] entries_of(rs)[k]),
-    decreases rs.len(),
-{
-    if rs.len() > 0 {
-        lemma_entries_no_marks(rs.drop_first());
-        let a = rec_entries(rs[0]);
-        let b = entries_of(rs.drop_first());
-        assert forall|k: int| 0 <= k < entries_of(rs).len() implies !crate::protocol::ghost_log_core::is_mark::<TcpP>(#[trigger] entries_of(rs)[k]) by {
-            if k < a.len() { assert((a + b)[k] == a[k]); } else { assert((a + b)[k] == b[k - a.len()]); }
-        }
-    }
-}
-
 /// The endpoint the log replays to.
 pub open spec fn replay(log: Seq<Entry>) -> Endpoint {
     replay_from::<TcpP>(init_endpoint(), log)

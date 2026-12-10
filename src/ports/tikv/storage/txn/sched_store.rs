@@ -73,7 +73,8 @@ pub proof fn glog_record(tracked glog: &mut GLog<TikvP>, st0: StoreSt, st1: Stor
     broadcast use GLog::<TikvP>::lemma_spec_of_from;
     let es = st1.log.subrange(st0.log.len() as int, st1.log.len() as int);
     assert(st0.log + es =~= st1.log);
-    glog.extend_closed(es);
+    // [experiment] recorded event by event: each segment's permission first, then its writes
+    crate::protocol::ghost_log_stepwise::record_closed::<TikvP>(glog, es);
 }
 
 /// [TG-1] A store's history so far, taken behind the handle (a host's start).
