@@ -433,4 +433,41 @@ pub proof fn record_to<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>)
     }
 }
 
+/// A record that is no mark keeps `marks_plain`.
+pub proof fn lemma_marks_plain_push<P: LogProtocol>(l: Seq<Entry<P>>, e: Entry<P>, from: int)
+    requires marks_plain::<P>(l, from), !is_mark(e),
+    ensures marks_plain::<P>(l.push(e), from),
+{
+    let l1 = l.push(e);
+    assert forall|t: int| from <= t < l1.len() && is_mark(#[trigger] l1[t]) implies is_boundary(l1, t) && l1[t] == mark_entry::<P>(mark_of(l1[t])) by {
+        assert(t < l.len());
+        assert(l1[t] == l[t]);
+        assert(l1.take(l.len() as int) =~= l);
+        lemma_is_boundary_take::<P>(l1, l.len() as int, t);
+    }
+}
+
+/// A mark recorded on a closed log, in its protocol's direction, keeps `marks_plain`.
+pub proof fn lemma_marks_plain_push_mark<P: LogProtocol>(l: Seq<Entry<P>>, m: P::Mark, from: int)
+    requires marks_plain::<P>(l, from), fully_closed::<P>(l),
+    ensures marks_plain::<P>(l.push(mark_entry::<P>(m)), from),
+{
+    let l1 = l.push(mark_entry::<P>(m));
+    lemma_last_boundary_is_boundary::<P>(l);
+    assert(l1.take(l.len() as int) =~= l);
+    assert forall|t: int| from <= t < l1.len() && is_mark(#[trigger] l1[t]) implies is_boundary(l1, t) && l1[t] == mark_entry::<P>(mark_of(l1[t])) by {
+        lemma_is_boundary_take::<P>(l1, l.len() as int, t);
+        if t < l.len() {
+            assert(l1[t] == l[t]);
+        }
+    }
+}
+
+/// `marks_plain` from an earlier position gives it from a later one.
+pub proof fn lemma_marks_plain_later<P: LogProtocol>(l: Seq<Entry<P>>, a: int, b: int)
+    requires marks_plain::<P>(l, a), a <= b,
+    ensures marks_plain::<P>(l, b),
+{
+}
+
 } // verus!

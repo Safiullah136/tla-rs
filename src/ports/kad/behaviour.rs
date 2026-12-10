@@ -2116,11 +2116,13 @@ pub(crate) proof fn glog_to(tracked g: &mut crate::protocol::ghost_log_handle::G
     requires
         old(g).consts() == c, old(g).start() == snode::init_node(id),
         gl::log_grows(old(g)@, l), gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::fully_closed(old(g)@), // [experiment] the node's log is closed between its records
     ensures *g == crate::protocol::ghost_log_handle::GLog::<gl::KadNodeP>::spec_of_from(snode::init_node(id), l, c),
 {
+    // [experiment] recorded event by event: each segment's permission first, then its writes and messages
     crate::protocol::ghost_log_local::lemma_fully_closed_props::<gl::KadNodeP>(l);
     assert(old(g)@.is_prefix_of(l)) by { assert(old(g)@ =~= l.subrange(0, old(g)@.len() as int)); }
-    g.extend_to(l);
+    crate::protocol::ghost_log_stepwise::record_to::<gl::KadNodeP>(g, l);
 }
 
 /// A queue extended by messages the (grown) log records stays certified.
