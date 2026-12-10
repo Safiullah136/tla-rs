@@ -1417,6 +1417,29 @@ pub open spec fn append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<GE
     }
 }
 
+/// [experiment] The accept rewrite adds no mark of any kind.
+pub proof fn lemma_append_groups_plain(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int)
+    requires i >= 0,
+    ensures ({
+        let e = append_groups(voters, my_id, src, l, s0, m, i);
+        e.len() >= l.len() && e.take(l.len() as int) == l
+            && forall|t: int| l.len() <= t < e.len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] e[t])
+    }),
+    decreases i,
+{
+    if i > 0 {
+        lemma_append_groups_plain(voters, my_id, src, l, s0, m, i - 1);
+        let g = append_groups(voters, my_id, src, l, s0, m, i - 1);
+        let e = append_groups(voters, my_id, src, l, s0, m, i);
+        assert(e.take(l.len() as int) =~= g.take(l.len() as int));
+        assert forall|t: int| l.len() <= t < e.len() implies !crate::protocol::ghost_log_core::is_mark(#[trigger] e[t]) by {
+            if t < g.len() { assert(e[t] == g[t]); }
+        }
+    } else {
+        assert(l.take(l.len() as int) =~= l);
+    }
+}
+
 /// [A14 H2] The accept rewrite adds no `Ready` mark.
 pub proof fn lemma_append_groups_no_marks(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int)
     requires i >= 0,
@@ -3816,7 +3839,13 @@ impl<T: Storage> Raft<T> {
         let ghost n0 = pre.msgs@.len() as int;
         let ghost voters = self.universe();
         proof { self.lemma_emit(l, ms, n0, ms.len() as int); } // [A14 H1] before the log changes: `role_inv` reads its replay
-        proof { self.log.borrow_mut().extend_to(emit_log(voters, l, ms, n0, ms.len() as int)); } // [A21]
+        proof { // [experiment] the emitted segments, recorded event by event under their permissions
+            let e = emit_log(voters, l, ms, n0, ms.len() as int);
+            lemma_emit_log_no_marks(voters, l, ms, n0, ms.len() as int);
+            crate::protocol::ghost_log_wire::lemma_emit_log_no_marks::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(raft_wire(voters), l, ms, n0, ms.len() as int);
+            assert(l.is_prefix_of(e)) by { assert(l =~= e.take(l.len() as int)); }
+            crate::protocol::ghost_log_stepwise::record_to::<crate::protocol::Raft::ghost_log::RaftP>(self.log.borrow_mut(), e);
+        }
         proof {
             assert(log_grows(l, self.log@@)); // [A11]
             lemma_emit_log_no_marks(voters, l, ms, n0, ms.len() as int);
@@ -3949,7 +3978,12 @@ impl<T: Storage> Raft<T> {
                 assert(l.push(e_log).push(e_ci).take(l.len() as int) =~= l);
             }
         }
-        proof { if k >= 2 { self.log.borrow_mut().extend_to(append_groups(voters, my_id, src, l, s0, *m, k)); } else { reveal(crate::protocol::ghost_log_handle::after_set); let f1 = LogField::RaftLog; let v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log)); let f2 = LogField::CommitIndex; let v2 = LogValue::VInt(self.r.raft_log.committed as int); if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f1, v1) is Some { self.log.borrow_mut().set_next(f1, v1); } else { self.log.borrow_mut().set(f1, v1); } if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f2, v2) is Some { self.log.borrow_mut().set_next(f2, v2); } else { self.log.borrow_mut().set(f2, v2); } } } // [A21] [experiment] the permission's next writes, when there is one
+        proof { if k >= 2 { // [experiment] the first group's permission before its events, the later groups event by event
+                let e = append_groups(voters, my_id, src, l, s0, *m, k);
+                lemma_append_groups_plain(voters, my_id, src, l, s0, *m, k);
+                assert(l.is_prefix_of(e)) by { assert(l =~= e.take(l.len() as int)); }
+                crate::protocol::ghost_log_stepwise::record_to::<crate::protocol::Raft::ghost_log::RaftP>(self.log.borrow_mut(), e);
+            } else { reveal(crate::protocol::ghost_log_handle::after_set); let f1 = LogField::RaftLog; let v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log)); let f2 = LogField::CommitIndex; let v2 = LogValue::VInt(self.r.raft_log.committed as int); if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f1, v1) is Some { self.log.borrow_mut().set_next(f1, v1); } else { self.log.borrow_mut().set(f1, v1); } if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f2, v2) is Some { self.log.borrow_mut().set_next(f2, v2); } else { self.log.borrow_mut().set(f2, v2); } } } // [A21] [experiment] the permission's next writes, when there is one
         proof {
             let e = self.log@@;
             assert(log_grows(l, e)); // [A11]

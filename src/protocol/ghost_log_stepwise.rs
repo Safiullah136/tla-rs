@@ -212,23 +212,23 @@ proof fn seg_tail<P: LocalInv>(tracked g: &mut GLog<P>, l: Seq<Entry<P>>, i: int
     }
 }
 
-/// The segment that starts at the boundary `i` (not a mark) of a closed, legal log: where it ends, what it holds,
-/// and that it is an action with the trigger its label fits.
-pub open spec fn seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry<P>>, i: int, j: int) -> bool {
+/// The segment that starts at the boundary `i` (not a mark) of a closed, legal log: where it ends, what it holds
+/// (no mark from `k` on), and that it is an action with the trigger its label fits.
+pub open spec fn seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry<P>>, i: int, k: int, j: int) -> bool {
     &&& 0 <= i < j <= l.len()
     &&& is_close(l[j - 1])
     &&& forall|t: int| i <= t < j - 1 ==> !is_close(#[trigger] l[t])
-    &&& forall|t: int| i < t < j ==> !is_opener(#[trigger] l[t]) && !is_mark(l[t])
+    &&& forall|t: int| i < t < j ==> !is_opener(#[trigger] l[t]) && (t >= k ==> !is_mark(l[t]))
     &&& P::action_holds(close_label(l[j - 1]), replay_from::<P>(s0, l.take(i)), replay_from::<P>(s0, l.take(j)), c, sends_between::<P>(l, i, j))
     &&& P::label_compatible(close_label::<P>(l[j - 1]), group_trigger::<P>(l, j - 1))
     &&& apply_all::<P>(replay_from::<P>(s0, l.take(i)), sets_from::<P>(l, i, j)) == replay_from::<P>(s0, l.take(j))
 }
 
-proof fn lemma_seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry<P>>, i: int)
+proof fn lemma_seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry<P>>, i: int, k: int)
     requires
-        0 <= i < l.len(), is_boundary(l, i), !is_mark(l[i]),
-        log_inv_from::<P>(s0, l, c), wf::<P>(l), fully_closed::<P>(l), marks_plain::<P>(l, i),
-    ensures seg_facts::<P>(s0, c, l, i, next_close::<P>(l, i) + 1),
+        0 <= i < l.len(), i <= k, is_boundary(l, i), !is_mark(l[i]),
+        log_inv_from::<P>(s0, l, c), wf::<P>(l), fully_closed::<P>(l), marks_plain::<P>(l, k),
+    ensures seg_facts::<P>(s0, c, l, i, k, next_close::<P>(l, i) + 1),
 {
     lemma_next_close::<P>(l, i);
     let nc = next_close::<P>(l, i);
@@ -241,7 +241,7 @@ proof fn lemma_seg_facts<P: LocalInv>(s0: P::State, c: P::Consts, l: Seq<Entry<P
     assert(adjacent_boundaries(l, i, j));
     assert(l.take(last_boundary(l)) =~= l);
     assert(segment_refines_from::<P>(s0, l, i, j, c)) by { reveal(refines_from); }
-    assert forall|t: int| i < t < j implies !is_opener(#[trigger] l[t]) && !is_mark(l[t]) by {
+    assert forall|t: int| i < t < j implies !is_opener(#[trigger] l[t]) && (t >= k ==> !is_mark(l[t])) by {
         lemma_no_inner_boundary::<P>(l, i, t);
     }
     lemma_apply_sets::<P>(s0, l, i, j);
@@ -253,7 +253,7 @@ proof fn record_segment<P: LocalInv>(tracked g: &mut GLog<P>, l: Seq<Entry<P>>, 
     requires
         old(g)@ == l.take(i), fully_closed::<P>(old(g)@), old(g).perm() is None,
         !is_mark(l[i]),
-        seg_facts::<P>(old(g).start(), old(g).consts(), l, i, j),
+        seg_facts::<P>(old(g).start(), old(g).consts(), l, i, i, j),
     ensures
         g@ == l.take(j), g.perm() is None, fully_closed::<P>(g@),
         g.consts() == old(g).consts(), g.start() == old(g).start(),
@@ -331,12 +331,105 @@ pub proof fn record_closed<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P
             let j = next_close::<P>(l, i) + 1;
             lemma_last_boundary_is_boundary::<P>(l0);
             lemma_is_boundary_take::<P>(l, i, i);
-            lemma_seg_facts::<P>(g.start(), g.consts(), l, i);
+            lemma_seg_facts::<P>(g.start(), g.consts(), l, i, i);
             record_segment::<P>(g, l, i, j);
             let es2 = es.skip(j - i);
             assert(g@ + es2 =~= l);
             record_closed::<P>(g, es2);
         }
+    }
+}
+
+/// A boundary of a log is at or below its last one.
+proof fn lemma_boundary_le_last<P: LogProtocol>(l: Seq<Entry<P>>, t: int)
+    requires 0 <= t <= l.len(), is_boundary(l, t),
+    ensures t <= last_boundary::<P>(l),
+    decreases l.len(),
+{
+    if l.len() > 0 {
+        let dl = l.drop_last();
+        lemma_last_boundary_is_boundary::<P>(dl);
+        assert(dl =~= l.take(l.len() - 1));
+        if t == l.len() {
+            if !is_close(l.last()) {
+                assert(is_mark(l[t - 1]) && is_boundary(l, t - 1));
+                lemma_is_boundary_take::<P>(l, l.len() - 1, t - 1);
+                lemma_boundary_le_last::<P>(dl, t - 1);
+            }
+        } else {
+            lemma_is_boundary_take::<P>(l, l.len() - 1, t);
+            lemma_boundary_le_last::<P>(dl, t);
+        }
+    }
+}
+
+/// A prefix has the messages of the log.
+proof fn lemma_sends_take<P: LogProtocol>(l: Seq<Entry<P>>, b: int, lo: int, hi: int)
+    requires 0 <= lo <= hi <= b <= l.len(),
+    ensures sends_between::<P>(l.take(b), lo, hi) == sends_between::<P>(l, lo, hi),
+    decreases hi - lo,
+{
+    if lo < hi {
+        assert(l.take(b)[hi - 1] == l[hi - 1]);
+        lemma_sends_take::<P>(l, b, lo, hi - 1);
+    }
+}
+
+/// The log extended to a closed `l2`, shown legal as a whole, recorded with the handle's event operations: the
+/// result is what `GLog::extend_to` gives. The open segment the handle may hold has recorded no message yet; it
+/// gets its permission here, before its remaining events, and the segments after it are recorded by
+/// `record_closed`.
+pub proof fn record_to<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>)
+    requires
+        old(g)@.is_prefix_of(l2),
+        log_inv_from::<P>(old(g).start(), l2, old(g).consts()), wf::<P>(l2), fully_closed::<P>(l2),
+        seg_sends::<P>(old(g)@) == Seq::<P::Msg>::empty(),
+        marks_plain::<P>(l2, old(g)@.len() as int),
+    ensures *g == GLog::<P>::spec_of_from(old(g).start(), l2, old(g).consts()),
+{
+    let l0 = g@;
+    let s0 = g.start();
+    let c = g.consts();
+    let k = l0.len() as int;
+    let i = last_boundary::<P>(l0);
+    assert(l2.take(k) =~= l0);
+    lemma_last_boundary_is_boundary::<P>(l0);
+    if i == k {
+        let es = l2.skip(k);
+        assert(l0 + es =~= l2);
+        record_closed::<P>(g, es);
+    } else {
+        if g.perm() is Some {
+            g.drop_cert();
+        }
+        lemma_is_boundary_take::<P>(l2, k, i);
+        if is_mark(l2[i]) {
+            assert(l0[i] == l2[i]);
+            assert(is_boundary(l2, i + 1));
+            lemma_is_boundary_take::<P>(l2, k, i + 1);
+            lemma_boundary_le_last::<P>(l0, i + 1);
+        }
+        lemma_seg_facts::<P>(s0, c, l2, i, k);
+        lemma_next_close::<P>(l2, i);
+        let nc = next_close::<P>(l2, i);
+        let j = nc + 1;
+        if nc < k {
+            assert(is_boundary(l2, nc + 1));
+            lemma_is_boundary_take::<P>(l2, k, nc + 1);
+            lemma_boundary_le_last::<P>(l0, nc + 1);
+        }
+        let perm = Perm::<P> { label: close_label(l2[j - 1]), post: replay_from::<P>(s0, l2.take(j)), sends: sends_between::<P>(l2, i, j) };
+        assert(l0.take(i) =~= l2.take(i));
+        lemma_trigger_same::<P>(l2, k, j - 1);
+        lemma_trigger_prefix::<P>(l2, k, k);
+        assert(perm.sends.take(0) =~= Seq::<P::Msg>::empty());
+        lemma_apply_sets::<P>(s0, l2, k, j);
+        g.certify_with(perm, sets_from::<P>(l2, k, j));
+        lemma_sends_take::<P>(l2, k, i, k);
+        seg_tail::<P>(g, l2, i, j, k, perm);
+        let es2 = l2.skip(j);
+        assert(g@ + es2 =~= l2);
+        record_closed::<P>(g, es2);
     }
 }
 
