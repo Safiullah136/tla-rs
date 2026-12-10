@@ -1245,7 +1245,11 @@ impl<'a> Socket<'a> {
             lemma_push_chain(tcp_cfg(), self.gh.log@@, rs);
             crate::protocol::Tcp::view::lemma_ep_ok_chain(tcp_cfg(), self.ep(), self.log_now(), rs);
         }
-        proof { self.gh.log.borrow_mut().extend_closed(entries_of(rs)); } // [A21]
+        proof { // [experiment] the run's segments, each recorded event by event under its permission
+            crate::protocol::Tcp::ghost_log::lemma_entries_no_marks(rs);
+            crate::protocol::ghost_log_stepwise::lemma_marks_plain_none::<TcpP>(self.gh.log@@, entries_of(rs));
+            crate::protocol::ghost_log_stepwise::record_closed::<TcpP>(self.gh.log.borrow_mut(), entries_of(rs));
+        }
     }
 
     /// [N3] Close what `process` closes when it returns early (`lemma_early`). Ghost only.

@@ -286,16 +286,30 @@ proof fn record_segment<P: LocalInv>(tracked g: &mut GLog<P>, l: Seq<Entry<P>>, 
     }
 }
 
+/// A run with no mark in it satisfies `marks_plain` on any log.
+pub proof fn lemma_marks_plain_none<P: LogProtocol>(l0: Seq<Entry<P>>, es: Seq<Entry<P>>)
+    requires forall|k: int| 0 <= k < es.len() ==> !is_mark(#[trigger] es[k]),
+    ensures marks_plain::<P>(l0 + es, l0.len() as int),
+{
+    assert forall|t: int| l0.len() <= t < (l0 + es).len() && is_mark(#[trigger] (l0 + es)[t]) implies false by {
+        assert((l0 + es)[t] == es[t - l0.len()]);
+    }
+}
+
 /// A run of closed segments, shown legal together, recorded with the handle's event operations: the result is
 /// what `GLog::extend_closed` gives.
 pub proof fn record_closed<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P>>)
     requires
-        fully_closed::<P>(old(g)@), old(g).perm() is None,
+        fully_closed::<P>(old(g)@),
         log_inv_from::<P>(old(g).start(), old(g)@ + es, old(g).consts()), wf::<P>(old(g)@ + es), fully_closed::<P>(old(g)@ + es),
         marks_plain::<P>(old(g)@ + es, old(g)@.len() as int),
     ensures *g == GLog::<P>::spec_of_from(old(g).start(), old(g)@ + es, old(g).consts()),
     decreases es.len(),
 {
+    if g.perm() is Some {
+        lemma_fully_closed_props_from::<P>(g.start(), g@);
+        g.drop_cert();
+    }
     let l0 = g@;
     let l = l0 + es;
     let i = l0.len() as int;

@@ -322,6 +322,16 @@ impl<P: LocalInv> GLog<P> {
         *self = GLog { s0: self.s0, log: self.log, c: self.c, cert: Some((perm, Some(sets))) };
     }
 
+    /// [experiment] Gives up the certification of an open segment that has recorded no send under it (its writes
+    /// are then checked at the close, as before).
+    pub proof fn drop_cert(tracked &mut self)
+        requires seg_sends::<P>(old(self)@) == Seq::<P::Msg>::empty(),
+        ensures self@ == old(self)@, self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() is None,
+    {
+        use_type_invariant(&*self);
+        *self = GLog { s0: self.s0, log: self.log, c: self.c, cert: None };
+    }
+
     /// [experiment] What the type guarantees of the writes still expected, for a caller to use.
     pub proof fn lemma_owed(tracked &self)
         ensures owed_ok::<P>(self.start(), self@, self.perm(), self.owed()),
