@@ -1,7 +1,8 @@
 //! [experiment] Whole closed segments, recorded one event at a time under a permission.
 //!
-//! `GLog::extend_closed` appends a run of closed segments that are shown legal together. `record_closed` below
-//! appends the same run with the handle's event operations only: for each segment it gives the permission first
+//! A step that computes its segments as a value has a run of closed segments, shown legal together, to record.
+//! `record_closed` below records the run with the handle's event operations only (the handle has no operation
+//! that takes whole segments): for each segment it gives the permission first
 //! (`open_with`, or `certify_with` for a segment that has no opener of its own), then records each write as the
 //! permission's next write (`set_next`), each message as its next message (`send`), and closes with nothing left
 //! to show (`close_done`). So the whole-segment form is a short
@@ -286,7 +287,7 @@ proof fn record_segment<P: LocalInv>(tracked g: &mut GLog<P>, l: Seq<Entry<P>>, 
 }
 
 /// A run of closed segments, shown legal together, recorded with the handle's event operations: the result is
-/// what `GLog::extend_closed` gives.
+/// the handle of the extended log.
 pub proof fn record_closed<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P>>)
     requires
         fully_closed::<P>(old(g)@),
@@ -364,7 +365,7 @@ proof fn lemma_sends_take<P: LogProtocol>(l: Seq<Entry<P>>, b: int, lo: int, hi:
 }
 
 /// The log extended to a closed `l2`, shown legal as a whole, recorded with the handle's event operations: the
-/// result is what `GLog::extend_to` gives. The open segment the handle may hold has recorded no message yet; it
+/// result is the handle of `l2`. The open segment the handle may hold has recorded no message yet; it
 /// gets its permission here, before its remaining events, and the segments after it are recorded by
 /// `record_closed`.
 pub proof fn record_to<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>)

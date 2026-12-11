@@ -97,7 +97,7 @@ pub tracked struct SchedGhost {
     pub pend: GhostIMapAuth<nat, Reply>,
     pub ghost pend_next: nat,
     /// [TG-1] the store's history, behind the common library's log handle (`GLog`): the only way to add to it is the
-    /// handle's record operation (`extend_closed`: whole closed segments shown legal together), in the critical
+    /// handle's record operations (through `record_closed`: each segment's permission first, then its writes), in the critical
     /// section that opens this invariant. The store's value (`store`) names the same history.
     pub glog: GLog<TikvP>,
     /// [TIO-4, A24] The receive record: every request the environment delivered to the host, as it came in, crossed at

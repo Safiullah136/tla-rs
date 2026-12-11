@@ -59,8 +59,8 @@ pub open spec fn glog_is(glog: GLog<TikvP>, st: StoreSt) -> bool {
 }
 
 /// [TG-1] The record operation of a host step that grew the store's history from `st0` to `st1` (the same store, both
-/// histories legal and closed): the new segments are recorded through the handle (`GLog::extend_closed`: whole closed
-/// segments shown legal together). The hosts add to the history through this alone.
+/// histories legal and closed): the new segments are recorded through the handle (`record_closed`: each segment's
+/// permission first, then its writes). The hosts add to the history through this alone.
 pub proof fn glog_record(tracked glog: &mut GLog<TikvP>, st0: StoreSt, st1: StoreSt)
     requires
         glog_is(*old(glog), st0),

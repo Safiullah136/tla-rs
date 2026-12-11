@@ -9,8 +9,12 @@
 //!   certification that permits it**. The operations are the only ways to change it, and each one states what it
 //!   needs to keep the invariant: `open`, `set`, `mark` record freely; `certify` gives the open segment its
 //!   permission; `send` needs the permission to name the message next; `close` needs the segment to be what the
-//!   permission says, and proves nothing about the action; `extend_closed` appends whole closed segments shown
-//!   legal together, and `extend_to` is its general form.
+//!   permission says, and proves nothing about the action. [experiment] With the permission given before the
+//!   records (`open_with`, `certify_with`: it lists the writes to come, in order), `set_next` records only the
+//!   permission's next write and `close_done` has nothing left to show. There is no operation that takes whole
+//!   segments: a step that computes its segments as a value records them through `record_closed` / `record_to`
+//!   (`ghost_log_stepwise`), which use the operations above, so every write and message recorded that way is
+//!   one a permission named.
 //! - `GHist<A>`, a history: a sequence that only grows. For a log whose legality the type cannot carry
 //!   (Timely's: it holds under hypotheses about the run).
 //! - `guarded_resource!`, for any other ghost resource with its own rule (what a value must be, which changes
@@ -420,31 +424,6 @@ impl<P: LocalInv> GLog<P> {
     {
         use_type_invariant(&*self);
         self.close();
-    }
-
-    /// Appends whole closed segments shown legal together (a step that computes its segments as a value): the
-    /// log stays closed, so every send of `es` lies in a closed segment that is an action.
-    pub proof fn extend_closed(tracked &mut self, es: Seq<Entry<P>>)
-        requires
-            fully_closed::<P>(old(self)@),
-            log_inv_from::<P>(old(self).start(), old(self)@ + es, old(self).consts()), wf::<P>(old(self)@ + es), fully_closed::<P>(old(self)@ + es),
-        ensures *self == Self::spec_of_from(old(self).start(), old(self)@ + es, old(self).consts()),
-    {
-        lemma_fully_closed_props::<P>(self.log + es);
-        *self = GLog { s0: self.s0, log: self.log + es, c: self.c, cert: None };
-    }
-
-    /// Extends the log to `l2`, records shown legal together (a step that computes its log as a value), the
-    /// general form: the closed prefix of `l2` refines, and its open segment, if any, has recorded no send (a
-    /// send of an open segment is recorded by `send` only).
-    pub proof fn extend_to(tracked &mut self, l2: Seq<Entry<P>>)
-        requires
-            old(self)@.is_prefix_of(l2),
-            log_inv_from::<P>(old(self).start(), l2, old(self).consts()), wf::<P>(l2),
-            seg_sends::<P>(l2) == Seq::<P::Msg>::empty(),
-        ensures *self == Self::spec_of_from(old(self).start(), l2, old(self).consts()),
-    {
-        *self = GLog { s0: self.s0, log: l2, c: self.c, cert: None };
     }
 
     /// Takes back an opener that nothing followed: the group it opened turned out to be no action. `l0`, the

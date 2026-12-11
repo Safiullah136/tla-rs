@@ -25,7 +25,7 @@ group "write a private field (GLog, TlHandle, GHist)" "private" 3 '
     proof fn bad2(tracked g: &mut TlHandle, v: TLog) { g.v = v; }
     proof fn bad3<A>(tracked g: &mut GHist<A>, l: Seq<A>) { g.h = l; }'
 group "build a handle with chosen contents (GLog, TlHandle)" "private\|opaque datatype" 2 '
-    proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog { s0: P::init(), log: l, c: c, perm: None } }
+    proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog { s0: P::init(), log: l, c: c, cert: None } }
     proof fn bad2(v: TLog) -> (tracked g: TlHandle) { TlHandle { v: v } }'
 group "use spec_of as a value" "expected mode proof\|mode spec" 2 '
     proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::spec_of(l, c) }
@@ -40,8 +40,8 @@ group "a send in an uncertified segment / one the permission does not name / a c
     proof fn bad2<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is Some { g.send(0, m); }
     proof fn bad3<P: LocalInv>(tracked g: &mut GLog<P>) requires old(g).perm() is None { g.close(); }
     proof fn bad4<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires old(g).perm() is None { g.certify(p); }
-    proof fn bad5<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P>>) { g.extend_closed(es); }
-    proof fn bad9<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>) requires old(g)@.is_prefix_of(l2) { g.extend_to(l2); }
+    proof fn bad5<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P>>) { crate::protocol::ghost_log_stepwise::record_closed::<P>(g, es); }
+    proof fn bad9<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>) requires old(g)@.is_prefix_of(l2) { crate::protocol::ghost_log_stepwise::record_to::<P>(g, l2); }
     proof fn bad10<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires crate::protocol::ghost_log_node::certified::<P>(old(g)@, old(g).consts(), p) { g.certify(p); }
     proof fn bad11<P: LocalInv>(tracked g: &mut GLog<P>, l0: Seq<Entry<P>>) requires old(g)@.len() > 0, old(g)@ == l0.push(old(g)@.last()) { g.retract_opener(l0); }
     proof fn bad12<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::from_log(l, c) }

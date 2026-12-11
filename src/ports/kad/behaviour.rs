@@ -2111,7 +2111,7 @@ pub(crate) open spec fn response_output(o: spec::Output, qid: QueryId, body: spe
 }
 
 /// [A21] The node's log moves to `l`, a closed legal log that extends it (the port computes its segments as a
-/// value): the one way this file changes the log (`GLog::extend_to`, protocol/ghost_log_handle.rs).
+/// value): the one way this file changes the log (`record_to`, protocol/ghost_log_stepwise.rs).
 pub(crate) proof fn glog_to(tracked g: &mut crate::protocol::ghost_log_handle::GLog<gl::KadNodeP>, c: spec::Config, id: spec::PeerId, l: Seq<gl::Entry>)
     requires
         old(g).consts() == c, old(g).start() == snode::init_node(id),

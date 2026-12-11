@@ -255,7 +255,7 @@ resource as a handle from [ghost_log_handle](../../src/protocol/ghost_log_handle
 
 | Handle | For | How it changes |
 |---|---|---|
-| `GLog<P>` | The node's ghost log | `open`, `set`, `mark`, `certify`, `send`, `close`, and the whole-segment forms `extend_closed` / `extend_to`. Its type invariant is the log's legality from its start state, well-formedness, and the send rule (Step 7), so they hold at every program point, with no clause in your invariant |
+| `GLog<P>` | The node's ghost log | `open`, `set`, `mark`, `certify`, `send`, `close`. With the permission given before the records (`open_with`, `certify_with`, which list the writes to come), `set_next` records only the permission's next write and `close_done` has nothing left to show. Whole segments computed as a value are recorded through `record_closed` / `record_to` ([ghost_log_stepwise.rs](../../src/protocol/ghost_log_stepwise.rs)), which use these operations: the handle has no operation that takes whole segments. Its type invariant is the log's legality from its start state, well-formedness, and the send rule (Step 7), so they hold at every program point, with no clause in your invariant |
 | `GHist<A>` | A grow-only record: messages handed out, messages handed in, replies, a store's history | `push` and `extend_to` (a prefix must be kept); `checkpoint` / `rollback` for a path that did not happen |
 | `guarded_resource!(Name, Point, V, Env, ok, step, before)` | Any other ghost value with a rule of its own (a ticket history, a per-node event log) | `update` must show `step(old, new, env)`; `reset` must show `ok`; `rollback` must show `before` |
 
@@ -397,8 +397,9 @@ When one helper produces a whole segment, write the five steps once and call it;
 [`wl_segment`](../../src/protocol/Delta/dist_log.rs) is twenty lines and serves every action of a writer. When
 the action spans functions, the first opens and writes, and the one that sends certifies; raft-rs's
 `ghost_send_cert` and `close_seg_cert` ([coupling.rs](../../src/ports/raftrs/coupling.rs)) are the two halves.
-Code that builds its segments whole at the end of a call (kad) uses `extend_closed` or `extend_to`, whose
-precondition is the same certificate for the complete segments; it must then show separately that no message
+Code that builds its segments whole at the end of a call (kad) uses `record_closed` or `record_to`, whose
+precondition is the same certificate for the complete segments (they record each segment under its permission,
+event by event); it must then show separately that no message
 left before they were recorded.
 
 ### Tickets and permissions (obligation 4)
@@ -443,7 +444,7 @@ interleave and why (one loop, one request at a time), and use `GLog` directly.
 ### Closing and the library
 
 Each core `Close(label)` certifies one action. The shared core expresses the action obligation as
-`action_holds`; through the handle you meet it at `certify` (or at `extend_closed` for a whole segment). The
+`action_holds`; through the handle you meet it at `certify` or `open_with` (or at `record_closed` for a whole segment). The
 design's more general interface for closing several actions at once needs a concrete decomposition or an
 existing bridge.
 
