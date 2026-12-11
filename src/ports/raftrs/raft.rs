@@ -66,6 +66,7 @@ use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::{RPerm, certified, next_send}; // [SR] the send rule
+use crate::ports::raftrs::coupling::{Sets, Held, no_sets, wr, app, app_all, held_after, lemma_pre, lemma_no_sets}; // [experiment] permissions given before the records
 use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, recv_modeled, ci_view, ghost_frame, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
 use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, gated_conf_payload, gated_shape, simple_shape, leave_shape, enter_shape, gated_singles, adds_of, removes_of, learners_of, last_change, payload_cc, lemma_change_view, lemma_gated_shapes_exclusive, lemma_adds_removes_disjoint, lemma_ids_of_in, lemma_last_change_in, axiom_spec_cc_v2_empty, ents_view};
 use crate::ports::raftrs::eraftpb::{parse_conf_change_v1, parse_conf_change_v2, conf_change_into_v2, ConfChangeTransition};
@@ -2068,6 +2069,18 @@ impl<T: Storage> Raft<T> {
             proof {
                 assert(self.log_view() =~= s0.log);
             }
+            // [experiment] the permission before the write is recorded: AdvanceCommitIndex, its one write, no message
+            let ghost perm = RPerm { label: ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int },
+                post: app(s0, true, LogField::CommitIndex, LogValue::VInt(mci as int)), sends: Seq::<LRaftMessage>::empty() };
+            proof {
+                self.lemma_commit_quorum(mci);
+                assert(commit_quorum_ok(s0, self.c@, mci as int));
+                assert(LAdvanceCommitIndex(s0, perm.post, self.c@, mci as int, perm.sends));
+                lemma_pre(perm, s0, true, LogField::CommitIndex, LogValue::VInt(mci as int), no_sets());
+                lemma_no_sets(perm.post);
+                assert(perm.sends.take(0) =~= perm.sends);
+                self.log.borrow_mut().certify_with(perm, wr(true, LogField::CommitIndex, LogValue::VInt(mci as int), no_sets()));
+            }
             self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(mci as int)));
             proof {
                 // [A9-2] the tracker's witnesses for both halves: a quorum of the applied configuration
@@ -2085,7 +2098,7 @@ impl<T: Storage> Raft<T> {
                 assert(crate::ports::raftrs::certs::commit_witnessed(self.log@@, s0, self.c@, mci as int));
             }
             let ghost lc = self.log@@; // [B45, R2' (e)]
-            self.close_seg_cert(Ghost(RPerm { label: ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+            self.close_seg_done(Ghost(perm));
             proof { crate::ports::raftrs::certs::lemma_commits_push_close(lc, self.c@, mci as int); }
             let (self_id, committed) = (self.id, self.raft_log.committed);
             let ghost prs0 = self.prs;
@@ -2252,15 +2265,185 @@ impl<T: Storage> Raft<T> {
 
     /// [experiment] What a segment's permission still expects after `reset(term)`, given what it expected before:
     /// the writes `reset` records, in the order it records them, taken off the front.
-    pub open spec fn reset_owed(pre: &Raft<T>, term: u64) -> Option<Seq<(LogField, LogValue)>> {
-        let o0 = pre.log@.owed();
+    pub open spec fn reset_held(pre: &Raft<T>, term: u64) -> crate::ports::raftrs::coupling::Held {
+        let o0 = pre.log@.held();
         let o1 = if pre.r.term != term {
-            crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o0, true, LogField::CurrentTerm, LogValue::VInt(term as int)),
+            held_after(held_after(held_after(o0, true, LogField::CurrentTerm, LogValue::VInt(term as int)),
                 true, LogField::HasVoted, LogValue::VBool(false)), true, LogField::VotedFor, LogValue::VInt(0int))
         } else { o0 };
-        let o2 = crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o1, pre.votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
-        let o3 = crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o2, pre.reads_view() != Seq::<LReadReq>::empty(), LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()));
-        crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(o3, pre.served_g() != Set::<int>::empty(), LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()))
+        let o2 = held_after(o1, pre.votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+        let o3 = held_after(o2, pre.reads_view() != Seq::<LReadReq>::empty(), LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()));
+        held_after(o3, pre.served_g() != Set::<int>::empty(), LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()))
+    }
+
+    /// [experiment] The writes `reset(term)` records, in its order, before the writes `rest`: what a permission
+    /// given before a `reset` lists for it.
+    pub open spec fn reset_sets(p0: &Raft<T>, term: u64, rest: Sets) -> Sets {
+        let tc = p0.r.term != term;
+        let w3 = wr(p0.served_g() != Set::<int>::empty(), LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), rest);
+        let w2 = wr(p0.reads_view() != Seq::<LReadReq>::empty(), LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w3);
+        let w1 = wr(p0.votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w2);
+        wr(tc, LogField::CurrentTerm, LogValue::VInt(term as int), wr(tc, LogField::HasVoted, LogValue::VBool(false), wr(tc, LogField::VotedFor, LogValue::VInt(0int), w1)))
+    }
+
+    /// [experiment] The state those writes lead to from `s`.
+    pub open spec fn reset_state(s: LState, p0: &Raft<T>, term: u64) -> LState {
+        let tc = p0.r.term != term;
+        let s3 = app(app(app(s, tc, LogField::CurrentTerm, LogValue::VInt(term as int)), tc, LogField::HasVoted, LogValue::VBool(false)), tc, LogField::VotedFor, LogValue::VInt(0int));
+        let s4 = app(s3, p0.votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+        let s5 = app(s4, p0.reads_view() != Seq::<LReadReq>::empty(), LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()));
+        app(s5, p0.served_g() != Set::<int>::empty(), LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()))
+    }
+
+    /// [experiment] A permission that lists `reset_sets` holds `rest` after the `reset`, and the writes lead where
+    /// `rest` leads from `reset_state`.
+    pub proof fn lemma_reset_sets(p0: &Raft<T>, term: u64, perm: RPerm, s: LState, rest: Sets)
+        ensures
+            p0.log@.held() == Some((perm, Self::reset_sets(p0, term, rest))) ==> Self::reset_held(p0, term) == Some((perm, rest)),
+            app_all(s, Self::reset_sets(p0, term, rest)) == app_all(Self::reset_state(s, p0, term), rest),
+    {
+        let tc = p0.r.term != term;
+        let vg = p0.votes_g() != Set::<int>::empty();
+        let rc = p0.reads_view() != Seq::<LReadReq>::empty();
+        let sc = p0.served_g() != Set::<int>::empty();
+        let w3 = wr(sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), rest);
+        let w2 = wr(rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w3);
+        let w1 = wr(vg, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w2);
+        let wb = wr(tc, LogField::VotedFor, LogValue::VInt(0int), w1);
+        let wa = wr(tc, LogField::HasVoted, LogValue::VBool(false), wb);
+        let s1 = app(s, tc, LogField::CurrentTerm, LogValue::VInt(term as int));
+        let s2 = app(s1, tc, LogField::HasVoted, LogValue::VBool(false));
+        let s3 = app(s2, tc, LogField::VotedFor, LogValue::VInt(0int));
+        let s4 = app(s3, vg, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+        let s5 = app(s4, rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()));
+        lemma_pre(perm, s, tc, LogField::CurrentTerm, LogValue::VInt(term as int), wa);
+        lemma_pre(perm, s1, tc, LogField::HasVoted, LogValue::VBool(false), wb);
+        lemma_pre(perm, s2, tc, LogField::VotedFor, LogValue::VInt(0int), w1);
+        lemma_pre(perm, s3, vg, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w2);
+        lemma_pre(perm, s4, rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w3);
+        lemma_pre(perm, s5, sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), rest);
+    }
+
+    /// [experiment] The writes `become_follower(term, _)` records (`reset`'s, then the role when its view changes),
+    /// before the writes `rest`.
+    pub open spec fn bf_sets(p0: &Raft<T>, term: u64, rest: Sets) -> Sets {
+        Self::reset_sets(p0, term, wr(role_view(p0.r.state) != LServerRole::Follower, LogField::Role, LogValue::VRole(LServerRole::Follower), rest))
+    }
+
+    /// [experiment] The state those writes lead to from `s`.
+    pub open spec fn bf_state(s: LState, p0: &Raft<T>, term: u64) -> LState {
+        app(Self::reset_state(s, p0, term), role_view(p0.r.state) != LServerRole::Follower, LogField::Role, LogValue::VRole(LServerRole::Follower))
+    }
+
+    /// [experiment] What a permission holds after `become_follower(term, _)`, given what it held before.
+    pub open spec fn bf_held(p0: &Raft<T>, term: u64) -> Held {
+        held_after(Self::reset_held(p0, term), role_view(p0.r.state) != LServerRole::Follower, LogField::Role, LogValue::VRole(LServerRole::Follower))
+    }
+
+    /// [experiment] A permission that lists `bf_sets` holds `rest` after `become_follower`, and the writes lead
+    /// where `rest` leads from `bf_state`.
+    pub proof fn lemma_bf_sets(p0: &Raft<T>, term: u64, perm: RPerm, s: LState, rest: Sets)
+        ensures
+            p0.log@.held() == Some((perm, Self::bf_sets(p0, term, rest))) ==> Self::bf_held(p0, term) == Some((perm, rest)),
+            app_all(s, Self::bf_sets(p0, term, rest)) == app_all(Self::bf_state(s, p0, term), rest),
+    {
+        let rch = role_view(p0.r.state) != LServerRole::Follower;
+        let wr0 = wr(rch, LogField::Role, LogValue::VRole(LServerRole::Follower), rest);
+        Self::lemma_reset_sets(p0, term, perm, s, wr0);
+        lemma_pre(perm, Self::reset_state(s, p0, term), rch, LogField::Role, LogValue::VRole(LServerRole::Follower), rest);
+    }
+
+    /// [experiment] The writes `become_candidate` records, in order, before `rest`.
+    pub open spec fn bc_sets(p0: &Raft<T>, rest: Sets) -> Sets {
+        Self::reset_sets(p0, (p0.r.term + 1) as u64, wr(true, LogField::HasVoted, LogValue::VBool(true),
+            wr(true, LogField::VotedFor, LogValue::VInt(rank(p0.universe(), p0.r.id)),
+            wr(true, LogField::Role, LogValue::VRole(LServerRole::Candidate), rest))))
+    }
+
+    /// [experiment] The state those writes lead to from `s`.
+    pub open spec fn bc_state(s: LState, p0: &Raft<T>) -> LState {
+        app(app(app(Self::reset_state(s, p0, (p0.r.term + 1) as u64), true, LogField::HasVoted, LogValue::VBool(true)),
+            true, LogField::VotedFor, LogValue::VInt(rank(p0.universe(), p0.r.id))),
+            true, LogField::Role, LogValue::VRole(LServerRole::Candidate))
+    }
+
+    /// [experiment] What a permission holds after `become_candidate`, given what it held before.
+    pub open spec fn bc_held(p0: &Raft<T>) -> Held {
+        held_after(held_after(held_after(Self::reset_held(p0, (p0.r.term + 1) as u64), true, LogField::HasVoted, LogValue::VBool(true)),
+            true, LogField::VotedFor, LogValue::VInt(rank(p0.universe(), p0.r.id))),
+            true, LogField::Role, LogValue::VRole(LServerRole::Candidate))
+    }
+
+    /// [experiment] A permission that lists `bc_sets` holds `rest` after `become_candidate`, and the writes lead
+    /// where `rest` leads from `bc_state`.
+    pub proof fn lemma_bc_sets(p0: &Raft<T>, perm: RPerm, s: LState, rest: Sets)
+        ensures
+            p0.log@.held() == Some((perm, Self::bc_sets(p0, rest))) ==> Self::bc_held(p0) == Some((perm, rest)),
+            app_all(s, Self::bc_sets(p0, rest)) == app_all(Self::bc_state(s, p0), rest),
+    {
+        let t = (p0.r.term + 1) as u64;
+        let hv = LogValue::VBool(true);
+        let vf = LogValue::VInt(rank(p0.universe(), p0.r.id));
+        let rv = LogValue::VRole(LServerRole::Candidate);
+        let w3 = wr(true, LogField::Role, rv, rest);
+        let w2 = wr(true, LogField::VotedFor, vf, w3);
+        let w1 = wr(true, LogField::HasVoted, hv, w2);
+        let s1 = Self::reset_state(s, p0, t);
+        let s2 = app(s1, true, LogField::HasVoted, hv);
+        let s3 = app(s2, true, LogField::VotedFor, vf);
+        Self::lemma_reset_sets(p0, t, perm, s, w1);
+        lemma_pre(perm, s1, true, LogField::HasVoted, hv, w2);
+        lemma_pre(perm, s2, true, LogField::VotedFor, vf, w3);
+        lemma_pre(perm, s3, true, LogField::Role, rv, rest);
+    }
+
+    /// [experiment] The candidate's own vote: the write `poll` records after `become_candidate`.
+    pub open spec fn own_vote(p0: &Raft<T>) -> LogValue {
+        LogValue::VIntSet(Set::<int>::empty().insert(rank(p0.universe(), p0.r.id)))
+    }
+
+    /// [experiment] The Timeout permission of the campaign that starts at `p0` (the tick is open, nothing is
+    /// recorded yet): the state after `become_candidate`'s writes and the candidate's own vote, and the vote request.
+    pub open spec fn timeout_perm(p0: &Raft<T>) -> RPerm {
+        let me = rank(p0.universe(), p0.r.id);
+        let last = p0.r.raft_log.spec_last_index();
+        RPerm { label: ActionLabel::Timeout,
+            post: app(Self::bc_state(replay(p0.log@@), p0), true, LogField::VotesGranted, Self::own_vote(p0)),
+            sends: seq![LRaftMessage::RequestVote { term: p0.r.term + 1, candidate: me, last_log_index: last,
+                last_log_term: if last == 0 { 0int } else { p0.r.raft_log.spec_term_at(last) } }] }
+    }
+
+    /// [experiment] The Timeout permission is a legal action from the state at the tick, and the writes
+    /// `become_candidate` and `poll` will record lead to its state.
+    pub proof fn lemma_timeout_perm(&self)
+        requires self.inv_mid(), self.r.term < u64::MAX - 1, self.r.promotable, self.r.state != StateRole::Leader,
+            log_conf_free(self.log_view(), self.conf_g(), self.r.raft_log.committed as int),
+            seg_trigger(self.log@@) == Some(GEntry::Tick),
+            seg_state(self.log@@) == replay(self.log@@),
+        ensures
+            certified(self.log@@, self.c@, Self::timeout_perm(self)),
+            app_all(replay(self.log@@), Self::bc_sets(self, wr(true, LogField::VotesGranted, Self::own_vote(self), no_sets()))) == Self::timeout_perm(self).post,
+    {
+        let s0 = replay(self.log@@);
+        let tp = Self::timeout_perm(self);
+        Self::lemma_bc_sets(self, tp, s0, wr(true, LogField::VotesGranted, Self::own_vote(self), no_sets()));
+        lemma_pre(tp, Self::bc_state(s0, self), true, LogField::VotesGranted, Self::own_vote(self), no_sets());
+        lemma_no_sets(tp.post);
+        assert(self.state_view() == s0);
+        assert(s0.pending_reads == self.reads_view() && s0.served_ctxs == self.served_g());
+        assert(s0.log.len() == self.r.raft_log.spec_last_index());
+        if s0.log.len() > 0 {
+            assert(s0.log[s0.log.len() - 1].term == self.r.raft_log.spec_term_at(self.r.raft_log.spec_last_index()));
+        }
+        assert(tp.post == (LState { current_term: s0.current_term + 1, role: LServerRole::Candidate, has_voted: true,
+            voted_for: self.c@.my_id, votes_granted: Set::<int>::empty().insert(self.c@.my_id),
+            pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s0 }));
+        assert(LTimeout(s0, tp.post, self.c@, tp.sends));
+        assert(s0.config == self.config_view());
+        assert(s0.outgoing == self.outgoing_view());
+        assert(s0.log == self.log_view());
+        assert(self.all_voters().contains(self.r.id));
+        self.lemma_timeout_ok(s0);
     }
 
     /// Resets the current node to a given term.
@@ -2288,7 +2471,7 @@ impl<T: Storage> Raft<T> {
             crate::ports::raftrs::certs::marks_kept(old(self).log@@, self.log@@),
             Self::seg_frame(old(self), self),
             self.r.term == term,
-            self.log@.owed() == Self::reset_owed(old(self), term), // [experiment] the permission's writes, followed in order
+            self.log@.held() == Self::reset_held(old(self), term), // [experiment] the permission's writes, followed in order
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
             self.r == (RaftCore {
                 term: self.r.term, vote: self.r.vote, leader_id: self.r.leader_id,
@@ -2349,11 +2532,11 @@ impl<T: Storage> Raft<T> {
         proof { assert(log_grows(lg0, self.log@@)) by { if self.log@@ == lg0 { assert(lg0.take(lg0.len() as int) =~= lg0); } } }
         let ghost lg4 = self.log@@;
         // [experiment] the permission's writes so far
-        let ghost ow0 = old(self).log@.owed();
+        let ghost ow0 = old(self).log@.held();
         let ghost ow1 = if old(self).r.term != term {
-            crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(ow0, true, LogField::CurrentTerm, LogValue::VInt(term as int)), true, LogField::HasVoted, LogValue::VBool(false)), true, LogField::VotedFor, LogValue::VInt(0int))
+            held_after(held_after(held_after(ow0, true, LogField::CurrentTerm, LogValue::VInt(term as int)), true, LogField::HasVoted, LogValue::VBool(false)), true, LogField::VotedFor, LogValue::VInt(0int))
         } else { ow0 };
-        proof { assert(self.log@.owed() == ow1); assert(self.votes_g() == old(self).votes_g()); assert(self.reads_view() == old(self).reads_view()); assert(self.served_g() == old(self).served_g()); }
+        proof { assert(self.log@.held() == ow1); assert(self.votes_g() == old(self).votes_g()); assert(self.reads_view() == old(self).reads_view()); assert(self.served_g() == old(self).served_g()); }
         self.r.leader_id = INVALID_ID;
         self.reset_randomized_election_timeout();
         self.r.election_elapsed = 0;
@@ -2375,8 +2558,8 @@ impl<T: Storage> Raft<T> {
             lemma_log_grows_trans(lg0, lg4, self.log@@);
         }
 
-        let ghost ow2 = crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(ow1, old(self).votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
-        proof { assert(self.log@.owed() == ow2); assert(self.reads_view() == old(self).reads_view()); assert(self.served_g() == old(self).served_g()); }
+        let ghost ow2 = held_after(ow1, old(self).votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+        proof { assert(self.log@.held() == ow2); assert(self.reads_view() == old(self).reads_view()); assert(self.served_g() == old(self).served_g()); }
         self.r.pending_conf_index = 0;
         // [A8] the read bookkeeping is recreated: a Set is recorded for each modeled
         // field that changes (the queue, the answered contexts)
@@ -2403,7 +2586,7 @@ impl<T: Storage> Raft<T> {
             lemma_log_grows_trans(lg5, lg6, self.log@@);
             lemma_log_grows_trans(lg0, lg5, self.log@@);
         }
-        proof { assert(self.log@.owed() == Self::reset_owed(old(self), term)); } // [experiment]
+        proof { assert(self.log@.held() == Self::reset_held(old(self), term)); } // [experiment]
         self.r.pending_request_snapshot = INVALID_INDEX;
 
         let last_index = self.raft_log.last_index();
@@ -2578,16 +2761,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof {
             assert(self.log_view() =~= s0.log.push(LLogEntry { term: s0.current_term, value: value, change: change }));
         }
-        self.ghost_set(Ghost(LogField::RaftLog), Ghost(LogValue::VLog(self.log_view())));
         // [A9] a command closes LClientRequest, a configuration entry LProposeConfChange
         let ghost label = if is_conf { ActionLabel::ProposeConfChange { change } } else { ActionLabel::ClientRequest { value } };
+        // [experiment] the permission before the write is recorded: the action, its one write (the log), no message
+        let ghost lv1 = self.log_view();
+        let ghost perm = RPerm { label: label, post: app(s0, true, LogField::RaftLog, LogValue::VLog(lv1)), sends: Seq::<LRaftMessage>::empty() };
         proof {
-            // [A14 H3] the view over the written view is the written view
-            crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem(self.r.raft_log, s0.log);
-            assert(self.log_view() == s0.log.push(LLogEntry { term: s0.current_term, value: value, change: change }));
             lemma_change_view(u, e0.entry_type, e0.data@);
             if is_conf {
-                assert(!(change is NoChange));
                 let v = payload_cc(e0.entry_type, e0.data@).unwrap();
                 assert(change == gated_cc_view(u, v));
                 lemma_gated_shapes_exclusive(v);
@@ -2597,21 +2778,31 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     lemma_rank_bounds(u, node_id);
                     assert(self.c@.servers.contains(rank(u, node_id)));
                 } else if enter_shape(v) {
-                    // [A9-2] the nodes a joint entry adds are servers (their ranks lie in 0..N)
                     lemma_ids_of_in(u, v.changes);
                     lemma_adds_removes_disjoint(v.changes);
                     crate::ports::raftrs::coupling::lemma_idx_view_in_config(u, adds_of(v.changes));
                 }
-                // [A9-2] legal against the applied configuration (the caller's check)
                 assert(s0.config == pre.config_view() && s0.outgoing == pre.outgoing_view());
                 assert(change_legal(s0.config, s0.outgoing, change));
                 assert(change_in_universe(self.c@, change));
-                assert(LProposeConfChange(s0, replay(self.log@@), self.c@, change, seg_sends(self.log@@)));
+                assert(LProposeConfChange(s0, perm.post, self.c@, change, perm.sends));
             } else {
                 assert(change is NoChange);
                 assert(value == value_view(e0.data@));
-                assert(LClientRequest(s0, replay(self.log@@), self.c@, value, seg_sends(self.log@@)));
+                assert(LClientRequest(s0, perm.post, self.c@, value, perm.sends));
             }
+            lemma_pre(perm, s0, true, LogField::RaftLog, LogValue::VLog(lv1), no_sets());
+            lemma_no_sets(perm.post);
+            assert(perm.sends.take(0) =~= perm.sends);
+            self.log.borrow_mut().certify_with(perm, wr(true, LogField::RaftLog, LogValue::VLog(lv1), no_sets()));
+        }
+        self.ghost_set(Ghost(LogField::RaftLog), Ghost(LogValue::VLog(self.log_view())));
+        proof {
+            // [A14 H3] the view over the written view is the written view
+            crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem(self.r.raft_log, s0.log);
+            assert(self.log_view() == s0.log.push(LLogEntry { term: s0.current_term, value: value, change: change }));
+            lemma_change_view(u, e0.entry_type, e0.data@);
+            if is_conf { assert(!(change is NoChange)); } else { assert(change is NoChange); }
             self.lemma_seg_dsts_ok_no_sends(label);
             // the applied prefix is untouched (the gate's `apply_ok` clause)
             let log1 = self.log_view();
@@ -2635,7 +2826,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
             assert(self.gate_role());
         }
-        self.close_seg_cert(Ghost(RPerm { label: label, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_done(Ghost(perm));
         proof {
             // [A26-4] the close just written carries the handed entry's payload
             assert(e0.data == old(es)@[0].data && e0.entry_type == old(es)@[0].entry_type);
@@ -2856,6 +3047,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.match_g() == old(self).match_g(),
             self.next_g() == old(self).next_g(), self.conf_g() == old(self).conf_g(),
             log_grows(old(self).log@@, self.log@@),
+            self.log@.held() == Self::bf_held(old(self), term), // [experiment] the permission's writes, followed in order
             // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
             (old(self).r.term == term && old(self).votes_g() == Set::<int>::empty()
                 && role_view(old(self).r.state) == LServerRole::Follower
@@ -2933,6 +3125,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.inv_mid(),
             Self::seg_frame(old(self), self),
             self.r.state == StateRole::Candidate, self.r.term == old(self).r.term + 1,
+            self.log@.held() == Self::bc_held(old(self)), // [experiment] the permission's writes, followed in order
             self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
             self.r.vote == self.r.id,
             self.prs.progress@.dom() == old(self).prs.progress@.dom(),
@@ -3005,6 +3198,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         if self.state == StateRole::Candidate {
             self.open_tick();
         }
+        // [experiment] a candidate's StepAside: the permission before the two writes are recorded
+        let ghost fr = LogValue::VRole(LServerRole::Follower);
+        let ghost ev = LogValue::VIntSet(Set::<int>::empty());
+        let ghost aperm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+            post: app(app(s0, true, LogField::Role, fr), true, LogField::VotesGranted, ev) };
+        proof { if was_cand {
+            // [A8] a candidate's read state is empty (role_inv)
+            assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
+            assert(s0.served_ctxs == Set::<int>::empty());
+            assert(LStepAside(s0, aperm.post, self.c@, aperm.sends));
+            lemma_pre(aperm, app(s0, true, LogField::Role, fr), was_cand, LogField::VotesGranted, ev, no_sets());
+            lemma_pre(aperm, s0, was_cand, LogField::Role, fr, wr(was_cand, LogField::VotesGranted, ev, no_sets()));
+            lemma_no_sets(aperm.post);
+            assert(aperm.sends.take(0) =~= aperm.sends);
+            self.log.borrow_mut().certify_with(aperm, wr(was_cand, LogField::Role, fr, wr(was_cand, LogField::VotesGranted, ev, no_sets())));
+        } }
         // Becoming a pre-candidate changes our state.
         // but doesn't change anything else. In particular it does not increase
         // self.term or change self.vote.
@@ -3018,14 +3227,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof {
             assert(self.state_view() == replay(self.log@@));
             if was_cand {
-                // [A8] a candidate's read state is empty (role_inv)
-                assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
-                assert(s0.served_ctxs == Set::<int>::empty());
-                assert(LStepAside(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
             }
         }
-        self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
         info!(
             self.logger,
             "became pre-candidate at term {term}",
@@ -3074,13 +3279,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost rc = self.reads_view() != Seq::<LReadReq>::empty();
         let ghost sc = self.served_g() != Set::<int>::empty();
         let ghost w7 = Seq::<(LogField, LogValue)>::empty();
-        let ghost w6 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted), w7);
-        let ghost w5 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w6);
-        let ghost w4 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w5);
-        let ghost w3 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::Role, LogValue::VRole(LServerRole::Leader), w4);
-        let ghost w2 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), w3);
-        let ghost w1 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w2);
-        let ghost w0 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(vgc, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w1);
+        let ghost w6 = wr(true, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted), w7);
+        let ghost w5 = wr(true, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w6);
+        let ghost w4 = wr(true, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w5);
+        let ghost w3 = wr(true, LogField::Role, LogValue::VRole(LServerRole::Leader), w4);
+        let ghost w2 = wr(sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), w3);
+        let ghost w1 = wr(rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w2);
+        let ghost w0 = wr(vgc, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w1);
         let ghost post0 = LState { role: LServerRole::Leader, match_index: Map::<u64, u64>::empty(), next_index: Map::<u64, u64>::empty(),
             pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s0 };
         let ghost perm0 = RPerm { label: ActionLabel::BecomeLeader, post: post0, sends: seg_sends(self.log@@) };
@@ -3092,13 +3297,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost t6 = crate::protocol::Raft::ghost_log_fields::apply_set(t5, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()));
         let ghost t7 = crate::protocol::Raft::ghost_log_fields::apply_set(t6, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted));
         proof {
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(s0, vgc, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w1);
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t1, rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w2);
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t2, sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), w3);
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t3, true, LogField::Role, LogValue::VRole(LServerRole::Leader), w4);
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t4, true, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w5);
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t5, true, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w6);
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(t6, true, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted), w7);
+            lemma_pre(perm0, s0, vgc, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), w1);
+            lemma_pre(perm0, t1, rc, LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()), w2);
+            lemma_pre(perm0, t2, sc, LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()), w3);
+            lemma_pre(perm0, t3, true, LogField::Role, LogValue::VRole(LServerRole::Leader), w4);
+            lemma_pre(perm0, t4, true, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w5);
+            lemma_pre(perm0, t5, true, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), w6);
+            lemma_pre(perm0, t6, true, LogField::VotesGranted, LogValue::VIntSet(s0.votes_granted), w7);
             assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(t7, w7) == t7);
             assert(t7 == post0);
             assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(s0, w0) == post0);
@@ -3109,7 +3314,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost pre_reset = *self;
         self.reset(term);
         proof { Raft::<T>::lemma_core_frame(&pre_reset, self); } // [A14 L3]
-        proof { assert(self.log@.owed() == Some(w3)); } // [experiment] `reset` recorded the permission's first writes
+        proof { assert(self.log@.held() == Some((perm0, w3))); } // [experiment] `reset` recorded the permission's first writes
         self.r.leader_id = self.id;
         self.r.state = StateRole::Leader;
         self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Leader)));
@@ -3122,12 +3327,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.match_view() =~= Map::<u64, u64>::empty());
             // [experiment] every write of the permission is recorded: the state is the permission's, from the
             // handle's own invariant (the action was shown before the first write, not here)
-            assert(self.log@.owed() == Some(w7));
+            assert(self.log@.held() == Some((perm0, w7)));
             self.log.borrow().lemma_owed();
             assert(replay(self.log@@) == post0);
         }
         let ghost pre_close_log = self.log@@; // [B45, R2' (P3)]
-        self.close_seg_cert(Ghost(perm0));
+        self.close_seg_done(Ghost(perm0));
         proof {
             // [B45, R2' (P3)] the leader's persisted index stands at its log at its election
             assert(self.r.raft_log.persisted == old(self).r.raft_log.persisted);
@@ -3250,13 +3455,35 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             campaign_type != CampaignType::PreElection ==> self.r.state != StateRole::PreCandidate,
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
+        let ghost mut tp_c: RPerm = arbitrary();
         let (vote_msg, term) = if campaign_type == CampaignType::PreElection {
             self.become_pre_candidate();
             // Pre-vote RPCs are sent for next term before we've incremented self.term.
             (MessageType::MsgRequestPreVote, self.term + 1)
         } else {
             self.open_tick();
+            // [experiment] the Timeout permission before `become_candidate` records anything: its writes, the
+            // candidate's own vote (`poll`), then the vote request
+            let ghost p0 = *self;
+            proof {
+                let tp = Self::timeout_perm(&p0);
+                let rest = wr(true, LogField::VotesGranted, Self::own_vote(&p0), no_sets());
+                p0.lemma_timeout_perm();
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(tp.sends.take(0) =~= seg_sends(self.log@@));
+                self.log.borrow_mut().certify_with(tp, Self::bc_sets(&p0, rest));
+                let p1 = *self;
+                assert(Self::bc_sets(&p1, rest) == Self::bc_sets(&p0, rest));
+                Self::lemma_bc_sets(&p1, tp, replay(p0.log@@), rest);
+                assert(Self::bc_held(&p1) == Some((tp, rest)));
+            }
             self.become_candidate();
+            proof {
+                assert(self.log@.held() == Some((Self::timeout_perm(&p0), wr(true, LogField::VotesGranted, Self::own_vote(&p0), no_sets()))));
+                assert(Self::timeout_perm(&p0).sends =~= seq![self.rv_view()]);
+                assert(Self::own_vote(&p0) == LogValue::VIntSet(self.votes_g().insert(rank(self.universe(), self.r.id))));
+                tp_c = Self::timeout_perm(&p0);
+            }
             (MessageType::MsgRequestVote, self.term)
         };
         let self_id = self.id;
@@ -3270,7 +3497,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(self.no_read_answer_trigger());
             }
         }
-        if VoteResult::Won == self.poll(self_id, vote_msg, true, Ghost(true), Ghost(pre_poll.log@@)) {
+        if VoteResult::Won == self.poll(self_id, vote_msg, true, Ghost(true), Ghost(pre_poll.log@@), Ghost(tp_c)) {
             // We won the election after voting for ourselves (which must mean that
             // this is a single-node cluster).
             return;
@@ -3673,6 +3900,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // types carry none, the transfer types at most this node's: B28), and it
                 // opened a group (a pre-vote request or grant never reaches this branch)
                 proof { assert(recv_modeled(m)); }
+                // [experiment] StepDown: the permission before `become_follower` records anything
+                let ghost dperm = RPerm { label: ActionLabel::StepDown { new_term: m.term as int }, sends: Seq::<LRaftMessage>::empty(),
+                    post: LState { current_term: m.term as int, role: LServerRole::Follower, has_voted: false, voted_for: 0int,
+                        votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s_entry } };
+                proof {
+                    let p0 = *self;
+                    Self::lemma_bf_sets(&p0, m.term, dperm, s_entry, no_sets());
+                    lemma_no_sets(Self::bf_state(s_entry, &p0, m.term));
+                    assert(Self::bf_state(s_entry, &p0, m.term) == dperm.post);
+                    assert(LStepDown(s_entry, dperm.post, self.c@, m.term as int, dperm.sends));
+                    assert(dperm.sends.take(0) =~= dperm.sends);
+                    self.log.borrow_mut().certify_with(dperm, Self::bf_sets(&p0, m.term, no_sets()));
+                    let p1 = *self;
+                    assert(Self::bf_sets(&p1, m.term, no_sets()) == Self::bf_sets(&p0, m.term, no_sets()));
+                    Self::lemma_bf_sets(&p1, m.term, dperm, s_entry, no_sets());
+                }
                 if m.get_msg_type() == MessageType::MsgAppend
                     || m.get_msg_type() == MessageType::MsgHeartbeat
                     || m.get_msg_type() == MessageType::MsgSnapshot
@@ -3682,10 +3925,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     self.become_follower(m.term, INVALID_ID);
                 }
                 proof {
-                    assert(LStepDown(s_entry, replay(self.log@@), self.c@, m.term as int, seg_sends(self.log@@)));
                     self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepDown { new_term: m.term as int });
                 }
-                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepDown { new_term: m.term as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done(Ghost(dperm));
             }
         } else if m.term < self.term {
             if (self.check_quorum || self.pre_vote)
@@ -3736,9 +3978,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                     assert(perm.sends.take(0) =~= seg_sends(self.log@@));
                     assert(certified(self.log@@, self.c@, perm));
+                    // [experiment] the permission is the handle's before the send is recorded; it lists no write
+                    lemma_no_sets(perm.post);
+                    self.log.borrow_mut().certify_with(perm, no_sets());
                     assert(next_send(self.log@@, perm, msg_view(self.universe(), sent)));
                 }
-                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+                self.ghost_send_perm(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
                 self.r.send(to_send, &mut self.msgs);
                 proof {
                     assert(self.msgs@.last() == sent);
@@ -3752,7 +3997,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         v->AppendEntries_has_entry, seg_sends(self.log@@)));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), lbl);
                 }
-                self.close_seg_cert(Ghost(perm));
+                self.close_seg_done(Ghost(perm));
             } else if m.get_msg_type() == MessageType::MsgRequestPreVote {
                 // Before pre_vote enable, there may be a receiving candidate with higher term,
                 // but less log. After update to pre_vote, the cluster may deadlock if
@@ -3790,9 +4035,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                     assert(perm.sends.take(0) =~= seg_sends(self.log@@));
                     assert(certified(self.log@@, self.c@, perm));
+                    // [experiment] the permission is the handle's before the send is recorded; it lists no write
+                    lemma_no_sets(perm.post);
+                    self.log.borrow_mut().certify_with(perm, no_sets());
                     assert(next_send(self.log@@, perm, msg_view(self.universe(), sent)));
                 }
-                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+                self.ghost_send_perm(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
                 self.r.send(to_send, &mut self.msgs);
                 proof {
                     assert(self.msgs@.last() == sent);
@@ -3804,7 +4052,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     self.lemma_share_commit(s0, 0int, 0int, seg_sends(self.log@@));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::ShareCommit { commit: 0int, commit_term: 0int });
                 }
-                self.close_seg_cert(Ghost(perm));
+                self.close_seg_done(Ghost(perm));
             } else {
                 // ignore other cases
                 info!(
@@ -3933,9 +4181,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                     assert(gperm.sends.take(0) =~= seg_sends(self.log@@));
                     assert(certified(self.log@@, self.c@, gperm));
+                    // [experiment] the permission is the handle's before anything is recorded: the reply, then the two writes of the vote
+                    let hv = LogValue::VBool(true);
+                    let vf = LogValue::VInt(rank(self.universe(), m.from));
+                    let s_g = replay(self.log@@);
+                    lemma_pre(gperm, app(s_g, true, LogField::HasVoted, hv), true, LogField::VotedFor, vf, no_sets());
+                    lemma_pre(gperm, s_g, true, LogField::HasVoted, hv, wr(true, LogField::VotedFor, vf, no_sets()));
+                    lemma_no_sets(gperm.post);
+                    assert(app(app(s_g, true, LogField::HasVoted, hv), true, LogField::VotedFor, vf) == gperm.post);
+                    self.log.borrow_mut().certify_with(gperm, wr(true, LogField::HasVoted, hv, wr(true, LogField::VotedFor, vf, no_sets())));
                     assert(next_send(self.log@@, gperm, msg_view(self.universe(), sent)));
                 }
-                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(gperm));
+                self.ghost_send_perm(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(gperm));
             }
             self.r.send(to_send, &mut self.msgs);
             proof { assert(self.msgs@.last() == sent); }
@@ -3990,7 +4247,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         candidate_id: rank(self.universe(), m.from),
                     });
                 }
-                self.close_seg_cert(Ghost(gperm));   // [SR] the vote written and the reply recorded are the permission's
+                self.close_seg_done(Ghost(gperm));   // [SR] the vote written and the reply recorded are the permission's
             }
             // [A7] a pre-vote grant changes nothing and records nothing: the
             // request's group is dropped by `settle` below
@@ -4053,9 +4310,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(rperm.sends.take(0) =~= seg_sends(self.log@@));
                 assert(certified(self.log@@, self.c@, rperm));
+                // [experiment] the permission is the handle's before the reply is recorded; it lists no write
+                lemma_no_sets(rperm.post);
+                self.log.borrow_mut().certify_with(rperm, no_sets());
                 assert(next_send(self.log@@, rperm, msg_view(self.universe(), sent)));
             }
-            self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(rperm));
+            self.ghost_send_perm(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(rperm));
             self.r.send(to_send, &mut self.msgs);
             proof { assert(self.msgs@.last() == sent); }
             if m.get_msg_type() == MessageType::MsgRequestVote {
@@ -4082,7 +4342,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         candidate_id: rank(self.universe(), m.from),
                     });
                 }
-                self.close_seg_cert(Ghost(rperm));
+                self.close_seg_done(Ghost(rperm));
             } else {
                 // [A7] the pre-vote refusal is the share of this node's commit position
                 proof {
@@ -4096,7 +4356,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         commit: commit as int, commit_term: commit_term as int,
                     });
                 }
-                self.close_seg_cert(Ghost(rperm));
+                self.close_seg_done(Ghost(rperm));
             }
             proof { self.lemma_closed_at_boundary(); }
             self.maybe_commit_by_vote(&m);
@@ -4291,16 +4551,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
             assert(perm.sends.take(0) =~= seg_sends(self.log@@));
             assert(certified(self.log@@, self.c@, perm));
+            // [experiment] the permission is the handle's before the send is recorded; it lists no write
+            lemma_no_sets(perm.post);
+            self.log.borrow_mut().certify_with(perm, no_sets());
             assert(next_send(self.log@@, perm, ci));
         }
-        self.ghost_send_cert(Ghost(dst), Ghost(ci), Ghost(perm));
+        self.ghost_send_perm(Ghost(dst), Ghost(ci), Ghost(perm));
         proof {
             assert(seg_sends(self.log@@) =~= seq![ci]);
             assert(replay(self.log@@) == s0);
-            self.lemma_share_commit(s0, commit, commit_term, seg_sends(self.log@@));
             self.lemma_seg_dsts_ok_to(dst, lbl);
         }
-        self.close_seg_cert(Ghost(perm));
+        self.close_seg_done(Ghost(perm));
     }
 
     fn log_vote_approve(&self, m: &Message) {
@@ -4534,22 +4796,31 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 }
                 let ghost fr = rank(self.universe(), m.from);
                 proof { crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from); lemma_rank_bounds(self.universe(), m.from); }
-                self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(pre.next_g().insert(fr as u64, nn))));
+                // [experiment] the permission before the write is recorded: HandleAppendReject, its one write, no message
+                let ghost nv = LogValue::VU64Map(pre.next_g().insert(fr as u64, nn));
+                let ghost jperm = RPerm { label: ActionLabel::HandleAppendReject {
+                    resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
+                    resp_follower: fr, follower: fr as u64, new_next_index: nn,
+                }, post: app(s0, true, LogField::NextIndex, nv), sends: Seq::<LRaftMessage>::empty() };
                 proof {
                     lemma_rank_bounds(self.universe(), m.from);
                     crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from);
                     vstd::set_lib::lemma_int_range(0, self.voters().len() as int);
-                    assert(LHandleAppendReject(s0, replay(self.log@@), self.c@, m.term as int, false, 0int, fr,
-                        fr as u64, nn, seg_sends(self.log@@)));
+                    assert(LHandleAppendReject(s0, jperm.post, self.c@, m.term as int, false, 0int, fr,
+                        fr as u64, nn, jperm.sends));
+                    lemma_pre(jperm, s0, true, LogField::NextIndex, nv, no_sets());
+                    lemma_no_sets(jperm.post);
+                    assert(jperm.sends.take(0) =~= jperm.sends);
+                    self.log.borrow_mut().certify_with(jperm, wr(true, LogField::NextIndex, nv, no_sets()));
+                }
+                self.ghost_set(Ghost(LogField::NextIndex), Ghost(nv));
+                proof {
                     self.lemma_seg_dsts_ok_no_sends(ActionLabel::HandleAppendReject {
                         resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
                         resp_follower: fr, follower: fr as u64, new_next_index: nn,
                     });
                 }
-                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::HandleAppendReject {
-                    resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
-                    resp_follower: fr, follower: fr as u64, new_next_index: nn,
-                }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done(Ghost(jperm));
                 proof { assert(self.inv()); }
                 self.send_append(m.from);
             } else {
@@ -4595,23 +4866,34 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         let ghost fr = rank(self.universe(), m.from);
         proof { crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from); lemma_rank_bounds(self.universe(), m.from); }
-        self.ghost_set(Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(pre.match_g().insert(fr as u64, m.index))));
-        self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(pre.next_g().insert(fr as u64, u64_inc(m.index)))));
+        // [experiment] the permission before the two writes are recorded: HandleAppendResponse, no message
+        let ghost mv = LogValue::VU64Map(pre.match_g().insert(fr as u64, m.index));
+        let ghost nv = LogValue::VU64Map(pre.next_g().insert(fr as u64, u64_inc(m.index)));
+        let ghost aperm = RPerm { label: ActionLabel::HandleAppendResponse {
+            resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
+            resp_follower: fr, follower: fr as u64, new_match_index: m.index,
+        }, post: app(app(s0, true, LogField::MatchIndex, mv), true, LogField::NextIndex, nv), sends: Seq::<LRaftMessage>::empty() };
         proof {
             lemma_rank_bounds(self.universe(), m.from);
             crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from);
             vstd::set_lib::lemma_int_range(0, self.voters().len() as int);
-            assert(LHandleAppendResponse(s0, replay(self.log@@), self.c@, m.term as int, true, m.index as int,
-                fr, fr as u64, m.index, seg_sends(self.log@@)));
+            assert(LHandleAppendResponse(s0, aperm.post, self.c@, m.term as int, true, m.index as int,
+                fr, fr as u64, m.index, aperm.sends));
+            lemma_pre(aperm, app(s0, true, LogField::MatchIndex, mv), true, LogField::NextIndex, nv, no_sets());
+            lemma_pre(aperm, s0, true, LogField::MatchIndex, mv, wr(true, LogField::NextIndex, nv, no_sets()));
+            lemma_no_sets(aperm.post);
+            assert(aperm.sends.take(0) =~= aperm.sends);
+            self.log.borrow_mut().certify_with(aperm, wr(true, LogField::MatchIndex, mv, wr(true, LogField::NextIndex, nv, no_sets())));
+        }
+        self.ghost_set(Ghost(LogField::MatchIndex), Ghost(mv));
+        self.ghost_set(Ghost(LogField::NextIndex), Ghost(nv));
+        proof {
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::HandleAppendResponse {
                 resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
                 resp_follower: fr, follower: fr as u64, new_match_index: m.index,
             });
         }
-        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::HandleAppendResponse {
-            resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
-            resp_follower: fr, follower: fr as u64, new_match_index: m.index,
-        }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_done(Ghost(aperm));
         proof {
             assert forall|idx: u64| #[trigger] self.prs.progress@.contains_key(idx) implies
                 self.prs.progress@[idx].matched <= self.r.raft_log.spec_last_index()
@@ -4778,20 +5060,29 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             pre_ack.lemma_reads_view_pos(ctx);
             self.lemma_reads_view_after_ack(&pre_ack, m.from, ctx);
         }
-        self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+        // [experiment] the permission before the write is recorded: ReadRecvAck, its one write, no message
         let ghost reads_mid = self.reads_view();
+        let ghost kperm = RPerm { label: label, post: app(s0, true, LogField::PendingReads, LogValue::VReads(reads_mid)), sends: Seq::<LRaftMessage>::empty() };
         proof {
             lemma_rank_bounds(u, m.from);
             assert(self.c@.servers.contains(voter));
             assert(s0.pending_reads == pre_ack.reads_view());
             assert(read_ctxs(s0.pending_reads).contains(cv));
             assert(reads_mid == read_acked(s0.pending_reads, cv, voter));
+            assert(kperm.post == (LState { pending_reads: reads_mid, ..s0 }));
+            assert(LReadRecvAck(s0, kperm.post, self.c@, term, cv, voter, kperm.sends));
+            lemma_pre(kperm, s0, true, LogField::PendingReads, LogValue::VReads(reads_mid), no_sets());
+            lemma_no_sets(kperm.post);
+            assert(kperm.sends.take(0) =~= kperm.sends);
+            self.log.borrow_mut().certify_with(kperm, wr(true, LogField::PendingReads, LogValue::VReads(reads_mid), no_sets()));
+        }
+        self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+        proof {
             assert(replay(self.log@@) == (LState { pending_reads: reads_mid, ..s0 }));
             assert(seg_sends(self.log@@) == Seq::<LRaftMessage>::empty());
-            assert(LReadRecvAck(s0, replay(self.log@@), self.c@, term, cv, voter, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_no_sends(label);
         }
-        self.close_seg_cert(Ghost(RPerm { label: label, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_done(Ghost(kperm));
         // the echo may have completed a quorum: the answer is a segment of its own
         let quorum_acked = self.prs.has_quorum(&acks);
         proof {
@@ -4836,6 +5127,43 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.lemma_reads_view_after_advance(&pre_adv, ctx@);
         }
         let ghost served1 = self.served_g().union(read_ctxs(popped));
+        // [experiment] the permission before anything is recorded: ReadAnswer, its two writes, then the answers
+        let ghost prv = LogValue::VReads(self.reads_view());
+        let ghost sdv = LogValue::VIntSet(served1);
+        let ghost rperm = RPerm { label, post: app(app(s0, true, LogField::PendingReads, prv), true, LogField::ServedCtxs, sdv), sends: read_responses(term, popped) };
+        proof {
+            assert(pre_adv.state_view() == s0);
+            assert(pre_adv.coupled());
+            assert(pre_adv.served_g() == s0.served_ctxs);
+            assert(s0.role is Leader);
+            assert(term == s0.current_term);
+            assert(s0.pending_reads == reads0);
+            assert(read_ctxs(reads0).contains(cv));
+            assert(read_quorum_reached(reads0, cv, s0.config, s0.outgoing));
+            assert(read_pos(reads0, cv) == k);
+            assert forall|x: int| 0 <= x <= k && (#[trigger] reads0[x]).has_origin implies self.c@.servers.contains(reads0[x].origin) by {
+                assert(reads0[x] == pre_adv.read_req_view(x));
+                let st = pre_adv.r.read_only.status_at(x);
+                assert(st.req.from != INVALID_ID);
+                assert(u.contains(st.req.from)); // a node of the universe (the gate)
+                lemma_rank_bounds(u, st.req.from);
+            }
+            assert(self.reads_view() == reads0.skip(k + 1));
+            assert(rperm.post == (LState {
+                pending_reads: reads0.skip(k + 1),
+                served_ctxs: s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))),
+                ..s0
+            }));
+            assert(rperm.sends == read_responses(s0.current_term, reads0.take(k + 1)));
+            assert(read_answer_ok(s0, rperm.post, self.c@, cv, rperm.sends));
+            assert(LReadAnswer(s0, rperm.post, self.c@, cv, rperm.sends));
+            lemma_pre(rperm, app(s0, true, LogField::PendingReads, prv), true, LogField::ServedCtxs, sdv, no_sets());
+            lemma_pre(rperm, s0, true, LogField::PendingReads, prv, wr(true, LogField::ServedCtxs, sdv, no_sets()));
+            lemma_no_sets(rperm.post);
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(rperm.sends.take(0) =~= seg_sends(self.log@@));
+            self.log.borrow_mut().certify_with(rperm, wr(true, LogField::PendingReads, prv, wr(true, LogField::ServedCtxs, sdv, no_sets())));
+        }
         self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
         self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(served1)));
         proof {
@@ -4873,8 +5201,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         // [SR] The read answer is certified before its first answer is recorded: the reads to answer are popped and
         // the state is written, so the action's end state and its answers, in order, are known here.
-        let ghost rperm = RPerm { label, post: replay(self.log@@), sends: read_responses(term, popped) };
         proof {
+            assert(rperm.post == replay(self.log@@));
             assert(s0.role is Leader);
             assert(term == s0.current_term);
             assert(s0.pending_reads == reads0);
@@ -4906,6 +5234,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         while j < n
             invariant
                 certified(self.log@@, self.c@, rperm), rperm.sends == read_responses(term, popped), // [SR]
+                self.log@.held() == Some((rperm, no_sets())), // [experiment] the permission stays the handle's; its writes are recorded
                 // [A13 F2] the outputs pushed here are witnessed only once the segment closes
                 self.inv_mid_no_outs(), self.r.state == StateRole::Leader,
                 self.r.read_states@.len() >= n0, self.r.read_states@.take(n0 as int) == pre_loop.r.read_states@,
@@ -4987,7 +5316,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(rperm.sends[q.len() as int] == rperm.sends.take(q.len() as int + 1)[q.len() as int]);
                     assert(next_send(self.log@@, rperm, msg_view(u, sent)));
                 }
-                self.ghost_send_cert(Ghost(rank(u, sent.to)), Ghost(msg_view(u, sent)), Ghost(rperm));
+                self.ghost_send_perm(Ghost(rank(u, sent.to)), Ghost(msg_view(u, sent)), Ghost(rperm));
                 self.r.send(msg, &mut self.msgs);
                 proof {
                     assert(self.msgs@.last() == sent);
@@ -5076,7 +5405,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.lemma_seg_dsts_ok_free(label);
         }
         let ghost pre_close = *self;
-        self.close_seg_cert(Ghost(rperm));   // [SR] the state and the answers are the permission's
+        self.close_seg_done(Ghost(rperm));   // [SR] the state and the answers are the permission's
         // [A13 F2] the segment just closed witnesses every local read answered here; the
         // earlier outputs' witnesses survive the log's growth
         proof {
@@ -5407,20 +5736,34 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         }
                     }
                 }
-                self.ghost_set_if(Ghost(!dup), Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+                // [experiment] the permission before the write is recorded: ReadRequest, its one write, no message
+                let ghost qv = LogValue::VReads(self.reads_view());
+                let ghost qperm = RPerm { label: label, post: app(s0, true, LogField::PendingReads, qv), sends: Seq::<LRaftMessage>::empty() };
                 proof {
                     if !dup {
                         assert(s0.pending_reads == pre_q.reads_view());
                         assert(!read_ctxs(s0.pending_reads).contains(cv));
                         assert(!s0.served_ctxs.contains(cv));
+                        assert(self.reads_view() == s0.pending_reads.push(req));
+                        assert(qperm.post == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
+                        if has_origin { assert(cur_voters.contains(mfrom)); assert(voters.contains(mfrom)); lemma_rank_bounds(voters, mfrom); assert(self.c@.servers.contains(origin)); }
+                        assert(LReadRequest(s0, qperm.post, self.c@, cv, tv, has_origin, origin, qperm.sends));
+                        lemma_pre(qperm, s0, !dup, LogField::PendingReads, qv, no_sets());
+                        lemma_no_sets(qperm.post);
+                        assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                        assert(qperm.sends.take(0) =~= qperm.sends);
+                        self.log.borrow_mut().certify_with(qperm, wr(!dup, LogField::PendingReads, qv, no_sets()));
+                    }
+                }
+                self.ghost_set_if(Ghost(!dup), Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+                proof {
+                    if !dup {
                         assert(replay(self.log@@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
                         assert(seg_sends(self.log@@) == Seq::<LRaftMessage>::empty());
-                        if has_origin { assert(cur_voters.contains(mfrom)); assert(voters.contains(mfrom)); lemma_rank_bounds(voters, mfrom); assert(self.c@.servers.contains(origin)); }
-                        assert(LReadRequest(s0, replay(self.log@@), self.c@, cv, tv, has_origin, origin, seg_sends(self.log@@)));
                         self.lemma_seg_dsts_ok_no_sends(label);
                     }
                 }
-                self.close_seg_cert_if(Ghost(!dup), Ghost(RPerm { label: label, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done_if(Ghost(!dup), Ghost(qperm));
                 proof { self.lemma_reads_view_pos(ctx@); }
                 if self.prs().is_singleton() {
                     // [port, T3] the single server's immediate answer (see above)
@@ -5492,12 +5835,26 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     let term = self.term;
                     self.open_tick();
                     let ghost s0 = replay(self.log@@);
+                    // [experiment] the permission before `become_follower` records anything: StepAside, the writes it will record, no message
+                    let ghost perm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+                        post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s0 } };
+                    proof {
+                        let p0 = *self;
+                        Self::lemma_bf_sets(&p0, term, perm, s0, no_sets());
+                        lemma_no_sets(Self::bf_state(s0, &p0, term));
+                        assert(Self::bf_state(s0, &p0, term) == perm.post);
+                        assert(LStepAside(s0, perm.post, self.c@, perm.sends));
+                        assert(perm.sends.take(0) =~= perm.sends);
+                        self.log.borrow_mut().certify_with(perm, Self::bf_sets(&p0, term, no_sets()));
+                        let p1 = *self;
+                        assert(Self::bf_sets(&p1, term, no_sets()) == Self::bf_sets(&p0, term, no_sets()));
+                        Self::lemma_bf_sets(&p1, term, perm, s0, no_sets());
+                    }
                     self.become_follower(term, INVALID_ID);
                     proof {
-                        assert(LStepAside(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
                         self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
                     }
-                    self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                    self.close_seg_done(Ghost(perm));
                 }
                 return Ok(());
             }
@@ -5767,13 +6124,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
             assert(info_term <= s0.current_term);
         }
-        self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.commit as int)));
+        // [experiment] the permission before the write is recorded: LearnCommit, its one write, no message
+        let ghost lperm = RPerm { label: ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int },
+            post: app(s0, true, LogField::CommitIndex, LogValue::VInt(m.commit as int)), sends: Seq::<LRaftMessage>::empty() };
         proof {
             assert(s0.log[m.commit - 1].term == m.commit_term as int);
-            assert(LLearnCommit(s0, replay(self.log@@), self.c@, info_term, m.commit as int, m.commit_term as int, seg_sends(self.log@@)));
+            assert(LLearnCommit(s0, lperm.post, self.c@, info_term, m.commit as int, m.commit_term as int, lperm.sends));
+            lemma_pre(lperm, s0, true, LogField::CommitIndex, LogValue::VInt(m.commit as int), no_sets());
+            lemma_no_sets(lperm.post);
+            assert(lperm.sends.take(0) =~= lperm.sends);
+            self.log.borrow_mut().certify_with(lperm, wr(true, LogField::CommitIndex, LogValue::VInt(m.commit as int), no_sets()));
+        }
+        self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.commit as int)));
+        proof {
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int });
         }
-        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_done(Ghost(lperm));
 
         let log = &self.r.raft_log; // [port, T3] `&mut` → `&`: the borrow only feeds the (no-op) log line
         info!(self.r.logger, "[commit: {}, lastindex: {}, lastterm: {}] fast-forwarded commit to vote request [index: {}, term: {}]",
@@ -5794,10 +6160,23 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             let term = self.term;
             let ghost s_lose = replay(self.log@@);
             let ghost was_cand = self.r.state == StateRole::Candidate;
+            // [experiment] a candidate's StepAside: the permission before `become_follower` records anything
+            let ghost aperm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+                post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s_lose } };
+            proof { if was_cand {
+                let p0 = *self;
+                Self::lemma_bf_sets(&p0, term, aperm, s_lose, no_sets());
+                lemma_no_sets(Self::bf_state(s_lose, &p0, term));
+                assert(Self::bf_state(s_lose, &p0, term) == aperm.post);
+                assert(LStepAside(s_lose, aperm.post, self.c@, aperm.sends));
+                assert(aperm.sends.take(0) =~= aperm.sends);
+                self.log.borrow_mut().certify_with(aperm, Self::bf_sets(&p0, term, no_sets()));
+                let p1 = *self;
+                assert(Self::bf_sets(&p1, term, no_sets()) == Self::bf_sets(&p0, term, no_sets()));
+                Self::lemma_bf_sets(&p1, term, aperm, s_lose, no_sets());
+            } }
             self.become_follower(term, INVALID_ID);
-            // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
-            proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
-            self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+            self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
         } else {
             proof {
                 // [A9] the candidate's guard survives the commit: nothing waited in
@@ -5824,7 +6203,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // `campaign` is a ghost parameter (erased): which of the two the caller is.
     #[verifier::exec_allows_no_decreases_clause] // see `campaign_kind`
     #[verifier::rlimit(120)] // [A7] the pre-candidate branches // [A13] W2's precondition handed to become_leader (from 60)
-    fn poll(&mut self, from: u64, t: MessageType, vote: bool, Ghost(campaign): Ghost<bool>, Ghost(l0): Ghost<Seq<GEntry>>) -> (res: VoteResult)
+    fn poll(&mut self, from: u64, t: MessageType, vote: bool, Ghost(campaign): Ghost<bool>, Ghost(l0): Ghost<Seq<GEntry>>, Ghost(tp): Ghost<RPerm>) -> (res: VoteResult)
         requires
             old(self).inv_mid(),
             // [A13] W2: the tally of a candidate closes BecomeLeader / StepAside / ClientRequest in
@@ -5844,6 +6223,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     && old(self).log@@ == l0
             },
             (campaign && old(self).r.state == StateRole::Candidate) ==> {
+                // [experiment] the campaign's Timeout permission is the handle's; it still lists the candidate's own vote
+                &&& old(self).log@.held() == Some((tp, wr(true, LogField::VotesGranted,
+                        LogValue::VIntSet(old(self).votes_g().insert(rank(old(self).universe(), from))), no_sets())))
+                &&& tp.label == ActionLabel::Timeout && tp.sends == seq![old(self).rv_view()]
                 &&& from == old(self).r.id && vote
                 &&& seg_trigger(old(self).log@@) == Some(GEntry::Tick)
                 &&& old(self).prs.votes@ == Map::<u64, bool>::empty()
@@ -5907,7 +6290,25 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // [A7] a pre-candidate's tally is unmarked (V1 freezes votes_granted outside Candidate)
         let ghost new_grant = pre_cand && vote && !pre.prs.votes@.contains_key(from);
         proof { Self::lemma_votes_view_record(&pre, self, from, vote); }
-        self.ghost_set_if(Ghost(new_grant), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(pre.votes_g().insert(rank(pre.universe(), from)))));
+        // [experiment] a granted vote outside a campaign: the permission before the tally is recorded
+        let ghost gv = LogValue::VIntSet(pre.votes_g().insert(rank(pre.universe(), from)));
+        let ghost rvg = ActionLabel::ReceiveVoteGranted { vote_term: pre.r.term as int, vote_granted: vote, voter: rank(pre.universe(), from) };
+        let ghost grant_close = !campaign && new_grant;
+        let ghost gperm = RPerm { label: rvg, post: app(replay(pre.log@@), true, LogField::VotesGranted, gv), sends: Seq::<LRaftMessage>::empty() };
+        proof {
+            if grant_close {
+                lemma_rank_bounds(self.universe(), from);
+                assert(self.c@.servers.contains(rank(self.universe(), from)));
+                assert(seg_state(self.log@@) == replay(self.log@@));
+                assert(LReceiveVoteGranted(seg_state(self.log@@), gperm.post, self.c@, pre.r.term as int, vote, rank(self.universe(), from), gperm.sends));
+                lemma_pre(gperm, replay(pre.log@@), true, LogField::VotesGranted, gv, no_sets());
+                lemma_no_sets(gperm.post);
+                assert(gperm.sends.take(0) =~= gperm.sends);
+                self.log.borrow_mut().certify_with(gperm, wr(true, LogField::VotesGranted, gv, no_sets()));
+            }
+            if camp_c { lemma_pre(tp, replay(pre.log@@), true, LogField::VotesGranted, gv, no_sets()); }
+        }
+        self.ghost_set_if(Ghost(new_grant), Ghost(LogField::VotesGranted), Ghost(gv));
         proof {
             assert(self.state_view() == replay(self.log@@));
             assert(self.role_inv());
@@ -5923,9 +6324,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         // (ghost) the campaign's RequestVote and the LTimeout close
         // [SR] the campaign is certified before its RequestVote is recorded (the caller copies it to the peers after)
-        let ghost tperm = RPerm { label: ActionLabel::Timeout, post: replay(self.log@@), sends: seq![rv] };
+        let ghost tperm = tp;
         proof {
             if campaign && pre_cand {
+                assert(self.log@.held() == Some((tp, no_sets())));
                 assert(s_seg.log.len() == pre.r.raft_log.spec_last_index());
                 if s_seg.log.len() > 0 {
                     assert(s_seg.log[s_seg.log.len() - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.spec_last_index()));
@@ -5941,11 +6343,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 pre.lemma_timeout_ok(s_seg);
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(tperm.sends.take(0) =~= seg_sends(self.log@@));
-                assert(certified(self.log@@, self.c@, tperm));
                 assert(next_send(self.log@@, tperm, rv));
             }
         }
-        self.ghost_send_cert_if(Ghost(camp_c), Ghost(0int), Ghost(rv), Ghost(tperm));
+        self.ghost_send_perm_if(Ghost(camp_c), Ghost(0int), Ghost(rv), Ghost(tperm));
         proof {
             if campaign && pre_cand {
                 assert(seg_sends(self.log@@) =~= seq![rv]);
@@ -5970,20 +6371,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         let ghost k_send = self.log@@.len() - 1;
         proof { if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); } }
-        self.close_seg_cert_if(Ghost(camp_c), Ghost(tperm));
+        self.close_seg_done_if(Ghost(camp_c), Ghost(tperm));
         proof { if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); } }
         // (ghost) a peer's grant: LReceiveVoteGranted
-        let ghost rvg = ActionLabel::ReceiveVoteGranted { vote_term: pre.r.term as int, vote_granted: vote, voter: rank(pre.universe(), from) };
-        proof {
-            if !campaign && new_grant {
-                lemma_rank_bounds(self.universe(), from);
-                assert(self.c@.servers.contains(rank(self.universe(), from)));
-                assert(LReceiveVoteGranted(seg_state(self.log@@), replay(self.log@@), self.c@, pre.r.term as int, vote, rank(self.universe(), from), seg_sends(self.log@@)));
-            }
-        }
-        let ghost grant_close = !campaign && new_grant;
         proof { if grant_close { self.lemma_seg_dsts_ok_no_sends(rvg); } }
-        self.close_seg_cert_if(Ghost(grant_close), Ghost(RPerm { label: rvg, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_done_if(Ghost(grant_close), Ghost(gperm));
         proof {
             if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); }
             assert(self.at_boundary());
@@ -6041,15 +6433,30 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 let term = self.term;
                 let ghost s_lose = replay(self.log@@);
                 let ghost l_lose = self.log@@;
+                // [experiment] a candidate's StepAside: the permission before `become_follower` records anything
+                let ghost aperm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+                    post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s_lose } };
+                proof { if pre_cand {
+                    let p0 = *self;
+                    Self::lemma_bf_sets(&p0, term, aperm, s_lose, no_sets());
+                    lemma_no_sets(Self::bf_state(s_lose, &p0, term));
+                    assert(Self::bf_state(s_lose, &p0, term) == aperm.post);
+                    assert(LStepAside(s_lose, aperm.post, self.c@, aperm.sends));
+                    assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                    assert(aperm.sends.take(0) =~= aperm.sends);
+                    self.log.borrow_mut().certify_with(aperm, Self::bf_sets(&p0, term, no_sets()));
+                    let p1 = *self;
+                    assert(Self::bf_sets(&p1, term, no_sets()) == Self::bf_sets(&p0, term, no_sets()));
+                    Self::lemma_bf_sets(&p1, term, aperm, s_lose, no_sets());
+                } }
                 self.become_follower(term, INVALID_ID);
                 proof {
-                    if pre_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); }
                     if campaign && pre_cand {
                         lemma_log_grows_keeps(l_lose, self.log@@, k_send);
                     }
                 }
                 // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
-                self.close_seg_cert_if(Ghost(pre_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done_if(Ghost(pre_cand), Ghost(aperm));
                 proof { if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); } }
             }
             VoteResult::Pending => (),
@@ -6109,19 +6516,46 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 debug_assert_eq!(self.term, m.term);
                 let ghost s_lose = replay(self.log@@);
                 let ghost was_cand = self.r.state == StateRole::Candidate;
+                // [experiment] a candidate's StepAside: the permission before `become_follower` records anything
+                let ghost aperm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+                    post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s_lose } };
+                proof { if was_cand {
+                    let p0 = *self;
+                    Self::lemma_bf_sets(&p0, m.term, aperm, s_lose, no_sets());
+                    lemma_no_sets(Self::bf_state(s_lose, &p0, m.term));
+                    assert(Self::bf_state(s_lose, &p0, m.term) == aperm.post);
+                    assert(LStepAside(s_lose, aperm.post, self.c@, aperm.sends));
+                    assert(aperm.sends.take(0) =~= aperm.sends);
+                    self.log.borrow_mut().certify_with(aperm, Self::bf_sets(&p0, m.term, no_sets()));
+                    let p1 = *self;
+                    assert(Self::bf_sets(&p1, m.term, no_sets()) == Self::bf_sets(&p0, m.term, no_sets()));
+                    Self::lemma_bf_sets(&p1, m.term, aperm, s_lose, no_sets());
+                } }
                 self.become_follower(m.term, m.from);
-                // [A7] a pre-candidate hearing its leader changes no modeled state (no segment)
-                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
-                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
                 self.handle_append_entries(&m);
             }
             MessageType::MsgHeartbeat => {
                 debug_assert_eq!(self.term, m.term);
                 let ghost s_lose = replay(self.log@@);
                 let ghost was_cand = self.r.state == StateRole::Candidate;
+                // [experiment] a candidate's StepAside: the permission before `become_follower` records anything
+                let ghost aperm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+                    post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s_lose } };
+                proof { if was_cand {
+                    let p0 = *self;
+                    Self::lemma_bf_sets(&p0, m.term, aperm, s_lose, no_sets());
+                    lemma_no_sets(Self::bf_state(s_lose, &p0, m.term));
+                    assert(Self::bf_state(s_lose, &p0, m.term) == aperm.post);
+                    assert(LStepAside(s_lose, aperm.post, self.c@, aperm.sends));
+                    assert(aperm.sends.take(0) =~= aperm.sends);
+                    self.log.borrow_mut().certify_with(aperm, Self::bf_sets(&p0, m.term, no_sets()));
+                    let p1 = *self;
+                    assert(Self::bf_sets(&p1, m.term, no_sets()) == Self::bf_sets(&p0, m.term, no_sets()));
+                    Self::lemma_bf_sets(&p1, m.term, aperm, s_lose, no_sets());
+                } }
                 self.become_follower(m.term, m.from);
-                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
-                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
                 self.handle_heartbeat(m);
             }
             MessageType::MsgSnapshot => {
@@ -6129,9 +6563,23 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // [A10] as for an append: a candidate steps aside first
                 let ghost s_lose = replay(self.log@@);
                 let ghost was_cand = self.r.state == StateRole::Candidate;
+                // [experiment] a candidate's StepAside: the permission before `become_follower` records anything
+                let ghost aperm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+                    post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s_lose } };
+                proof { if was_cand {
+                    let p0 = *self;
+                    Self::lemma_bf_sets(&p0, m.term, aperm, s_lose, no_sets());
+                    lemma_no_sets(Self::bf_state(s_lose, &p0, m.term));
+                    assert(Self::bf_state(s_lose, &p0, m.term) == aperm.post);
+                    assert(LStepAside(s_lose, aperm.post, self.c@, aperm.sends));
+                    assert(aperm.sends.take(0) =~= aperm.sends);
+                    self.log.borrow_mut().certify_with(aperm, Self::bf_sets(&p0, m.term, no_sets()));
+                    let p1 = *self;
+                    assert(Self::bf_sets(&p1, m.term, no_sets()) == Self::bf_sets(&p0, m.term, no_sets()));
+                    Self::lemma_bf_sets(&p1, m.term, aperm, s_lose, no_sets());
+                } }
                 self.become_follower(m.term, m.from);
-                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
-                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
                 self.handle_snapshot(m);
             }
             MessageType::MsgRequestPreVoteResponse | MessageType::MsgRequestVoteResponse => {
@@ -6159,7 +6607,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         assert(self.no_read_answer_trigger());
                     }
                 }
-                let _ = self.poll(m.from, m.get_msg_type(), !m.reject, Ghost(false), Ghost(l0));
+                let _ = self.poll(m.from, m.get_msg_type(), !m.reject, Ghost(false), Ghost(l0), Ghost(arbitrary()));
                 // The tally may have recorded nothing (a refusal, a repeat) or run the
                 // election (a pre-candidate's win): drop the answer's group if it is
                 // still open. The commit position the answer carries (a refusal's; a
@@ -6343,14 +6791,23 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // position is not adopted)
                 let ghost s0 = replay(self.log@@);
                 if self.r.raft_log.maybe_commit(m.index, m.term) {
-                    proof { assert(self.log_view() =~= s0.log); }
+                    // [experiment] the permission before the write is recorded: LearnCommit, its one write, no message
+                    let ghost lperm = RPerm { label: ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int },
+                        post: app(s0, true, LogField::CommitIndex, LogValue::VInt(m.index as int)), sends: Seq::<LRaftMessage>::empty() };
+                    proof {
+                        assert(self.log_view() =~= s0.log);
+                        assert(s0.log[m.index - 1].term == m.term as int);
+                        assert(LLearnCommit(s0, lperm.post, self.c@, m.term as int, m.index as int, m.term as int, lperm.sends));
+                        lemma_pre(lperm, s0, true, LogField::CommitIndex, LogValue::VInt(m.index as int), no_sets());
+                        lemma_no_sets(lperm.post);
+                        assert(lperm.sends.take(0) =~= lperm.sends);
+                        self.log.borrow_mut().certify_with(lperm, wr(true, LogField::CommitIndex, LogValue::VInt(m.index as int), no_sets()));
+                    }
                     self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.index as int)));
                     proof {
-                        assert(s0.log[m.index - 1].term == m.term as int);
-                        assert(LLearnCommit(s0, replay(self.log@@), self.c@, m.term as int, m.index as int, m.term as int, seg_sends(self.log@@)));
                         self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int });
                     }
-                    self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                    self.close_seg_done(Ghost(lperm));
                 }
                 // [A13 F2] not adopted, the group stays open: `step`'s `settle` closes it
                 // as LTakeReadAnswer (a read answer's receipt is never rolled back)
@@ -6465,20 +6922,20 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(perm.sends.take(0) =~= seg_sends(self.log@@));
                 assert(certified(self.log@@, self.c@, perm));
+                // [experiment] the permission is the handle's before the send is recorded; it lists no write
+                lemma_no_sets(perm.post);
+                self.log.borrow_mut().certify_with(perm, no_sets());
                 assert(next_send(self.log@@, perm, msg_view(self.universe(), sent)));
             }
-            self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+            self.ghost_send_perm(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
             self.r.send(to_send, &mut self.msgs);
             proof { assert(self.msgs@.last() == sent); }
             proof {
                 self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                 assert(seg_sends(self.log@@) =~= seq![msg_view(self.universe(), pre_send.r.spec_sent(to_send))]);
-                assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
-                assert(s0.served_ctxs == Set::<int>::empty());
-                assert(LFollowerStaleAppend(s0, replay(self.log@@), self.c@, m.term as int, m.index as int, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int });
             }
-            self.close_seg_cert(Ghost(perm));
+            self.close_seg_done(Ghost(perm));
             return;
         }
 
@@ -6592,12 +7049,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 term: m.term as int, success: claims0, match_index: m.index + m.entries@.len(), follower: self.c@.my_id, read_ctx: 0int,
             }];
             let ghost w2 = Seq::<(LogField, LogValue)>::empty();
-            let ghost w1 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, f2, v2, w2);
-            let ghost w0 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, f1, v1, w1);
+            let ghost w1 = wr(true, f2, v2, w2);
+            let ghost w0 = wr(true, f1, v1, w1);
             proof {
                 if single {
-                    crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(s0, true, f1, v1, w1);
-                    crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::Raft::ghost_log_fields::apply_set(s0, f1, v1), true, f2, v2, w2);
+                    let gp0 = RPerm { label: label0, post: s1, sends: reply0 };
+                    lemma_pre(gp0, s0, true, f1, v1, w1);
+                    lemma_pre(gp0, crate::protocol::Raft::ghost_log_fields::apply_set(s0, f1, v1), true, f2, v2, w2);
                     assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(s1, w2) == s1);
                     assert(crate::protocol::Raft::ghost_log_fields::apply_set(crate::protocol::Raft::ghost_log_fields::apply_set(s0, f1, v1), f2, v2) == s1);
                     assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
@@ -6613,8 +7071,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.ghost_accept_append(Ghost(s0), Ghost(rl0), Ghost(ma.unwrap().0 as int), m);
             proof {
                 if single { // [experiment] both writes were the permission's: nothing is still expected
-                    assert(self.log@.owed() == Some(w2));
-                    assert(self.log@.perm() == Some(gperm));
+                    assert(self.log@.held() == Some((gperm, w2)));
                     self.log.borrow().lemma_owed();
                     assert(replay(self.log@@) == gperm.post);
                 }
@@ -6702,10 +7159,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(aperm.sends.take(0) =~= seg_sends(self.log@@));
                 assert(certified(self.log@@, self.c@, aperm));
+                // [experiment] a refusal's permission is the handle's before the reply is recorded; it lists no write
+                if !accepted { lemma_no_sets(aperm.post); self.log.borrow_mut().certify_with(aperm, no_sets()); }
+                assert(self.log@.held() == Some((aperm, no_sets())));
                 assert(next_send(self.log@@, aperm, msg_view(self.universe(), sent)));
             }
         }
-        self.ghost_send_cert_if(Ghost(!dec), Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(aperm));
+        self.ghost_send_perm_if(Ghost(!dec), Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(aperm));
         self.r.send(to_send, &mut self.msgs);
         proof { assert(self.msgs@.last() == sent); }
         proof {
@@ -6738,7 +7198,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), label);
             }
         }
-        self.close_seg_cert_if(Ghost(!dec), Ghost(aperm));
+        self.close_seg_done_if(Ghost(!dec), Ghost(aperm));
     }
 
     // TODO: revoke pub when there is a better way to test.
@@ -6767,9 +7227,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost reply0 = LRaftMessage::AppendResponse { term: m.term as int, success: true, match_index: 0int, follower: self.c@.my_id, read_ctx: rc0 };
         let ghost perm0 = RPerm { label: label0, post: post0, sends: seq![reply0] };
         let ghost w1 = Seq::<(LogField, LogValue)>::empty();
-        let ghost w0 = crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(true, LogField::CommitIndex, LogValue::VInt(newc), w1);
+        let ghost w0 = wr(true, LogField::CommitIndex, LogValue::VInt(newc), w1);
         proof {
-            crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(s0, true, LogField::CommitIndex, LogValue::VInt(newc), w1);
+            lemma_pre(perm0, s0, true, LogField::CommitIndex, LogValue::VInt(newc), w1);
             assert(crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(post0, w1) == post0);
             assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
             assert(s0.served_ctxs == Set::<int>::empty());
@@ -6783,7 +7243,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof { assert(self.log_view() =~= s0.log); }
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(self.r.raft_log.committed as int)));
         proof { // [experiment] the write was the permission's: the state is the permission's, from the handle's invariant
-            assert(self.log@.owed() == Some(w1));
+            assert(self.log@.held() == Some((perm0, w1)));
             self.log.borrow().lemma_owed();
             assert(replay(self.log@@) == post0);
         }
@@ -6818,18 +7278,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
             assert(perm.sends.take(0) =~= seg_sends(self.log@@));
             assert(certified(self.log@@, self.c@, perm));
+            assert(w1 =~= no_sets());
+            assert(self.log@.held() == Some((perm, no_sets())));
             assert(next_send(self.log@@, perm, msg_view(voters, sent_msg)));
         }
-        self.ghost_send_cert(Ghost(src), Ghost(msg_view(voters, sent_msg)), Ghost(perm));
+        self.ghost_send_perm(Ghost(src), Ghost(msg_view(voters, sent_msg)), Ghost(perm));
         proof {
             assert(sent_msg.context@ == ctx0);
             assert(seg_sends(self.log@@) =~= seq![msg_view(voters, sent_msg)]);
-            assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
-            assert(s0.served_ctxs == Set::<int>::empty());
-            assert(LFollowerHeartbeat(s0, replay(self.log@@), self.c@, m.term as int, m.commit as int, rc, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_to(src, label);
         }
-        self.close_seg_cert(Ghost(perm));
+        self.close_seg_done(Ghost(perm));
         let ghost pre_send = *self;
         self.r.send(to_send, &mut self.msgs);
         proof {
@@ -6977,15 +7436,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(certified(self.log@@, self.c@, perm));
                 assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                // [experiment] the permission is the handle's before the reply is recorded; it lists no write
+                lemma_no_sets(perm.post);
+                self.log.borrow_mut().certify_with(perm, no_sets());
                 assert(next_send(self.log@@, perm, self.install_reply_view()));
             }
-            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            self.ghost_send_perm(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
-                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg_cert(Ghost(perm));
+            self.close_seg_done(Ghost(perm));
             proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -7022,15 +7483,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(certified(self.log@@, self.c@, perm));
                 assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                // [experiment] the permission is the handle's before the reply is recorded; it lists no write
+                lemma_no_sets(perm.post);
+                self.log.borrow_mut().certify_with(perm, no_sets());
                 assert(next_send(self.log@@, perm, self.install_reply_view()));
             }
-            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            self.ghost_send_perm(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
-                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg_cert(Ghost(perm));
+            self.close_seg_done(Ghost(perm));
             proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -7059,33 +7522,36 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // outcome (ii): the log matches, the commit index moves to the snapshot's position
             let ghost lv0 = self.log_view();
             self.r.raft_log.commit_to(meta.index);
-            self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(index)));
+            // [experiment] the permission before anything is recorded: InstallSnapshot, the commit index, then the reply
+            let ghost civ = LogValue::VInt(index);
+            let ghost perm = RPerm { label, post: app(s0, true, LogField::CommitIndex, civ), sends: seq![self.install_reply_view()] };
             proof {
                 assert(self.log_view() =~= lv0);
-                assert(self.state_view() == replay(self.log@@));
-            }
-            // [SR] the action is certified before its send is recorded
-            let ghost perm = RPerm { label, post: replay(self.log@@), sends: seq![self.install_reply_view()] };
-            proof {
                 assert(s0.log[index - 1].term == snap_term);
-                assert(replay(self.log@@) == (LState { commit_index: index, ..s0 }));
-                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(perm.post == (LState { commit_index: index, ..s0 }));
+                assert(LInstallSnapshot(s0, perm.post, self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(certified(self.log@@, self.c@, perm));
                 assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                lemma_pre(perm, s0, true, LogField::CommitIndex, civ, no_sets());
+                lemma_no_sets(perm.post);
+                self.log.borrow_mut().certify_with(perm, wr(true, LogField::CommitIndex, civ, no_sets()));
+            }
+            self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(index)));
+            proof {
+                assert(self.state_view() == replay(self.log@@));
+                assert(replay(self.log@@) == (LState { commit_index: index, ..s0 }));
                 assert(next_send(self.log@@, perm, self.install_reply_view()));
             }
-            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            self.ghost_send_perm(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
-                assert(s0.log[index - 1].term == snap_term);
                 assert(replay(self.log@@) == (LState { commit_index: index, ..s0 }));
-                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
                 assert(self.gate_base());
                 assert(self.inv_mid());
             }
-            self.close_seg_cert(Ghost(perm));
+            self.close_seg_done(Ghost(perm));
             proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -7107,15 +7573,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
                 assert(certified(self.log@@, self.c@, perm));
                 assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                // [experiment] the permission is the handle's before the reply is recorded; it lists no write
+                lemma_no_sets(perm.post);
+                self.log.borrow_mut().certify_with(perm, no_sets());
                 assert(next_send(self.log@@, perm, self.install_reply_view()));
             }
-            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            self.ghost_send_perm(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
-                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg_cert(Ghost(perm));
+            self.close_seg_done(Ghost(perm));
             proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -7142,6 +7610,36 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             fatal!(self.logger, "unable to restore config {:?}: {}", cs, e);
         }
         // (ghost) the install: the log, the commit index and the configuration from the prefix
+        // [experiment] the permission before anything is recorded: InstallSnapshot, its five writes, then the reply
+        let ghost v1 = LogValue::VLog(pv);
+        let ghost v2 = LogValue::VInt(index);
+        let ghost v3 = LogValue::VIntSet(prefix_config(self.c@, pv).0);
+        let ghost v4 = LogValue::VIntSet(prefix_config(self.c@, pv).1);
+        let ghost v5 = LogValue::VInt(last_conf_index(pv));
+        let ghost perm = RPerm { label, sends: seq![self.install_reply_view()],
+            post: LState { log: pv, commit_index: index, config: prefix_config(self.c@, pv).0, outgoing: prefix_config(self.c@, pv).1,
+                conf_index: last_conf_index(pv), ..s0 } };
+        proof {
+            let t1 = app(s0, true, LogField::RaftLog, v1);
+            let t2 = app(t1, true, LogField::CommitIndex, v2);
+            let t3 = app(t2, true, LogField::Config, v3);
+            let t4 = app(t3, true, LogField::Outgoing, v4);
+            let w5 = wr(true, LogField::ConfIndex, v5, no_sets());
+            let w4 = wr(true, LogField::Outgoing, v4, w5);
+            let w3 = wr(true, LogField::Config, v3, w4);
+            let w2 = wr(true, LogField::CommitIndex, v2, w3);
+            lemma_pre(perm, t4, true, LogField::ConfIndex, v5, no_sets());
+            lemma_pre(perm, t3, true, LogField::Outgoing, v4, w5);
+            lemma_pre(perm, t2, true, LogField::Config, v3, w4);
+            lemma_pre(perm, t1, true, LogField::CommitIndex, v2, w3);
+            lemma_pre(perm, s0, true, LogField::RaftLog, v1, w2);
+            lemma_no_sets(perm.post);
+            assert(app(t4, true, LogField::ConfIndex, v5) == perm.post);
+            assert(LInstallSnapshot(s0, perm.post, self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+            self.log.borrow_mut().certify_with(perm, wr(true, LogField::RaftLog, v1, w2));
+        }
         self.ghost_set(Ghost(LogField::RaftLog), Ghost(LogValue::VLog(pv)));
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(index)));
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(prefix_config(self.c@, pv).0)));
@@ -7174,30 +7672,23 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.wf_sans_promotable());
             assert(self.inv_mid_sans_promotable());
         }
-        // [SR] the action is certified before its send is recorded
-        let ghost perm = RPerm { label, post: replay(self.log@@), sends: seq![self.install_reply_view()] };
         proof {
             assert(replay(self.log@@) == (LState {
                 log: pv, commit_index: index,
                 config: prefix_config(self.c@, pv).0, outgoing: prefix_config(self.c@, pv).1,
                 conf_index: last_conf_index(pv), ..s0 }));
-            assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
             assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
-            assert(certified(self.log@@, self.c@, perm));
             assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+            assert(perm.sends =~= seq![self.install_reply_view()]);
+            assert(self.log@.held() == Some((perm, no_sets())));
             assert(next_send(self.log@@, perm, self.install_reply_view()));
         }
-        self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+        self.ghost_send_perm(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
         proof {
             assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
-            assert(replay(self.log@@) == (LState {
-                log: pv, commit_index: index,
-                config: prefix_config(self.c@, pv).0, outgoing: prefix_config(self.c@, pv).1,
-                conf_index: last_conf_index(pv), ..s0 }));
-            assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_to(src, label);
         }
-        self.close_seg_cert(Ghost(perm));
+        self.close_seg_done(Ghost(perm));
         let ghost k_send = self.log@@.len() - 2;
         proof { assert(self.log@@[k_send] == GEntry::Send(src, self.install_reply_view())); assert(self.inv_sans_promotable()); }
         let new_cs = self.post_conf_change();
@@ -7454,12 +7945,26 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             let term = self.term;
             self.open_tick_core();
             let ghost s0 = replay(self.log@@);
+            // [experiment] the permission before `become_follower` records anything: StepAside, the writes it will record, no message
+            let ghost perm = RPerm { label: ActionLabel::StepAside, sends: Seq::<LRaftMessage>::empty(),
+                post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..s0 } };
+            proof {
+                let p0 = *self;
+                Self::lemma_bf_sets(&p0, term, perm, s0, no_sets());
+                lemma_no_sets(Self::bf_state(s0, &p0, term));
+                assert(Self::bf_state(s0, &p0, term) == perm.post);
+                assert(LStepAside(s0, perm.post, self.c@, perm.sends));
+                assert(perm.sends.take(0) =~= perm.sends);
+                self.log.borrow_mut().certify_with(perm, Self::bf_sets(&p0, term, no_sets()));
+                let p1 = *self;
+                assert(Self::bf_sets(&p1, term, no_sets()) == Self::bf_sets(&p0, term, no_sets()));
+                Self::lemma_bf_sets(&p1, term, perm, s0, no_sets());
+            }
             self.become_follower(term, INVALID_ID);
             proof {
-                assert(LStepAside(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
             }
-            self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+            self.close_seg_done(Ghost(perm));
             proof { assert(self.inv()); }
             return cs;
         }
@@ -7726,15 +8231,26 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let (cfg, changes) = match res {
             Ok(x) => x,
             Err(e) => {
-                self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
+                // [experiment] the permission before the write is recorded: ApplyConfChange (refused), its one write, no message
+                let ghost eperm = RPerm { label: ActionLabel::ApplyConfChange { conf_index: i },
+                    post: app(s0, true, LogField::ConfIndex, LogValue::VInt(i)), sends: Seq::<LRaftMessage>::empty() };
                 proof {
-                    let s1 = replay(self.log@@);
-                    assert(self.state_view() == s1);
+                    let s1 = eperm.post;
                     assert(s1 == (LState { config: config_after(s0.config, s0.outgoing, s0.log[i - 1].change),
                         outgoing: outgoing_after(s0.config, s0.outgoing, s0.log[i - 1].change), conf_index: i,
                         match_index: s1.match_index, ..s0 }));
                     assert(match_shrunk(s1.match_index, s0.match_index));
-                    assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@@)));
+                    assert(LApplyConfChange(s0, s1, self.c@, i, eperm.sends));
+                    lemma_pre(eperm, s0, true, LogField::ConfIndex, LogValue::VInt(i), no_sets());
+                    lemma_no_sets(eperm.post);
+                    assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                    assert(eperm.sends.take(0) =~= eperm.sends);
+                    self.log.borrow_mut().certify_with(eperm, wr(true, LogField::ConfIndex, LogValue::VInt(i), no_sets()));
+                }
+                self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
+                proof {
+                    let s1 = replay(self.log@@);
+                    assert(self.state_view() == s1);
                     self.lemma_seg_dsts_ok_no_sends(ActionLabel::ApplyConfChange { conf_index: i });
                     assert(log_conf_free(self.log_view(), i, self.conf_applied_floor())) by {
                         // [A10] the entry sits above the floor: everything up to the floor was applied
@@ -7744,7 +8260,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(self.gate_role());
                     assert(self.inv_mid());
                 }
-                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::ApplyConfChange { conf_index: i }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                self.close_seg_done(Ghost(eperm));
                 return Err(e);
             }
         };
@@ -7896,17 +8412,31 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.all_voters().subset_of(u));
             assert(dom1.subset_of(u));
         }
-        self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(self.config_view())));
-        self.ghost_set(Ghost(LogField::Outgoing), Ghost(LogValue::VIntSet(self.outgoing_view())));   // [A9-2]
-        self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
         // the leader's replication table (V2) only shrinks under a change (`match_shrunk`): a
         // node the log leaves alone keeps its entry, a fresh one is at 0, a removed one is gone
         let ghost m_new = if self.r.state == StateRole::Leader { self.match_view() } else { pre.match_g() };
-        self.ghost_set_if(Ghost(m_new != pre.match_g()), Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(m_new)));
+        // [experiment] the permission before anything is recorded: ApplyConfChange, its writes (the fourth when the
+        // replication table changes), no message
+        let ghost c1 = LogValue::VIntSet(self.config_view());
+        let ghost c2 = LogValue::VIntSet(self.outgoing_view());
+        let ghost c3 = LogValue::VInt(i);
+        let ghost c4 = LogValue::VU64Map(m_new);
+        let ghost mch = m_new != pre.match_g();
+        let ghost cperm = RPerm { label: ActionLabel::ApplyConfChange { conf_index: i }, sends: Seq::<LRaftMessage>::empty(),
+            post: app(app(app(app(s0, true, LogField::Config, c1), true, LogField::Outgoing, c2), true, LogField::ConfIndex, c3), mch, LogField::MatchIndex, c4) };
         proof {
-            let s1 = replay(self.log@@);
-            // the coupling: the view is the replay
-            assert(self.state_view() == s1);
+            let t1 = app(s0, true, LogField::Config, c1);
+            let t2 = app(t1, true, LogField::Outgoing, c2);
+            let t3 = app(t2, true, LogField::ConfIndex, c3);
+            let w4 = wr(mch, LogField::MatchIndex, c4, no_sets());
+            let w3 = wr(true, LogField::ConfIndex, c3, w4);
+            let w2 = wr(true, LogField::Outgoing, c2, w3);
+            lemma_pre(cperm, t3, mch, LogField::MatchIndex, c4, no_sets());
+            lemma_pre(cperm, t2, true, LogField::ConfIndex, c3, w4);
+            lemma_pre(cperm, t1, true, LogField::Outgoing, c2, w3);
+            lemma_pre(cperm, s0, true, LogField::Config, c1, w2);
+            lemma_no_sets(cperm.post);
+            let s1 = cperm.post;
             // the action
             assert(s1 == (LState { config: config_after(s0.config, s0.outgoing, s0.log[i - 1].change),
                 outgoing: outgoing_after(s0.config, s0.outgoing, s0.log[i - 1].change), conf_index: i,
@@ -7916,7 +8446,20 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 Self::lemma_match_view_shrunk_by_changes(&pre, self, changes@, li);
             }
             assert(match_shrunk(s1.match_index, s0.match_index));
-            assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@@)));
+            assert(LApplyConfChange(s0, s1, self.c@, i, cperm.sends));
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(cperm.sends.take(0) =~= cperm.sends);
+            self.log.borrow_mut().certify_with(cperm, wr(true, LogField::Config, c1, w2));
+        }
+        self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(self.config_view())));
+        self.ghost_set(Ghost(LogField::Outgoing), Ghost(LogValue::VIntSet(self.outgoing_view())));   // [A9-2]
+        self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
+        self.ghost_set_if(Ghost(m_new != pre.match_g()), Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(m_new)));
+        proof {
+            let s1 = replay(self.log@@);
+            // the coupling: the view is the replay
+            assert(self.state_view() == s1);
+            assert(s1 == cperm.post);
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::ApplyConfChange { conf_index: i });
             // the gate: the configuration shape, the progress table, the applied index
             // [A9] the configuration stays non-empty (the changer refuses a change down to no voters)
@@ -7949,7 +8492,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // sets it (a removed or demoted follower is still marked promotable here)
             assert(self.inv_mid_sans_promotable());
         }
-        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::ApplyConfChange { conf_index: i }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        self.close_seg_done(Ghost(cperm));
         Ok(self.post_conf_change())
     }
 

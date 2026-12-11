@@ -10,7 +10,7 @@
 //! - the proof-side invariant variants (`inv_core`, `inv_mid_no_outs`, `inv_but_wire`,
 //!   the frames) and the lemmas about the views and the log;
 //! - the ghost-only operations (open_recv / open_tick / ghost_set /
-//!   ghost_send / close_seg): instrumentation's own additions next to the
+//!   ghost_send_perm / close_seg_done): instrumentation's own additions next to the
 //!   port's statements, never replacing them (the instrumentation
 //!   principle of implementation/Raft/ghost_log_exp.rs);
 //! - the base case: a fresh node (`RawNode::new_gated`) replays the empty
@@ -1648,6 +1648,54 @@ pub proof fn lemma_read_responses_take(term: int, p: Seq<LReadReq>, i: int)
 /// [SR] A permission of the raft-rs log: an action's label, the state it ends in, the messages it sends.
 pub type RPerm = crate::protocol::ghost_log_node::Perm<crate::protocol::Raft::ghost_log::RaftP>;
 
+/// [experiment] The writes a permission lists, in order (given before the segment's first record).
+pub type Sets = Seq<(LogField, LogValue)>;
+
+/// [experiment] No write.
+pub open spec fn no_sets() -> Sets { Seq::<(LogField, LogValue)>::empty() }
+
+/// [experiment] The write `(f, v)` (when `cond`) before the writes `rest`.
+pub open spec fn wr(cond: bool, f: LogField, v: LogValue, rest: Sets) -> Sets {
+    crate::protocol::ghost_log_handle::pre_if::<crate::protocol::Raft::ghost_log::RaftP>(cond, f, v, rest)
+}
+
+/// [experiment] The state after the write `(f, v)` when `cond`.
+pub open spec fn app(s: LState, cond: bool, f: LogField, v: LogValue) -> LState {
+    if cond { crate::protocol::Raft::ghost_log_fields::apply_set(s, f, v) } else { s }
+}
+
+/// [experiment] The state after the writes `w`, in order.
+pub open spec fn app_all(s: LState, w: Sets) -> LState {
+    crate::protocol::ghost_log_handle::apply_all::<crate::protocol::Raft::ghost_log::RaftP>(s, w)
+}
+
+/// [experiment] A permission held with the writes it still expects (`GLog::held`).
+pub type Held = Option<(RPerm, Sets)>;
+
+/// [experiment] What is held after a recorded write (`ghost_set`'s and `ghost_set_if`'s ensures): the permission with
+/// the rest, if the write was the next one expected; nothing if it was not (the close then fails).
+pub open spec fn held_after(o: Held, cond: bool, f: LogField, v: LogValue) -> Held {
+    crate::protocol::ghost_log_handle::after_held::<crate::protocol::Raft::ghost_log::RaftP>(o, cond, f, v)
+}
+
+/// [experiment] One step of a permission's writes: recording `(f, v)` (when `cond`) leaves `rest` expected, and the
+/// writes lead where the rest leads from the state after it.
+pub proof fn lemma_pre(p: RPerm, s: LState, cond: bool, f: LogField, v: LogValue, rest: Sets)
+    ensures
+        held_after(Some((p, wr(cond, f, v, rest))), cond, f, v) == Some((p, rest)),
+        app_all(s, wr(cond, f, v, rest)) == app_all(app(s, cond, f, v), rest),
+{
+    crate::protocol::ghost_log_handle::lemma_after_pre::<crate::protocol::Raft::ghost_log::RaftP>(s, cond, f, v, rest);
+    crate::protocol::ghost_log_handle::lemma_after_held_pre::<crate::protocol::Raft::ghost_log::RaftP>(p, cond, f, v, rest);
+}
+
+/// [experiment] No write leaves the state.
+pub proof fn lemma_no_sets(s: LState)
+    ensures app_all(s, no_sets()) == s,
+{
+    reveal_with_fuel(crate::protocol::ghost_log_handle::apply_all, 1);
+}
+
 /// [SR] The open segment of `l` is certified with `perm` (the library's `certified`, at this protocol).
 pub open spec fn certified(l: Seq<GEntry>, c: LConstants, perm: RPerm) -> bool {
     crate::protocol::ghost_log_node::certified::<crate::protocol::Raft::ghost_log::RaftP>(l, c, perm)
@@ -2686,10 +2734,10 @@ impl<T: Storage> Raft<T> {
             routed(old(self).log@@) ==> routed(self.log@@),
             forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
-            self.log@.owed() == crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(old(self).log@.owed(), true, f, v), // [experiment]
+            self.log@.held() == held_after(old(self).log@.held(), true, f, v), // [experiment] the permission's next write, or none is held
     {
         let ghost l = self.log@@;
-        proof { reveal(crate::protocol::ghost_log_handle::after_set); if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } lemma_seg_set(l, f, v, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Set(f, v)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Set(f, v)); } // [A21]
+        proof { reveal(crate::protocol::ghost_log_handle::after_held); if held_after(self.log@.held(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } lemma_seg_set(l, f, v, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Set(f, v)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Set(f, v)); } // [A21]
         proof {
             if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Set(f, v)); }
             assert forall|d: int| #[trigger] seg_sends_to(l, d) implies seg_sends_to(self.log@@, d) by {
@@ -2698,41 +2746,6 @@ impl<T: Storage> Raft<T> {
                     assert(self.log@@[t] == l[t]);
                 }
             }
-        }
-    }
-
-    /// Records a semantic send. The wire copy (`msgs.push`) is the port's
-    /// own statement; `wire_ok` binds it to this entry.
-    fn ghost_send(&mut self, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)   // [SR] private: outside this module a send is recorded by `ghost_send_cert`
-        requires
-            old(self).coupled(),
-            old(self).hlog_inv(),
-            log_wf(old(self).log@@),
-            certified(old(self).log@@, old(self).c@, perm),
-            next_send(old(self).log@@, perm, m),
-        ensures
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
-            self.log@@ == old(self).log@@.push(GEntry::Send(dst, m)),
-            self.hlog_inv(),
-            log_wf(self.log@@),
-            replay(self.log@@) == replay(old(self).log@@),
-            seg_state(self.log@@) == seg_state(old(self).log@@),
-            seg_sends(self.log@@) == seg_sends(old(self).log@@).push(m),
-            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
-            self.coupled(),
-            old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@@) ==> routed(self.log@@),
-            self.log@@[self.log@@.len() - 1] == GEntry::Send(dst, m),
-            seg_sends(old(self).log@@) == Seq::<LRaftMessage>::empty() ==> seg_sends_to(self.log@@, dst),
-            seg_sends_to(old(self).log@@, dst) ==> seg_sends_to(self.log@@, dst),
-            ghost_frame(old(self), self),
-    {
-        let ghost l = self.log@@;
-        proof { self.log.borrow_mut().certify(perm); self.log.borrow_mut().send(dst, m); lemma_seg_send(l, dst, m, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Send(dst, m)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Send(dst, m)); } // [A21] certified, then recorded
-        proof {
-            if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Send(dst, m)); }
-            Self::lemma_seg_sends_to_push_send(l, dst, m);
         }
     }
 
@@ -2757,39 +2770,6 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    /// Closes the open segment as one atomic action.
-    fn close_seg(&mut self, Ghost(label): Ghost<ActionLabel>, Ghost(perm): Ghost<RPerm>)   // [SR] private: outside this module a segment is closed by `close_seg_cert`
-        requires
-            perm.label == label, replay(old(self).log@@) == perm.post, seg_sends(old(self).log@@) == perm.sends,
-            old(self).coupled(),
-            old(self).hlog_inv(),
-            log_wf(old(self).log@@),
-            action_holds(label, seg_state(old(self).log@@), replay(old(self).log@@),
-                         old(self).c@, seg_sends(old(self).log@@)),
-            label_compatible(label, seg_trigger(old(self).log@@)),
-            seg_dsts_ok(old(self).log@@, label),
-        ensures
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
-            self.log@@ == old(self).log@@.push(GEntry::Close(label)),
-            self.hlog_inv(),
-            log_wf(self.log@@),
-            fully_closed(self.log@@),
-            replay(self.log@@) == replay(old(self).log@@),
-            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
-            self.at_boundary(),
-            self.coupled(),
-            old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@@) ==> routed(self.log@@),
-            ghost_frame(old(self), self),
-    {
-        let ghost l = self.log@@;
-        proof { assert(perm.sends.take(perm.sends.len() as int) =~= perm.sends); self.log.borrow_mut().certify(perm); lemma_seg_close(l, label, self.c@); self.log.borrow_mut().close(); if routed(l) { lemma_routed_push_close(l, label); } crate::protocol::Raft::ghost_log::lemma_fully_closed_props(self.log@@); } // [A21] certified, then closed
-        proof {
-            if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Close(label)); }
-        }
-    }
-
     /// `ghost_set` under a ghost condition (the write happened iff `cond`;
     /// the exec statement decided, the ghost side follows).
     pub fn ghost_set_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(f): Ghost<LogField>, Ghost(v): Ghost<LogValue>)
@@ -2811,10 +2791,10 @@ impl<T: Storage> Raft<T> {
             routed(old(self).log@@) ==> routed(self.log@@),
             forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
-            self.log@.owed() == crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(old(self).log@.owed(), cond, f, v), // [experiment]
+            self.log@.held() == held_after(old(self).log@.held(), cond, f, v), // [experiment]
     {
         let ghost l = self.log@@;
-        proof { reveal(crate::protocol::ghost_log_handle::after_set); if cond { if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } } } // [A21]
+        proof { reveal(crate::protocol::ghost_log_handle::after_held); if cond { if held_after(self.log@.held(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } } } // [A21]
         proof {
             if cond {
                 lemma_seg_set(l, f, v, self.c@);
@@ -2831,98 +2811,19 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    /// `ghost_send` under a ghost condition.
-    fn ghost_send_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)   // [SR] private
-        requires
-            cond ==> certified(old(self).log@@, old(self).c@, perm),
-            cond ==> next_send(old(self).log@@, perm, m),
-            old(self).coupled(),
-            old(self).hlog_inv(),
-            log_wf(old(self).log@@),
-        ensures
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
-            cond ==> self.log@@ == old(self).log@@.push(GEntry::Send(dst, m)),
-            !cond ==> self.log@@ == old(self).log@@,
-            self.hlog_inv(),
-            log_wf(self.log@@),
-            replay(self.log@@) == replay(old(self).log@@),
-            seg_state(self.log@@) == seg_state(old(self).log@@),
-            seg_sends(self.log@@) == (if cond { seg_sends(old(self).log@@).push(m) } else { seg_sends(old(self).log@@) }),
-            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
-            self.coupled(),
-            old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@@) ==> routed(self.log@@),
-            cond ==> self.log@@[self.log@@.len() - 1] == GEntry::Send(dst, m),
-            (cond && seg_sends(old(self).log@@) == Seq::<LRaftMessage>::empty()) ==> seg_sends_to(self.log@@, dst),
-            (cond && seg_sends_to(old(self).log@@, dst)) ==> seg_sends_to(self.log@@, dst),
-            ghost_frame(old(self), self),
-    {
-        let ghost l = self.log@@;
-        proof { if cond { self.log.borrow_mut().certify(perm); self.log.borrow_mut().send(dst, m); } } // [A21] certified, then recorded
-        proof {
-            if cond {
-                lemma_seg_send(l, dst, m, self.c@);
-                if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Send(dst, m)); }
-                if routed(l) { lemma_routed_push_non_close(l, GEntry::Send(dst, m)); }
-                Self::lemma_seg_sends_to_push_send(l, dst, m);
-            }
-        }
-    }
-
-    /// `close_seg` under a ghost condition; when the condition is false the
-    /// segment must already be at a boundary (nothing to close).
-    fn close_seg_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(label): Ghost<ActionLabel>, Ghost(perm): Ghost<RPerm>)   // [SR] private
-        requires
-            cond ==> perm.label == label && replay(old(self).log@@) == perm.post && seg_sends(old(self).log@@) == perm.sends,
-            old(self).coupled(),
-            old(self).hlog_inv(),
-            log_wf(old(self).log@@),
-            cond ==> action_holds(label, seg_state(old(self).log@@), replay(old(self).log@@),
-                                  old(self).c@, seg_sends(old(self).log@@)),
-            cond ==> label_compatible(label, seg_trigger(old(self).log@@)),
-            cond ==> seg_dsts_ok(old(self).log@@, label),
-        ensures
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
-            cond ==> self.log@@ == old(self).log@@.push(GEntry::Close(label)),
-            !cond ==> self.log@@ == old(self).log@@,
-            cond ==> fully_closed(self.log@@),
-            cond ==> self.at_boundary(),
-            self.hlog_inv(),
-            log_wf(self.log@@),
-            replay(self.log@@) == replay(old(self).log@@),
-            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
-            self.coupled(),
-            old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@@) ==> routed(self.log@@),
-            ghost_frame(old(self), self),
-    {
-        let ghost l = self.log@@;
-        proof { if cond { lemma_seg_close(l, label, self.c@); } }
-        proof { if cond { assert(perm.sends.take(perm.sends.len() as int) =~= perm.sends); self.log.borrow_mut().certify(perm); self.log.borrow_mut().close(); } } // [A21] certified, then closed
-        proof {
-            if cond {
-                crate::protocol::Raft::ghost_log::lemma_fully_closed_props(self.log@@);
-                if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Close(label)); }
-                if routed(l) { lemma_routed_push_close(l, label); }
-            }
-        }
-    }
-
-    /// [SR] `ghost_send` under the send rule: the open segment is certified with `perm`, and `m` is the next message
-    /// `perm` permits. A send is not recorded before its action is shown legal.
-    pub fn ghost_send_cert(&mut self, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)
+    /// [experiment] Records a message under the permission the open segment already holds (given before its first
+    /// record): `m` is the next message it names. The writes it still expects stand.
+    pub fn ghost_send_perm(&mut self, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)
         requires
             old(self).coupled(),
             old(self).hlog_inv(),
             log_wf(old(self).log@@),
-            certified(old(self).log@@, old(self).c@, perm),
+            old(self).log@.perm() == Some(perm),
             next_send(old(self).log@@, perm, m),
         ensures
-            certified(self.log@@, self.c@, perm),
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
+            self.log@.held() == old(self).log@.held(), self.log@.perm() == Some(perm),
+            log_grows(old(self).log@@, self.log@@),
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@),
             self.log@@ == old(self).log@@.push(GEntry::Send(dst, m)),
             self.hlog_inv(),
             log_wf(self.log@@),
@@ -2938,21 +2839,26 @@ impl<T: Storage> Raft<T> {
             seg_sends_to(old(self).log@@, dst) ==> seg_sends_to(self.log@@, dst),
             ghost_frame(old(self), self),
     {
-        self.ghost_send(Ghost(dst), Ghost(m), Ghost(perm));
+        let ghost l = self.log@@;
+        proof { self.log.borrow_mut().send(dst, m); lemma_seg_send(l, dst, m, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Send(dst, m)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Send(dst, m)); }
+        proof {
+            if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Send(dst, m)); }
+            Self::lemma_seg_sends_to_push_send(l, dst, m);
+        }
     }
 
-    /// [SR] `ghost_send_cert` under a ghost condition.
-    pub fn ghost_send_cert_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)
+    /// [experiment] `ghost_send_perm` under a ghost condition.
+    pub fn ghost_send_perm_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)
         requires
             old(self).coupled(),
             old(self).hlog_inv(),
             log_wf(old(self).log@@),
-            cond ==> certified(old(self).log@@, old(self).c@, perm),
+            cond ==> old(self).log@.perm() == Some(perm),
             cond ==> next_send(old(self).log@@, perm, m),
         ensures
-            certified(old(self).log@@, old(self).c@, perm) ==> certified(self.log@@, self.c@, perm),
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
+            self.log@.held() == old(self).log@.held(), self.log@.perm() == old(self).log@.perm(),
+            log_grows(old(self).log@@, self.log@@),
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@),
             cond ==> self.log@@ == old(self).log@@.push(GEntry::Send(dst, m)),
             !cond ==> self.log@@ == old(self).log@@,
             self.hlog_inv(),
@@ -2969,23 +2875,34 @@ impl<T: Storage> Raft<T> {
             (cond && seg_sends_to(old(self).log@@, dst)) ==> seg_sends_to(self.log@@, dst),
             ghost_frame(old(self), self),
     {
-        self.ghost_send_if(Ghost(cond), Ghost(dst), Ghost(m), Ghost(perm));
+        let ghost l = self.log@@;
+        proof { if cond { self.log.borrow_mut().send(dst, m); } }
+        proof {
+            if cond {
+                lemma_seg_send(l, dst, m, self.c@);
+                if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Send(dst, m)); }
+                if routed(l) { lemma_routed_push_non_close(l, GEntry::Send(dst, m)); }
+                Self::lemma_seg_sends_to_push_send(l, dst, m);
+            }
+        }
     }
 
-    /// [SR] `close_seg` under the send rule: the segment was certified with `perm`, and the state reached and the
-    /// messages sent are `perm`'s. The close shows nothing about the action.
-    pub fn close_seg_cert(&mut self, Ghost(perm): Ghost<RPerm>)
+    /// [experiment] Closes the open segment under the permission given before its records: every write the
+    /// permission listed has been recorded, in order, and its messages are the ones recorded. Nothing about the
+    /// state or the action is left to show here.
+    pub fn close_seg_done(&mut self, Ghost(perm): Ghost<RPerm>)
         requires
             old(self).coupled(),
             old(self).hlog_inv(),
             log_wf(old(self).log@@),
-            certified(old(self).log@@, old(self).c@, perm),
-            replay(old(self).log@@) == perm.post,
+            old(self).log@.held() == Some((perm, no_sets())),
             seg_sends(old(self).log@@) == perm.sends,
             seg_dsts_ok(old(self).log@@, perm.label),
         ensures
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
+            replay(old(self).log@@) == perm.post,
+            certified(old(self).log@@, old(self).c@, perm),
+            log_grows(old(self).log@@, self.log@@),
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@),
             self.log@@ == old(self).log@@.push(GEntry::Close(perm.label)),
             self.hlog_inv(),
             log_wf(self.log@@),
@@ -2998,24 +2915,39 @@ impl<T: Storage> Raft<T> {
             routed(old(self).log@@) ==> routed(self.log@@),
             ghost_frame(old(self), self),
     {
-        self.close_seg(Ghost(perm.label), Ghost(perm));
+        let ghost l = self.log@@;
+        let ghost label = perm.label;
+        proof {
+            self.log.borrow().lemma_ok();
+            self.log.borrow().lemma_owed();
+            assert(replay(l) == perm.post) by { reveal_with_fuel(crate::protocol::ghost_log_handle::apply_all, 1); }
+            lemma_seg_close(l, label, self.c@);
+            self.log.borrow_mut().close_done();
+            if routed(l) { lemma_routed_push_close(l, label); }
+            crate::protocol::Raft::ghost_log::lemma_fully_closed_props(self.log@@);
+        }
+        proof {
+            if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Close(label)); }
+        }
     }
 
-    /// [SR] `close_seg_cert` under a ghost condition.
-    pub fn close_seg_cert_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(perm): Ghost<RPerm>)
+    /// [experiment] `close_seg_done` under a ghost condition.
+    pub fn close_seg_done_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(perm): Ghost<RPerm>)
         requires
             old(self).coupled(),
             old(self).hlog_inv(),
             log_wf(old(self).log@@),
-            cond ==> certified(old(self).log@@, old(self).c@, perm),
-            cond ==> replay(old(self).log@@) == perm.post,
+            cond ==> old(self).log@.held() == Some((perm, no_sets())),
             cond ==> seg_sends(old(self).log@@) == perm.sends,
             cond ==> seg_dsts_ok(old(self).log@@, perm.label),
         ensures
-            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
-            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
+            cond ==> replay(old(self).log@@) == perm.post,
+            cond ==> certified(old(self).log@@, old(self).c@, perm),
+            log_grows(old(self).log@@, self.log@@),
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@),
             cond ==> self.log@@ == old(self).log@@.push(GEntry::Close(perm.label)),
             !cond ==> self.log@@ == old(self).log@@,
+            !cond ==> self.log@ == old(self).log@,
             cond ==> fully_closed(self.log@@),
             cond ==> self.at_boundary(),
             self.hlog_inv(),
@@ -3027,7 +2959,20 @@ impl<T: Storage> Raft<T> {
             routed(old(self).log@@) ==> routed(self.log@@),
             ghost_frame(old(self), self),
     {
-        self.close_seg_if(Ghost(cond), Ghost(perm.label), Ghost(perm));
+        let ghost l = self.log@@;
+        let ghost label = perm.label;
+        proof {
+            if cond {
+                self.log.borrow().lemma_ok();
+                self.log.borrow().lemma_owed();
+                assert(replay(l) == perm.post) by { reveal_with_fuel(crate::protocol::ghost_log_handle::apply_all, 1); }
+                lemma_seg_close(l, label, self.c@);
+                self.log.borrow_mut().close_done();
+                crate::protocol::Raft::ghost_log::lemma_fully_closed_props(self.log@@);
+                if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Close(label)); }
+                if routed(l) { lemma_routed_push_close(l, label); }
+            }
+        }
     }
 
     /// [A8] `wire_ok` after one wire push of a two-component message (a
@@ -3060,7 +3005,7 @@ impl<T: Storage> Raft<T> {
         lemma_wire_ok_iff(self.log@@, self.universe(), self.msgs@, self.r.id);
     }
 
-    /// `wire_ok` after one wire push followed by its `ghost_send`.
+    /// `wire_ok` after one wire push followed by its `ghost_send_perm`.
     pub proof fn lemma_wire_ok_send(&self, pre: Raft<T>, x: Message)
         requires
             pre.wire_ok(),
@@ -3746,7 +3691,16 @@ impl<T: Storage> Raft<T> {
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::TakeReadAnswer);
             }
         }
-        self.close_seg_cert_if(Ghost(take), Ghost(RPerm { label: ActionLabel::TakeReadAnswer, post: replay(self.log@@), sends: seg_sends(self.log@@) }));   // [SR]
+        // [experiment] the stutter's permission is the handle's before the close; it lists no write and no message
+        let ghost kperm = RPerm { label: ActionLabel::TakeReadAnswer, post: replay(self.log@@), sends: seg_sends(self.log@@) };
+        proof {
+            if take {
+                lemma_no_sets(kperm.post);
+                assert(kperm.sends.take(kperm.sends.len() as int) =~= kperm.sends);
+                self.log.borrow_mut().certify_with(kperm, no_sets());
+            }
+        }
+        self.close_seg_done_if(Ghost(take), Ghost(kperm));   // [SR]
         let ghost l = self.log@@;
         proof { if dangling_opener(l, l0) { self.log.borrow_mut().retract_opener(l0); } } // [A21] a dangling opener is taken back
         proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.c@, self.universe(), l0, l); crate::ports::raftrs::certs::lemma_marks_kept_drop_opener(l0, l);
@@ -3925,8 +3879,7 @@ impl<T: Storage> Raft<T> {
                 && seg_state(self.log@@) == seg_state(old(self).log@@)
                 && seg_sends(self.log@@) == seg_sends(old(self).log@@)
                 && seg_trigger(self.log@@) == seg_trigger(old(self).log@@)
-                && self.log@.owed() == crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(old(self).log@.owed(), true, LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view_over(s0.log))), true, LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int))
-                && self.log@.perm() == old(self).log@.perm(), // [experiment]
+                && self.log@.held() == held_after(held_after(old(self).log@.held(), true, LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view_over(s0.log))), true, LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int)), // [experiment]
     {
         let ghost l = self.log@@;
         let ghost voters = self.universe();
@@ -3958,7 +3911,7 @@ impl<T: Storage> Raft<T> {
                 let e = append_groups(voters, my_id, src, l, s0, *m, k);
                 assert(l.is_prefix_of(e)) by { assert(l =~= e.take(l.len() as int)); }
                 crate::protocol::ghost_log_stepwise::record_to::<crate::protocol::Raft::ghost_log::RaftP>(self.log.borrow_mut(), e);
-            } else { reveal(crate::protocol::ghost_log_handle::after_set); let f1 = LogField::RaftLog; let v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log)); let f2 = LogField::CommitIndex; let v2 = LogValue::VInt(self.r.raft_log.committed as int); if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f1, v1) is Some { self.log.borrow_mut().set_next(f1, v1); } else { self.log.borrow_mut().set(f1, v1); } if crate::protocol::ghost_log_handle::after_set::<crate::protocol::Raft::ghost_log::RaftP>(self.log@.owed(), true, f2, v2) is Some { self.log.borrow_mut().set_next(f2, v2); } else { self.log.borrow_mut().set(f2, v2); } } } // [A21] [experiment] the permission's next writes, when there is one
+            } else { reveal(crate::protocol::ghost_log_handle::after_held); let f1 = LogField::RaftLog; let v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log)); let f2 = LogField::CommitIndex; let v2 = LogValue::VInt(self.r.raft_log.committed as int); if held_after(self.log@.held(), true, f1, v1) is Some { self.log.borrow_mut().set_next(f1, v1); } else { self.log.borrow_mut().set(f1, v1); } if held_after(self.log@.held(), true, f2, v2) is Some { self.log.borrow_mut().set_next(f2, v2); } else { self.log.borrow_mut().set(f2, v2); } } } // [A21] [experiment] the permission's next writes, when there is one
         proof {
             let e = self.log@@;
             assert(log_grows(l, e)); // [A11]
@@ -4651,6 +4604,20 @@ impl<T: Storage> Raft<T> {
             self.lemma_wire_ok_push(l0, GEntry::Tick);
             crate::ports::raftrs::certs::lemma_marks_kept_push_auto(l0, GEntry::Tick); // [A14 H2]
         }
+        // [experiment] the permission before the write is recorded: LoadConfig, its one write, no message
+        let ghost icv = LogValue::VIntSet(c.init_config);
+        let ghost lperm = RPerm { label: ActionLabel::LoadConfig, post: app(init_state(), true, LogField::Config, icv), sends: Seq::<LRaftMessage>::empty() };
+        proof {
+            assert(seg_state(self.log@@) == init_state());
+            assert(replay(self.log@@) == init_state());
+            assert(lperm.post == (LState { config: c.init_config, ..init_state() }));
+            assert(LLoadConfig(init_state(), lperm.post, c, lperm.sends));
+            lemma_pre(lperm, init_state(), true, LogField::Config, icv, no_sets());
+            lemma_no_sets(lperm.post);
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(lperm.sends.take(0) =~= lperm.sends);
+            self.log.borrow_mut().certify_with(lperm, wr(true, LogField::Config, icv, no_sets()));
+        }
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(c.init_config)));
         proof {
             assert(replay(self.log@@) == (LState { config: c.init_config, ..init_state() }));
@@ -4658,12 +4625,11 @@ impl<T: Storage> Raft<T> {
             assert(self.coupled());
             assert(seg_state(self.log@@) == init_state());
             assert(seg_sends(self.log@@) == Seq::<LRaftMessage>::empty());
-            assert(LLoadConfig(init_state(), replay(self.log@@), c, seg_sends(self.log@@)));
             assert(seg_dsts_ok(self.log@@, ActionLabel::LoadConfig)) by {
                 lemma_no_send_entries(self.log@@, last_boundary(self.log@@), self.log@@.len() as int);
             }
         }
-        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LoadConfig, post: replay(self.log@@), sends: seg_sends(self.log@@) }));   // [SR]
+        self.close_seg_done(Ghost(lperm));   // [SR]
         proof {
             // [A20-2] `Tick, Set(Config), Close(LoadConfig)`
             reveal(crate::ports::raftrs::surface::bindings::no_recvs);

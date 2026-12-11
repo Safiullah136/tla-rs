@@ -395,8 +395,10 @@ certified actions.
 
 When one helper produces a whole segment, write the five steps once and call it; delta-rs's
 [`wl_segment`](../../src/protocol/Delta/dist_log.rs) is twenty lines and serves every action of a writer. When
-the action spans functions, the first opens and writes, and the one that sends certifies; raft-rs's
-`ghost_send_cert` and `close_seg_cert` ([coupling.rs](../../src/ports/raftrs/coupling.rs)) are the two halves.
+the action spans functions, the permission is given before the first of them records anything and the others
+record under it; raft-rs's `ghost_send_perm` and `close_seg_done` ([coupling.rs](../../src/ports/raftrs/coupling.rs))
+record a send and close under the permission the handle holds, and a write that is not the permission's next
+one leaves nothing for the close to accept.
 Code that builds its segments whole at the end of a call (kad) uses `record_closed` or `record_to`, whose
 precondition is the same certificate for the complete segments (they record each segment under its permission,
 event by event); it must then show separately that no message

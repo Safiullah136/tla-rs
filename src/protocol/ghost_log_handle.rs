@@ -94,6 +94,22 @@ pub proof fn lemma_after_pre<P: LogProtocol>(s: P::State, cond: bool, f: P::Fiel
     }
 }
 
+/// [experiment] `after_set` for a permission held together with the writes it still expects: the permission stays.
+#[verifier::opaque]
+pub open spec fn after_held<P: LocalInv>(o: Option<(Perm<P>, Seq<(P::Field, P::Value)>)>, cond: bool, f: P::Field, v: P::Value) -> Option<(Perm<P>, Seq<(P::Field, P::Value)>)> {
+    if !cond { o } else if o is Some && o.unwrap().1.len() > 0 && o.unwrap().1[0] == (f, v) { Some((o.unwrap().0, o.unwrap().1.drop_first())) } else { None }
+}
+
+/// [experiment] `lemma_after_pre` for `after_held`.
+pub proof fn lemma_after_held_pre<P: LocalInv>(p: Perm<P>, cond: bool, f: P::Field, v: P::Value, rest: Seq<(P::Field, P::Value)>)
+    ensures after_held::<P>(Some((p, pre_if::<P>(cond, f, v, rest))), cond, f, v) == Some((p, rest)),
+{
+    reveal(after_held);
+    if cond {
+        assert((seq![(f, v)] + rest).drop_first() =~= rest);
+    }
+}
+
 /// A ghost log that changes only through the operations below.
 #[verifier::reject_recursive_types(P)]
 pub tracked struct GLog<P: LocalInv> {
@@ -148,6 +164,12 @@ impl<P: LocalInv> GLog<P> {
     /// [experiment] The writes the open segment's permission still expects, in order, when the segment was opened
     /// with them (`open_with`); `None` for a segment whose writes are checked at the close.
     pub closed spec fn owed(&self) -> Option<Seq<(P::Field, P::Value)>> { match self.cert { Some(pc) => pc.1, None => None } }
+
+    /// [experiment] The permission the open segment holds together with the writes it still expects (`None` when
+    /// it holds none, or its writes are checked at the close).
+    pub open spec fn held(&self) -> Option<(Perm<P>, Seq<(P::Field, P::Value)>)> {
+        if self.perm() is Some && self.owed() is Some { Some((self.perm().unwrap(), self.owed().unwrap())) } else { None }
+    }
 
     #[verifier::type_invariant]
     spec fn inv(self) -> bool { handle_ok::<P>(self.s0, self.log, self.c, self.perm()) && owed_ok::<P>(self.s0, self.log, self.perm(), self.owed()) }

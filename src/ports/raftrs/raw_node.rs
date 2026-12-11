@@ -1271,6 +1271,34 @@ impl<T: Storage> RawNode<T> {
             lemma_routed_push_non_close(l0, GhostEntry::Tick);
             assert(r.wire_ok());
         }
+        // [experiment] the permission before anything is recorded: the restart's StepAside, its four writes, no message
+        let ghost x1 = LogValue::VRole(LServerRole::Follower);
+        let ghost x2 = LogValue::VIntSet(Set::<int>::empty());
+        let ghost x3 = LogValue::VReads(Seq::<LReadReq>::empty());
+        let ghost x4 = LogValue::VIntSet(Set::<int>::empty());
+        let ghost sperm = crate::ports::raftrs::coupling::RPerm { label: ActionLabel::StepAside, sends: Seq::<crate::protocol::Raft::types::LRaftMessage>::empty(),
+            post: LState { role: LServerRole::Follower, votes_granted: Set::<int>::empty(), pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), ..v } };
+        proof {
+            use crate::ports::raftrs::coupling::{app, wr, no_sets, lemma_pre, lemma_no_sets};
+            let t1 = app(v, true, LogField::Role, x1);
+            let t2 = app(t1, true, LogField::VotesGranted, x2);
+            let t3 = app(t2, true, LogField::PendingReads, x3);
+            let w4 = wr(true, LogField::ServedCtxs, x4, no_sets());
+            let w3 = wr(true, LogField::PendingReads, x3, w4);
+            let w2 = wr(true, LogField::VotesGranted, x2, w3);
+            lemma_pre(sperm, t3, true, LogField::ServedCtxs, x4, no_sets());
+            lemma_pre(sperm, t2, true, LogField::PendingReads, x3, w4);
+            lemma_pre(sperm, t1, true, LogField::VotesGranted, x2, w3);
+            lemma_pre(sperm, v, true, LogField::Role, x1, w2);
+            lemma_no_sets(sperm.post);
+            assert(app(t3, true, LogField::ServedCtxs, x4) == sperm.post);
+            assert(seg_state(r.log@@) == v);
+            assert(replay(r.log@@) == v);
+            assert(LStepAside(v, sperm.post, r.c@, sperm.sends));
+            assert(seg_sends(r.log@@) =~= Seq::<crate::protocol::Raft::types::LRaftMessage>::empty());
+            assert(sperm.sends.take(0) =~= sperm.sends);
+            r.log.borrow_mut().certify_with(sperm, wr(true, LogField::Role, x1, w2));
+        }
         r.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Follower)));
         r.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty())));
         r.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
@@ -1287,12 +1315,11 @@ impl<T: Storage> RawNode<T> {
             assert(r.coupled());
             assert(seg_state(r.log@@) == v);
             assert(seg_sends(r.log@@) == Seq::<crate::protocol::Raft::types::LRaftMessage>::empty());
-            assert(LStepAside(v, replay(r.log@@), r.c@, seg_sends(r.log@@)));
             assert(seg_dsts_ok(r.log@@, ActionLabel::StepAside)) by {
                 lemma_no_send_entries(r.log@@, last_boundary(r.log@@), r.log@@.len() as int);
             }
         }
-        r.close_seg_cert(Ghost(crate::ports::raftrs::coupling::RPerm { label: ActionLabel::StepAside, post: replay(r.log@@), sends: seg_sends(r.log@@) }));   // [SR] certified before the close
+        r.close_seg_done(Ghost(sperm));   // [SR] certified before the first record
         proof {
             assert(r.log@@ == Self::restart_log(prev, hs));
             assert(r.role_inv()); // [A14 H1] on the restart segment's replay: the tally and the answered contexts are reset
@@ -1600,7 +1627,7 @@ impl<T: Storage> RawNode<T> {
     /// (`RaftCore::send` pushes into `raft.msgs`, which the host never sees) is taken out here for the `Ready`, and
     /// joins the I/O record `sent`. It requires IOMatch of the queue (`wire_ok`): every modeled message in it is
     /// recorded in the log, component by component. A `Send` is recorded only in a certified segment
-    /// (`ghost_send_cert`, or the leader's emission, shown legal before it is written), so what leaves is certified,
+    /// (`ghost_send_perm`, or the leader's emission, shown legal before it is written), so what leaves is certified,
     /// then recorded, then handed out: the leader's appends and heartbeats included.
     fn hand_out(&mut self) -> (out: Vec<Message>)
         requires old(self).raft.wire_ok(),
