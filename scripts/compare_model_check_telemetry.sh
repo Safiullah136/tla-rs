@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ARTIFACT_DIR="${ARTIFACT_DIR:-$PROJECT_ROOT/reports/model_check}"
 OUTPUT_PATH="${OUTPUT_PATH:-}"
-STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/model_checker_status.md}"
+STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/dev/model_checker_status.md}"
 
 if [[ ! -d "$ARTIFACT_DIR" ]]; then
     echo "Error: artifact directory not found: $ARTIFACT_DIR" >&2

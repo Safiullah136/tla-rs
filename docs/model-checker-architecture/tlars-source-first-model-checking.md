@@ -62,7 +62,7 @@ flowchart TD
     F["7) Branch solve + successor generation\ntranspiler/src/modelcheck/solver.rs (solve_branch_successors_with_candidates_and_telemetry)"]
     G["8) Exploration + dedup + reductions\ntranspiler/src/modelcheck/explorer.rs (explore_state_space_with_traces_and_dedup)\ntranspiler/src/modelcheck/por.rs (infer_invisible_branch_pruning)"]
     H["9) Invariant/deadlock/liveness checks\ntranspiler/src/modelcheck/invariant.rs (first_invariant_violation)\ntranspiler/src/modelcheck/graph.rs (build_explored_graph_index)\ntranspiler/src/modelcheck/liveness.rs (check_leads_to_violations)"]
-    I["10) Report + telemetry/evidence mode\ntranspiler/src/main.rs (handle_command JSON output, classify_search_evidence_mode)\ndocs/model-checking-source-first.md\ndocs/model_checker_status.md"]
+    I["10) Report + telemetry/evidence mode\ntranspiler/src/main.rs (handle_command JSON output, classify_search_evidence_mode)\ndocs/dev/model-checking-source-first.md\ndocs/dev/model_checker_status.md"]
 
     A --> B --> C --> D --> E --> F --> G --> H --> I
 ```

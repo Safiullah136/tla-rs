@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/model_checker_status.md}"
+STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/dev/model_checker_status.md}"
 
 if [[ ! -f "$STATUS_DOC" ]]; then
     echo "Error: status doc not found: $STATUS_DOC" >&2
