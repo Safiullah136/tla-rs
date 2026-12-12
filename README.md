@@ -53,8 +53,8 @@ version. The website has a [full-size player](https://reflex-prover.github.io/#d
 | [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol |
 | [Qdrant](https://github.com/qdrant/qdrant) | `ConsensusStateMachine` (cluster metadata) | Metadata operations and the crash rule |
 
-The [full list](docs/verified-systems.md) gives each system's top theorem, proof size and documents,
-and the bugs that were found.
+The [full list](docs/verified-systems.md) links each system's documents and lists the bugs that
+were found.
 
 ### Add your system
 

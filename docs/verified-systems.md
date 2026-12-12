@@ -5,20 +5,19 @@ found. To add a system you verified, see [Add your system](#add-your-system).
 
 ## Verified systems
 
-All of these systems are on `main` and verify together as one crate. The line counts come from
-[`scripts/locality/paper_table.py`](../scripts/locality/paper_table.py).
+All of these systems are on `main` and verify together as one crate.
 
-| System | Component | Spec and properties | Top theorem | Verified code / proof (lines) | Docs |
-|---|---|---|---|---:|---|
-| [raft-rs](https://github.com/tikv/raft-rs) | Raft core: elections, replication, membership, snapshots, restart | Raft; safety and read output | [`theorem_exec_raftrs`](../src/ports/raftrs/exec_bridge.rs), [`theorem_crash_run_safety`](../src/ports/raftrs/crash_induct.rs) | 6,563 / 21,792 | [roadmap](ghost-log/raftrs/roadmap.md), [summary](ghost-log/raftrs/verification-summary.md), [findings](ghost-log/raftrs/findings.md) |
-| [OpenRaft](https://github.com/databendlabs/openraft) | Engine and `RaftCore` | Raft (OpenRaft variant); safety and read output | [`theorem_exec_openraft`](../src/ports/openraft/exec_bridge.rs) | 10,449 / 25,002 | [roadmap](ghost-log/openraft/roadmap.md), [summary](ghost-log/openraft/verification-summary.md), [findings](ghost-log/openraft/findings.md) |
-| [TiKV](https://github.com/tikv/tikv) | Transaction layer: MVCC, commands, latches, scheduler | Percolator; atomicity and snapshot isolation | [`theorem_exec_tikv`](../src/ports/tikv/surface/run_model.rs) | 8,196 / 48,973 | [roadmap](ghost-log/tikv/roadmap.md), [summary](ghost-log/tikv/verification-summary.md), [findings](ghost-log/tikv/findings.md) |
-| [smoltcp](https://github.com/smoltcp-rs/smoltcp) | TCP socket | RFC 9293 endpoint; robustness to any peer, byte-stream safety | [`theorem_exec_smoltcp`](../src/ports/smoltcp/exec_bridge.rs) | 3,342 / 5,318 | [roadmap](ghost-log/smoltcp/roadmap.md), [summary](ghost-log/smoltcp/verification-summary.md), [findings](ghost-log/smoltcp/findings.md) |
-| [rust-libp2p](https://github.com/libp2p/rust-libp2p) | Kademlia: routing, lookups, records, providers | Kademlia; lookup and record properties | [`theorem_exec_kad`](../src/ports/kad/exec_bridge.rs) | 4,746 / 13,903 | [roadmap](ghost-log/libp2p/roadmap.md), [summary](ghost-log/libp2p/verification-summary.md), [findings](ghost-log/libp2p/findings.md) |
-| [Timely Dataflow](https://github.com/TimelyDataflow/timely-dataflow) | Progress tracking | Combined progress model; frontier safety | [`theorem_exec_timely`](../src/protocol/Timely/exec.rs) | 2,692 / 10,271 | [roadmap](ghost-log/timely/roadmap.md), [summary](ghost-log/timely/verification-summary.md), [findings](ghost-log/timely/findings.md) |
-| [quinn](https://github.com/quinn-rs/quinn) | `quinn-proto` stream layer and flow control | RFC 9000 streams | [`theorem_exec_quinn`](../src/ports/quinn/connection/streams/exec_bridge.rs) | 2,406 / 7,549 | [roadmap](ghost-log/quinn/roadmap.md), [findings](ghost-log/quinn/findings.md) |
-| [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol | [`theorem_exec_delta`](../src/ports/deltars/coupling/dist_bridge.rs) | 1,541 / 4,234 | [roadmap](ghost-log/delta-rs/roadmap.md), [findings](ghost-log/delta-rs/findings.md) |
-| [Qdrant](https://github.com/qdrant/qdrant) | `ConsensusStateMachine` (cluster metadata) | Metadata operations and the crash rule | [`theorem_exec_qdrant`](../src/ports/qdrant/host/dist_bridge.rs) | 3,112 / 11,339 | [roadmap](ghost-log/qdrant/roadmap.md), [findings](ghost-log/qdrant/findings.md) |
+| System | Component | Spec and properties | Bugs found | Docs |
+|---|---|---|---:|---|
+| [raft-rs](https://github.com/tikv/raft-rs) | Raft core: elections, replication, membership, snapshots, restart | Raft; safety and read output | 8 | [summary](ghost-log/raftrs/verification-summary.md), [findings](ghost-log/raftrs/findings.md) |
+| [OpenRaft](https://github.com/databendlabs/openraft) | Engine and `RaftCore` | Raft (OpenRaft variant); safety and read output | 5 | [summary](ghost-log/openraft/verification-summary.md), [findings](ghost-log/openraft/findings.md) |
+| [TiKV](https://github.com/tikv/tikv) | Transaction layer: MVCC, commands, latches, scheduler | Percolator; atomicity and snapshot isolation | 5 | [summary](ghost-log/tikv/verification-summary.md), [findings](ghost-log/tikv/findings.md) |
+| [smoltcp](https://github.com/smoltcp-rs/smoltcp) | TCP socket | RFC 9293 endpoint; robustness to any peer, byte-stream safety | 14 | [summary](ghost-log/smoltcp/verification-summary.md), [findings](ghost-log/smoltcp/findings.md) |
+| [rust-libp2p](https://github.com/libp2p/rust-libp2p) | Kademlia: routing, lookups, records, providers | Kademlia; lookup and record properties | 15 | [summary](ghost-log/libp2p/verification-summary.md), [findings](ghost-log/libp2p/findings.md) |
+| [Timely Dataflow](https://github.com/TimelyDataflow/timely-dataflow) | Progress tracking | Combined progress model; frontier safety | 1 | [summary](ghost-log/timely/verification-summary.md), [findings](ghost-log/timely/findings.md) |
+| [quinn](https://github.com/quinn-rs/quinn) | `quinn-proto` stream layer and flow control | RFC 9000 streams |  | [findings](ghost-log/quinn/findings.md) |
+| [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol |  | [findings](ghost-log/delta-rs/findings.md) |
+| [Qdrant](https://github.com/qdrant/qdrant) | `ConsensusStateMachine` (cluster metadata) | Metadata operations and the crash rule |  | [findings](ghost-log/qdrant/findings.md) |
 
 Each result is for the listed component at a pinned upstream revision
 ([`third_party/*.lock`](../third_party/)). The scope and the assumptions about the host are in each
@@ -29,8 +28,7 @@ case trusts and excludes.
 
 The tables list the 48 bugs reported in the paper, which were found in raft-rs, OpenRaft, TiKV,
 rust-libp2p, smoltcp and Timely Dataflow. Each system's findings document (linked in the table
-above) has the details, the witness and the fix. The findings for quinn, delta-rs and Qdrant are in
-their findings documents.
+above) has the details, the witness and the fix.
 
 ### Bugs in the verified components
 
@@ -97,7 +95,7 @@ These bugs are in external code that breaks a contract the verified component re
 If you have verified a system with ReFlex, please send a pull request that adds it to this page:
 
 1. Add a row to the [Verified systems](#verified-systems) table with the system, the component, the
-   spec and properties, the top theorem, and the line counts.
+   spec and properties, and links to your documents.
 2. Add the bugs you found to the tables in [Bugs found](#bugs-found), with a link to the upstream
    issue or fix if there is one.
 3. Check that the case is complete. [CONTRIBUTING.md](../CONTRIBUTING.md#add-a-system-you-verified)
