@@ -1,15 +1,30 @@
-# ReFlex
+<h1 align="center">ReFlex</h1>
 
-**Verify the Rust distributed systems you already run, without rewriting them.**
+<h3 align="center">
+Verify the Rust distributed systems you already run, without rewriting them
+</h3>
 
-[![CI](https://github.com/reflex-prover/reflex/actions/workflows/ci.yml/badge.svg)](https://github.com/reflex-prover/reflex/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://reflex-prover.github.io/">
+    <img src="https://img.shields.io/badge/website-reflex--prover.github.io-2ea44f.svg" alt="Website">
+  </a>
+  <a href="https://reflex-prover.github.io/#paper">
+    <img src="https://img.shields.io/badge/paper-PDF-b31b1b.svg" alt="Paper">
+  </a>
+  <a href="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml">
+    <img src="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
+  </a>
+</p>
 
-[Website](https://reflex-prover.github.io/) ·
-[Paper](https://reflex-prover.github.io/#paper) ·
-[Demo](https://reflex-prover.github.io/#demo) ·
-[Quick start](docs/quickstart.md) ·
-[Documentation](docs/overview.md)
+<p align="center">
+  <a href="https://reflex-prover.github.io/#demo">Demo</a> ·
+  <a href="docs/quickstart.md">Quick start</a> ·
+  <a href="docs/verified-systems.md">Verified systems</a> ·
+  <a href="docs/overview.md">Documentation</a>
+</p>
 
 ReFlex formally verifies distributed systems that are already written in Rust. It ports the existing
 code to [Verus](https://github.com/verus-lang/verus) while keeping its features, structure and
