@@ -87,7 +87,8 @@ segment validity alone does not prove distributed safety or liveness.
 |---|---|
 | Protocol interface, replay, boundaries, closure, and the local refinement theorem | [ghost_log_core.rs](../../src/protocol/ghost_log_core.rs) |
 | Segment shape, labels, and routing | [ghost_log_local.rs](../../src/protocol/ghost_log_local.rs) |
-| Protected ghost state: the log's handle (`GLog`: open, set, certify, send, close), grow-only records (`GHist`), guarded resources (`guarded_resource!`); a segment's permission | [ghost_log_handle.rs](../../src/protocol/ghost_log_handle.rs), [ghost_log_node.rs](../../src/protocol/ghost_log_node.rs) |
+| Protected ghost state: the log's handle (`GLog`: `open_with` / `certify_with`, `set_next`, `send`, `close_done`; a write or a message is recorded only as the permission's next one), grow-only records (`GHist`), guarded resources (`guarded_resource!`); a segment's permission | [ghost_log_handle.rs](../../src/protocol/ghost_log_handle.rs), [ghost_log_node.rs](../../src/protocol/ghost_log_node.rs) |
+| Whole closed segments recorded event by event under a permission (`record_closed`, `record_to`) | [ghost_log_stepwise.rs](../../src/protocol/ghost_log_stepwise.rs) |
 | Constructing a complete group of records | [ghost_log_group.rs](../../src/protocol/ghost_log_group.rs) |
 | Binding actual outputs and wire messages to records | [ghost_log_bind.rs](../../src/protocol/ghost_log_bind.rs), [ghost_log_wire.rs](../../src/protocol/ghost_log_wire.rs), [ghost_log_outputs.rs](../../src/protocol/ghost_log_outputs.rs) |
 | Persistence certificates | [ghost_log_certs.rs](../../src/protocol/ghost_log_certs.rs) |
@@ -132,8 +133,9 @@ The [verification guide](verification-guide.md) gives the full workflow:
 3. **Port faithfully.** Preserve executable behavior, control flow, function boundaries, and update order.
    Keep Verus compatibility adaptations separate from instrumentation and intentional bug fixes.
 4. **Prove coupling and action validity.** Keep the ghost state behind the library's handles, record effects
-   through them, and maintain the implementation invariant. Certify each segment as one spec action before its
-   first message is recorded; the close only checks that what was permitted was recorded. Where actions
+   through them, and maintain the implementation invariant. Give each segment its permission (one spec action,
+   with its writes in order and its messages) before its first record; every write and message recorded is then
+   the permission's next one, and the close needs only that none is left. Where actions
    interleave, tickets carry the permissions.
 5. **Connect the system boundary.** Send every message through an interface that requires its record, keep
    both halves of IOMatch against the host's own records, and bind storage results to records. Then compose:
@@ -205,7 +207,7 @@ verification of TiKV as a whole: raftstore, the storage engine and TiDB are outs
 
 | What you want to do | Where to start |
 |---|---|
-| Verify a new Rust system | [Verification guide](verification-guide.md) |
+| Verify a new Rust system | [Verification guide](verification-guide.md); to direct an AI agent through it, the [agent playbook](agent-playbook.md) |
 | Read the proof contracts | [Contract framework](theory/contract-framework.md), then the shared library source in §2 |
 | Understand the abstraction and its limits | [Theory notes](theory/README.md), [log abstraction](theory/log-abstraction.md), [rule-based refactoring](theory/rule-based-refactoring.md) |
 | Inspect protocol models | [Raft spec](spec/raft-spec.md), [RaftOR spec and changes](spec/openraft-spec.md), [Kademlia spec](libp2p/spec.md), [Timely spec](spec/timely-spec.md), [TCP endpoint spec](smoltcp/spec.md), [Percolator spec (TiKV)](../../src/protocol/TiKV/model.rs) with its [per-node distributed spec](tikv/dist-spec.md) and [coupling](tikv/coupling.md) |

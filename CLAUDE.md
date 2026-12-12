@@ -1,4 +1,4 @@
-# CLAUDE.md - tla-rs Project Guide
+# CLAUDE.md - ReFlex Project Guide
 
 ## Important: Generated Code Policy
 
@@ -30,84 +30,75 @@ edit it in place. If it does, change the transpiler instead.
 
 ## Project Overview
 
-tla-rs is a Rust implementation of the IronFleet verified distributed systems framework, focused on Replicated State Machine (RSM) protocols. It provides formally verified implementations of Byzantine fault-tolerant consensus protocols using Verus (a deductive program verifier for Rust).
+ReFlex proves that existing Rust implementations of distributed protocols refine abstract protocol
+specifications, in Verus. The code is ported with its logic unchanged; a ghost log records its effects;
+the proof shows that the log explains the real state and I/O and is a sequence of legal spec actions;
+a shared library composes the nodes into a behavior of the distributed spec.
 
-## Build Commands
+Read these before working:
+
+| For | Read |
+|---|---|
+| What the project is, the verified systems, quick start | `README.md` |
+| Verifying a new system end to end (phases, checks, rules) | `docs/ghost-log/agent-playbook.md` |
+| How each proof step is done, with the library interfaces | `docs/ghost-log/verification-guide.md` |
+| The method and where the reusable code lives | `docs/ghost-log/README.md` |
+| A case's scope, coupling, port ledger, findings | `docs/ghost-log/<case>/` |
+
+## Working rules
+
+- **Ported code keeps upstream's logic.** Change only what Verus rejects and record every change in the
+  case's `port-audit.md`.
+- **Specs stay abstract.** No action per Rust function; no guard weakened to pass a proof. Report a spec
+  change and its reason before making it.
+- **No proof shortcuts.** No `assume`, no `admit`, no `external_body` on protocol logic. Trusted
+  boundaries are for code outside the component and are listed with what they promise.
+- **Ghost state changes only through the library's handles** (`GLog`, `GHist` in
+  `src/protocol/ghost_log_handle.rs`). A segment gets its permission before its first record; each write
+  (`set_next`) and message (`send`) recorded is the permission's next one; `close_done` ends it.
+- **A failed proof is diagnosed before anything changes** (guide §9). A suspected upstream defect needs a
+  witness on unmodified upstream code before it is called a bug.
+- **Report what ran:** commit, command, Verus version, verified/errors, exit code. A targeted run is not a
+  whole-crate result.
+
+## Verify
 
 ```bash
-# Build and verify all Rust code with Verus
-scons --verus-path=/path/to/verus
+# One module (targeted; Verus still loads the whole crate, so expect minutes)
+"$VERUS_BIN" --crate-type=dylib src/lib.rs --verify-module ports::deltars::coupling::dist_bridge
 
-# Build only C# projects
-scons --skip-verus
+# One function
+"$VERUS_BIN" --crate-type=dylib src/lib.rs --verify-only-module <module> --verify-function <name>
 
-# Build specific target
-scons bin/IronRSLServerUDP.dll
-```
+# The whole crate: library, specs, safety proofs, every case
+"$VERUS_BIN" --crate-type=dylib src/lib.rs
 
-The GitHub Actions workflow can be run on this machine instead (same six jobs, in parallel, one
-log per job under `ci-local/`):
-
-```bash
+# The GitHub Actions workflow, locally (one log per job under ci-local/)
 scripts/ci_local.sh            # all jobs
-scripts/ci_local.sh verify     # a subset: format test lint verify rolling drift
+scripts/ci_local.sh verify     # a subset: format test lint verify rolling drift mako
 ```
 
-**Requirements:**
-- Verus verifier (tested: release/0.2026.08.02.b677dd5; rolling is the same commit)
-- rustc 1.97.1
-- .NET 6.0 SDK
-- scons (`pip install scons`)
+Verify at Verus's default resource limit; CI does. A change to `src/protocol/ghost_log_*.rs` or to a spec
+needs the whole crate, because every case depends on them.
 
-## Running Services
-
-```bash
-# Generate certificates
-dotnet bin/CreateIronServiceCerts.dll outputdir=certs name=MyService ...
-
-# Run RSL server (UDP — default)
-export LD_LIBRARY_PATH="$PWD"
-dotnet bin/IronRSLServerUDP.dll <service.txt> <private_key.txt>
-
-# Run RSL client (UDP)
-dotnet bin/IronRSLClientUDP.dll ip1=... port1=... nthreads=4 duration=10
-
-# Legacy TCP+SSL variant (slower, kept for backward compat)
-# dotnet bin/IronRSLServer.dll <service.txt> <private_key.txt>
-```
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────┐
-│  C# .NET Layer (I/O & Networking)           │
-│  - csharp/Common/IoFramework.cs             │
-│  - Trusted runtime for network operations   │
-└──────────────────┬──────────────────────────┘
-                   │ (FFI)
-┌──────────────────▼──────────────────────────┐
-│  Rust/Verus Layer (Verified Protocol)       │
-├─────────────────────────────────────────────┤
-│ src/services/     - Entry points            │
-│ src/implementation/ - Concrete impls        │
-│ src/protocol/     - Specs & proofs          │
-│ src/common/       - Utilities & I/O         │
-└─────────────────────────────────────────────┘
-```
+**Requirements:** Verus (CI pin: release/0.2026.08.02.b677dd5 with rustc 1.97.1; rolling job: the newest
+release), Python 3, `scons` (`pip install scons`) and .NET 6.0 SDK for the full build
+(`scons --verus-path=/path/to/verus`, `--skip-dotnet` to leave C# out).
 
 ## Code Organization
 
-### Naming Conventions
-- `*_s.rs` - Spec/abstract modules (protocol layer)
-- `*_i.rs` - Implementation/concrete modules
-- `L*` prefix - Logical/protocol types (e.g., `LReplica`, `LProposer`)
-- `C*` prefix - Concrete types (e.g., `CConstants`, `CMessage`)
+| Location | Contents |
+|---|---|
+| `src/protocol/ghost_log_*.rs` | Shared library: log core, handle and permissions, tickets, I/O records, persistence certificates, composition, run model |
+| `src/protocol/<Proto>/` | Specs and safety proofs: `Raft`, `RaftOR`, `TiKV`, `Tcp`, `Kademlia`, `Timely`, `Quic`, `Delta`, `Qdrant` |
+| `src/ports/<case>/` | Ported implementations: `raftrs`, `openraft`, `tikv`, `smoltcp`, `kad`, `timely`, `quinn`, `deltars`, `qdrant`, `mako` |
+| `src/examples/` | `ghost_log_toy` (start here), `relay.rs` (smallest composition) |
+| `docs/ghost-log/` | Method, guide, playbook, per-case records |
+| `scripts/` | `ci_local.sh`, lints (`statematch_lint.py`, `io_boundary_lint.py`, `ghost_fields_lint.py`, `port_diff2_lint.py`), negative controls, `fetch_<case>.sh` |
+| `third_party/*.lock` | Pinned upstream revisions |
+| `transpiler/`, `src/generated/`, `csharp/` | The tla-rs spec-to-code generator, its output, and the C# runtime |
 
-### Key Directories
-- `src/protocol/RSL/` - Abstract protocol specs and proofs (~6K LOC)
-- `src/implementation/RSL/` - Verified concrete implementation (~6K LOC)
-- `src/common/native/io_s.rs` - Network client with marshalling
-- `csharp/` - C# runtime and deployable services
+Each case's top theorem is `theorem_exec_<case>` (listed with its file in `README.md`).
 
 ## Verus Patterns
 
@@ -139,31 +130,23 @@ For arithmetic in triggers, use extra variables:
 // Use: forall|i: int, j: int| j == i + 1 && 0 <= i < len ==> f(j)
 ```
 
-## Key Files
+## The tla-rs layer
 
-| File | Purpose |
-|------|---------|
-| `src/protocol/RSL/replica.rs` | Abstract replica state machine |
-| `src/protocol/RSL/proposer.rs` | Ballot/proposal logic (~22K LOC) |
-| `src/implementation/RSL/ReplicaImpl.rs` | Concrete replica impl |
-| `src/implementation/RSL/marshalling.rs` | Message serialization |
-| `src/common/native/io_s.rs` | Network client (~17K LOC) |
-| `csharp/Common/IoFramework.cs` | C# I/O framework (~45K LOC) |
+The repository grew out of tla-rs, a Rust implementation of the IronFleet framework for replicated state
+machines. That layer is still here and still verified: `src/protocol/RSL/` and the other generated
+protocols, `src/implementation/`, `src/services/`, `src/common/` (native I/O, `io_s.rs`), and the C# I/O
+runtime in `csharp/`.
 
-## Protocol Components
-
-The RSL protocol implements Multi-Paxos with:
-- **Proposer** - Generates ballots and proposals
-- **Acceptor** - Stores votes and accepts ballots
-- **Learner** - Learns committed values from quorum
-- **Executor** - Applies committed operations to state machine
-- **Election** - Leader election via ballot numbers
+- Naming: `*_s.rs` spec modules, `*_i.rs` implementation modules; `L*` protocol types, `C*` concrete types.
+- Build the C# services with `scons --skip-verus`; run them as described in `docs/tla-rs-book.md`.
+- `src/generated/` follows the generated-code policy at the top of this file.
 
 ## Known Issues
 
 See `hacks.md` for Verus workarounds and `notes.md` for development notes.
 
-**Key limitations:**
-- Verus spec functions cannot use mutable variables or iteration (use recursion)
-- Verus maps/sets are infinite by default (need `.dom().finite()` bounds)
-- Cannot add conditions on trait implementations (copy clauses as workaround)
+- Verus spec functions cannot use mutable variables or iteration (use recursion).
+- Verus maps/sets are infinite by default (need `.dom().finite()` bounds).
+- Cannot add conditions on trait implementations (copy clauses as workaround).
+- Proofs can be sensitive to context: a new postcondition on a widely used function can push an unrelated
+  proof over the resource limit. Split the lemma or narrow the postcondition; do not raise the limit.
