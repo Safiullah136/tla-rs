@@ -22,12 +22,10 @@
   <a href="docs/overview.md">Documentation</a>
 </p>
 
-ReFlex lets AI agents formally prove that the distributed systems you already run are correct, 
+ReFlex lets AI agents formally prove that the systems you already run are correct, 
   without rewriting them.
-
-ReFlex makes formal proofs **auditable**. Only 2.2% of the proof needs a human to review (thanks to the refinement structure). 
-
-ReFlex is **efficient**. Verifying real-world systems takes a few hours with one Claude subscription.
+* ReFlex makes formal proofs **auditable**. Only 2.2% of the proof needs a human to review (thanks to the refinement structure). 
+* ReFlex is **efficient**. Verifying real-world systems takes a few hours with one Claude subscription.
 
 We used ReFlex to verify six open-source projects (see Verified Systems).
 * Bugs found: 48 (34 were unknown)
