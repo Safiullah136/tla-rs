@@ -34,6 +34,12 @@ We used ReFlex to verify six open-source projects (see Verified Systems).
 * Token cost: one person with one Claude subscription, 8 to 42 hours per system
 * Human effort: Review 2.2% of the proof
 
+We keep a [list of verified systems](docs/verified-systems.md#add-your-system), together
+with the bugs ReFlex found.
+
+If you use ReFlex to verify your systems, let us know! We would love to hear your experience 
+and help the best we can.
+
 ## Demo
 
 We recorded a Claude Code session that uses ReFlex to verify OpenRaft's
@@ -89,7 +95,7 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
 # verification results:: 39 verified, 0 errors
 ```
 
-## Learn more
+## Learn More
 
 - Our [paper](https://reflex-prover.github.io/assets/paper/reflex.pdf) documents the approach.
 - [Overview](docs/overview.md) explains how ReFlex works, what you need to review, and what
@@ -100,14 +106,6 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
   described in the [tla-rs overview](docs/tla-rs-overview.md).
 - [CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute.
 -->
-
-### We Would Love to Hear From You!
-
-We keep a [list of verified systems](docs/verified-systems.md#add-your-system), together
-with the bugs ReFlex found.
-
-If you use ReFlex to verify your systems, let us know! We would love to hear your experience 
-and help the best we can.
 
 <!--
 ## Citation
