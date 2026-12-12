@@ -61,8 +61,7 @@ version.
 | [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol |
 | [Qdrant](https://github.com/qdrant/qdrant) | `ConsensusStateMachine` (cluster metadata) | Metadata operations and the crash rule |
 
-The [full list](docs/verified-systems.md) links each system's documents and lists the bugs that
-were found.
+This [document](docs/verified-systems.md) provides detailed information of the verification results.
 
 
 ## Try It Out!
