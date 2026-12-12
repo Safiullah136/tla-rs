@@ -87,9 +87,9 @@ with any bugs you found.
 Give this prompt to a coding agent (Claude Code, Codex or similar):
 
 ```text
-Clone https://github.com/reflex-prover/reflex and read docs/ghost-log/agent-playbook.md in it.
-Then follow the playbook phase by phase to verify <component> of <my system's repository URL>
-with ReFlex.
+Clone https://github.com/reflex-prover/reflex and install Verus as its docs/quickstart.md says.
+Then read docs/ghost-log/agent-playbook.md and follow it phase by phase to verify <component>
+of <my system's repository URL> with ReFlex.
 ```
 
 The [quick start](docs/quickstart.md#verify-your-own-system-with-an-ai-agent) has a longer prompt

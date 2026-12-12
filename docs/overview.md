@@ -73,7 +73,7 @@ Each case collects these in a `surface/` directory and an audit index. A good pl
 | [`scripts/`](../scripts/) | Local CI, lints, negative controls, upstream fetch scripts, measurement |
 | [`third_party/`](../third_party/) | Pinned upstream revisions |
 | [`experiments/ghost-log/`](../experiments/ghost-log/) | Small focused experiments on the proof rules |
-| [`transpiler/`](../transpiler/), [`csharp/`](../csharp/) | The spec-to-code generator and runtime inherited from tla-rs |
+| [`transpiler/`](../transpiler/), [`runtime/`](../runtime/) | The spec-to-code generator and native runtime inherited from tla-rs |
 
 ## Origins
 
@@ -87,6 +87,6 @@ Verus: [IronFleet](https://doi.org/10.1145/2815400.2815428)
 ([code](https://github.com/microsoft/Ironclad/tree/main/ironfleet)), whose specifications, proofs and
 runtime structure are ported to Verus, and [AutoMan](https://doi.org/10.1145/3731569.3764822)
 ([code](https://github.com/stonysystems/automan)), whose specification-to-implementation workflow is
-reimplemented as a Rust/Verus transpiler. The transpiler, the protocol examples and the C# runtime come
+reimplemented as a Rust/Verus transpiler. The transpiler, the protocol examples and the native runtime come
 from that line. Parts of the native I/O, marshalling and runtime were adapted from
 [IronKV](https://github.com/verus-lang/verified-ironkv).

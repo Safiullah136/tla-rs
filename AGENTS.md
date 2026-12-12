@@ -82,8 +82,8 @@ Verify at Verus's default resource limit; CI does. A change to `src/protocol/gho
 needs the whole crate, because every case depends on them.
 
 **Requirements:** Verus (CI pin: release/0.2026.08.02.b677dd5 with rustc 1.97.1; rolling job: the newest
-release), Python 3, `scons` (`pip install scons`) and .NET 6.0 SDK for the full build
-(`scons --verus-path=/path/to/verus`, `--skip-dotnet` to leave C# out).
+release), Python 3, and `scons` (`pip install scons`) for the full build
+(`scons --verus-path=/path/to/verus`).
 
 ## Code Organization
 
@@ -96,7 +96,7 @@ release), Python 3, `scons` (`pip install scons`) and .NET 6.0 SDK for the full 
 | `docs/ghost-log/` | Method, guide, playbook, per-case records |
 | `scripts/` | `ci_local.sh`, lints (`statematch_lint.py`, `io_boundary_lint.py`, `ghost_fields_lint.py`, `port_diff2_lint.py`), negative controls, `fetch_<case>.sh` |
 | `third_party/*.lock` | Pinned upstream revisions |
-| `transpiler/`, `src/generated/`, `csharp/` | The tla-rs spec-to-code generator, its output, and the C# runtime |
+| `transpiler/`, `src/generated/`, `runtime/` | The tla-rs spec-to-code generator, its output, and the native runtime |
 
 Each case's top theorem is `theorem_exec_<case>` (listed with its file in `README.md`).
 
@@ -134,11 +134,11 @@ For arithmetic in triggers, use extra variables:
 
 The repository grew out of tla-rs, a Rust implementation of the IronFleet framework for replicated state
 machines. That layer is still here and still verified: `src/protocol/RSL/` and the other generated
-protocols, `src/implementation/`, `src/services/`, `src/common/` (native I/O, `io_s.rs`), and the C# I/O
-runtime in `csharp/`.
+protocols, `src/implementation/`, `src/services/`, `src/common/` (native I/O, `io_s.rs`), and the native
+runtime in `runtime/`.
 
 - Naming: `*_s.rs` spec modules, `*_i.rs` implementation modules; `L*` protocol types, `C*` concrete types.
-- Build the C# services with `scons --skip-verus`; run them as described in `docs/tla-rs-book.md`.
+- Build the native services with `scons`; run them as described in `docs/tla-rs-book.md`.
 - `src/generated/` follows the generated-code policy at the top of this file.
 
 ## Known Issues

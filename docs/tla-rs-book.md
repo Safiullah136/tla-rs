@@ -237,7 +237,6 @@ The repository keeps these concerns separate:
 | `src/services/<P>/` | Service entry points |
 | `transpiler/` | Spec parser, mode analysis, code generation, TLA+ tools, and model checker |
 | `runtime/lion-server/`, `runtime/lion-io/` | Native all-protocol server, configuration/client tools, and Lion transport I/O |
-| `csharp/` | Historical C# implementations and reference wire-format/client tooling; not the native deployment path |
 
 ### What the evidence means
 
@@ -3269,8 +3268,8 @@ lemmas over broad axioms when Verus cannot reason directly about a standard coll
 `tla-rs-client`, sharing configuration and Lion TCP/TLS modules. Its UDP event
 loop uses `runtime/lion-io/` for real batched syscalls. All ten protocol selectors
 use the same native runtime. The client covers RSL, Raft, Primary-Backup, PBFT,
-and EPaxos. `csharp/` remains historical/reference source, not a native runtime
-dependency. Chapter 10 contains current launch and transport recipes.
+and EPaxos. The historical C# reference implementations were removed from `main`
+and remain in the git history. Chapter 10 contains current launch and transport recipes.
 
 ### Transpiler crate
 

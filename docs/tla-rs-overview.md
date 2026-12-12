@@ -26,7 +26,7 @@ specification-to-implementation workflow is reimplemented as a Rust/Verus transp
 
 The tla-rs tooling also includes additional distributed protocols, bidirectional
 TLA+/Verus translation, source-first model checking, mutation-oriented code generation, and
-deployable C# networking/runtime integration.
+a deployable native networking runtime.
 
 ## Examples and tools
 
@@ -125,7 +125,7 @@ and verifies, compiles, and runs this example.
   Bully leader election.
 - A spec-to-executable transpiler that generates Rust implementations and Verus
   refinement contracts.
-- TLA+/Verus translation, bounded model checking, and a deployable C#/.NET networking runtime.
+- TLA+/Verus translation, bounded model checking, and a deployable native networking runtime.
 
 ## Requirements
 
@@ -156,13 +156,10 @@ installation and development-environment guidance.
 ## Verify and build
 
 ```bash
-# Verify the Rust/Verus crate
-scons --verus-path="$VERUS_PATH" --skip-dotnet
-
-# Verify Rust and build the C# services
+# Verify the Rust/Verus crate and build the native services
 scons --verus-path="$VERUS_PATH"
 
-# Build C# only, reusing an existing native library
+# Build the services only, reusing an existing protocol library
 scons --skip-verus
 ```
 
@@ -245,7 +242,7 @@ for the current project rules. The book's developer guide describes the tla-rs w
 
 ## Attribution and license
 
-Parts of the native I/O, Verus utilities, marshalling, FFI, and C# runtime were adapted
+Parts of the native I/O, Verus utilities, marshalling, and FFI were adapted
 from [IronKV](https://github.com/verus-lang/verified-ironkv). The transpiler reimplements
 the [AutoMan](https://github.com/stonysystems/automan) workflow for Rust and Verus.
 
