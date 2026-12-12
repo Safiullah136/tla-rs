@@ -1,0 +1,93 @@
+# Quick start
+
+Two ways in: check the proofs that are here, or have an agent verify a system of your own.
+
+## Check the proofs
+
+**Requirements.** Tested on x86-64 Linux.
+
+- Verus `0.2026.10.18.7d82994` with Rust `1.99.1` (the version the numbers below were measured with)
+- Python 3 for the scripts; `scons` and .NET 6 only for the full CI build
+
+```bash
+git clone https://github.com/reflex-prover/reflex.git && cd reflex
+
+# Verus: a release binary and its matching Rust toolchain
+V=0.2026.10.18.7d82994
+curl -LO https://github.com/verus-lang/verus/releases/download/release/$V/verus-$V-x86-linux.zip
+unzip -q verus-$V-x86-linux.zip -d "$HOME" && rustup toolchain install 1.99.1
+export VERUS_BIN="$HOME/verus-x86-linux/verus"
+```
+
+**1. Check a small example** (a toy append service with batching, compaction and recovery):
+
+```bash
+"$VERUS_BIN" --crate-type=lib src/lib.rs \
+  --verify-only-module examples::ghost_log_toy::model \
+  --verify-only-module examples::ghost_log_toy::image \
+  --verify-only-module examples::ghost_log_toy::server \
+  --verify-only-module examples::ghost_log_toy::path
+# verification results:: 32 verified, 0 errors
+```
+
+This takes a few minutes; most of the time is Verus loading the crate.
+
+**2. Check one case's top theorem** (delta-rs):
+
+```bash
+"$VERUS_BIN" --crate-type=dylib src/lib.rs --verify-module ports::deltars::coupling::dist_bridge
+# verification results:: 13 verified, 0 errors
+```
+
+**3. Check everything** (the library, every spec and safety proof, every case):
+
+```bash
+"$VERUS_BIN" --crate-type=dylib src/lib.rs
+# verification results:: 12217 verified, 0 errors     (about 20 minutes on a 64-core server)
+```
+
+`scripts/ci_local.sh` runs the full CI locally: formatting, transpiler tests, lints, verification,
+and drift checks.
+
+## Verify your own system with an AI agent
+
+Open a clone of this repository in a coding agent (Claude Code, Codex, or similar) and give it this
+prompt with the blanks filled in:
+
+```text
+Read docs/ghost-log/agent-playbook.md and follow it phase by phase to verify this system
+with the ReFlex framework in this repository:
+
+  System:     <name and repository URL>
+  Component:  <crate, module or files that hold the protocol logic>
+  Revision:   <commit hash or release tag>
+  Property:   <what must hold, in one or two sentences>
+  Spec:       <an RFC, a TLA+ model or a paper; or "write one and show it to me">
+  Verus:      <absolute path to the verus binary>
+
+Work from Phase 0 to Phase 8. At the end of each phase, run the phase's check and commit.
+Ask me only at the points the playbook lists. You are done when the top theorem
+theorem_exec_<case> verifies, the whole crate verifies with 0 errors, the negative
+controls are all rejected, and the final report is written.
+```
+
+What the agent does, and the finished case to copy from at each step:
+
+| Phase | Work | Output | Copy from |
+|---|---|---|---|
+| 1 | State the claim, pin upstream | `docs/ghost-log/<case>/README.md`, `third_party/<case>.lock` | [raft-rs gate](ghost-log/raftrs/gate.md) |
+| 2 | Write the spec, prove its safety | `src/protocol/<Proto>/` | [Quic](../src/protocol/Quic/), [Delta](../src/protocol/Delta/) |
+| 3 | Port the code, logic unchanged | `src/ports/<case>/`, `port-audit.md` | [quinn port audit](ghost-log/quinn/port-audit.md) |
+| 4 | StateMatch: the log behind a handle, view = replay | coupling module, `coupling.md` | [delta-rs writer](../src/ports/deltars/coupling/writer.rs) |
+| 5 | Record effects under permissions | instrumented entry points | [raft-rs](../src/ports/raftrs/raft.rs), [OpenRaft tickets](../src/ports/openraft/coupling/tickets.rs) |
+| 6 | Wrap sends and receipts, prove IOMatch | send interfaces, I/O records | [quinn](../src/ports/quinn/connection/streams/state.rs) |
+| 7 | Compose to the top theorem | `theorem_exec_<case>` | [quinn exec_bridge](../src/ports/quinn/connection/streams/exec_bridge.rs) |
+| 8 | Negative controls, whole-crate run, report | scripts, `verification-summary.md` | [delta-rs controls](../scripts/deltars/negative_controls.py) |
+
+What you do: confirm the component and the properties (Phase 1), review the spec (Phase 2), decide on
+any finding the agent reports, and review the trusted contracts at the end. The
+[verification guide](ghost-log/verification-guide.md) covers each step in depth and is the
+reference for doing the work by hand.
+
+The quality of the result depends on the model. Use a strong one, and trust the verifier and the
+negative controls, not the agent's summary.

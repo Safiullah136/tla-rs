@@ -49,7 +49,7 @@ each phase so that a failed later phase can be bisected.
 
 ### Phase 0. Set up and calibrate
 
-- Run the toy example from the [README quick start](../../README.md#quick-start) and confirm
+- Run the toy example from the [quick start](../quickstart.md#check-the-proofs) and confirm
   `32 verified, 0 errors`.
 - Read, in this order: guide "six obligations" table; the toy
   ([model](../../src/examples/ghost_log_toy/model.rs), [server](../../src/examples/ghost_log_toy/server.rs));

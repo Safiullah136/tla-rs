@@ -2,30 +2,23 @@
 
 **Verify the Rust distributed systems you already run, without rewriting them.**
 
-[Website](http://130.245.173.105:8000/) ·
-[Paper](http://130.245.173.105:8000/#paper) ·
-[Verification guide](docs/ghost-log/verification-guide.md) ·
-[Agent playbook](docs/ghost-log/agent-playbook.md) ·
-[Case studies](#verified-systems)
+[Website](https://reflex-prover.github.io/) ·
+[Paper](https://reflex-prover.github.io/#paper) ·
+[Demo](https://reflex-prover.github.io/#demo) ·
+[Quick start](docs/quickstart.md) ·
+[Documentation](docs/overview.md)
 
-ReFlex proves that an existing Rust implementation refines an abstract protocol specification, and
-therefore inherits the specification's safety properties. The proofs are written in
-[Verus](https://github.com/verus-lang/verus) and checked by machine. The code is ported, not
-rewritten: its functions, data structures and I/O schedule stay as upstream wrote them.
+ReFlex proves that an existing Rust implementation follows its protocol specification, so the code
+inherits the specification's safety properties. The proofs are written in
+[Verus](https://github.com/verus-lang/verus) and checked by machine. The code is ported, not rewritten:
+its functions, data structures and I/O schedule stay as upstream wrote them.
 
-The method is a **ghost log**. The implementation records its effects (state writes, sends,
-receipts) in a proof-only history. The proof shows that the history explains the real state and the
-real I/O, and that the history is a sequence of legal spec actions. A shared library supplies the
-rules for the hard parts: batching, interleaved actions, compaction, crash recovery, and composing
-nodes into a distributed execution.
+An AI agent does the proof work. You name the system and the property; the agent writes the
+specification and the proof; the verifier rejects anything that does not hold.
 
-ReFlex is built to be driven by an AI agent. The proof obligations are uniform across systems, each
-has a library interface and a finished case to copy from, and the verifier rejects anything that does
-not hold. [One prompt](#verify-your-own-system-with-an-ai-agent) starts the whole pipeline.
+## Results
 
-## Highlights
-
-Results reported in the paper, over six production systems:
+Reported in the paper, over six production systems:
 
 | | |
 |---|---|
@@ -34,44 +27,13 @@ Results reported in the paper, over six production systems:
 | **≤ 2.2% of the proof needs a human** | agents write the rest; people review where the proof meets real I/O |
 | **86–93% of the original code kept verbatim** | and the verified systems perform comparably to the originals |
 
-What the repository adds beyond the numbers:
+## Demo
 
-- **End-to-end theorems.** Each case ends in one theorem: any run of the nodes, under stated premises
-  about the host and the network, is a behavior of the distributed spec.
-- **A uniform proof shape.** [Six obligations](docs/ghost-log/verification-guide.md#the-shape-of-a-finished-case-six-obligations)
-  are the same in every case, so a new system starts from a template, not from a blank file.
-- **A small review surface.** A person reviews the spec, the views and the trusted contracts. The
-  derivations are the verifier's job.
-- **Checks against cheating.** Negative controls, lints over ghost state and I/O sites, and a ledger
-  of every line changed in the port.
-
-## How it works
-
-```text
-Upstream Rust code ──port (logic unchanged)──▶ Rust code Verus accepts
-                                                     │ ghost records at each effect
-                                                     ▼
- real state, real I/O ◀── StateMatch / IOMatch ──▶ ghost log
-                                                     │ each segment is one permitted spec action
-                                                     ▼
-                                           per-node spec execution
-                                                     │ run model: per-call and per-packet premises
-                                                     ▼
-                                          distributed spec execution
-                                                     │ the spec's safety proof
-                                                     ▼
-                                               safety properties
-```
-
-1. **Port.** Change only what Verus rejects, and record each change.
-2. **Record.** Before a step's first effect, the proof fixes a *permission*: the spec action, its
-   writes in order, its messages. Each recorded write and message must be the permission's next one.
-3. **Match.** The log replays to the concrete state (StateMatch), and the messages the host actually
-   sent and received are the ones the log records (IOMatch).
-4. **Compose.** The nodes' logs form one behavior of the distributed spec, whose safety is proved once.
-
-The [project overview](docs/ghost-log/README.md) explains the method;
-the [contract framework](docs/ghost-log/theory/contract-framework.md) gives the proof rules.
+[Watch ReFlex find a real bug in OpenRaft](https://reflex-prover.github.io/#demo). In an unedited
+Claude Code session, ReFlex is asked to verify OpenRaft's replication stream. Verus rejects the
+proof; the cause is a race in OpenRaft
+([#2245](https://github.com/databendlabs/openraft/issues/2245)) that could make a follower apply an
+entry the cluster had overwritten. The session fixes the code and proves the fix.
 
 ## Verified systems
 
@@ -95,141 +57,39 @@ Each result holds for the listed component at a pinned upstream revision
 The [case-study index](docs/ghost-log/README.md#4-case-studies) states what each case trusts and
 excludes, and links the findings and the fixes.
 
-## Quick start
+Verified a system with ReFlex? [Send a pull request](CONTRIBUTING.md#add-a-system-you-verified) to add it here.
 
-**Requirements.** Tested on x86-64 Linux.
+## Try it
 
-- Verus `0.2026.10.18.7d82994` with Rust `1.99.1` (the version the numbers below were measured with)
-- Python 3 for the scripts; `scons` and .NET 6 only for the full CI build
+**Feeling lucky?** Open a clone of this repository in a coding agent (Claude Code, Codex or similar)
+and say:
+
+```text
+Verify <component> of <my system's repository URL> with ReFlex.
+Follow docs/ghost-log/agent-playbook.md phase by phase.
+```
+
+The [quick start](docs/quickstart.md#verify-your-own-system-with-an-ai-agent) has the full prompt,
+which also names the property, the specification and the revision, and says what you review.
+
+**Check a proof yourself.** With [Verus](https://github.com/verus-lang/verus/releases) installed
+(the [quick start](docs/quickstart.md) pins the version), one case's top theorem checks with:
 
 ```bash
 git clone https://github.com/reflex-prover/reflex.git && cd reflex
-
-# Verus: a release binary and its matching Rust toolchain
-V=0.2026.10.18.7d82994
-curl -LO https://github.com/verus-lang/verus/releases/download/release/$V/verus-$V-x86-linux.zip
-unzip -q verus-$V-x86-linux.zip -d "$HOME" && rustup toolchain install 1.99.1
-export VERUS_BIN="$HOME/verus-x86-linux/verus"
-```
-
-**1. Check a small example** (a toy append service with batching, compaction and recovery):
-
-```bash
-"$VERUS_BIN" --crate-type=lib src/lib.rs \
-  --verify-only-module examples::ghost_log_toy::model \
-  --verify-only-module examples::ghost_log_toy::image \
-  --verify-only-module examples::ghost_log_toy::server \
-  --verify-only-module examples::ghost_log_toy::path
-# verification results:: 32 verified, 0 errors
-```
-
-This takes a few minutes; most of the time is Verus loading the crate.
-
-**2. Check one case's top theorem** (delta-rs):
-
-```bash
-"$VERUS_BIN" --crate-type=dylib src/lib.rs --verify-module ports::deltars::coupling::dist_bridge
+verus --crate-type=dylib src/lib.rs --verify-module ports::deltars::coupling::dist_bridge
 # verification results:: 13 verified, 0 errors
 ```
 
-**3. Check everything** (the library, every spec and safety proof, every case):
+## Learn more
 
-```bash
-"$VERUS_BIN" --crate-type=dylib src/lib.rs
-# verification results:: 11009 verified, 0 errors     (about 17 minutes on a 64-core server)
-```
-
-`scripts/ci_local.sh` runs the full CI locally: formatting, transpiler tests, lints, verification,
-and drift checks.
-
-## Verify your own system with an AI agent
-
-Open a clone of this repository in a coding agent (Claude Code, Codex, or similar) and give it this
-prompt with the blanks filled in:
-
-```text
-Read docs/ghost-log/agent-playbook.md and follow it phase by phase to verify this system
-with the ReFlex framework in this repository:
-
-  System:     <name and repository URL>
-  Component:  <crate, module or files that hold the protocol logic>
-  Revision:   <commit hash or release tag>
-  Property:   <what must hold, in one or two sentences>
-  Spec:       <an RFC, a TLA+ model or a paper; or "write one and show it to me">
-  Verus:      <absolute path to the verus binary>
-
-Work from Phase 0 to Phase 8. At the end of each phase, run the phase's check and commit.
-Ask me only at the points the playbook lists. You are done when the top theorem
-theorem_exec_<case> verifies, the whole crate verifies with 0 errors, the negative
-controls are all rejected, and the final report is written.
-```
-
-What the agent does, and the finished case to copy from at each step:
-
-| Phase | Work | Output | Copy from |
-|---|---|---|---|
-| 1 | State the claim, pin upstream | `docs/ghost-log/<case>/README.md`, `third_party/<case>.lock` | [raft-rs gate](docs/ghost-log/raftrs/gate.md) |
-| 2 | Write the spec, prove its safety | `src/protocol/<Proto>/` | [Quic](src/protocol/Quic/), [Delta](src/protocol/Delta/) |
-| 3 | Port the code, logic unchanged | `src/ports/<case>/`, `port-audit.md` | [quinn port audit](docs/ghost-log/quinn/port-audit.md) |
-| 4 | StateMatch: the log behind a handle, view = replay | coupling module, `coupling.md` | [delta-rs writer](src/ports/deltars/coupling/writer.rs) |
-| 5 | Record effects under permissions | instrumented entry points | [raft-rs](src/ports/raftrs/raft.rs), [OpenRaft tickets](src/ports/openraft/coupling/tickets.rs) |
-| 6 | Wrap sends and receipts, prove IOMatch | send interfaces, I/O records | [quinn](src/ports/quinn/connection/streams/state.rs) |
-| 7 | Compose to the top theorem | `theorem_exec_<case>` | [quinn exec_bridge](src/ports/quinn/connection/streams/exec_bridge.rs) |
-| 8 | Negative controls, whole-crate run, report | scripts, `verification-summary.md` | [delta-rs controls](scripts/deltars/negative_controls.py) |
-
-What you do: confirm the component and the properties (Phase 1), review the spec (Phase 2), decide on
-any finding the agent reports, and review the trusted contracts at the end. The
-[verification guide](docs/ghost-log/verification-guide.md) covers each step in depth and is the
-reference for doing the work by hand.
-
-The quality of the result depends on the model. Use a strong one, and trust the verifier and the
-negative controls, not the agent's summary.
-
-## What a person reviews
-
-A verified theorem holds under its assumptions. Whether it is the right theorem is a human question:
-
-- the **spec** and the properties proved of it;
-- the **views** from concrete state and wire messages to spec state and messages;
-- the **trusted contracts**: network, storage, clock, codecs, and the host's call sequence;
-- the **scope**: features and paths outside the proof;
-- the **port ledger**: every line that differs from upstream.
-
-Each case collects these in a `surface/` directory and an audit index. Start with
-[raft-rs's audit surface](docs/ghost-log/raftrs/audit-surface.md) and the guide's
-[review procedure](docs/ghost-log/verification-guide.md#10-give-reviewers-a-single-starting-point).
-
-## Repository map
-
-| Location | Contents |
-|---|---|
-| [`src/protocol/ghost_log_*.rs`](src/protocol/) | The shared library: log handle and permissions, tickets, I/O records, persistence, composition, run model |
-| [`src/protocol/<Proto>/`](src/protocol/) | Specs and their safety proofs (Raft, RaftOR, TiKV, Tcp, Kademlia, Timely, Quic, Delta, Qdrant) |
-| [`src/ports/<case>/`](src/ports/) | Ported implementations with their coupling, I/O bindings and top theorems |
-| [`src/examples/`](src/examples/) | The toy append service and a two-node relay |
-| [`docs/ghost-log/`](docs/ghost-log/README.md) | Method, guide, agent playbook, per-case records (roadmap, coupling, port audit, findings, fixes) |
-| [`scripts/`](scripts/) | Local CI, lints, negative controls, upstream fetch scripts, measurement |
-| [`third_party/`](third_party/) | Pinned upstream revisions |
-| [`experiments/ghost-log/`](experiments/ghost-log/) | Small focused experiments on the proof rules |
-| [`transpiler/`](transpiler/), [`csharp/`](csharp/) | The spec-to-code generator and runtime inherited from tla-rs |
-
-## Scope and limits
-
-- The proofs are about **safety**. Liveness needs a separate argument.
-- A proof covers the **ported component**, not the whole system. Engines, transports and hosts enter
-  as stated contracts; if a host breaks one, the theorem does not apply.
-- Port ledgers and differential tests are evidence that the port matches upstream. They are not a
-  proof of equivalence.
-- Shared-memory concurrency is verified where a case models it (TiKV's latches and scheduler). The
-  framework does not cover arbitrary concurrent Rust.
-
-## Contributing
-
-- Reuse the library's interfaces and lemmas before adding a proof mechanism.
-- Keep ported code's behavior; record adaptations and intended fixes in separate ledgers.
-- Propose spec changes with their reason and their effect on the properties.
-- Do not hand-edit generated code; see [CLAUDE.md](CLAUDE.md) for how to tell which code is generated.
-- Report the command, the Verus version, the commit and the counts with every result.
+- [The paper](https://reflex-prover.github.io/#paper): the method and the evaluation.
+- [How it works, what a person reviews, scope and limits](docs/overview.md).
+- [Verification guide](docs/ghost-log/verification-guide.md) and
+  [agent playbook](docs/ghost-log/agent-playbook.md): verifying a new system, step by step.
+- [tla-rs](docs/tla-rs-overview.md): this repository's origin, with its specifications, examples and
+  spec-to-code tools.
+- [Contributing](CONTRIBUTING.md).
 
 ## Citation
 
@@ -242,22 +102,6 @@ Each case collects these in a `surface/` directory and an audit index. Start wit
   primaryClass  = {cs.DC}
 }
 ```
-
-## Origins
-
-This repository was `stonysystems/tla-rs` (the old address redirects here), and everything tla-rs held
-is still here and verifies in the same crate: its specifications, protocol examples, proofs and tools
-are described in the [tla-rs overview](docs/tla-rs-overview.md) and
-[*The tla-rs Book*](docs/tla-rs-book.md).
-
-ReFlex grew out of tla-rs, which brings the methodology of two verified-systems projects to Rust and
-Verus: [IronFleet](https://doi.org/10.1145/2815400.2815428)
-([code](https://github.com/microsoft/Ironclad/tree/main/ironfleet)), whose specifications, proofs and
-runtime structure are ported to Verus, and [AutoMan](https://doi.org/10.1145/3731569.3764822)
-([code](https://github.com/stonysystems/automan)), whose specification-to-implementation workflow is
-reimplemented as a Rust/Verus transpiler. The transpiler, the protocol examples and the C# runtime come
-from that line. Parts of the native I/O, marshalling and runtime were adapted from
-[IronKV](https://github.com/verus-lang/verified-ironkv).
 
 ## License
 
