@@ -55,7 +55,7 @@ This is an unedited recording of a Claude Code session that uses ReFlex to verif
 replication stream. Verus rejects the proof because of a race in OpenRaft
 ([#2245](https://github.com/databendlabs/openraft/issues/2245)), in which a follower could apply an
 entry that the cluster had already overwritten. The agent then fixes the code and proves the fixed
-version. The website has a [full-size player](https://reflex-prover.github.io/#demo).
+version.
 
 ## Verified systems
 
@@ -119,7 +119,7 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
   described in the [tla-rs overview](docs/tla-rs-overview.md). -->
 - [CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute.
 
-## Citation
+<!-- ## Citation
 
 ```bibtex
 @misc{zhang2026reflex,
@@ -129,7 +129,7 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
   archivePrefix = {arXiv},
   primaryClass  = {cs.DC}
 }
-```
+``` -->
 
 ## License
 
