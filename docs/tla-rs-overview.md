@@ -1,7 +1,8 @@
 # tla-rs: IronFleet and AutoMan in Verus
 
-This page preserves the code-generation and runtime workflow from the original repository README.
-The current project focuses on [ghost-log refinement](ghost-log/README.md). Run the commands below
+This repository was `stonysystems/tla-rs` (the old address redirects here). This page lists what
+tla-rs holds and preserves the code-generation and runtime workflow from its README.
+The current project, ReFlex, focuses on [ghost-log refinement](ghost-log/README.md). Run the commands below
 from the repository root; toolchain recipes and example results describe the tla-rs workflow, not a
 verification result for all current ghost-log case studies.
 
@@ -26,6 +27,36 @@ specification-to-implementation workflow is reimplemented as a Rust/Verus transp
 The tla-rs tooling also includes additional distributed protocols, bidirectional
 TLA+/Verus translation, source-first model checking, mutation-oriented code generation, and
 deployable C# networking/runtime integration.
+
+## Examples and tools
+
+Everything tla-rs held verifies in the same crate as ReFlex's cases: TLA-style specifications written
+in Verus, proofs about them, and code generated from them.
+
+| Example folder | Proof coverage |
+|---|---|
+| [RSL / Multi-Paxos](../src/protocol/RSL/) | Protocol-behavior refinement to an abstract replicated state machine. |
+| [Raft (tla-rs)](../src/protocol/RaftTla/) | Committed-log refinement, agreement, and leader uniqueness, including reboots and joint consensus. Kept apart from ReFlex's Raft spec ([`src/protocol/Raft/`](../src/protocol/Raft/)), which the raft-rs, OpenRaft and Mako cases refine. |
+| [EPaxos*](../src/protocol/EPaxos/star/) | Model safety, recovery, and abstract-history refinement; executable refinement remains open. |
+| [CausalMesh](../src/protocol/CausalMesh/) | Two-round model: causal and session guarantees over arbitrary finite executions. |
+| [Mako-v1](../src/protocol/Mako/) | Watermark safety and OCC serializability; composition is conditional and C++ refinement remains open. |
+| [Consensus studies](non-bft-consensus/) | Chain Replication, Mencius, Jetpack, Om, Gaios, CORFU, Replicated Commit, and SpecPaxos: scoped safety/refinement proofs, with remaining obligations documented. |
+| [Other protocols](../src/protocol/) | Paxos, PBFT, Primary-Backup, Vertical Paxos, Two-Phase Commit, and Bully election: action-level implementation contracts; proof depth varies. |
+| [TLAPS-Bench](../src/protocol/TLAPSBench/) | Nine models: 38/47 invariants and 9/9 liveness goals proved; 6 goals refuted and 3 unresolved. |
+
+Coverage is relative to each model's assumptions, not an end-to-end service guarantee.
+
+Tools:
+
+- [**Code generation**](../transpiler/): generate executable Rust and refinement contracts from
+  supported, annotated Verus specifications; the output still needs verification.
+- [**Lion runtime**](../runtime/): native Rust networking and protocol-server integration.
+- [**TLA+ to tla-rs translator**](../transpiler/src/tla/): import supported TLA+ specifications as Verus
+  models; translation alone is not a proof.
+
+[*The tla-rs Book*](tla-rs-book.md) documents all of it: specifications, generation,
+verification, model checking, TLA+ interchange and running services (Part I), and the transpiler's
+internals and generated-code maintenance (Part II).
 
 ## Quick Start: From a Spec to a Program
 

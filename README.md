@@ -80,18 +80,15 @@ All of these are on `main` and verify together as one crate. Line counts are pro
 
 | System | Component | Spec and properties | Top theorem | Verified code / proof (lines) | Docs |
 |---|---|---|---|---:|---|
-| [raft-rs](https://github.com/tikv/raft-rs) † | Raft core: elections, replication, membership, snapshots, restart | Raft; safety and read output | [`theorem_exec_raftrs`](src/ports/raftrs/exec_bridge.rs), [`theorem_crash_run_safety`](src/ports/raftrs/crash_induct.rs) | 6,563 / 21,792 | [roadmap](docs/ghost-log/raftrs/roadmap.md), [summary](docs/ghost-log/raftrs/verification-summary.md) |
-| [OpenRaft](https://github.com/databendlabs/openraft) † | Engine and `RaftCore` | Raft (OpenRaft variant); safety and read output | [`theorem_exec_openraft`](src/ports/openraft/exec_bridge.rs) | 10,449 / 25,002 | [roadmap](docs/ghost-log/openraft/roadmap.md), [summary](docs/ghost-log/openraft/verification-summary.md) |
-| [TiKV](https://github.com/tikv/tikv) † | Transaction layer: MVCC, commands, latches, scheduler | Percolator; atomicity and snapshot isolation | [`theorem_exec_tikv`](src/ports/tikv/surface/run_model.rs) | 8,196 / 48,973 | [roadmap](docs/ghost-log/tikv/roadmap.md), [summary](docs/ghost-log/tikv/verification-summary.md) |
-| [smoltcp](https://github.com/smoltcp-rs/smoltcp) † | TCP socket | RFC 9293 endpoint; robustness to any peer, byte-stream safety | [`theorem_exec_smoltcp`](src/ports/smoltcp/exec_bridge.rs) | 3,342 / 5,318 | [roadmap](docs/ghost-log/smoltcp/roadmap.md), [summary](docs/ghost-log/smoltcp/verification-summary.md) |
-| [rust-libp2p](https://github.com/libp2p/rust-libp2p) † | Kademlia: routing, lookups, records, providers | Kademlia; lookup and record properties | [`theorem_exec_kad`](src/ports/kad/exec_bridge.rs) | 4,746 / 13,903 | [roadmap](docs/ghost-log/libp2p/roadmap.md), [summary](docs/ghost-log/libp2p/verification-summary.md) |
-| [Timely Dataflow](https://github.com/TimelyDataflow/timely-dataflow) † | Progress tracking | Combined progress model; frontier safety | [`theorem_exec_timely`](src/protocol/Timely/exec.rs) | 2,692 / 10,271 | [roadmap](docs/ghost-log/timely/roadmap.md), [summary](docs/ghost-log/timely/verification-summary.md) |
+| [raft-rs](https://github.com/tikv/raft-rs) | Raft core: elections, replication, membership, snapshots, restart | Raft; safety and read output | [`theorem_exec_raftrs`](src/ports/raftrs/exec_bridge.rs), [`theorem_crash_run_safety`](src/ports/raftrs/crash_induct.rs) | 6,563 / 21,792 | [roadmap](docs/ghost-log/raftrs/roadmap.md), [summary](docs/ghost-log/raftrs/verification-summary.md) |
+| [OpenRaft](https://github.com/databendlabs/openraft) | Engine and `RaftCore` | Raft (OpenRaft variant); safety and read output | [`theorem_exec_openraft`](src/ports/openraft/exec_bridge.rs) | 10,449 / 25,002 | [roadmap](docs/ghost-log/openraft/roadmap.md), [summary](docs/ghost-log/openraft/verification-summary.md) |
+| [TiKV](https://github.com/tikv/tikv) | Transaction layer: MVCC, commands, latches, scheduler | Percolator; atomicity and snapshot isolation | [`theorem_exec_tikv`](src/ports/tikv/surface/run_model.rs) | 8,196 / 48,973 | [roadmap](docs/ghost-log/tikv/roadmap.md), [summary](docs/ghost-log/tikv/verification-summary.md) |
+| [smoltcp](https://github.com/smoltcp-rs/smoltcp) | TCP socket | RFC 9293 endpoint; robustness to any peer, byte-stream safety | [`theorem_exec_smoltcp`](src/ports/smoltcp/exec_bridge.rs) | 3,342 / 5,318 | [roadmap](docs/ghost-log/smoltcp/roadmap.md), [summary](docs/ghost-log/smoltcp/verification-summary.md) |
+| [rust-libp2p](https://github.com/libp2p/rust-libp2p) | Kademlia: routing, lookups, records, providers | Kademlia; lookup and record properties | [`theorem_exec_kad`](src/ports/kad/exec_bridge.rs) | 4,746 / 13,903 | [roadmap](docs/ghost-log/libp2p/roadmap.md), [summary](docs/ghost-log/libp2p/verification-summary.md) |
+| [Timely Dataflow](https://github.com/TimelyDataflow/timely-dataflow) | Progress tracking | Combined progress model; frontier safety | [`theorem_exec_timely`](src/protocol/Timely/exec.rs) | 2,692 / 10,271 | [roadmap](docs/ghost-log/timely/roadmap.md), [summary](docs/ghost-log/timely/verification-summary.md) |
 | [quinn](https://github.com/quinn-rs/quinn) | `quinn-proto` stream layer and flow control | RFC 9000 streams | [`theorem_exec_quinn`](src/ports/quinn/connection/streams/exec_bridge.rs) | 2,406 / 7,549 | [roadmap](docs/ghost-log/quinn/roadmap.md) |
 | [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol | [`theorem_exec_delta`](src/ports/deltars/coupling/dist_bridge.rs) | 1,541 / 4,234 | [roadmap](docs/ghost-log/delta-rs/roadmap.md) |
 | [Qdrant](https://github.com/qdrant/qdrant) | `ConsensusStateMachine` (cluster metadata) | Metadata operations and the crash rule | [`theorem_exec_qdrant`](src/ports/qdrant/host/dist_bridge.rs) | 3,112 / 11,339 | [roadmap](docs/ghost-log/qdrant/roadmap.md) |
-| Mako | Rust Raft core (separate crate) | Raft; safety | [`theorem_mako_run_safety`](src/ports/mako/core/src/coupling.rs) | 3,586 / 7,491 | [roadmap](docs/ghost-log/mako/roadmap.md) |
-
-† Evaluated in the paper.
 
 Each result holds for the listed component at a pinned upstream revision
 ([`third_party/*.lock`](third_party/)), under the scope and host contracts in the case's documents.
@@ -216,37 +213,6 @@ Each case collects these in a `surface/` directory and an audit index. Start wit
 | [`experiments/ghost-log/`](experiments/ghost-log/) | Small focused experiments on the proof rules |
 | [`transpiler/`](transpiler/), [`csharp/`](csharp/) | The spec-to-code generator and runtime inherited from tla-rs |
 
-## tla-rs: specifications, examples and tools
-
-This repository was `stonysystems/tla-rs` (the old address redirects here). Everything tla-rs held is
-still here and verifies in the same crate: TLA-style specifications written in Verus, proofs about
-them, and code generated from them.
-
-| Example folder | Proof coverage |
-|---|---|
-| [RSL / Multi-Paxos](src/protocol/RSL/) | Protocol-behavior refinement to an abstract replicated state machine. |
-| [Raft (tla-rs)](src/protocol/RaftTla/) | Committed-log refinement, agreement, and leader uniqueness, including reboots and joint consensus. Kept apart from ReFlex's Raft spec ([`src/protocol/Raft/`](src/protocol/Raft/)), which the raft-rs, OpenRaft and Mako cases refine. |
-| [EPaxos*](src/protocol/EPaxos/star/) | Model safety, recovery, and abstract-history refinement; executable refinement remains open. |
-| [CausalMesh](src/protocol/CausalMesh/) | Two-round model: causal and session guarantees over arbitrary finite executions. |
-| [Mako-v1](src/protocol/Mako/) | Watermark safety and OCC serializability; composition is conditional and C++ refinement remains open. |
-| [Consensus studies](docs/non-bft-consensus/) | Chain Replication, Mencius, Jetpack, Om, Gaios, CORFU, Replicated Commit, and SpecPaxos: scoped safety/refinement proofs, with remaining obligations documented. |
-| [Other protocols](src/protocol/) | Paxos, PBFT, Primary-Backup, Vertical Paxos, Two-Phase Commit, and Bully election: action-level implementation contracts; proof depth varies. |
-| [TLAPS-Bench](src/protocol/TLAPSBench/) | Nine models: 38/47 invariants and 9/9 liveness goals proved; 6 goals refuted and 3 unresolved. |
-
-Coverage is relative to each model's assumptions, not an end-to-end service guarantee.
-
-Tools:
-
-- [**Code generation**](transpiler/): generate executable Rust and refinement contracts from
-  supported, annotated Verus specifications; the output still needs verification.
-- [**Lion runtime**](runtime/): native Rust networking and protocol-server integration.
-- [**TLA+ to tla-rs translator**](transpiler/src/tla/): import supported TLA+ specifications as Verus
-  models; translation alone is not a proof.
-
-[*The tla-rs Book*](docs/tla-rs-book.md) documents this part: specifications, generation,
-verification, model checking, TLA+ interchange and running services (Part I), and the transpiler's
-internals and generated-code maintenance (Part II).
-
 ## Scope and limits
 
 - The proofs are about **safety**. Liveness needs a separate argument.
@@ -279,13 +245,18 @@ internals and generated-code maintenance (Part II).
 
 ## Origins
 
+This repository was `stonysystems/tla-rs` (the old address redirects here), and everything tla-rs held
+is still here and verifies in the same crate: its specifications, protocol examples, proofs and tools
+are described in the [tla-rs overview](docs/tla-rs-overview.md) and
+[*The tla-rs Book*](docs/tla-rs-book.md).
+
 ReFlex grew out of tla-rs, which brings the methodology of two verified-systems projects to Rust and
 Verus: [IronFleet](https://doi.org/10.1145/2815400.2815428)
 ([code](https://github.com/microsoft/Ironclad/tree/main/ironfleet)), whose specifications, proofs and
 runtime structure are ported to Verus, and [AutoMan](https://doi.org/10.1145/3731569.3764822)
 ([code](https://github.com/stonysystems/automan)), whose specification-to-implementation workflow is
 reimplemented as a Rust/Verus transpiler. The transpiler, the protocol examples and the C# runtime come
-from that line ([overview](docs/tla-rs-overview.md), [book](docs/tla-rs-book.md)). Parts of the native I/O, marshalling and runtime were adapted from
+from that line. Parts of the native I/O, marshalling and runtime were adapted from
 [IronKV](https://github.com/verus-lang/verified-ironkv).
 
 ## License

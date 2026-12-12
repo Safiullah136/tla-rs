@@ -50,7 +50,7 @@ OpenRaft's `RaftOR` copies. The two cannot be merged line by line, so they are k
 | `transpiler/src/modelcheck/bytecode.rs` | ReFlex's form of the same loop (both sides rewrote it equivalently) |
 | `src/generated/RSL/learner_gen.rs` | tla-rs's lemma calls (#25) |
 | `scripts/regenerate_all.sh` | both: ReFlex's split-spec inputs, tla-rs's preserved bodies (now for `RaftTla`) |
-| `README.md` | ReFlex's, with a section for tla-rs's examples and tools, and its foundations folded into Origins |
+| `README.md` | ReFlex's, with tla-rs's foundations folded into Origins; tla-rs's examples and tools are listed in `docs/tla-rs-overview.md`, which Origins points to |
 | `docs/jetpack_reference/README.md` | tla-rs's provenance paragraph above ReFlex's English text |
 
 ## 4. Generated code
