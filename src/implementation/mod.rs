@@ -8,5 +8,6 @@ pub mod Paxos;
 pub mod PrimaryBackup;
 pub mod RSL;
 pub mod Raft;
+pub mod RaftTla;
 pub mod TwoPhase;
 pub mod VerticalPaxos;

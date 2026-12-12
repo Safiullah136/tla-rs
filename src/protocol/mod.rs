@@ -1,19 +1,31 @@
 // pub mod lock;
 pub mod Jetpack; // recovery-layer single-process spec (R1 slice, Phase 51.1-51.8 + 51.13)
 pub mod ChainReplication;
+pub mod ConsensusSafety;
+pub mod Corfu;
+pub mod Gaios;
+pub mod Om;
+pub mod ReplicatedCommit;
+pub mod SpecPaxos;
+pub mod next_five_witnesses;
 pub mod EPaxos;
 pub mod Delta; // [DL0] the Delta Lake commit protocol, abstract (docs/ghost-log/delta-rs/roadmap.md)
 pub mod Kademlia; // [K0] Kademlia node spec (docs/ghost-log/libp2p/roadmap.md)
 pub mod LeaderElection;
+pub mod Mako;
+pub mod Mencius;
 pub mod PBFT;
 pub mod Paxos;
 pub mod PrimaryBackup;
 pub mod RSL;
 pub mod Raft;
+pub mod RaftTla; // tla-rs's Raft spec and proof (dynamic membership, reboots), kept apart from ours by the reflex merge (2026-12-12)
 pub mod RaftOR; // [O0] openraft's copy of the Raft spec, proof and method layer (docs/ghost-log/openraft/roadmap.md §2)
 pub mod TiKV; // [T0] the Percolator transaction spec of work/tikv-2pc (docs/ghost-log/tikv/roadmap.md)
 pub mod Timely; // [D0] Timely progress tracking (docs/ghost-log/timely/roadmap.md)
 pub mod TwoPhase;
+pub mod Tiga;
+pub mod CausalMesh;
 pub mod VerticalPaxos;
 pub mod common;
 pub mod Tcp; // [N0] Abstract RFC 9293 endpoint spec (docs/ghost-log/smoltcp/roadmap.md §3).
@@ -40,3 +52,8 @@ pub mod ghost_log_tickets_split; // path_ok = GroupValid's shapes and LogLegal (
 pub mod ghost_log_group; // [O10] one closed group appended at once (openraft's segment.rs, generic)
 pub mod ghost_log_tickets_bridge; // [O10-6] the sequential discipline as a ticket history (the bridge)
 pub mod ghost_log_tickets_env; // [T-env] one open action with the environment's stutters between its effects, over the ticket library
+// TLAPSBench has its own crate root, src/protocol/tlaps_bench_harness.rs.
+// The separate tlaps-bench.yml workflow runs it weekly or on demand with
+// scripts/verify_tlaps_bench_manual.sh (default rlimit, zero trigger notes).
+// Keep this expensive benchmark out of the main crate so PR/push CI, daily
+// verification, and the Verita entry point do not run it.

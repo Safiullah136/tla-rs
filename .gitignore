@@ -11,9 +11,12 @@ lib.pdb
 *~
 venv/
 bin/
+!runtime/lion-server/src/bin/
 doubts.txt
 .apas
 Cargo.lock
+!runtime/lion-server/Cargo.lock
+!runtime/lion-io/Cargo.lock
 # Verus/rustc build artifacts
 lib.long-type-*.txt
 rustc-ice-*.txt
@@ -79,3 +82,12 @@ third_party/delta-rs/
 scripts/bench/quinn/out/
 # Qdrant reference checkout (pinned by third_party/qdrant.lock; fetch with scripts/fetch_qdrant.sh)
 third_party/qdrant/
+
+# Native benchmark identities and logs are generated; retain compact evidence only.
+*.private.txt
+reports/benchmarks/lion-runtime/**/*
+!reports/benchmarks/lion-runtime/**/
+!reports/benchmarks/lion-runtime/**/results.csv
+!reports/benchmarks/lion-runtime/**/evidence.json
+!reports/benchmarks/lion-runtime/**/metadata.json
+!reports/benchmarks/lion-runtime/native-identity-clone-confirm/profile-steady-leader.log

@@ -216,6 +216,37 @@ Each case collects these in a `surface/` directory and an audit index. Start wit
 | [`experiments/ghost-log/`](experiments/ghost-log/) | Small focused experiments on the proof rules |
 | [`transpiler/`](transpiler/), [`csharp/`](csharp/) | The spec-to-code generator and runtime inherited from tla-rs |
 
+## tla-rs: specifications, examples and tools
+
+This repository was `stonysystems/tla-rs` (the old address redirects here). Everything tla-rs held is
+still here and verifies in the same crate: TLA-style specifications written in Verus, proofs about
+them, and code generated from them.
+
+| Example folder | Proof coverage |
+|---|---|
+| [RSL / Multi-Paxos](src/protocol/RSL/) | Protocol-behavior refinement to an abstract replicated state machine. |
+| [Raft (tla-rs)](src/protocol/RaftTla/) | Committed-log refinement, agreement, and leader uniqueness, including reboots and joint consensus. Kept apart from ReFlex's Raft spec ([`src/protocol/Raft/`](src/protocol/Raft/)), which the raft-rs, OpenRaft and Mako cases refine. |
+| [EPaxos*](src/protocol/EPaxos/star/) | Model safety, recovery, and abstract-history refinement; executable refinement remains open. |
+| [CausalMesh](src/protocol/CausalMesh/) | Two-round model: causal and session guarantees over arbitrary finite executions. |
+| [Mako-v1](src/protocol/Mako/) | Watermark safety and OCC serializability; composition is conditional and C++ refinement remains open. |
+| [Consensus studies](docs/non-bft-consensus/) | Chain Replication, Mencius, Jetpack, Om, Gaios, CORFU, Replicated Commit, and SpecPaxos: scoped safety/refinement proofs, with remaining obligations documented. |
+| [Other protocols](src/protocol/) | Paxos, PBFT, Primary-Backup, Vertical Paxos, Two-Phase Commit, and Bully election: action-level implementation contracts; proof depth varies. |
+| [TLAPS-Bench](src/protocol/TLAPSBench/) | Nine models: 38/47 invariants and 9/9 liveness goals proved; 6 goals refuted and 3 unresolved. |
+
+Coverage is relative to each model's assumptions, not an end-to-end service guarantee.
+
+Tools:
+
+- [**Code generation**](transpiler/): generate executable Rust and refinement contracts from
+  supported, annotated Verus specifications; the output still needs verification.
+- [**Lion runtime**](runtime/): native Rust networking and protocol-server integration.
+- [**TLA+ to tla-rs translator**](transpiler/src/tla/): import supported TLA+ specifications as Verus
+  models; translation alone is not a proof.
+
+[*The tla-rs Book*](docs/tla-rs-book.md) documents this part: specifications, generation,
+verification, model checking, TLA+ interchange and running services (Part I), and the transpiler's
+internals and generated-code maintenance (Part II).
+
 ## Scope and limits
 
 - The proofs are about **safety**. Liveness needs a separate argument.
@@ -248,11 +279,13 @@ Each case collects these in a `surface/` directory and an audit index. Start wit
 
 ## Origins
 
-ReFlex grew out of tla-rs, a Rust/Verus implementation of ideas from
-[IronFleet](https://github.com/microsoft/Ironclad/tree/main/ironfleet) and
-[AutoMan](https://github.com/stonysystems/automan); the spec-to-code transpiler, the protocol
-examples and the C# runtime come from that line ([overview](docs/tla-rs-overview.md),
-[book](docs/tla-rs-book.md)). Parts of the native I/O, marshalling and runtime were adapted from
+ReFlex grew out of tla-rs, which brings the methodology of two verified-systems projects to Rust and
+Verus: [IronFleet](https://doi.org/10.1145/2815400.2815428)
+([code](https://github.com/microsoft/Ironclad/tree/main/ironfleet)), whose specifications, proofs and
+runtime structure are ported to Verus, and [AutoMan](https://doi.org/10.1145/3731569.3764822)
+([code](https://github.com/stonysystems/automan)), whose specification-to-implementation workflow is
+reimplemented as a Rust/Verus transpiler. The transpiler, the protocol examples and the C# runtime come
+from that line ([overview](docs/tla-rs-overview.md), [book](docs/tla-rs-book.md)). Parts of the native I/O, marshalling and runtime were adapted from
 [IronKV](https://github.com/verus-lang/verified-ironkv).
 
 ## License

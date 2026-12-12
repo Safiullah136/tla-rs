@@ -79,13 +79,16 @@ job_lint() {
 job_verify() {
     # "Verus Verification": the pinned release, the trigger inventory and its guards, the quickstart
     local log="$out/verus-verify.log"
-    scons --verus-path="$VERUS_PINNED" --skip-dotnet --verus-extra-args="--time-expanded" 2>&1 | tee "$log" || return 1
+    scons --verus-path="$VERUS_PINNED" --verus-extra-args="--time-expanded" 2>&1 | tee "$log" || return 1
+    # "Exercise native Lion runtime" (from tla-rs, reflex merge 2026-12-12)
+    VERUS_PATH="$VERUS_PINNED" scripts/build_lion_runtime.sh --reuse-protocol --test &&
+    DURATION=2 WARMUP_SECONDS=1 scripts/integration_test_cluster.sh || return 1
     python3 scripts/trigger_inventory.py parse "$log" \
-        --label "${VERUS_VERSION} scons --skip-dotnet (triggers-mode selective)" \
+        --label "${VERUS_VERSION} scons default native (triggers-mode selective)" \
         --verus-version "${VERUS_VERSION}" --root . --allow-empty -o "$out/trigger-inventory.json" &&
     python3 scripts/trigger_inventory.py report "$out/trigger-inventory.json" -o "$out/trigger-inventory.md" &&
     python3 scripts/verus_timing.py parse "$log" \
-        --label "${VERUS_VERSION} scons --skip-dotnet" --verus-version "${VERUS_VERSION}" \
+        --label "${VERUS_VERSION} scons default native" --verus-version "${VERUS_VERSION}" \
         --allow-empty -o "$out/verus-timing.json" &&
     python3 scripts/verus_timing.py report "$out/verus-timing.json" -o "$out/verus-timing.md" || return 1
     local baseline=""
@@ -112,7 +115,7 @@ job_rolling() {
     if [ -n "$newest" ] && [ "$newest" != "$v" ]; then
         echo "WARNING: local rolling is $v; CI would resolve $newest (see memory: build a shim for it)"
     fi
-    scons --verus-path="$VERUS_ROLLING" --skip-dotnet 2>&1 | tee "$log" || return 1
+    scons --verus-path="$VERUS_ROLLING" 2>&1 | tee "$log" || return 1
     python3 scripts/trigger_inventory.py parse "$log" --label "$v rolling (triggers-mode selective)" \
         --verus-version "$v" --root . --allow-empty -o "$out/trigger-inventory-rolling.json" &&
     python3 scripts/trigger_inventory.py report "$out/trigger-inventory-rolling.json" -o "$out/trigger-inventory-rolling.md" &&
@@ -120,7 +123,9 @@ job_rolling() {
     # the audit-surface budget (A16): the surface may not grow without its index being regenerated
     scripts/locality/audit_surface_check.sh "$VERUS_ROLLING" "$out/audit-surface" 2>&1 | tee "$out/audit-surface.log" &&
     # the TiKV slice's regression harness (roadmap §5, acceptance point 3): the drivers on an in-memory engine
-    VERUS="$VERUS_ROLLING" scripts/bench/tikv/run.sh 2>&1 | tee "$out/tikv-harness.log"
+    VERUS="$VERUS_ROLLING" scripts/bench/tikv/run.sh 2>&1 | tee "$out/tikv-harness.log" &&
+    # "Verify Verita entry point" (from tla-rs, reflex merge 2026-12-12): the dylib entry point Verita builds
+    VERUS_PATH="$VERUS_ROLLING" scripts/verify_verita.sh 2>&1 | tee "$out/verus-verita.log"
 }
 
 job_mako() {

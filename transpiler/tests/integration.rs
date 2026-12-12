@@ -1274,6 +1274,53 @@ fn test_mut_self_lift_leaves_no_tuple_tail_in_rsl_output() {
         );
     }
 }
+fn merge_fresh_with_preserved_bodies(
+    repo_root: &std::path::Path,
+    fresh_output: &str,
+    checked_in_path: &std::path::Path,
+    preserve_path: &std::path::Path,
+    preserve_module: &str,
+) -> String {
+    let temp_dir = tempfile::tempdir().expect("Failed to create merge test directory");
+    let fresh_path = temp_dir.path().join("fresh.rs");
+    let merged_path = temp_dir.path().join("merged.rs");
+
+    std::fs::write(&fresh_path, fresh_output).expect("Failed to write fresh output");
+
+    let preserve_text = std::fs::read_to_string(preserve_path)
+        .expect("Failed to read generated-body preserve list");
+    let mut command = std::process::Command::new("python3");
+    command
+        .arg(repo_root.join("scripts/merge_generated.py"))
+        .arg(&fresh_path)
+        .arg(checked_in_path)
+        .arg("-o")
+        .arg(&merged_path);
+
+    for line in preserve_text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some(preserve_module) {
+            if let Some(function) = parts.next() {
+                command.arg("--preserve").arg(function);
+            }
+        }
+    }
+
+    let output = command
+        .output()
+        .expect("Failed to run generated-body merge tool");
+    assert!(
+        output.status.success(),
+        "Generated-body merge failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    std::fs::read_to_string(merged_path).expect("Failed to read merged generated output")
+}
 
 fn assert_regen_matches_checked_in(
     protocol_dir: &str, // e.g. "ChainReplication"
@@ -1324,6 +1371,18 @@ fn assert_regen_matches_checked_in(
         String::from_utf8(output.stdout).expect("Transpiler output is not valid UTF-8");
     let checked_in = std::fs::read_to_string(&checked_in_path)
         .unwrap_or_else(|e| panic!("Failed to read checked-in {}: {}", gen_file, e));
+    // The preserved-body merge belongs to tla-rs's Raft, kept as RaftTla by the reflex merge (2026-12-12).
+    let fresh_output = if protocol_dir == "RaftTla" {
+        merge_fresh_with_preserved_bodies(
+            &repo_root,
+            &fresh_output,
+            &checked_in_path,
+            &repo_root.join("scripts/raft_merge_preserve.txt"),
+            "raft-actions",
+        )
+    } else {
+        fresh_output
+    };
 
     let fresh_lines: Vec<&str> = fresh_output.trim_end().lines().collect();
     let checked_lines: Vec<&str> = checked_in.trim_end().lines().collect();
@@ -1462,6 +1521,33 @@ fn test_raft_regen_matches_checked_in() {
         "raft.automan",
         "raft_gen.rs",
     );
+}
+
+#[test]
+fn test_rafttla_regen_matches_checked_in() {
+    assert_regen_matches_checked_in(
+        "RaftTla",
+        "raft.rs",
+        "raft_transpile.toml",
+        "raft.automan",
+        "raft_gen.rs",
+    );
+}
+
+#[test]
+fn test_rafttla_message_regen_matches_checked_in() {
+    let repo_root = resolve_repo_root_for_integration();
+    let checked_in_path = repo_root.join("src/implementation/RaftTla/message.rs");
+    let fresh_output = load_and_generate_messages("../src/protocol/RaftTla/raft_transpile.toml");
+    let merged = merge_fresh_with_preserved_bodies(
+        &repo_root,
+        &fresh_output,
+        &checked_in_path,
+        &repo_root.join("scripts/raft_merge_preserve.txt"),
+        "raft-message",
+    );
+    let checked_in = std::fs::read_to_string(checked_in_path).unwrap();
+    assert_eq!(merged.trim_end(), checked_in.trim_end());
 }
 
 /// Helper: run `generate-types` and compare output against the checked-in types_gen.rs.
@@ -4558,6 +4644,147 @@ fn resolve_verus_binary() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Identity state updates must preserve the outputs that remain after the
+/// mutable receiver is removed from the functional return tuple.
+#[test]
+fn test_mut_self_noop_outputs_verify_and_execute() {
+    use std::process::Command;
+
+    let Some(verus) = resolve_verus_binary() else {
+        eprintln!("Skipping: set VERUS_PATH to verify and execute mutable no-op outputs");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("create no-op regression directory");
+    let spec = dir.path().join("noop_spec.rs");
+    let config = dir.path().join("noop.toml");
+    let generated = dir.path().join("noop_gen.rs");
+    let main = dir.path().join("main.rs");
+    let binary = dir.path().join("noop");
+    std::fs::write(
+        &spec,
+        r#"use vstd::prelude::*;
+verus! {
+pub struct LState { pub value: Seq<u64>, pub epoch: int }
+pub struct LMessage { pub value: int }
+
+// @automan predicate(s: in, s_: out, sent: out)
+pub open spec fn LNoop(s: LState, s_: LState, sent: Seq<LMessage>) -> bool {
+    &&& s_ == LState { value: s.value, epoch: s.epoch }
+    &&& sent == seq![LMessage { value: 7 }]
+}
+
+// @automan predicate(s: in, s_: out, sent: out, tag: out)
+pub open spec fn LNoopMany(s: LState, s_: LState, sent: Seq<LMessage>, tag: u64) -> bool {
+    &&& s_ == LState { value: s.value, epoch: s.epoch }
+    &&& sent == seq![LMessage { value: 8 }]
+    &&& tag == 11
+}
+
+// @automan predicate(s: in, s_: out)
+pub open spec fn LNoopUnit(s: LState, s_: LState) -> bool {
+    s_ == LState { value: s.value, epoch: s.epoch }
+}
+
+// @automan predicate(s: in, s_: out)
+pub open spec fn LReplace(s: LState, s_: LState) -> bool {
+    s_ == LState { value: s.value, epoch: 9 }
+}
+}
+"#,
+    )
+    .expect("write no-op spec");
+    std::fs::write(
+        &config,
+        r#"mut_self_types = ["CState"]
+[naming]
+spec_prefix = "L"
+exec_prefix = "C"
+int_type = "i64"
+nat_type = "u64"
+[remapping]
+LState = "CState"
+LMessage = "CMessage"
+[output]
+generate_inline_types = true
+generate_proofs = true
+custom_imports = ["use vstd::prelude::*;", "use crate::noop_spec::*;"]
+"#,
+    )
+    .expect("write no-op config");
+    let output = Command::new(env!("CARGO_BIN_EXE_verus-transpile"))
+        .arg("--input")
+        .arg(&spec)
+        .arg("--config")
+        .arg(&config)
+        .arg("--output")
+        .arg(&generated)
+        .output()
+        .expect("run transpiler for no-op outputs");
+    assert!(
+        output.status.success(),
+        "no-op generation failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    std::fs::write(
+        &main,
+        r#"#![allow(non_snake_case)]
+#![verifier::deprecated_postcondition_mut_ref_style(true)]
+mod noop_spec;
+mod noop_gen;
+use noop_gen::CState;
+
+fn main() {
+    for initial in [vec![], vec![3u64, 5, 3]] {
+        let mut state = CState { value: initial.clone(), epoch: 2 };
+        let sent = state.CNoop();
+        assert_eq!(state.value, initial);
+        assert_eq!(state.epoch, 2);
+        assert_eq!(sent.iter().map(|message| message.value).collect::<Vec<_>>(), vec![7]);
+
+        let (sent, tag) = state.CNoopMany();
+        assert_eq!(state.value, initial);
+        assert_eq!(state.epoch, 2);
+        assert_eq!(sent.iter().map(|message| message.value).collect::<Vec<_>>(), vec![8]);
+        assert_eq!(tag, 11);
+
+        let (): () = state.CNoopUnit();
+        assert_eq!(state.value, initial);
+        assert_eq!(state.epoch, 2);
+
+        let (): () = state.CReplace();
+        assert_eq!(state.value, initial);
+        assert_eq!(state.epoch, 9);
+    }
+}
+"#,
+    )
+    .expect("write no-op execution harness");
+    let output = Command::new(verus)
+        .arg("--compile")
+        .arg(&main)
+        .arg("-o")
+        .arg(&binary)
+        .current_dir(dir.path())
+        .output()
+        .expect("verify and compile no-op outputs");
+    assert!(
+        output.status.success(),
+        "no-op verification/compilation failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let output = Command::new(binary)
+        .output()
+        .expect("execute generated no-op actions");
+    assert!(
+        output.status.success(),
+        "no-op actions changed state or returned incorrect outputs:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
 fn first_verus_error_code(stderr: &str) -> Option<&str> {
     for line in stderr.lines() {
         if let Some(idx) = line.find("error[E") {
@@ -5075,6 +5302,7 @@ fn test_generate_messages_paxos() {
         enum_name: "PaxosMessage".to_string(),
         import_path: "crate::common::framework::protocol_trait::ProtocolMessage".to_string(),
         doc_comment: String::new(),
+        extra_imports: vec![],
         variants: vec![
             verus_transpiler::MessageVariant {
                 name: "Prepare".to_string(),
@@ -5348,21 +5576,19 @@ fn run_roundtrip_test(toml_path: &str) {
             for (fi, field) in variant.fields.iter().enumerate() {
                 let fname = &field[0];
                 let ftype = &field[1];
-                let val = if ftype == "bool" {
-                    if fi % 2 == 0 {
-                        "true"
-                    } else {
-                        "false"
-                    }
-                } else {
-                    // Use i*100 + fi to get unique non-zero values
-                    &format!("{}u64", i * 100 + fi + 1)
-                };
-                // Need to own the string for bool case
                 let val_owned = if ftype == "bool" {
-                    val.to_string()
-                } else {
+                    if fi % 2 == 0 {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    }
+                } else if ftype == "u64" {
+                    // Use i*100 + fi to get unique non-zero values
                     format!("{}u64", i * 100 + fi + 1)
+                } else {
+                    // Custom type: construct through the same From<u64> the
+                    // generated deserializer uses.
+                    format!("<{}>::from({}u64)", ftype, i * 100 + fi + 1)
                 };
                 field_inits.push(format!("{}: {}", fname, val_owned));
             }
@@ -5412,15 +5638,35 @@ fn run_roundtrip_test(toml_path: &str) {
         enum_name
     ));
 
-    // Remove the ProtocolMessage import and inner doc comments from generated code
+    // Remove all crate-path imports (the trait import plus any
+    // extra_imports for custom field types) and inner doc comments; the
+    // standalone unit provides its own trait and type stubs.
     let cleaned_code: String = generated_code
         .lines()
-        .filter(|line| {
-            !line.starts_with("use crate::common::framework::protocol_trait::ProtocolMessage;")
-                && !line.starts_with("//!")
-        })
+        .filter(|line| !line.starts_with("use crate::") && !line.starts_with("//!"))
         .collect::<Vec<_>>()
         .join("\n");
+
+    // Stub every custom field type: a u64 newtype with the same From
+    // conversions the real type provides. The harness needs no knowledge of
+    // the real variants — the wire format is u64 either way.
+    let mut custom_types: Vec<&str> = msg_config
+        .variants
+        .iter()
+        .flat_map(|v| v.fields.iter())
+        .map(|f| f[1].as_str())
+        .filter(|t| *t != "u64" && *t != "bool")
+        .collect();
+    custom_types.sort_unstable();
+    custom_types.dedup();
+    let mut type_stubs = String::new();
+    for ty in &custom_types {
+        type_stubs.push_str(&format!(
+            "#[derive(Clone)]\npub struct {ty}(u64);\n\
+             impl From<u64> for {ty} {{ fn from(v: u64) -> Self {{ {ty}(v) }} }}\n\
+             impl From<&{ty}> for u64 {{ fn from(t: &{ty}) -> u64 {{ t.0 }} }}\n"
+        ));
+    }
 
     let test_program = format!(
         r#"// Auto-generated round-trip test
@@ -5430,13 +5676,14 @@ trait ProtocolMessage: Sized {{
 }}
 
 {}
+{}
 
 fn main() {{
 {}
     println!("All round-trip tests passed for {}");
 }}
 "#,
-        cleaned_code, test_body, enum_name,
+        type_stubs, cleaned_code, test_body, enum_name,
     );
 
     // Write to temp file, compile, and run
@@ -5614,8 +5861,11 @@ fn test_analyze_lnext_leader_election() {
 #[test]
 fn test_analyze_lnext_raft() {
     let config = analyze_lnext("../src/protocol/Raft/raft.rs");
-    // Phase 27.4: LNext now uses 5 composite branches
-    assert_eq!(config.actions.len(), 5, "Raft has 5 composite actions");
+    // Membership change (PR #2) added LAppendConfigurationEntry as a sixth
+    // spec-level branch; the executable scheduler still covers five (the
+    // TOML pins action_count = 5 until native Configuration serialization
+    // exists), but this analysis reads the spec.
+    assert_eq!(config.actions.len(), 6, "Raft has 6 composite actions");
     let names: Vec<&str> = config
         .actions
         .iter()
@@ -5626,6 +5876,7 @@ fn test_analyze_lnext_raft() {
     assert!(names.contains(&"LSendAppendEntriesStrict"));
     assert!(names.contains(&"LHandleMessage"));
     assert!(names.contains(&"LTryAdvanceCommitIndex"));
+    assert!(names.contains(&"LAppendConfigurationEntry"));
 }
 
 #[test]
@@ -6648,6 +6899,24 @@ fn compile_scaffold(toml_path: &str, protocol: &str) {
         .expect("load toml");
     let msg = config.messages.as_ref().expect("messages");
     let msg_enum = msg.enum_name.clone();
+    // Unit stubs for custom message field types (e.g. CLogValue): the
+    // scaffold only needs the names to resolve, not the real shapes.
+    let mut scaffold_custom: Vec<&str> = msg
+        .variants
+        .iter()
+        .flat_map(|v| v.fields.iter())
+        .filter(|f| f.len() >= 2)
+        .map(|f| f[1].as_str())
+        .filter(|t| *t != "u64" && *t != "bool")
+        .collect();
+    scaffold_custom.sort_unstable();
+    scaffold_custom.dedup();
+    let custom_type_stubs = scaffold_custom
+        .iter()
+        .map(|ty| format!("pub struct {};", ty))
+        .collect::<Vec<_>>()
+        .join("\n                ");
+
     let msg_variants = msg
         .variants
         .iter()
@@ -6777,6 +7046,7 @@ pub mod crate_stub {{
             pub mod {gen_module} {{
                 pub struct CConstants;
                 impl Default for CConstants {{ fn default() -> Self {{ CConstants }} }}
+                {custom_type_stubs}
                 {cstate_def}
                 {cstate_init}
             }}
@@ -6788,6 +7058,7 @@ pub mod crate_stub {{
     pub mod implementation {{
         pub mod {protocol} {{
             pub mod message {{
+                use super::super::super::generated::{protocol}::types_gen::*;
                 pub enum {msg_enum} {{
                     {msg_variants}
                 }}
@@ -6800,6 +7071,7 @@ pub mod crate_stub {{
         gen_module = format!("{}_gen", protocol.to_lowercase()),
         msg_enum = msg_enum,
         msg_variants = msg_variants,
+        custom_type_stubs = custom_type_stubs,
         cstate_def = cstate_def,
         cstate_init = cstate_init,
     );
@@ -18019,7 +18291,9 @@ fn test_impl_files_size_after_stripping() {
     let files_and_max_lines = [
         ("../src/implementation/RSL/acceptorimpl.rs", 200),
         ("../src/implementation/RSL/ExecutorImpl.rs", 350),
-        ("../src/implementation/RSL/ElectionImpl.rs", 300),
+        // 350: hash-table well-formedness (verus#3494) and CRequestHeader's
+        // key laws (tla-rs#17) added spec and proof code, not dead code.
+        ("../src/implementation/RSL/ElectionImpl.rs", 350),
         ("../src/implementation/RSL/ProposerImpl.rs", 700),
     ];
 

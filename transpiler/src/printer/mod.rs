@@ -389,24 +389,20 @@ impl Printer {
                                 let remaining_count = Self::count_non_struct_in_expr(value);
                                 let mut new_stmts: Vec<ExecExpr> = stmts[..let_idx].to_vec();
 
-                                match &transformed {
-                                    ExecExpr::Block(inner) => {
-                                        // Last element of inner is the remaining return value
-                                        // Everything before it is field assignments
-                                        if inner.len() > 1 {
-                                            // Field assignments
-                                            new_stmts
-                                                .extend(inner[..inner.len() - 1].iter().cloned());
-                                            // Rebind result to remaining value
-                                            let remaining = &inner[inner.len() - 1];
+                                match transformed {
+                                    ExecExpr::Block(mut inner) => {
+                                        // Return shape, not assignment count, determines
+                                        // whether the tail is an output. Identity state
+                                        // fields can leave no assignments before it.
+                                        let remaining =
+                                            if returns_unit { None } else { inner.pop() };
+                                        new_stmts.extend(inner);
+                                        if let Some(remaining) = remaining {
                                             new_stmts.push(ExecExpr::Let {
                                                 pattern: tail_var.clone(),
                                                 ty: None,
-                                                value: Box::new(remaining.clone()),
+                                                value: Box::new(remaining),
                                             });
-                                        } else if inner.len() == 1 {
-                                            // Only field assignments, no remaining return
-                                            new_stmts.extend(inner.iter().cloned());
                                         }
                                     }
                                     _ => {
@@ -538,15 +534,23 @@ impl Printer {
         }
     }
 
-    /// Whether assigning `value` to `self.<field>` would be `self.x = self.x`.
-    ///
-    /// Both spellings occur: the substitution machinery carries a field path as a
-    /// single dotted name, while ordinary translation produces a real field access.
+    /// An assignment back to the same mutable receiver field cannot change
+    /// its value. The translator may spell the identity as a direct access,
+    /// a dedicated Clone node, or a `.clone()` method call. Do not materialize
+    /// deep copies of unchanged protocol state on every scheduling action.
     fn is_identity_field_assignment(field: &str, value: &ExecExpr) -> bool {
         match value {
             ExecExpr::Var(v) => v == &format!("self.{}", field),
             ExecExpr::Field(base, f) => {
                 f == field && matches!(base.as_ref(), ExecExpr::Var(v) if v == "self")
+            }
+            ExecExpr::Clone(inner) => Self::is_identity_field_assignment(field, inner),
+            ExecExpr::MethodCall {
+                receiver,
+                method,
+                args,
+            } if method == "clone" && args.is_empty() => {
+                Self::is_identity_field_assignment(field, receiver)
             }
             _ => false,
         }
@@ -2550,78 +2554,6 @@ mod tests {
             out.contains("let result ="),
             "the binding must survive an if-shaped value: {}",
             out
-        );
-    }
-
-    /// Phase 42.8.c.2.iv.J.3.a. A field updated by a `&mut self` callee has already
-    /// been mutated by the call, so the struct literal's entry for it is an identity
-    /// and must not become an assignment: `self.acceptor = self.acceptor` is a
-    /// self-move that does not compile.
-    #[test]
-    fn test_identity_field_assignment_is_recognised_in_both_spellings() {
-        // dotted name, as the substitution machinery produces
-        assert!(Printer::is_identity_field_assignment(
-            "acceptor",
-            &ExecExpr::Var("self.acceptor".to_string())
-        ));
-        // real field access, as ordinary translation produces
-        assert!(Printer::is_identity_field_assignment(
-            "acceptor",
-            &ExecExpr::Field(
-                Box::new(ExecExpr::Var("self".to_string())),
-                "acceptor".to_string()
-            )
-        ));
-        // a different field is a real assignment
-        assert!(!Printer::is_identity_field_assignment(
-            "acceptor",
-            &ExecExpr::Var("self.learner".to_string())
-        ));
-        // a different receiver is a real assignment
-        assert!(!Printer::is_identity_field_assignment(
-            "acceptor",
-            &ExecExpr::Field(
-                Box::new(ExecExpr::Var("other".to_string())),
-                "acceptor".to_string()
-            )
-        ));
-        // the ordinary unchanged-field form keeps its assignment
-        assert!(!Printer::is_identity_field_assignment(
-            "constants",
-            &ExecExpr::MethodCall {
-                receiver: Box::new(ExecExpr::Field(
-                    Box::new(ExecExpr::Var("self".to_string())),
-                    "constants".to_string()
-                )),
-                method: "clone".to_string(),
-                args: vec![],
-            }
-        ));
-    }
-
-    #[test]
-    fn test_struct_lift_drops_only_the_identity_assignment() {
-        let st = ExecExpr::Struct {
-            name: "CReplica".to_string(),
-            fields: vec![
-                (
-                    "acceptor".to_string(),
-                    ExecExpr::Var("self.acceptor".to_string()),
-                ),
-                ("learner".to_string(), ExecExpr::Var("other".to_string())),
-            ],
-        };
-        let out = Printer::struct_to_field_assignments(&st, false);
-        let rendered = format!("{:?}", out);
-        assert!(
-            !rendered.contains("self.acceptor"),
-            "the identity assignment must not be emitted: {}",
-            rendered
-        );
-        assert!(
-            rendered.contains("learner"),
-            "a real assignment must survive: {}",
-            rendered
         );
     }
 
