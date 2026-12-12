@@ -10,7 +10,9 @@
 
 ## Demo
 
-[Watch ReFlex find a real bug in OpenRaft](https://reflex-prover.github.io/#demo). In an unedited
+[![A Claude Code session in which ReFlex verifies OpenRaft's replication stream and finds a bug](docs/assets/openraft-demo.gif)](https://reflex-prover.github.io/#demo)
+
+ReFlex finds a real bug in OpenRaft ([full-size player](https://reflex-prover.github.io/#demo)). In an unedited
 Claude Code session, ReFlex is asked to verify OpenRaft's replication stream. Verus rejects the
 proof; the cause is a race in OpenRaft
 ([#2245](https://github.com/databendlabs/openraft/issues/2245)) that could make a follower apply an
