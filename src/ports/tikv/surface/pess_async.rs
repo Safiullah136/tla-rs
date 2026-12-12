@@ -872,7 +872,37 @@ proof fn lemma_pa_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms
         && (s0.pushed.dom().contains(t2) ==> s2.pushed[t2] == s0.pushed[t2]) by {
         assert(s.pushed.dom().contains(t2) == s0.pushed.dom().contains(t2));
     }
-    assert(pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j));
+    lemma_pa_chain_inv_intro(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j, l2, t);
+}
+
+/// `pa_chain_inv` from its clauses, in a context of its own: with every clause proved, the conjunction still failed in
+/// `lemma_pa_step_async`'s context once the tla-rs merge reordered the crate's axioms (2026-12-12).
+proof fn lemma_pa_chain_inv_intro(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int, l2: Seq<Entry>, t: int)
+    requires
+        l2 == pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+        t == start_ts.0 as int,
+        log_inv(cfg, i, l2) && fully_closed(l2) && extends(log, l2),
+        couple(cfg, i, async_view(v, ms, fb, states, j), replay(l2)),
+        view_ok(async_view(v, ms, fb, states, j)),
+        store_facts(cfg, i, replay(l2)),
+        forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@),
+        replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence,
+        replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth,
+        replay(l2).decided == replay(log).decided,
+        replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads,
+        forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+            && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]),
+        async_framed(log, l2, ms, fb, j),
+        forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] pa_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+            replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+            && replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int,
+        forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] pa_classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+            replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+            && !replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)),
+        fb < ms.len() ==> pa_fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t),
+    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+{
 }
 
 /// [T4d-3b] A step that wrote a two-phase record (after the fallback).

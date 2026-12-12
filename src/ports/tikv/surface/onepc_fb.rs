@@ -829,6 +829,9 @@ pub proof fn lemma_onepc_fb_fstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
             assert(!seg_among(cfg, t, b, n, kb2)) by {
                 if seg_among(cfg, t, b, n, kb2) { let y = choose|y: int| 0 <= y < n && fb_seg(cfg, t, #[trigger] b[y]) && b[y]->Put_1.0@ == kb2; assert(seg_among(cfg, t, b, n + 1, kb2)); }
             }
+            // the two halves stated one by one (the conjunction alone failed once the tla-rs merge reordered the crate's axioms, 2026-12-12)
+            assert(w_.lock.dom().contains(kb2) == w1.lock.dom().contains(kb2));
+            assert(w1.lock.dom().contains(kb2) ==> w_.lock[kb2] == w1.lock[kb2]);
         }
         assert forall|y: int| 0 <= y < n + 1 && fb_seg(cfg, t, #[trigger] b[y]) implies w_.lock.dom().contains(b[y]->Put_1.0@) && w_.lock[b[y]->Put_1.0@] == b[y]->Put_2@ by {
             if y < n { assert(is_lock_put(b[y]) && is_lock_put(b[n])); assert(b[y]->Put_1.0@ != kb); }
@@ -839,7 +842,16 @@ pub proof fn lemma_onepc_fb_fstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
     let l2n = fb_log(cfg, prim_log(cfg, log, b, start_ts.0 as int), b, start_ts.0 as int, n + 1);
     assert forall|t2: int| t2 != start_ts.0 as int implies (#[trigger] replay(l2n).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
         && (replay(log).pushed.dom().contains(t2) ==> replay(l2n).pushed[t2] == replay(log).pushed[t2]) by {}
-    assert(crate::ports::tikv::surface::onepc::pinv_pushed(replay(log), replay(l2n), start_ts.0 as int));
+    lemma_pinv_pushed_intro(replay(log), replay(l2n), start_ts.0 as int);
+}
+
+/// `pinv_pushed` from its body, in a context of its own: with the body proved just above, the predicate still failed in
+/// `lemma_onepc_fb_fstep`'s context once the tla-rs merge reordered the crate's axioms (2026-12-12).
+proof fn lemma_pinv_pushed_intro(s0: Proj, s: Proj, t: int)
+    requires forall|t2: int| t2 != t ==> (#[trigger] s.pushed.dom().contains(t2) == s0.pushed.dom().contains(t2))
+        && (s0.pushed.dom().contains(t2) ==> s.pushed[t2] == s0.pushed[t2]),
+    ensures pinv_pushed(s0, s, t),
+{
 }
 
 /// The fold.
