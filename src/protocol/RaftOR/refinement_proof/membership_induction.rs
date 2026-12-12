@@ -2137,6 +2137,7 @@ verus! {
     /// certified already; one it commits past now is certified now; one it
     /// had committed before its own first commit was certified by the earlier
     /// term that made that commit.
+    #[verifier::rlimit(40)] // at the default limit in the single-crate run but over it in the merged crate (2026-12-12)
     proof fn lemma_term_conf_certs_commit_exists_own(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
         requires
             election_inv(ds),   // [S9]

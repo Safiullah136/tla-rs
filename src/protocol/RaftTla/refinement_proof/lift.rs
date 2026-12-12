@@ -536,6 +536,7 @@ verus! {
         }
     }
 
+    #[verifier::rlimit(40)] // at the default limit in the single-crate run but over it in the merged crate (2026-12-12)
     proof fn lemma_lift_prefix(rb: RaftRawBehavior, n: int) -> (b: RaftBehavior)
         requires
             IsValidRawBehavior(rb),
