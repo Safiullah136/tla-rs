@@ -8,6 +8,14 @@
 [Quick start](docs/quickstart.md) ·
 [Documentation](docs/overview.md)
 
+ReFlex proves that an existing Rust implementation follows its protocol specification, so the code
+inherits the specification's safety properties. The proofs are written in
+[Verus](https://github.com/verus-lang/verus) and checked by machine. The code is ported, not rewritten:
+its functions, data structures and I/O schedule stay as upstream wrote them.
+
+An AI agent does the proof work. You name the system and the property; the agent writes the
+specification and the proof; the verifier rejects anything that does not hold.
+
 ## Demo
 
 [![A Claude Code session in which ReFlex verifies OpenRaft's replication stream and finds a bug](docs/assets/openraft-demo.gif)](https://reflex-prover.github.io/#demo)
@@ -17,16 +25,6 @@ Claude Code session, ReFlex is asked to verify OpenRaft's replication stream. Ve
 proof; the cause is a race in OpenRaft
 ([#2245](https://github.com/databendlabs/openraft/issues/2245)) that could make a follower apply an
 entry the cluster had overwritten. The session fixes the code and proves the fix.
-
-## What it is
-
-ReFlex proves that an existing Rust implementation follows its protocol specification, so the code
-inherits the specification's safety properties. The proofs are written in
-[Verus](https://github.com/verus-lang/verus) and checked by machine. The code is ported, not rewritten:
-its functions, data structures and I/O schedule stay as upstream wrote them.
-
-An AI agent does the proof work. You name the system and the property; the agent writes the
-specification and the proof; the verifier rejects anything that does not hold.
 
 ## Results
 
