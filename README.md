@@ -92,7 +92,7 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
 
 ## Learn More
 
-- Our [paper](https://reflex-prover.github.io/assets/paper/reflex.pdf) documents the approach.
+- [Our paper](https://reflex-prover.github.io/assets/paper/reflex.pdf) documents the approach.
 - [Overview](docs/overview.md) explains how ReFlex works, what you need to review, and what
   the proofs do not cover.
 - [Verification Guide](docs/ghost-log/verification-guide.md) and
