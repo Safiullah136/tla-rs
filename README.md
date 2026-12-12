@@ -84,12 +84,12 @@ with any bugs you found.
 
 ### Feeling lucky?
 
-Clone this repository, open it in a coding agent (Claude Code, Codex or similar), and give it this
-prompt:
+Give this prompt to a coding agent (Claude Code, Codex or similar):
 
 ```text
-Verify <component> of <my system's repository URL> with ReFlex.
-Follow docs/ghost-log/agent-playbook.md phase by phase.
+Clone https://github.com/reflex-prover/reflex and read docs/ghost-log/agent-playbook.md in it.
+Then follow the playbook phase by phase to verify <component> of <my system's repository URL>
+with ReFlex.
 ```
 
 The [quick start](docs/quickstart.md#verify-your-own-system-with-an-ai-agent) has a longer prompt
