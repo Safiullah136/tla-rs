@@ -12,6 +12,8 @@ pub mod ghost_log_compose;
 pub mod ghost_log_node; // [A21] the permission, read by the handle
 #[path = "../../../../src/protocol/ghost_log_handle.rs"]
 pub mod ghost_log_handle; // [A21] the ghost resources' handles (the port's log and I/O record)
+#[path = "../../../../src/protocol/ghost_log_stepwise.rs"]
+pub mod ghost_log_stepwise; // whole closed segments recorded event by event, each under its permission
 #[path = "../../../../src/protocol/ghost_log_io.rs"]
 pub mod ghost_log_io; // [TIO] the I/O records
 #[path = "../../../../src/protocol/ghost_log_run.rs"]

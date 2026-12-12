@@ -76,7 +76,7 @@ pub use facade::*;
 """
 
 PROTOCOL_MODS = ["ghost_log_core", "ghost_log_certs", "ghost_log_wire", "ghost_log_outputs", "ghost_log_local",
-                 "ghost_log_node", "ghost_log_handle", "ghost_log_segs", "ghost_log_compose", "ghost_log_run", "ghost_log_bind",
+                 "ghost_log_node", "ghost_log_handle", "ghost_log_stepwise", "ghost_log_segs", "ghost_log_compose", "ghost_log_run", "ghost_log_bind",
                  "ghost_log_defer", "ghost_log_tickets", "ghost_log_group", "ghost_log_tickets_bridge"]
 
 
