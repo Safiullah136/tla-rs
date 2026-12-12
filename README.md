@@ -35,8 +35,7 @@ We used ReFlex to verify six open-source projects (see Verified Systems).
 We keep a [list of verified systems](docs/verified-systems.md#add-your-system), together
 with the bugs ReFlex found.
 
-If you use ReFlex to verify your systems, let us know! We would love to hear your experience 
-and help the best we can.
+If you use ReFlex to verify your systems, let us know! We would love to help and hear your experience!
 
 ## Demo
 
