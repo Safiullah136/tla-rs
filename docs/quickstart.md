@@ -33,11 +33,11 @@ export VERUS_BIN="$HOME/verus-x86-linux/verus"
 
 This takes a few minutes, most of which Verus spends loading the crate.
 
-**2. Check one case's top theorem** (delta-rs):
+**2. Check one case's top theorem** (OpenRaft, about nine minutes):
 
 ```bash
-"$VERUS_BIN" --crate-type=dylib src/lib.rs --verify-module ports::deltars::coupling::dist_bridge
-# verification results:: 13 verified, 0 errors
+"$VERUS_BIN" --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
+# verification results:: 39 verified, 0 errors
 ```
 
 **3. Check everything** (the library, every spec and safety proof, every case):

@@ -7,8 +7,8 @@ We welcome pull requests, including fixes, new library lemmas and new verified s
 If you verified a system with ReFlex, send a pull request that adds it. A case is complete when its top
 theorem `theorem_exec_<case>` verifies, the whole crate verifies with 0 errors, its negative controls
 are all rejected, and its documents state the scope and the trusted contracts
-([what a finished case contains](docs/ghost-log/verification-guide.md)). Add a row for it to the
-table of verified systems in the [README](README.md).
+([what a finished case contains](docs/ghost-log/verification-guide.md)). Add it, and the bugs you
+found, to the [list of verified systems](docs/verified-systems.md#add-your-system).
 
 ## Ground rules
 
