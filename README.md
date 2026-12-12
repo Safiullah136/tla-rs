@@ -8,6 +8,16 @@
 [Quick start](docs/quickstart.md) ·
 [Documentation](docs/overview.md)
 
+## Demo
+
+[Watch ReFlex find a real bug in OpenRaft](https://reflex-prover.github.io/#demo). In an unedited
+Claude Code session, ReFlex is asked to verify OpenRaft's replication stream. Verus rejects the
+proof; the cause is a race in OpenRaft
+([#2245](https://github.com/databendlabs/openraft/issues/2245)) that could make a follower apply an
+entry the cluster had overwritten. The session fixes the code and proves the fix.
+
+## What it is
+
 ReFlex proves that an existing Rust implementation follows its protocol specification, so the code
 inherits the specification's safety properties. The proofs are written in
 [Verus](https://github.com/verus-lang/verus) and checked by machine. The code is ported, not rewritten:
@@ -26,14 +36,6 @@ Reported in the paper, over six production systems:
 | **1 person, 1 Claude subscription** | verified all six systems, in 8 to 42 hours each |
 | **≤ 2.2% of the proof needs a human** | agents write the rest; people review where the proof meets real I/O |
 | **86–93% of the original code kept verbatim** | and the verified systems perform comparably to the originals |
-
-## Demo
-
-[Watch ReFlex find a real bug in OpenRaft](https://reflex-prover.github.io/#demo). In an unedited
-Claude Code session, ReFlex is asked to verify OpenRaft's replication stream. Verus rejects the
-proof; the cause is a race in OpenRaft
-([#2245](https://github.com/databendlabs/openraft/issues/2245)) that could make a follower apply an
-entry the cluster had overwritten. The session fixes the code and proves the fix.
 
 ## Verified systems
 
