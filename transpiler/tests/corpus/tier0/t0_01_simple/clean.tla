@@ -1,7 +1,7 @@
 ----------------------------- MODULE SimpleClean -----------------------------
 (***************************************************************************)
 (* Lamport's TeachingConcurrency "Simple", rewritten into the clean subset  *)
-(* (C1-C5) defined in docs/clean_tla_subset.md.                            *)
+(* (C1-C5) defined in docs/dev/clean_tla_subset.md.                            *)
 (*                                                                         *)
 (* The original's whole content is one instantaneous cross-node read:       *)
 (*                                                                         *)

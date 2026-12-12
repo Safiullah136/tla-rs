@@ -447,7 +447,7 @@ constructing inductive invariants and carrying 8 ghost history variables.
 The composite (transpiled) spec stays a "single-term fragment": `LHandleMessage` ignores `entry_term`,
 and the oracle lemmas restrict AppendEntries to `entry_term == term` and AppendResponse to
 `term == current_term`. Model-checking baseline: Raft's first blocker is now the expansion of the
-message domain (the 8-field AppendEntries); `docs/model_checker_status.md` and the fixtures are in
+message domain (the 8-field AppendEntries); `docs/dev/model_checker_status.md` and the fixtures are in
 sync.
 
 ## 6. Remaining gaps

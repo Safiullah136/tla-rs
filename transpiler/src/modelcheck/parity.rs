@@ -2,7 +2,7 @@
 //!
 //! Exports the explored state graph as sorted JSON Lines (`.jsonl`)
 //! following the canonical normalization schema defined in
-//! `docs/cross-engine-state-normalization.md`.
+//! `docs/dev/cross-engine-state-normalization.md`.
 
 use crate::modelcheck::graph::ExploredGraphIndex;
 use crate::modelcheck::value::RuntimeValue;

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Verify that all model-check JSON artifact paths referenced by
-# docs/model_checker_status.md exist on disk.
+# docs/dev/model_checker_status.md exist on disk.
 #
 # Usage:
 #   ./scripts/verify_model_check_evidence_paths.sh
-#   STATUS_DOC=docs/model_checker_status.md ./scripts/verify_model_check_evidence_paths.sh
+#   STATUS_DOC=docs/dev/model_checker_status.md ./scripts/verify_model_check_evidence_paths.sh
 
 set -euo pipefail
 

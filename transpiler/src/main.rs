@@ -6279,7 +6279,7 @@ fn handle_command(command: &Commands, cli: &Cli) -> Result<()> {
 
             if *json {
                 println!("{}", report_to_json(&report));
-                // The exit code is the contract (docs/clean_tla_subset.md:
+                // The exit code is the contract (docs/dev/clean_tla_subset.md:
                 // "Exit 0 when the module is in the subset, non-zero
                 // otherwise"), and `--json` changes the *output format*, not
                 // the verdict. Exiting 0 here made every dirty spec look clean
@@ -6592,7 +6592,7 @@ fn handle_command(command: &Commands, cli: &Cli) -> Result<()> {
             // is the original path. The clean-subset projection is the Phase 52
             // path: it takes a spec that is *already* in the subset and
             // projects it onto one node, which is what makes it work on specs
-            // from the wild -- see docs/clean_tla_translator_evidence.md.
+            // from the wild -- see docs/dev/clean_tla_translator_evidence.md.
             let verus_spec_code = if *clean_subset {
                 use verus_transpiler::tla::{emit, project};
                 if cli.verbose {

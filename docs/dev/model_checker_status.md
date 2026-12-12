@@ -147,7 +147,7 @@ Paxos safety-invariant run additionally enforces: three configured/resolved in-s
 ### 3.3 Differential source-first vs wrapper outcomes
 
 - `test_model_check_differential_vs_tlc_wrapper_outcomes_shared_small_models` checks qualitative agreement for shared small models (TwoPhase, LeaderElection, PrimaryBackup, Paxos) and now enforces all three evidence anchors per case:
-  - TLC qualitative outcome row in `docs/conversion-testing-guide.md` (`PASS`/`PARTIAL`)
+  - TLC qualitative outcome row in `docs/dev/conversion-testing-guide.md` (`PASS`/`PARTIAL`)
   - checked-in wrapper fixtures in `transpiler/tests/mc_wrapper_fixtures/` (`*.golden.tla` + `*.golden.cfg`) with module/source-module structure checks
   - checked-in source-first artifact parity against `reports/model_check/{twophase,leaderelection,primarybackup,paxos}_small.json` for stable fields (`result`, `search.state_dedup`, `summary.states/transitions/depth`)
 
@@ -283,7 +283,7 @@ Full mapping details are in the benchmark comparison report.
 
 The canonical normalization schema for comparing reachable state sets
 between source-first and TLC is defined in
-[`docs/cross-engine-state-normalization.md`](cross-engine-state-normalization.md).
+[`docs/dev/cross-engine-state-normalization.md`](cross-engine-state-normalization.md).
 
 Key design decisions:
 - **Projection**: both engines project to protocol state only (`LState`
@@ -333,9 +333,9 @@ parity harness. All results use exact mode (`state_dedup=canonical`).
   (TwoPhase + PrimaryBackup + LeaderElection checked in)
 - Diff tool: `scripts/diff_parity_states.py` + `scripts/diff_tlc_vs_source_first_states.sh`
 - TLC dump parser: `scripts/tlc_dump_to_parity_jsonl.py`
-- Normalization schema: `docs/cross-engine-state-normalization.md`
+- Normalization schema: `docs/dev/cross-engine-state-normalization.md`
 - Regression tests: `transpiler/tests/parity_regression_test.rs` (11 tests)
-- Detailed mismatch analysis: `docs/phase36-parity-mismatch-analysis.md`
+- Detailed mismatch analysis: `docs/dev/phase36-parity-mismatch-analysis.md`
 
 #### Performance improvement (Phase 36.3.4)
 

@@ -1,6 +1,6 @@
 # EPaxos* model safety and recovery proof
 
-The model in [`src/protocol/EPaxos/star/`](../src/protocol/EPaxos/star/)
+The model in [`src/protocol/EPaxos/star/`](../../src/protocol/EPaxos/star/)
 proves distributed safety for a baseline EPaxos* variant with durable records
 and a volatile-state reboot action. It covers arbitrary finite protocol traces,
 including interleaved fast and slow decisions, recovery, message replay, and
@@ -13,8 +13,8 @@ Connecting executable code to the corrected specification remains future work.
 
 ## Proven properties
 
-The public entry points are in [`safety.rs`](../src/protocol/EPaxos/star/safety.rs)
-and [`refinement.rs`](../src/protocol/EPaxos/star/refinement.rs).
+The public entry points are in [`safety.rs`](../../src/protocol/EPaxos/star/safety.rs)
+and [`refinement.rs`](../../src/protocol/EPaxos/star/refinement.rs).
 
 | Property | Statement and entry point |
 | --- | --- |
@@ -42,7 +42,7 @@ identical payloads.
 
 ## Recovery and persistence
 
-[`model.rs`](../src/protocol/EPaxos/star/model.rs) defines `reboot` by clearing
+[`model.rs`](../../src/protocol/EPaxos/star/model.rs) defines `reboot` by clearing
 the rebooting replica's `attempts` map. The following state survives.
 
 | State | Purpose |
@@ -158,7 +158,7 @@ No new `assume`, `admit`, axiom, trusted module, or `external_body` is used in
 these proofs. They rely on Verus, its SMT solver, and its standard mathematical
 library. No generated file was edited.
 
-[`scenarios.rs`](../src/protocol/EPaxos/star/scenarios.rs) also constructs a
+[`scenarios.rs`](../../src/protocol/EPaxos/star/scenarios.rs) also constructs a
 ten-state witness with no preconditions. Three replicas fast-commit a command,
 the coordinator executes it, reboots, collects recovery responses, and commits
 the same attributes at ballot 3. Its durable execution history remains intact.

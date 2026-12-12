@@ -40,7 +40,7 @@ Excludes IO trust boundary (10 packet-identity assumes) and clone/view-mapping r
 - **28 external_body proof functions removed** (Phase 31.1–31.7) — all 28 refinement proof stubs now have verified proof bodies
 - Files affected: `refinement_proof/{chosen,requests,execution,refinement}.rs`, `common_proof/{chosen,quorum,learner_state,message2a}.rs`
 - 5 targeted `assume()` remain inside 3 of the 28 now-verified functions (see §5 below)
-- Dependency analysis and classification documented in `docs/refinement_proof_plan.md`
+- Dependency analysis and classification documented in `docs/dev/refinement_proof_plan.md`
 
 ## Changes from Phase 30
 

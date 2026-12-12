@@ -144,7 +144,7 @@ jobs:
     # The whole crate takes about 17 minutes on a 64-core server and far longer than this
     # timeout on a hosted runner. On push and pull requests the check comes from the local
     # gate, which posts its result to the commit as the `ci-local/verify` status
-    # (`scripts/ci_local.sh --report`, docs/tla-rs-merge.md §6). Run here by hand only.
+    # (`scripts/ci_local.sh --report`, docs/dev/tla-rs-merge.md §6). Run here by hand only.
     if: github.event_name == 'workflow_dispatch'
     # Verus 0.2026.08.02 is linked against glibc 2.39.
     runs-on: ubuntu-24.04
@@ -283,7 +283,7 @@ jobs:
           # wall-clock tracks the core count -- a percentage between the two
           # measures the hardware, not the proof, and no threshold fixes that
           # (Phase 54.9.a). The 20% criterion is a *local* pre-merge gate; the
-          # procedure is in docs/phase54-trigger-workflow.md 6b.
+          # procedure is in docs/dev/phase54-trigger-workflow.md 6b.
           if [ -f reports/triggers/timing-baseline.json ] && [ -f verus-timing.json ]; then
             python3 scripts/verus_timing.py diff \
               reports/triggers/timing-baseline.json verus-timing.json \
@@ -323,7 +323,7 @@ jobs:
     # The whole crate takes about 17 minutes on a 64-core server and far longer than this
     # timeout on a hosted runner. On push and pull requests the check comes from the local
     # gate, which posts its result to the commit as the `ci-local/rolling` status
-    # (`scripts/ci_local.sh --report`, docs/tla-rs-merge.md §6). Run here by hand only.
+    # (`scripts/ci_local.sh --report`, docs/dev/tla-rs-merge.md §6). Run here by hand only.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # Two full verifications: the native build and Verita's dylib entry point.

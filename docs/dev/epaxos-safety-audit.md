@@ -7,7 +7,7 @@ The positive distributed safety and crash-recovery goals remain unproved.
 
 The [implementation plan](epaxos-proof-plan.md) records the required model
 repairs. The audit is in
-[`safety_audit.rs`](../src/protocol/EPaxos/safety_audit.rs).
+[`safety_audit.rs`](../../src/protocol/EPaxos/safety_audit.rs).
 
 ## Execution counterexample
 

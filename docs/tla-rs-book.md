@@ -1854,7 +1854,7 @@ positive BFS/DFS result matters, rerun with canonical BFS, no symmetry, no POR, 
 depth before making a stronger claim.
 
 The practical command reference and current limitations are maintained in
-[`model-checking-source-first.md`](model-checking-source-first.md); the full configuration and
+[`model-checking-source-first.md`](dev/model-checking-source-first.md); the full configuration and
 report schema appears in Appendix E.
 
 ## Chapter 9 — Import and Export TLA+
@@ -1899,7 +1899,7 @@ projector emits a spec but never a proof.
 
 Mechanical projection can remove a node dimension only when the source already says what each
 node owns and what it learns through messages. The executable contract is documented in
-[`clean_tla_subset.md`](clean_tla_subset.md):
+[`clean_tla_subset.md`](dev/clean_tla_subset.md):
 
 - **C1, per-node state:** every mutable variable is indexed by the fixed node set, is the one
   designated network variable, or is removed as non-runtime history state.
@@ -1919,7 +1919,7 @@ The hard boundary is C2. Replacing `state[other]` requires deciding who sends th
 is sent, whether the receiver caches it, how stale information behaves, and whether a request
 blocks. Those are protocol-design choices absent from the original expression. The tool cannot
 recover them. Follow the review and TLC procedure in
-[`clean_tla_rewrite_playbook.md`](clean_tla_rewrite_playbook.md), and record every semantic
+[`clean_tla_rewrite_playbook.md`](dev/clean_tla_rewrite_playbook.md), and record every semantic
 change in the case documentation.
 
 ### Lint before translating
@@ -1992,7 +1992,7 @@ three checks:
 - **V3:** current projector output byte-matches the frozen generated block after human review.
 
 The evidence report in
-[`clean_tla_translator_evidence.md`](clean_tla_translator_evidence.md) records which cases have
+[`clean_tla_translator_evidence.md`](dev/clean_tla_translator_evidence.md) records which cases have
 which checks. Do not copy a corpus-wide success claim onto a new module. Run the corresponding
 checks for that module, and remember that V2 assesses the human rewrite while V3 assesses
 projector drift.
@@ -2974,7 +2974,7 @@ Nine protocols regenerate byte-for-byte, and `transpiler/tests/integration.rs` h
 `regen_matches_checked_in` parity test for each. RSL carries 36 `skip_functions`
 entries across seven modules whose hand-written verified bodies fresh generation does
 not contain, so it regenerates through the merge described in Chapter 19 and is scoped
-out of those parity tests. [`docs/rsl-skip-functions.md`](rsl-skip-functions.md)
+out of those parity tests. [`docs/dev/rsl-skip-functions.md`](dev/rsl-skip-functions.md)
 classifies every entry.
 
 For transpiler-emitted code, if the output is wrong, change the earliest applicable
@@ -4040,7 +4040,7 @@ Explicit triggers are performance-sensitive proof code. Before changing them:
 4. diff removed, added, and changed trigger choices;
 5. reject material solve-time regressions even if verification remains green.
 
-[`phase54-trigger-workflow.md`](phase54-trigger-workflow.md) documents the inventory,
+[`phase54-trigger-workflow.md`](dev/phase54-trigger-workflow.md) documents the inventory,
 timing, and guard commands. Compare inventories only when their capture modes match.
 
 ### Trust decision tree
@@ -4769,7 +4769,7 @@ PrimaryBackup, LeaderElection, and Paxos, plus guard-pruning and liveness fixtur
 PBFT is attempted separately on a best-effort basis because candidate expansion can
 exceed limits on CI runners. Other protocols have reproducible blocker fixtures or
 experimental profiles; they are not silently equivalent to a successful bounded run.
-See [`model_checker_status.md`](model_checker_status.md) for the current per-protocol
+See [`model_checker_status.md`](dev/model_checker_status.md) for the current per-protocol
 record.
 
 Every model-check artifact should make these facts recoverable:
@@ -4941,7 +4941,7 @@ scripts/verus_timing.py diff baseline.json candidate.json \
 ```
 
 Parallel module verification is noisy. Follow the sample count and noise-floor policy
-in [`phase54-trigger-workflow.md`](phase54-trigger-workflow.md); do not compare a
+in [`phase54-trigger-workflow.md`](dev/phase54-trigger-workflow.md); do not compare a
 single lucky baseline with a multi-run candidate. Large speedups also deserve review:
 an over-restrictive trigger can make a goal fast because a needed instantiation never
 occurs in a weakened or vacuous path.
@@ -5213,7 +5213,7 @@ No Verus contract proves that a C# delegate has the matching unmanaged layout.
    preserves the selected property semantics.
 6. Add telemetry for a new guardrail or expensive phase.
 7. Rebuild the evidence matrix and review normalized structural drift.
-8. Update [`model_checker_status.md`](model_checker_status.md) with the exact supported
+8. Update [`model_checker_status.md`](dev/model_checker_status.md) with the exact supported
    subset or blocker.
 
 Do not increase `max_states` to conceal uncontrolled domain construction; add a
@@ -5929,7 +5929,7 @@ After a construct reaches Verus, the source-first checker has its own support bo
 | Arbitrary Rust/Verus proof syntax | ✗ | Proof blocks, triggers, ghost reasoning, and SMT facts are not interpreted as executable transition semantics. |
 
 The implementation-backed evaluator list lives in
-[`model_checker_status.md`](model_checker_status.md) and
+[`model_checker_status.md`](dev/model_checker_status.md) and
 [`modelcheck/evaluator.rs`](../transpiler/src/modelcheck/evaluator.rs). When these disagree,
 the source plus a focused executable test is authoritative.
 
@@ -6310,7 +6310,7 @@ but the files reflect the selected dedup, symmetry, and search settings. DPOR cu
 populate the ordinary stream needed for a useful equivalent export.
 
 For TLC comparison, follow
-[`cross-engine-state-normalization.md`](cross-engine-state-normalization.md) and use
+[`cross-engine-state-normalization.md`](dev/cross-engine-state-normalization.md) and use
 [`scripts/diff_parity_states.py`](../scripts/diff_parity_states.py). Equality of finite
 normalized state sets is V2 evidence for the declared observable projection; it is not trace
 equivalence or an unbounded refinement proof.
@@ -6372,8 +6372,8 @@ making a fault-tolerance claim.
 | RSL | Multi-Paxos replicated state machine; crash-fault-oriented IronFleet lineage | Extensive `common_proof/` and `refinement_proof/` trees plus generated action contracts | Dedicated UDP server/client; legacy TCP+SSL retained; generic server name also wired | Reproducible unsupported fixture: finite domain for named `LConstants` is missing |
 | Paxos | Single-decree Paxos; crash-fault consensus | Generated action/refinement contracts; no separate end-to-end refinement-proof tree | Generic server wired; no current generic benchmark-client mode | Small and safety-invariant cases in the required CI matrix |
 | Raft | Leader-based replicated log; crash-fault consensus | Dedicated refinement tree, currently with open assumed lemmas | Generic server and generic client | Reproducible blocker: existential assignment expansion limit |
-| EPaxos | Leaderless generalized/fast-path Paxos family; crash-fault consensus | Separate [EPaxos* model proof](epaxos-star-proof.md) covers distributed safety, reboot recovery, and abstract graph/history refinement. The existing simplified model has [checked safety counterexamples](epaxos-safety-audit.md); generated action contracts do not establish runtime refinement | Generic server and generic client | Reproducible blocker: constants/state candidate expansion limit |
-| Tiga | Geo-distributed transactions with fixed participants; per-shard linearizability and strict serializability intended | [Paper-based recovery audit](tiga-safety-audit.md) proves a reachable history violation. Separate repair candidate has a local prefix/result-preservation proof; whole-protocol safety remains open | Model and proofs only; no runtime integration | Not yet a transpiler or finite-checker target |
+| EPaxos | Leaderless generalized/fast-path Paxos family; crash-fault consensus | Separate [EPaxos* model proof](dev/epaxos-star-proof.md) covers distributed safety, reboot recovery, and abstract graph/history refinement. The existing simplified model has [checked safety counterexamples](dev/epaxos-safety-audit.md); generated action contracts do not establish runtime refinement | Generic server and generic client | Reproducible blocker: constants/state candidate expansion limit |
+| Tiga | Geo-distributed transactions with fixed participants; per-shard linearizability and strict serializability intended | [Paper-based recovery audit](dev/tiga-safety-audit.md) proves a reachable history violation. Separate repair candidate has a local prefix/result-preservation proof; whole-protocol safety remains open | Model and proofs only; no runtime integration | Not yet a transpiler or finite-checker target |
 | PBFT | Byzantine-fault-tolerant state-machine replication | Generated action/refinement contracts; no separate end-to-end refinement-proof tree | Generic server and generic client; benchmark uses four replicas | Best-effort bounded case; may be skipped when state candidates exceed runner limits |
 | ChainReplication | Ordered head-to-tail replication; fail-stop/crash-oriented model | Generated action/refinement contracts; no separate end-to-end refinement-proof tree | Generic server wired; no current generic benchmark-client mode | Reproducible blocker: existential assignment expansion limit |
 | PrimaryBackup | Primary/backup replication; fail-stop/crash-oriented model | Generated action/refinement contracts; no separate end-to-end refinement-proof tree | Generic server and generic client (`pb`) | Small and safety-invariant cases in the required CI matrix |
@@ -6618,7 +6618,7 @@ example `j == i + 1`), and trigger on the meaningful collection/function term in
 too broadly. Capture inventory and timing before/after.
 
 **Anchors:** source sites from `scripts/trigger_sites.py` and workflow in
-[`phase54-trigger-workflow.md`](phase54-trigger-workflow.md).
+[`phase54-trigger-workflow.md`](dev/phase54-trigger-workflow.md).
 
 ### Recursive fold/batch equivalence
 
@@ -6742,9 +6742,9 @@ proof assumptions just listed.
   [“Dynamic Partial-Order Reduction for Model Checking Software”](https://doi.org/10.1145/1040305.1040315).
 - Verified IronKV, from which selected I/O, utility, marshalling, and interop code was
   adapted: [verified-ironkv](https://github.com/verus-lang/verified-ironkv).
-- Current project internals: [`model_checker_status.md`](model_checker_status.md),
+- Current project internals: [`model_checker_status.md`](dev/model_checker_status.md),
   [`model-checker-architecture/glossary.md`](model-checker-architecture/glossary.md),
-  [`phase54-trigger-workflow.md`](phase54-trigger-workflow.md), and Chapters 17–25.
+  [`phase54-trigger-workflow.md`](dev/phase54-trigger-workflow.md), and Chapters 17–25.
 
 The project is MIT licensed; see [`LICENSE`](../LICENSE). Attribution details and the
 division between imported foundations and project-specific extensions are in the README.

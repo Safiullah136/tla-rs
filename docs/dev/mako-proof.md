@@ -34,41 +34,41 @@ Reference: [Mako: Speculative Distributed Transactions with Geo-Replication](htt
 OSDI 2025, pp. 129-152. Appendix A is on pp. 149-150. The downloaded PDF has
 SHA-256 `1b10eac7a2a5b7dd2ab9270a887d0758a378e85500539ce777036f14414f659e`.
 
-- [occ.rs](../src/protocol/Mako/occ.rs) models record reads, buffered writes,
+- [occ.rs](../../src/protocol/Mako/occ.rs) models record reads, buffered writes,
   individual write-lock acquisitions, per-shard GetClock replies, individual
   read validations, certification, shard installs, and pre-certification aborts.
-- [occ_proof.rs](../src/protocol/Mako/occ_proof.rs) proves its invariant and
+- [occ_proof.rs](../../src/protocol/Mako/occ_proof.rs) proves its invariant and
   serializability over arbitrary finite histories.
-- [occ_vectors.rs](../src/protocol/Mako/occ_vectors.rs) proves version uniqueness,
+- [occ_vectors.rs](../../src/protocol/Mako/occ_vectors.rs) proves version uniqueness,
   the vector maximum computation, and dependency-clock ordering.
-- [occ_serial.rs](../src/protocol/Mako/occ_serial.rs) supplies an explicit
+- [occ_serial.rs](../../src/protocol/Mako/occ_serial.rs) supplies an explicit
   sequential execution and proves that its read values match the observed
   values, together with real-time ordering within an epoch.
-- [occ_composition.rs](../src/protocol/Mako/occ_composition.rs) proves
+- [occ_composition.rs](../../src/protocol/Mako/occ_composition.rs) proves
   serializability of arbitrary vector cuts and the producer-interface theorem.
-- [occ_scenarios.rs](../src/protocol/Mako/occ_scenarios.rs) constructs successful
+- [occ_scenarios.rs](../../src/protocol/Mako/occ_scenarios.rs) constructs successful
   and conflicting executions, including a matching OCC/producer commit.
-- [production.rs](../src/protocol/Mako/production.rs) is the checked producer,
+- [production.rs](../../src/protocol/Mako/production.rs) is the checked producer,
   network, and transaction state machine, with `initial`, `next`, and `behavior`
   predicates in Verus.
-- [watermark_math.rs](../src/protocol/Mako/watermark_math.rs) proves that the
+- [watermark_math.rs](../../src/protocol/Mako/watermark_math.rs) proves that the
   recursive reduction computes the greatest lower bound of all worker reports.
-- [production_proof.rs](../src/protocol/Mako/production_proof.rs) proves the
+- [production_proof.rs](../../src/protocol/Mako/production_proof.rs) proves the
   producer invariants and refines every production history to the transaction
   model. It includes local watermark soundness and final-cut agreement.
-- [production_scenarios.rs](../src/protocol/Mako/production_scenarios.rs)
+- [production_scenarios.rs](../../src/protocol/Mako/production_scenarios.rs)
   constructs executions through the actual report and gossip handlers.
-- [model.rs](../src/protocol/Mako/model.rs) is the abstract transaction model
+- [model.rs](../../src/protocol/Mako/model.rs) is the abstract transaction model
   used as the refinement target. Its `Publish` action is unavailable to the
   production protocol.
-- [invariants.rs](../src/protocol/Mako/invariants.rs) proves initialization
+- [invariants.rs](../../src/protocol/Mako/invariants.rs) proves initialization
   and preservation for every action, then induction over arbitrary histories.
-- [safety.rs](../src/protocol/Mako/safety.rs) contains the public theorems.
-- [scenarios.rs](../src/protocol/Mako/scenarios.rs) constructs reachable
+- [safety.rs](../../src/protocol/Mako/safety.rs) contains the public theorems.
+- [scenarios.rs](../../src/protocol/Mako/scenarios.rs) constructs reachable
   executions of successful commit and partial-install recovery.
-- [MakoProduction.tla](../src/tla+/Mako/MakoProduction.tla) and
-  [Mako.tla](../src/tla+/Mako/Mako.tla), and
-  [MakoOCC.tla](../src/tla+/Mako/MakoOCC.tla) are manually maintained TLA+ companions.
+- [MakoProduction.tla](../../src/tla+/Mako/MakoProduction.tla) and
+  [Mako.tla](../../src/tla+/Mako/Mako.tla), and
+  [MakoOCC.tla](../../src/tla+/Mako/MakoOCC.tla) are manually maintained TLA+ companions.
   SANY checks their syntax and semantics. There is no TLAPS proof of these files
   and no machine-checked equivalence between them and the Verus encodings.
   The formal proof claim applies to the Verus encodings.

@@ -16,7 +16,7 @@ name: nightly-latest-verus
 
 on:
   # The schedule is off since the reflex merge: the whole crate does not verify within a hosted
-  # runner's time (docs/tla-rs-merge.md §6). The newest Verus is checked by the local gate's
+  # runner's time (docs/dev/tla-rs-merge.md §6). The newest Verus is checked by the local gate's
   # rolling job; this workflow stays for a manual run.
   workflow_dispatch:
 

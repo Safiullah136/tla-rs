@@ -65,7 +65,7 @@ the version in round one (Finding 6).
 
 ## Model
 
-The model lives in [`src/protocol/CausalMesh/`](../src/protocol/CausalMesh/).
+The model lives in [`src/protocol/CausalMesh/`](../../src/protocol/CausalMesh/).
 It follows Figures 4, 6 and 7 of v2. Server actions are atomic (Fact 1).
 Each server's link to its chain successor is a FIFO queue (Fact 2).
 
@@ -100,7 +100,7 @@ the storage-miss exclusion.
 ## Theorems
 
 `theorem_causalmesh_safety` in
-[`safety.rs`](../src/protocol/CausalMesh/safety.rs) holds for every state of
+[`safety.rs`](../../src/protocol/CausalMesh/safety.rs) holds for every state of
 every finite behavior with `rounds >= 2`.
 
 **Happens-before** over the ghost history is the transitive closure of:
@@ -174,7 +174,7 @@ causal cut needs it.
 ### 1. Single-round propagation is unsafe (checked)
 
 `theorem_single_round_violates_causality`
-([`scenarios.rs`](../src/protocol/CausalMesh/scenarios.rs)) uses two servers,
+([`scenarios.rs`](../../src/protocol/CausalMesh/scenarios.rs)) uses two servers,
 `rounds = 1`, and v2's other rules.
 
 1. Client 0 writes x at server 0. The copy of x to server 1 is delayed.

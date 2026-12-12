@@ -1,7 +1,7 @@
 //! Log structure under membership changes: where configuration entries can
 //! sit relative to the committed history.
 //!
-//! See docs/raft-joint-consensus-proof-plan.md, section 2.
+//! See docs/dev/raft-joint-consensus-proof-plan.md, section 2.
 
 use crate::protocol::RaftTla::types::*;
 use crate::protocol::RaftTla::raft::*;

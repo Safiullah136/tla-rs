@@ -2,7 +2,7 @@
 //! every committed entry of a lower term. Proved in a single state by
 //! induction on terms, so it needs no preservation argument of its own.
 //!
-//! See docs/raft-joint-consensus-proof-plan.md, section 2.
+//! See docs/dev/raft-joint-consensus-proof-plan.md, section 2.
 
 use crate::protocol::RaftTla::types::*;
 use crate::protocol::RaftTla::raft::*;

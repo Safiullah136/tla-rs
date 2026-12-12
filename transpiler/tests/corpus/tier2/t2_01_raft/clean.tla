@@ -1,7 +1,7 @@
 ------------------------------- MODULE RaftClean -------------------------------
 (***************************************************************************)
 (* Raft (ongardie/raft.tla), rewritten into the clean subset (C1-C5) of    *)
-(* docs/clean_tla_subset.md. See rewrite.md; in outline:                   *)
+(* docs/dev/clean_tla_subset.md. See rewrite.md; in outline:                   *)
 (*                                                                        *)
 (*   - the three history variables are gone: `allLogs`, `elections` and    *)
 (*     `voterLog` exist for the proof, not for the protocol, and `mlog`    *)

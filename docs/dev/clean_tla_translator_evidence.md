@@ -7,7 +7,7 @@ mechanically re-checked this document says so.
 
 - The contract: [`clean_tla_subset.md`](clean_tla_subset.md)
 - How a case is made: [`clean_tla_rewrite_playbook.md`](clean_tla_rewrite_playbook.md)
-- The cases: [`transpiler/tests/corpus/`](../transpiler/tests/corpus/README.md)
+- The cases: [`transpiler/tests/corpus/`](../../transpiler/tests/corpus/README.md)
 
 ---
 

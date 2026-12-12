@@ -231,10 +231,10 @@ workflow are documented in [Chapter 25 of the book](tla-rs-book.md) and the
   proof-pattern references.
 
 Capability claims tied directly to tests remain in
-[`docs/model_checker_status.md`](model_checker_status.md), while
-[`docs/clean_tla_subset.md`](clean_tla_subset.md) defines the normative clean-TLA
+[`docs/dev/model_checker_status.md`](dev/model_checker_status.md), while
+[`docs/dev/clean_tla_subset.md`](dev/clean_tla_subset.md) defines the normative clean-TLA
 projection contract. RSL's trusted, proved hand-written, and unsupported generated paths
-are classified in [`docs/rsl-skip-functions.md`](rsl-skip-functions.md).
+are classified in [`docs/dev/rsl-skip-functions.md`](dev/rsl-skip-functions.md).
 
 ## Contributing
 

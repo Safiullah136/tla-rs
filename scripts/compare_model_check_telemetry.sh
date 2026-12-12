@@ -135,7 +135,7 @@ for case_entry in "${EXACT_GUARD_CASES[@]}"; do
     else
         OUTPUT+="| \`${artifact_rel}\` | \`${expected_guard}\` | \`${observed_guard}\` | rejected: undocumented exactness change |"$'\n'
         EXACT_POLICY_ERRORS+=(
-            "${artifact_rel}: expected ${expected_guard}, observed ${observed_guard} (missing correctness bug fix documentation in docs/model_checker_status.md)"
+            "${artifact_rel}: expected ${expected_guard}, observed ${observed_guard} (missing correctness bug fix documentation in docs/dev/model_checker_status.md)"
         )
     fi
 done

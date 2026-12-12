@@ -1,7 +1,7 @@
 //! Election safety under membership changes: two winners of one term share
 //! a voter, so a term has one winner.
 //!
-//! See docs/raft-joint-consensus-proof-plan.md, section 2.
+//! See docs/dev/raft-joint-consensus-proof-plan.md, section 2.
 
 use crate::protocol::RaftTla::types::*;
 use crate::protocol::RaftTla::raft::*;

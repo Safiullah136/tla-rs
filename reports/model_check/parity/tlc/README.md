@@ -1,7 +1,7 @@
 # TLC Parity Exports (Phase 36.1.4)
 
 Canonical state exports from TLC for cross-engine parity comparison.
-See `docs/cross-engine-state-normalization.md` for the normalization schema.
+See `docs/dev/cross-engine-state-normalization.md` for the normalization schema.
 
 ## Export status
 

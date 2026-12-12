@@ -1,7 +1,7 @@
 ----------------------- MODULE DiningPhilosophersClean ----------------------
 (***************************************************************************)
 (* Chandy-Misra dining philosophers, rewritten into the clean subset       *)
-(* (C1-C5) of docs/clean_tla_subset.md. See rewrite.md.                    *)
+(* (C1-C5) of docs/dev/clean_tla_subset.md. See rewrite.md.                    *)
 (*                                                                         *)
 (* The original models the forks as a **global array indexed by fork**,    *)
 (* each entry carrying a `holder`. A philosopher reads and writes          *)

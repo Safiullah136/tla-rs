@@ -200,7 +200,7 @@ When that lower-level path is used, edges are sorted by `(src, dst, action)`.
 TwoPhase, PrimaryBackup, LeaderElection, and Paxos parity fixtures all apply the projection
 rules above: compare the protocol `LState`/TLC `state`, exclude wrapper message bookkeeping,
 and map enum variants through `_variant`. Do not copy state counts into this schema. Current,
-dated outcomes belong in `docs/model_checker_status.md`, checked-in parity artifacts, and the
+dated outcomes belong in `docs/dev/model_checker_status.md`, checked-in parity artifacts, and the
 Phase 36 analyses.
 
 ## 7. Diff Procedure
@@ -230,4 +230,4 @@ Given two export files (`source_first.jsonl` and `tlc.jsonl`):
   dumps.
 - [x] Diff tool: `scripts/diff_parity_states.py` compares canonical `state` values.
 - [x] Checked-in small-model parity artifacts and regression coverage exist for shared
-  fixtures; consult `docs/model_checker_status.md` for current outcomes and limitations.
+  fixtures; consult `docs/dev/model_checker_status.md` for current outcomes and limitations.

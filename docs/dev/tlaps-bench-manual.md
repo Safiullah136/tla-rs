@@ -16,8 +16,8 @@ violations and three remaining goals whose original source expressions fail to
 evaluate on a reachable invalid history index. Evaluation errors count as
 neither proofs nor Boolean invariant violations.
 
-The [coverage report](../reports/tlaps_bench_manual/README.md) lists all nine
-models. Its [JSON file](../reports/tlaps_bench_manual/results.json) records every
+The [coverage report](../../reports/tlaps_bench_manual/README.md) lists all nine
+models. Its [JSON file](../../reports/tlaps_bench_manual/results.json) records every
 goal, source hashes, proof hashes, the Verus version, and the verification command.
 Published command metadata uses `verus` in place of the machine-specific
 executable path. Proof files and verifier output retain their original hashes.
@@ -55,13 +55,13 @@ Only `benchmark/problem-sets.json`'s `current` collection contributes to the sco
 | Cahill SSI | `CahillSerializableCorrect` | `cahill_cycle_search::benchmark_serializable` |
 | MongoDB | `SnapshotIsolationCorrect` | `mongodb_snapshot_isolation::benchmark_snapshot_isolation` |
 
-The modules live in [src/protocol/TLAPSBench](../src/protocol/TLAPSBench/mod.rs).
+The modules live in [src/protocol/TLAPSBench](../../src/protocol/TLAPSBench/mod.rs).
 They use the project's spec/proof state-machine conventions, logical records,
 Verus collections, and the existing `common/logic/temporal_s.rs` behavior type.
 They are mathematical protocol models, with no executable implementation or
 networking changes. No transpiler participates, and `src/generated/` is untouched.
 
-The standalone [TLAPS-Bench workflow](../.github/workflows/tlaps-bench.yml)
+The standalone [TLAPS-Bench workflow](../../.github/workflows/tlaps-bench.yml)
 runs every Sunday at 04:17 UTC against both pinned and latest rolling Verus.
 It can also be started manually from GitHub Actions, or with
 `gh workflow run tlaps-bench.yml --repo stonysystems/tla-rs`.
@@ -280,9 +280,9 @@ then server 1 wins term 3, replicates its term-1 entry plus a term-3 entry to
 server 3, and commits both. Server 2 remains an isolated term-2 leader with
 its conflicting entry, violating the target.
 
-The [source counterexample](../reports/tlaps_bench_manual/etcd_counterexample/counterexample.log)
+The [source counterexample](../../reports/tlaps_bench_manual/etcd_counterexample/counterexample.log)
 uses byte-identical copies of the pinned model and definitions. The
-[replay](../reports/tlaps_bench_manual/etcd_counterexample/replay.log) checks all
+[replay](../../reports/tlaps_bench_manual/etcd_counterexample/replay.log) checks all
 48 scheduled states, the final witness, the original `Spec`, and eventual
 arrival at the final state under the schedule's own fairness. That schedule
 fairness selects a valid source behavior; the source protocol is unchanged.
@@ -293,7 +293,7 @@ come from `scripts/build_tlaps_bench_etcd_counterexample.py`; every generated
 edge is checked against the handwritten transition relation, so the generator
 is not trusted.
 Hashes and reproduction commands are in
-[the counterexample record](../reports/tlaps_bench_manual/etcd_counterexample/results.json).
+[the counterexample record](../../reports/tlaps_bench_manual/etcd_counterexample/results.json).
 A corrected historical theorem would record the term when a prefix becomes
 committed and require later elections to retain it, as the benchmark already
 does for its separate HashiCorp model. Such a correction would change the
@@ -312,7 +312,7 @@ than server 3's last term, but its log lacks server 3's committed prefix.
 constructs an infinite behavior by stuttering after state 72. TLC independently
 replays the schedule against byte-identical pinned TLA+ source, checks the
 original `Spec`, and confirms the final violation. Both certificates and their
-hashes are recorded in the [up-to-date log counterexample evidence](../reports/tlaps_bench_manual/etcd_uptodate_counterexample/results.json).
+hashes are recorded in the [up-to-date log counterexample evidence](../../reports/tlaps_bench_manual/etcd_uptodate_counterexample/results.json).
 The ground-state generator is `scripts/build_tlaps_bench_etcd_uptodate_counterexample.py`;
 Verus checks its output against the handwritten model. Neither refutation counts
 as a proved invariant. Both concern the stated property rather than disagreement
@@ -656,7 +656,7 @@ replay uses byte-identical source modules, three servers, and the allowed fixed
 request value 0. Verus checks every enabled action and resulting state, then
 extends the execution forever by stuttering. The source audit compares every
 state against the certificate input. See the
-[counterexample evidence](../reports/tlaps_bench_manual/zookeeper_counterexample/README.md).
+[counterexample evidence](../../reports/tlaps_bench_manual/zookeeper_counterexample/README.md).
 
 The failure combines partial synchronization with truncation refusal. A
 follower installs and commits a snapshot before processing NEWLEADER. Another
@@ -679,12 +679,12 @@ again without restoring a fourth entry.
 Exact source replays of `Integrity`, `GlobalPrimaryOrder`, and
 `LocalPrimaryOrder` each fail when evaluating history entry 4. These are source
 evaluation errors, not solver timeouts or proofs of negated benchmark goals.
-The [invalid-index evidence](../reports/tlaps_bench_manual/zookeeper_bad_index/README.md)
+The [invalid-index evidence](../../reports/tlaps_bench_manual/zookeeper_bad_index/README.md)
 records the 197-transition trace and all state comparisons. Its separate Verus
 certificate checks reachability of the invalid committed index. Assigning an arbitrary value to the
 missing entry or adding a transition guard would change the benchmark problem.
 
-A separate [conditional diagnostic](../reports/tlaps_bench_manual/zookeeper_index_probe/README.md)
+A separate [conditional diagnostic](../../reports/tlaps_bench_manual/zookeeper_index_probe/README.md)
 checks the dependency on that missing entry. Three lemmas pass Verus with
 `--no-cheating`. At the certified states, `Integrity` requires its value to be
 0, and `GlobalPrimaryOrder` requires its epoch to be at least 4. If the missing
@@ -855,7 +855,7 @@ router, shard, and timestamp domains have no added finiteness assumption.
 The order contains only transactions whose committed shard operations are
 observed at that state, so the proof also covers partial multi-shard commits.
 
-The [direct-induction probes](../reports/tlaps_bench_manual/probes/results.json)
+The [direct-induction probes](../../reports/tlaps_bench_manual/probes/results.json)
 record the initial attempts on the 41 safety goals that were open before the
 FLASH strengthening proofs. For the first five ports they use the
 already proved strengthening together with the target predicate. The four new
@@ -922,19 +922,19 @@ forge an election notification's sender and store an epoch receipt under a
 different server identity. They break the notification and receipt-identity
 proofs. Together with the later controls below, all sixty-three controls are
 rejected by assertion or contract failures. The first
-five logs are under [controls](../reports/tlaps_bench_manual/controls/results.json);
-the Raft logs are under [raft_controls](../reports/tlaps_bench_manual/raft_controls/results.json).
+five logs are under [controls](../../reports/tlaps_bench_manual/controls/results.json);
+the Raft logs are under [raft_controls](../../reports/tlaps_bench_manual/raft_controls/results.json).
 The new FLASH logs are under
-[coherence_controls](../reports/tlaps_bench_manual/coherence_controls/results.json)
-and [progress_controls](../reports/tlaps_bench_manual/progress_controls/results.json).
+[coherence_controls](../../reports/tlaps_bench_manual/coherence_controls/results.json)
+and [progress_controls](../../reports/tlaps_bench_manual/progress_controls/results.json).
 The etcd origin control is under
-[origin_controls](../reports/tlaps_bench_manual/origin_controls/results.json);
-the log control is under [log_controls](../reports/tlaps_bench_manual/log_controls/results.json).
-The TLB progress controls are under [tlb_controls](../reports/tlaps_bench_manual/tlb_controls/results.json).
-The OpenAddressing controls are under [open_addressing_controls](../reports/tlaps_bench_manual/open_addressing_controls/results.json).
-The etcd persistence control is under [persistence_controls](../reports/tlaps_bench_manual/persistence_controls/results.json).
-The etcd election controls are under [election_controls](../reports/tlaps_bench_manual/election_controls/results.json).
-The heartbeat control is under [heartbeat_controls](../reports/tlaps_bench_manual/heartbeat_controls/results.json).
+[origin_controls](../../reports/tlaps_bench_manual/origin_controls/results.json);
+the log control is under [log_controls](../../reports/tlaps_bench_manual/log_controls/results.json).
+The TLB progress controls are under [tlb_controls](../../reports/tlaps_bench_manual/tlb_controls/results.json).
+The OpenAddressing controls are under [open_addressing_controls](../../reports/tlaps_bench_manual/open_addressing_controls/results.json).
+The etcd persistence control is under [persistence_controls](../../reports/tlaps_bench_manual/persistence_controls/results.json).
+The etcd election controls are under [election_controls](../../reports/tlaps_bench_manual/election_controls/results.json).
+The heartbeat control is under [heartbeat_controls](../../reports/tlaps_bench_manual/heartbeat_controls/results.json).
 Two leadership controls record the wrong leader identity and erase an earlier
 positive election receipt. They must fail the historical-leader and
 receipt-retention proofs respectively.
@@ -945,24 +945,24 @@ A transaction-counter control reuses the last counter when appending a request.
 It fails the transaction-order proof. Two attempted provenance mutations
 exhausted solver resources and are excluded from the control count.
 
-The HashiCorp vote controls are under [hashicorp_vote_controls](../reports/tlaps_bench_manual/hashicorp_vote_controls/results.json).
-The HashiCorp log controls are under [hashicorp_log_controls](../reports/tlaps_bench_manual/hashicorp_log_controls/results.json).
-The HashiCorp commit controls are under [hashicorp_commit_controls](../reports/tlaps_bench_manual/hashicorp_commit_controls/results.json).
-The Zab controls are under [zab_controls](../reports/tlaps_bench_manual/zab_controls/results.json),
-[zab_epoch_controls](../reports/tlaps_bench_manual/zab_epoch_controls/results.json),
-[zab_election_controls](../reports/tlaps_bench_manual/zab_election_controls/results.json),
-[zab_log_controls](../reports/tlaps_bench_manual/zab_log_controls/results.json),
-[zab_ack_controls](../reports/tlaps_bench_manual/zab_ack_controls/results.json),
-[zab_commit_controls](../reports/tlaps_bench_manual/zab_commit_controls/results.json),
-[zab_proposal_controls](../reports/tlaps_bench_manual/zab_proposal_controls/results.json),
-[cahill_controls](../reports/tlaps_bench_manual/cahill_controls/results.json),
-[cahill_safety_controls](../reports/tlaps_bench_manual/cahill_safety_controls/results.json),
-[mongodb_storage_controls](../reports/tlaps_bench_manual/mongodb_storage_controls/results.json),
-[mongodb_commit_controls](../reports/tlaps_bench_manual/mongodb_commit_controls/results.json),
-[zookeeper_foundation_controls](../reports/tlaps_bench_manual/zookeeper_foundation_controls/results.json),
-[zookeeper_leadership_controls](../reports/tlaps_bench_manual/zookeeper_leadership_controls/results.json),
-[zookeeper_sync_controls](../reports/tlaps_bench_manual/zookeeper_sync_controls/results.json),
-and [zookeeper_log_controls](../reports/tlaps_bench_manual/zookeeper_log_controls/results.json).
+The HashiCorp vote controls are under [hashicorp_vote_controls](../../reports/tlaps_bench_manual/hashicorp_vote_controls/results.json).
+The HashiCorp log controls are under [hashicorp_log_controls](../../reports/tlaps_bench_manual/hashicorp_log_controls/results.json).
+The HashiCorp commit controls are under [hashicorp_commit_controls](../../reports/tlaps_bench_manual/hashicorp_commit_controls/results.json).
+The Zab controls are under [zab_controls](../../reports/tlaps_bench_manual/zab_controls/results.json),
+[zab_epoch_controls](../../reports/tlaps_bench_manual/zab_epoch_controls/results.json),
+[zab_election_controls](../../reports/tlaps_bench_manual/zab_election_controls/results.json),
+[zab_log_controls](../../reports/tlaps_bench_manual/zab_log_controls/results.json),
+[zab_ack_controls](../../reports/tlaps_bench_manual/zab_ack_controls/results.json),
+[zab_commit_controls](../../reports/tlaps_bench_manual/zab_commit_controls/results.json),
+[zab_proposal_controls](../../reports/tlaps_bench_manual/zab_proposal_controls/results.json),
+[cahill_controls](../../reports/tlaps_bench_manual/cahill_controls/results.json),
+[cahill_safety_controls](../../reports/tlaps_bench_manual/cahill_safety_controls/results.json),
+[mongodb_storage_controls](../../reports/tlaps_bench_manual/mongodb_storage_controls/results.json),
+[mongodb_commit_controls](../../reports/tlaps_bench_manual/mongodb_commit_controls/results.json),
+[zookeeper_foundation_controls](../../reports/tlaps_bench_manual/zookeeper_foundation_controls/results.json),
+[zookeeper_leadership_controls](../../reports/tlaps_bench_manual/zookeeper_leadership_controls/results.json),
+[zookeeper_sync_controls](../../reports/tlaps_bench_manual/zookeeper_sync_controls/results.json),
+and [zookeeper_log_controls](../../reports/tlaps_bench_manual/zookeeper_log_controls/results.json).
 
 The three remaining unproved goals are listed below. Their range-preservation
 obligation failed because the original model permits the bad state, not because
@@ -1006,5 +1006,5 @@ results are diagnostic and cannot promote a goal into the score automatically.
 No TLAPS installation, .NET build, or generated Rust is needed for these checks.
 
 Source attribution and license texts are preserved under
-[docs/licenses/tlaps-bench](licenses/tlaps-bench/upstream-NOTICE.txt).
+[docs/licenses/tlaps-bench](../licenses/tlaps-bench/upstream-NOTICE.txt).
 Earlier automatic-translation experiments do not contribute to this batch.

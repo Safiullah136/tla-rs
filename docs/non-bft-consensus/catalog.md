@@ -127,7 +127,7 @@ EPaxos. Fast/slow/recovery agreement; dependency coverage; execution order.
 
 Model status: `existing-models-need-version-audit`. Source review: `abstract-or-protocol-description`.
 
-Local files: [src/protocol/EPaxos/epaxos.rs](../../src/protocol/EPaxos/epaxos.rs), [src/protocol/EPaxos/star/model.rs](../../src/protocol/EPaxos/star/model.rs), [docs/epaxos-safety-audit.md](../../docs/epaxos-safety-audit.md), [docs/epaxos-star-proof.md](../../docs/epaxos-star-proof.md).
+Local files: [src/protocol/EPaxos/epaxos.rs](../../src/protocol/EPaxos/epaxos.rs), [src/protocol/EPaxos/star/model.rs](../../src/protocol/EPaxos/star/model.rs), [docs/dev/epaxos-safety-audit.md](../dev/epaxos-safety-audit.md), [docs/dev/epaxos-star-proof.md](../dev/epaxos-star-proof.md).
 
 ### replicated-commit-2013
 
@@ -365,7 +365,7 @@ Tiga. Cross-shard recovery; completed-result preservation; serializability.
 
 Model status: `existing-paper-model`. Source review: `abstract-or-protocol-description`.
 
-Local files: [src/protocol/Tiga/normal.rs](../../src/protocol/Tiga/normal.rs), [src/protocol/Tiga/recovery.rs](../../src/protocol/Tiga/recovery.rs), [docs/tiga-safety-audit.md](../../docs/tiga-safety-audit.md).
+Local files: [src/protocol/Tiga/normal.rs](../../src/protocol/Tiga/normal.rs), [src/protocol/Tiga/recovery.rs](../../src/protocol/Tiga/recovery.rs), [docs/dev/tiga-safety-audit.md](../dev/tiga-safety-audit.md).
 
 ### cabinet-2025
 

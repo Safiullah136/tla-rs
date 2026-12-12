@@ -4,7 +4,7 @@
 This chapter explains the model checker that is currently implemented in this repository. The key idea is "source-first": the engine evaluates the Rust/Verus spec sources (`LInit`, `LNext`, invariants, helpers) directly, instead of translating to a TLC wrapper as an intermediate execution path.
 - Anchor: `transpiler/src/main.rs` (`run_model_check_command`, `execute_model_check`)
 - Anchor: `transpiler/src/spec_analyzer/mod.rs` (`ingest_protocol_sources_with_types_and_entrypoints`)
-- Anchor: `docs/model-checking-source-first.md` (`2. Source-First Model Checking (MVP)`)
+- Anchor: `docs/dev/model-checking-source-first.md` (`2. Source-First Model Checking (MVP)`)
 
 ## End-to-End Source-First Path (Ordered)
 1. **Rust/Verus input sources and type sources**: `verus-transpile model-check` ingests the protocol spec (`--input`) and type source (`--types`, defaulting to sibling `types.rs`) with `ingest_protocol_sources_with_types_and_entrypoints`.
@@ -48,8 +48,8 @@ This chapter explains the model checker that is currently implemented in this re
 
 10. **Report generation / telemetry / evidence-mode labeling**: the CLI emits summary/violation output and optional JSON report, including reduction/solver telemetry and explicit exact-vs-lossy evidence labeling.
     - Anchor: `transpiler/src/main.rs` (`classify_search_evidence_mode`, `handle_command` JSON report path)
-    - Anchor: `docs/model-checking-source-first.md` (`Inspect Results`)
-    - Anchor: `docs/model_checker_status.md` (checked-in report/evidence discipline sections)
+    - Anchor: `docs/dev/model-checking-source-first.md` (`Inspect Results`)
+    - Anchor: `docs/dev/model_checker_status.md` (checked-in report/evidence discipline sections)
 
 ## Current tla-rs Source-First Architecture Diagram
 ```mermaid
@@ -68,8 +68,8 @@ flowchart TD
 ```
 - Anchor: `transpiler/src/main.rs` (`Commands::ModelCheck`, `run_model_check_command`, `execute_model_check`, `classify_search_evidence_mode`)
 - Anchor: `transpiler/src/modelcheck/{config,ir,init,domain,evaluator,solver,explorer,por,invariant,graph,liveness}.rs`
-- Anchor: `docs/model-checking-source-first.md` (`Inspect Results`)
-- Anchor: `docs/model_checker_status.md` (`Model-Checker Status`)
+- Anchor: `docs/dev/model-checking-source-first.md` (`Inspect Results`)
+- Anchor: `docs/dev/model_checker_status.md` (`Model-Checker Status`)
 
 ## Current Technique Path (Plain Language)
 1. **Source-first execution over Rust/Verus spec source**: the checker reads local protocol `.rs` sources, resolves `LInit`/`LNext`/invariants, and executes the parsed spec expressions directly in the model-check engine instead of first translating to a TLC execution artifact.
@@ -88,7 +88,7 @@ flowchart TD
 4. **Exact vs lossy search modes**: canonical dedup is the exact bounded mode, while hash compaction and symmetry merging are intentionally lossy acceleration modes. The report labels this explicitly so users can separate proof-strength bounded evidence from bug-finding acceleration.
    - Anchor: `transpiler/src/modelcheck/config.rs` (`StateDedupMode`, `symmetry_fields`)
    - Anchor: `transpiler/src/main.rs` (`classify_search_evidence_mode`)
-   - Anchor: `docs/model-checking-source-first.md` (`Inspect Results`)
+   - Anchor: `docs/dev/model-checking-source-first.md` (`Inspect Results`)
 
 5. **Branch-label fairness/liveness checks**: liveness runs are branch-label driven. `properties.fairness.{weak,strong}` are validated against available `LNext` branch labels, then applied in SCC-based leads-to violation checks when exploration reaches frontier exhaustion.
    - Anchor: `transpiler/src/main.rs` (`validate_fairness_labels_against_lnext_branches`, `execute_model_check`)
@@ -98,26 +98,26 @@ flowchart TD
 6. **Checked-in JSON/report evidence**: outcomes are not only CLI text; the repository keeps machine-readable report artifacts and comparison docs under `reports/` plus status discipline in `docs/`, so claims about support/performance are tied to replayable evidence.
    - Anchor: `reports/model_check/twophase_small.json`, `reports/model_check/primarybackup_small.json`, `reports/model_check/leaderelection_small.json`, `reports/model_check/paxos_small.json`
    - Anchor: `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md`
-   - Anchor: `docs/model_checker_status.md`
+   - Anchor: `docs/dev/model_checker_status.md`
 
 ## Main Known Limits (Current Repo Status)
 1. **Unsupported evaluator constructs remain real limits**: the current evaluator still rejects some language forms, including bitwise/shift operators, non-identifier quantifier bindings, non-identifier `let` patterns, and casts beyond `int`/`nat`/`bool`.
-   - Anchor: `docs/model_checker_status.md` (`2.1 Unsupported evaluator constructs`)
-   - Anchor: `docs/model-checking-source-first.md` (`9.3 Current Limitations (MVP)`)
+   - Anchor: `docs/dev/model_checker_status.md` (`2.1 Unsupported evaluator constructs`)
+   - Anchor: `docs/dev/model-checking-source-first.md` (`9.3 Current Limitations (MVP)`)
    - Anchor: `transpiler/src/modelcheck/evaluator.rs`
 
 2. **Domain/solver limitations are still active blockers**: the engine depends on explicit finite domains for unresolved named types, restricts broader generic-domain expansion outside built-in container forms, and can fail early when bounded expansion limits are exceeded.
-   - Anchor: `docs/model_checker_status.md` (`2.2 Domain/solver/constants limitations`, `4. Protocol coverage matrix`)
+   - Anchor: `docs/dev/model_checker_status.md` (`2.2 Domain/solver/constants limitations`, `4. Protocol coverage matrix`)
    - Anchor: `transpiler/src/modelcheck/domain.rs`
    - Anchor: `transpiler/src/modelcheck/solver.rs`
 
 3. **Fallback enumeration cost is a major practical constraint**: unresolved predicate-only/helper branches can fall back to candidate enumeration. Guardrails and telemetry reduce blind blowups, but the underlying cost can still dominate and block larger runs.
-   - Anchor: `docs/model_checker_status.md` (`2.2 Domain/solver/constants limitations`, `3.16 Guard-pruned enumeration optimization guard`)
+   - Anchor: `docs/dev/model_checker_status.md` (`2.2 Domain/solver/constants limitations`, `3.16 Guard-pruned enumeration optimization guard`)
    - Anchor: `transpiler/src/modelcheck/solver.rs` (`solve_branch_successors_with_candidates_and_telemetry`)
    - Anchor: `transpiler/src/main.rs` (enumeration telemetry reporting in JSON summary)
 
 4. **Coverage and performance are still incomplete in checked-in status**: the coverage matrix still includes unsupported protocols (for example `RSL`, `Raft`, `VerticalPaxos`, `EPaxos`, `ChainReplication`), and the benchmark comparison records enumeration-driven blocking and large wall-time gaps on harder cases.
-   - Anchor: `docs/model_checker_status.md` (`4. Protocol coverage matrix`, `4.4 TLC vs source-first benchmark comparison`)
+   - Anchor: `docs/dev/model_checker_status.md` (`4. Protocol coverage matrix`, `4.4 TLC vs source-first benchmark comparison`)
    - Anchor: `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md`
 
 ## What "Source-First" Means In Practice
@@ -130,5 +130,5 @@ flowchart TD
 
 ## Scope Notes
 This chapter describes what exists in the current repo implementation. For supported subset details and active limitations, use:
-- Anchor: `docs/model-checking-source-first.md` (supported constructs and CLI/report surface)
-- Anchor: `docs/model_checker_status.md` (checked-in coverage, blockers, and benchmark evidence)
+- Anchor: `docs/dev/model-checking-source-first.md` (supported constructs and CLI/report surface)
+- Anchor: `docs/dev/model_checker_status.md` (checked-in coverage, blockers, and benchmark evidence)

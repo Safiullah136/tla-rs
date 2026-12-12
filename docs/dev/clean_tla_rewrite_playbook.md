@@ -5,7 +5,7 @@ translator can project it. This is the procedure the corpus was built by, and
 every step here is a step that went wrong at least once.
 
 - The contract: [`clean_tla_subset.md`](clean_tla_subset.md) (C1–C5).
-- The corpus: [`transpiler/tests/corpus/`](../transpiler/tests/corpus/README.md).
+- The corpus: [`transpiler/tests/corpus/`](../../transpiler/tests/corpus/README.md).
 - Plan of record: [`clean_tla_to_verus_translator_plan.md`](clean_tla_to_verus_translator_plan.md).
 - Results so far: [`clean_tla_translator_evidence.md`](clean_tla_translator_evidence.md).
 

@@ -78,5 +78,5 @@ Use **wrapper generation** (`generate-mc-wrapper`) when:
 2. Generate wrappers only when TLC integration or historical parity is needed.
 3. Keep generated wrappers deterministic and fixture-tested under
    `transpiler/tests/mc_wrapper_fixtures/`.
-4. Keep the migration mapping in `docs/model-checking-migration.md` aligned.
+4. Keep the migration mapping in `docs/dev/model-checking-migration.md` aligned.
 

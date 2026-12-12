@@ -147,7 +147,7 @@ performance conclusions from non-equivalent metric pairs.**
 distinct count vs source-first `LState` distinct count). See the
 Normalized Parity Comparison section below for the projected comparison.
 The canonical normalization schema is defined in
-[`docs/cross-engine-state-normalization.md`](../../docs/cross-engine-state-normalization.md)
+[`docs/dev/cross-engine-state-normalization.md`](../../docs/dev/cross-engine-state-normalization.md)
 (Phase 36.1.2).
 
 ## Side-by-side Results (Raw Counts, post Phase 36.3.4 optimization)
@@ -187,7 +187,7 @@ have gaps due to message-channel modeling difference. Paxos TLC export
 (skip candidate-key filter for predicate-only solver) improved state
 counts dramatically: PB 60→37K, LE 2→31, Paxos 5→17K.
 
-See [`docs/phase36-parity-mismatch-analysis.md`](../../docs/phase36-parity-mismatch-analysis.md)
+See [`docs/dev/phase36-parity-mismatch-analysis.md`](../../docs/dev/phase36-parity-mismatch-analysis.md)
 for detailed root-cause classification.
 
 ## Remaining Blockers (Phase 36.2.5.f)
@@ -233,7 +233,7 @@ exhausted) but a matching TLC wrapper is not yet available.
 - Configs: `transpiler/tests/model_check_fixtures/benchmarks_1h/`
 - TLC wrappers: `transpiler/tla_test_workspace/transpiler_generated_tla_with_properties/benchmarks_1h/`
 - Parity harness: `scripts/diff_parity_states.py`, `scripts/tlc_dump_to_parity_jsonl.py`
-- Detailed analysis: `docs/phase36-parity-mismatch-analysis.md`
+- Detailed analysis: `docs/dev/phase36-parity-mismatch-analysis.md`
 
 ## Same-Model Provenance
 

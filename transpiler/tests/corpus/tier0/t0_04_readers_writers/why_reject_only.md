@@ -23,7 +23,7 @@ distributed one means designing a lock service — choosing a coordinator or a
 quorum, deciding what a reader does while a writer's grant is in flight,
 deciding what happens when the coordinator fails. Every one of those is a design
 decision the source spec does not contain, which is precisely the boundary
-`docs/clean_tla_subset.md` draws. The result would be a new protocol, and V2
+`docs/dev/clean_tla_subset.md` draws. The result would be a new protocol, and V2
 would have no common observable to compare it against.
 
 ## What it is for

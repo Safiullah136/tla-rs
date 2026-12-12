@@ -20,11 +20,11 @@ executions against that model with one rule changed at a time.
   Page numbers are proceedings pages. Bare line numbers refer to Figure 14;
   TLA+ and Rust line numbers name their file. Quotations normalize apostrophes.
 - Authors' TLA+ specification at commit `c03e318`, copied byte for byte in
-  [`docs/jetpack_reference/`](jetpack_reference/).
+  [`docs/jetpack_reference/`](../jetpack_reference/).
 - Verified recovery model:
-  [`src/protocol/Jetpack/recovery.rs`](../src/protocol/Jetpack/recovery.rs) at
+  [`src/protocol/Jetpack/recovery.rs`](../../src/protocol/Jetpack/recovery.rs) at
   commit `f82c8ec0`, documented in
-  [the Jetpack proof report](non-bft-consensus/jetpack.md). This audit does not
+  [the Jetpack proof report](../non-bft-consensus/jetpack.md). This audit does not
   modify it.
 
 ## Rules involved
@@ -243,7 +243,7 @@ delay conditions. It was not executed.
 
 ## Machine-checked executions
 
-[`src/protocol/JetpackAudit/figure14.rs`](../src/protocol/JetpackAudit/figure14.rs)
+[`src/protocol/JetpackAudit/figure14.rs`](../../src/protocol/JetpackAudit/figure14.rs)
 extends the verified model. Every step is a `recovery::next` step except the
 one rule under test.
 

@@ -132,7 +132,7 @@ RULES = [
         "executor* already extract to a `*_manual.rs`; only acceptor does, and "
         "`test_manual_code_footprint_is_empty` pins it that way.) The one "
         "compliant route is to teach the transpiler to generate the function; "
-        "see `docs/rsl-skip-functions.md` for which are capability gaps versus a "
+        "see `docs/dev/rsl-skip-functions.md` for which are capability gaps versus a "
         "deliberate trust boundary, and 54.7.c/d for the policy question.",
     ),
     (

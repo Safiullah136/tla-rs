@@ -1,7 +1,7 @@
 //! The inductive invariant for Raft with membership changes, and its
 //! preservation by every protocol step and reboot.
 //!
-//! See docs/raft-joint-consensus-proof-plan.md.
+//! See docs/dev/raft-joint-consensus-proof-plan.md.
 
 use crate::protocol::RaftTla::types::*;
 use crate::protocol::RaftTla::raft::*;

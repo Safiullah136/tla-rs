@@ -1153,8 +1153,8 @@ fn test_rsl_skip_function_classification_matches_configs() {
     // apart unnoticed: the configs grew 30 -> 36 while the pinned text still said 30,
     // so the guard was enforcing a number it could itself prove wrong. The README now
     // links here instead, leaving exactly one place where the counts live.
-    let note = std::fs::read_to_string(repo_root.join("docs/rsl-skip-functions.md"))
-        .expect("read docs/rsl-skip-functions.md");
+    let note = std::fs::read_to_string(repo_root.join("docs/dev/rsl-skip-functions.md"))
+        .expect("read docs/dev/rsl-skip-functions.md");
     for fragment in [
         "The 36 RSL",
         "21 of the 36 are in both",
@@ -1162,7 +1162,7 @@ fn test_rsl_skip_function_classification_matches_configs() {
     ] {
         assert!(
             note.contains(fragment),
-            "docs/rsl-skip-functions.md no longer states `{fragment}` -- \
+            "docs/dev/rsl-skip-functions.md no longer states `{fragment}` -- \
              update it to match the configs"
         );
     }
@@ -8614,7 +8614,7 @@ fn collect_test_function_names(source: &str) -> std::collections::BTreeSet<Strin
 #[test]
 fn test_model_check_supported_protocol_rows_require_automated_evidence() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -8756,7 +8756,7 @@ fn test_model_check_exact_mode_baseline_snapshot_matches_checked_in_artifacts() 
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -8844,7 +8844,7 @@ fn test_model_check_exact_mode_baseline_snapshot_matches_checked_in_artifacts() 
             .find(|line| line.contains(case.artifact_path) && line.contains(&protocol_token))
             .unwrap_or_else(|| {
                 panic!(
-                    "baseline table row missing for protocol `{}` artifact `{}` in docs/model_checker_status.md",
+                    "baseline table row missing for protocol `{}` artifact `{}` in docs/dev/model_checker_status.md",
                     case.protocol, case.artifact_path
                 )
             });
@@ -8920,7 +8920,7 @@ fn test_model_check_exact_mode_optimization_delta_snapshot_matches_checked_in_ar
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -9013,7 +9013,7 @@ fn test_model_check_exact_mode_optimization_delta_snapshot_matches_checked_in_ar
             .find(|line| line.contains(case.artifact_path) && line.contains(case.metric))
             .unwrap_or_else(|| {
                 panic!(
-                    "optimization delta table row missing for `{}` metric `{}` in docs/model_checker_status.md",
+                    "optimization delta table row missing for `{}` metric `{}` in docs/dev/model_checker_status.md",
                     case.artifact_path, case.metric
                 )
             });
@@ -9115,8 +9115,8 @@ fn test_model_check_telemetry_comparison_script_reports_expected_deltas() {
         );
     }
 
-    let status_doc = std::fs::read_to_string(repo_root.join("docs/model_checker_status.md"))
-        .expect("failed to read docs/model_checker_status.md");
+    let status_doc = std::fs::read_to_string(repo_root.join("docs/dev/model_checker_status.md"))
+        .expect("failed to read docs/dev/model_checker_status.md");
     assert!(
         status_doc.contains("### 4.3 Exact-mode reachable-state change policy (Phase 33.4)")
             && status_doc.contains("correctness bug fix"),
@@ -9127,7 +9127,7 @@ fn test_model_check_telemetry_comparison_script_reports_expected_deltas() {
 #[test]
 fn test_model_check_unsupported_protocol_rows_require_blocker_regressions() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -9233,7 +9233,7 @@ fn test_model_check_unsupported_protocol_rows_require_blocker_regressions() {
 #[test]
 fn test_model_check_unsupported_protocol_rows_prioritize_real_protocol_blockers() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -9316,7 +9316,7 @@ fn test_model_check_unsupported_protocol_rows_prioritize_real_protocol_blockers(
 
     assert_eq!(
         unsupported_protocols, expected_order,
-        "unsupported protocol rows must remain ordered by real-protocol triage priority in docs/model_checker_status.md"
+        "unsupported protocol rows must remain ordered by real-protocol triage priority in docs/dev/model_checker_status.md"
     );
 }
 
@@ -9407,7 +9407,7 @@ fn test_model_check_phase33_5_priority_order_is_canonical_across_todo_and_status
         "Phase 33.5 priority list in TODO.md drifted; update intentionally if protocol priority changes"
     );
 
-    let status_path = repo_root.join("docs/model_checker_status.md");
+    let status_path = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_path).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -9559,8 +9559,8 @@ fn test_model_checker_architecture_phase_35_8_2_treats_status_docs_as_inputs_not
         readme_path.display()
     );
     for required_input in [
-        "`docs/model_checker_status.md`",
-        "`docs/model-checking-source-first.md`",
+        "`docs/dev/model_checker_status.md`",
+        "`docs/dev/model-checking-source-first.md`",
     ] {
         assert!(
             readme_src.contains(required_input),
@@ -9820,7 +9820,7 @@ fn test_model_checker_architecture_phase_35_8_5_separates_optimization_feature_l
         "`tlars-only-optimizations.md`",
         "`comparison.md`",
         "`tlars-source-first-model-checking.md`",
-        "`docs/model_checker_status.md`",
+        "`docs/dev/model_checker_status.md`",
         "`walkthrough.md`",
     ] {
         assert!(
@@ -10348,8 +10348,8 @@ fn test_model_checker_architecture_phase_35_9_source_first_tutorial_is_locally_a
         "transpiler/src/modelcheck/solver.rs",
         "transpiler/src/modelcheck/evaluator.rs",
         "transpiler/src/modelcheck/explorer.rs",
-        "docs/model_checker_status.md",
-        "docs/model-checking-source-first.md",
+        "docs/dev/model_checker_status.md",
+        "docs/dev/model-checking-source-first.md",
         "reports/model_check/twophase_small.json",
     ] {
         assert!(
@@ -11210,8 +11210,8 @@ fn test_model_checker_architecture_phase_35_10_3_source_first_tutorial_uses_actu
         "transpiler/src/modelcheck/invariant.rs",
         "transpiler/src/modelcheck/graph.rs",
         "transpiler/src/modelcheck/liveness.rs",
-        "docs/model-checking-source-first.md",
-        "docs/model_checker_status.md",
+        "docs/dev/model-checking-source-first.md",
+        "docs/dev/model_checker_status.md",
         "reports/model_check/twophase_small.json",
     ];
     for required_path in required_local_anchor_paths {
@@ -14173,8 +14173,8 @@ fn test_model_checker_architecture_tlars_source_first_tutorial_explains_main_kno
     }
 
     for required_anchor in [
-        "docs/model_checker_status.md",
-        "docs/model-checking-source-first.md",
+        "docs/dev/model_checker_status.md",
+        "docs/dev/model-checking-source-first.md",
         "transpiler/src/modelcheck/evaluator.rs",
         "transpiler/src/modelcheck/domain.rs",
         "transpiler/src/modelcheck/solver.rs",
@@ -14697,7 +14697,7 @@ fn test_model_check_unsupported_protocol_rows_record_exact_smallest_blockers() {
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -14866,7 +14866,7 @@ fn test_model_check_status_doc_tracks_implementation_unsupported_surface() {
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -14906,7 +14906,7 @@ fn test_model_check_status_doc_tracks_implementation_unsupported_surface() {
 #[test]
 fn test_model_check_semantic_closure_features_require_unit_integration_and_status_doc_evidence() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -14980,7 +14980,7 @@ fn test_model_check_semantic_closure_features_require_unit_integration_and_statu
         for fragment in fragments {
             assert!(
                 status_src.contains(fragment),
-                "feature `{}` is missing status-doc evidence fragment `{}` in docs/model_checker_status.md",
+                "feature `{}` is missing status-doc evidence fragment `{}` in docs/dev/model_checker_status.md",
                 feature,
                 fragment
             );
@@ -17395,7 +17395,7 @@ fn test_model_check_differential_vs_tlc_wrapper_outcomes_shared_small_models() {
     let transpiler_bin = resolve_transpiler_binary_for_integration();
 
     let repo_root = resolve_repo_root_for_integration();
-    let tlc_outcomes_doc = std::fs::read_to_string("../docs/conversion-testing-guide.md")
+    let tlc_outcomes_doc = std::fs::read_to_string("../docs/dev/conversion-testing-guide.md")
         .expect("Failed to read TLC outcomes doc");
     let wrapper_fixture_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -17716,7 +17716,7 @@ fn test_phase22_mvp_scope_doc_is_source_first_safety_only() {
 
 #[test]
 fn test_phase22_source_first_model_checking_guide_has_core_steps() {
-    let source = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
 
     for marker in [
@@ -17743,7 +17743,7 @@ fn test_phase22_source_first_model_checking_guide_has_core_steps() {
 
 #[test]
 fn test_phase22_source_first_model_checking_guide_has_supported_subset_and_limitations() {
-    let source = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
 
     for marker in [
@@ -17771,7 +17771,7 @@ fn test_phase22_source_first_model_checking_guide_has_supported_subset_and_limit
 
 #[test]
 fn test_phase22_source_first_model_checking_guide_has_troubleshooting() {
-    let source = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
 
     for marker in [
@@ -17795,7 +17795,7 @@ fn test_phase22_source_first_model_checking_guide_has_troubleshooting() {
 
 #[test]
 fn test_phase22_migration_guide_has_tlc_to_source_first_mapping() {
-    let source = std::fs::read_to_string("../docs/model-checking-migration.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-migration.md")
         .expect("Failed to read model-checking migration guide");
 
     for marker in [
@@ -17819,7 +17819,7 @@ fn test_phase22_migration_guide_has_tlc_to_source_first_mapping() {
 
 #[test]
 fn test_phase22_wrapper_generation_guide_has_workflow_and_selection_guidance() {
-    let source = std::fs::read_to_string("../docs/model-checking-wrapper-workflow.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-wrapper-workflow.md")
         .expect("Failed to read wrapper generation guide");
 
     for marker in [
@@ -17843,17 +17843,17 @@ fn test_phase22_wrapper_generation_guide_has_workflow_and_selection_guidance() {
         );
     }
 
-    let source_first = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source_first = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
     assert!(
-        source_first.contains("docs/model-checking-wrapper-workflow.md"),
+        source_first.contains("docs/dev/model-checking-wrapper-workflow.md"),
         "source-first model-checking guide should link to wrapper-generation guide"
     );
 
-    let migration = std::fs::read_to_string("../docs/model-checking-migration.md")
+    let migration = std::fs::read_to_string("../docs/dev/model-checking-migration.md")
         .expect("Failed to read model-checking migration guide");
     assert!(
-        migration.contains("docs/model-checking-wrapper-workflow.md"),
+        migration.contains("docs/dev/model-checking-wrapper-workflow.md"),
         "migration guide should link to wrapper-generation guide"
     );
 }
@@ -19901,7 +19901,7 @@ fn test_phase_33_7_completion_gate_is_closed_with_specific_evidence() {
         );
     }
 
-    let status_doc_path = repo_root.join("docs/model_checker_status.md");
+    let status_doc_path = repo_root.join("docs/dev/model_checker_status.md");
     let status_doc_src = std::fs::read_to_string(&status_doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -21091,7 +21091,7 @@ fn test_phase_31_9_4_7_c_3_c_1_branch_isolation_probe_is_tracked_and_decomposed(
         );
     }
 
-    let doc_path = repo_root.join("docs/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
+    let doc_path = repo_root.join("docs/dev/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
     let doc_src = std::fs::read_to_string(&doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read Phase 31 decomposition note {}: {}",
@@ -21165,7 +21165,7 @@ fn test_phase_31_9_4_7_c_3_c_2_shared_obligation_helpers_are_tracked_and_checked
         );
     }
 
-    let doc_path = repo_root.join("docs/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
+    let doc_path = repo_root.join("docs/dev/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
     let doc_src = std::fs::read_to_string(&doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read Phase 31 decomposition note {}: {}",
@@ -21251,7 +21251,7 @@ fn test_phase_31_9_4_7_c_3_c_3_external_removed_and_focused_checks_pass() {
         );
     }
 
-    let doc_path = repo_root.join("docs/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
+    let doc_path = repo_root.join("docs/dev/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
     let doc_src = std::fs::read_to_string(&doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read Phase 31 decomposition note {}: {}",
@@ -21709,7 +21709,7 @@ fn test_phase_38_10_3_b_mainline_fix_justification_guard_behavior() {
     let mainline_without_reason = run_guard(
         &[
             "transpiler/src/modelcheck/por.rs",
-            "docs/model_checker_status.md",
+            "docs/dev/model_checker_status.md",
         ],
         &[],
     );
@@ -21730,7 +21730,7 @@ fn test_phase_38_10_3_b_mainline_fix_justification_guard_behavior() {
     let mainline_with_reason = run_guard(
         &[
             "transpiler/src/modelcheck/por.rs",
-            "docs/model_checker_status.md",
+            "docs/dev/model_checker_status.md",
         ],
         &[(
             "PHASE38_MAINLINE_FIX_JUSTIFICATION",

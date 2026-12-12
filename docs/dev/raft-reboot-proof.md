@@ -85,7 +85,7 @@ executable output.
 ## Rolling Verus compatibility
 
 Rolling Verus `0.2026.10.28.6048d5d` exhausted the default solver resource limit in
-[`lemma_configuration_followed_inductive`](../src/protocol/Raft/refinement_proof/dynamic_logs.rs)
+[`lemma_configuration_followed_inductive`](../../src/protocol/RaftTla/refinement_proof/dynamic_logs.rs)
 through repeated expansion of the global log invariants. The lemma now uses
 `hide(StateMachineSafety)` and `hide(LogMatching)` to keep those predicates opaque
 locally; verified helper contracts supply the needed log facts.

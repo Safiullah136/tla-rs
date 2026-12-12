@@ -124,10 +124,10 @@ This prints the resolved, validated configuration to stdout.
 ## 8. Migration from TLC Wrapper Workflow
 
 If you are migrating from the older wrapper-based workflow, use
-`docs/model-checking-migration.md`.
+`docs/dev/model-checking-migration.md`.
 
 If you still need TLC artifacts (`*_MC.tla`/`.cfg`) for specific runs, use
-`docs/model-checking-wrapper-workflow.md`.
+`docs/dev/model-checking-wrapper-workflow.md`.
 
 ## 9. Supported Subset and Current Limitations
 

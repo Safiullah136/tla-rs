@@ -2,7 +2,7 @@
 
 > **Status:** This file retains dated conversion matrices consumed by integration tests.
 > For the current workflow, CLI, support matrix, and toolchain, use
-> [*The tla-rs Book*](tla-rs-book.md), especially Chapters 7, 9, 23–24 and
+> [*The tla-rs Book*](../tla-rs-book.md), especially Chapters 7, 9, 23–24 and
 > Appendices A and D. Counts and commands below are historical unless a test names them.
 
 ## Overview
@@ -723,7 +723,7 @@ Tests D1 parser robustness against TLA+ specs NOT produced by our D3 emitter.
 | TwoPhase_community.tla | MIT | ❌ | — | `[type : {"Prepared"}, rm : RM]` record set |
 | **Total** | | **3/4** | | |
 
-Note: Community specs that pass D1 produce minimal output because complex TLA+ constructs (CHOOSE, function mapping, LET...IN) parse but don't generate Verus code. See `docs/tla-input-compatibility-report.md` for the full analysis.
+Note: Community specs that pass D1 produce minimal output because complex TLA+ constructs (CHOOSE, function mapping, LET...IN) parse but don't generate Verus code. See `docs/dev/tla-input-compatibility-report.md` for the full analysis.
 
 #### Direction 4: TLA+ → Verus Exec (pipeline)
 
@@ -780,7 +780,7 @@ scons --verus-path=/home/shuai/tools/verus-x86-linux
 ## See Also
 
 - `docs/tla-rs-book.md` — Current user/developer guide and complete references
-- `docs/model_checker_status.md` — Test-coupled model-checker status and evidence index
+- `docs/dev/model_checker_status.md` — Test-coupled model-checker status and evidence index
 - `docs/dev/verus2tla-design.md` — Historical design of the `verus2tla` module
 - `docs/dev/phase2_roundtrip_design.md` — Historical round-trip testing design
 - `AGENTS.md` — Current repository policy and build commands

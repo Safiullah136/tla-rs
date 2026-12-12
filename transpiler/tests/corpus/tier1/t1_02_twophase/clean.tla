@@ -1,7 +1,7 @@
 ---------------------------- MODULE TwoPhaseClean ----------------------------
 (***************************************************************************)
 (* Two-phase commit, rewritten into the clean subset (C1-C5) of            *)
-(* docs/clean_tla_subset.md. See rewrite.md; the decision that matters is  *)
+(* docs/dev/clean_tla_subset.md. See rewrite.md; the decision that matters is  *)
 (* what to do with the transaction manager.                                *)
 (*                                                                         *)
 (* 2PC has two roles, and the original models the TM as *global* state --   *)

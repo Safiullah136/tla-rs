@@ -143,7 +143,7 @@ runtime in `csharp/`.
 
 ## Known Issues
 
-See `hacks.md` for Verus workarounds and `notes.md` for development notes.
+See `docs/dev/hacks.md` for Verus workarounds and `docs/dev/notes.md` for development notes.
 
 - Verus spec functions cannot use mutable variables or iteration (use recursion).
 - Verus maps/sets are infinite by default (need `.dom().finite()` bounds).

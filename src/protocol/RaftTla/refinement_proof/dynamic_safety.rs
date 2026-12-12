@@ -1,6 +1,6 @@
 //! Raft safety with membership changes (joint consensus).
 //!
-//! The plan is in docs/raft-joint-consensus-proof-plan.md. This file starts
+//! The plan is in docs/dev/raft-joint-consensus-proof-plan.md. This file starts
 //! with the commit side: every commit certificate is held by a quorum of
 //! the phase that governs its index in the committed history, and any two
 //! commits of one index therefore use intersecting quorums.
