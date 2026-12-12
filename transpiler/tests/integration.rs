@@ -5861,6 +5861,24 @@ fn test_analyze_lnext_leader_election() {
 #[test]
 fn test_analyze_lnext_raft() {
     let config = analyze_lnext("../src/protocol/Raft/raft.rs");
+    // Phase 27.4: LNext now uses 5 composite branches
+    assert_eq!(config.actions.len(), 5, "Raft has 5 composite actions");
+    let names: Vec<&str> = config
+        .actions
+        .iter()
+        .map(|a| a.spec_name.as_str())
+        .collect();
+    assert!(names.contains(&"LTimeout"));
+    assert!(names.contains(&"LClientRequest"));
+    assert!(names.contains(&"LSendAppendEntriesStrict"));
+    assert!(names.contains(&"LHandleMessage"));
+    assert!(names.contains(&"LTryAdvanceCommitIndex"));
+}
+
+#[test]
+fn test_analyze_lnext_rafttla() {
+    let config = analyze_lnext("../src/protocol/RaftTla/raft.rs");
+    // tla-rs's Raft (src/protocol/RaftTla since the reflex merge).
     // Membership change (PR #2) added LAppendConfigurationEntry as a sixth
     // spec-level branch; the executable scheduler still covers five (the
     // TOML pins action_count = 5 until native Configuration serialization
@@ -5873,7 +5891,7 @@ fn test_analyze_lnext_raft() {
         .collect();
     assert!(names.contains(&"LTimeout"));
     assert!(names.contains(&"LClientRequest"));
-    assert!(names.contains(&"LSendAppendEntriesStrict"));
+    assert!(names.contains(&"LSendAppendEntries"));
     assert!(names.contains(&"LHandleMessage"));
     assert!(names.contains(&"LTryAdvanceCommitIndex"));
     assert!(names.contains(&"LAppendConfigurationEntry"));

@@ -1530,7 +1530,11 @@ mod tests {
         // - LTimeout, LClientRequest, LSendAppendEntriesStrict (timer-driven)
         // - LHandleMessage (composite message dispatch)
         // - LTryAdvanceCommitIndex (composite commit advancement)
-        assert_eq!(config.actions.len(), 6, "Raft LNext has 6 branches");
+        assert_eq!(
+            config.actions.len(),
+            5,
+            "Raft LNext has 5 composite branches"
+        );
 
         let names: Vec<&str> = config
             .actions
