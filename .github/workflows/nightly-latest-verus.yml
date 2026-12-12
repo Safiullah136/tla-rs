@@ -15,9 +15,9 @@
 name: nightly-latest-verus
 
 on:
-  schedule:
-    # 04:00 UTC = midnight EDT (23:00 EST in winter)
-    - cron: '0 4 * * *'
+  # The schedule is off since the reflex merge: the whole crate does not verify within a hosted
+  # runner's time (docs/tla-rs-merge.md §6). The newest Verus is checked by the local gate's
+  # rolling job; this workflow stays for a manual run.
   workflow_dispatch:
 
 permissions:

@@ -31,7 +31,8 @@ report=0; jobs_wanted=()
 for a in "$@"; do case "$a" in --report) report=1;; *) jobs_wanted+=("$a");; esac; done
 [ ${#jobs_wanted[@]} -eq 0 ] && jobs_wanted=(format test lint verify rolling drift mako)
 sha=$(git rev-parse HEAD)
-repo_slug=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
+# CI_REPO_SLUG names the GitHub repository the statuses go to (default: the origin remote's)
+repo_slug=${CI_REPO_SLUG:-$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')}
 if [ $report -eq 1 ] && [ -n "$(git status --porcelain)" ]; then
     echo "--report refused: the working tree is dirty, so the result would not describe $sha" >&2
     exit 2

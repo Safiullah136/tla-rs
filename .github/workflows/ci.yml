@@ -141,6 +141,11 @@ jobs:
 
   verify:
     name: Verus Verification
+    # The whole crate takes about 17 minutes on a 64-core server and far longer than this
+    # timeout on a hosted runner. On push and pull requests the check comes from the local
+    # gate, which posts its result to the commit as the `ci-local/verify` status
+    # (`scripts/ci_local.sh --report`, docs/tla-rs-merge.md §6). Run here by hand only.
+    if: github.event_name == 'workflow_dispatch'
     # Verus 0.2026.08.02 is linked against glibc 2.39.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -315,6 +320,11 @@ jobs:
   # drift. Two jobs answer two different questions.
   verify-rolling:
     name: Verus Verification (rolling)
+    # The whole crate takes about 17 minutes on a 64-core server and far longer than this
+    # timeout on a hosted runner. On push and pull requests the check comes from the local
+    # gate, which posts its result to the commit as the `ci-local/rolling` status
+    # (`scripts/ci_local.sh --report`, docs/tla-rs-merge.md §6). Run here by hand only.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # Two full verifications: the native build and Verita's dylib entry point.
     timeout-minutes: 90
