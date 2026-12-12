@@ -13,7 +13,9 @@ for option in "$@"; do
 done
 [[ -x "$VERUS_PATH" ]] || { printf 'Set VERUS_PATH to the Verus executable\n' >&2; exit 1; }
 VERUS_PATH="$(realpath "$VERUS_PATH")"
-VERUS_DIR="$(dirname "$VERUS_PATH")"
+# The directory holding vstd and the other libraries the protocol rlib links against: beside the launcher
+# in a release; VERUS_LIB_DIR names it when VERUS_PATH is a wrapper script kept elsewhere.
+VERUS_DIR="${VERUS_LIB_DIR:-$(dirname "$VERUS_PATH")}"
 mkdir -p "$ROOT/bin"
 if [[ "$mode" != --reuse-protocol ]]; then
     args=(--crate-name tla_protocol --crate-type=rlib -C opt-level=3 --compile)

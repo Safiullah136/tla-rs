@@ -127,6 +127,10 @@ job_rolling() {
     else
         echo "WARNING: no cargo for the rolling release's toolchain ($tc) at $tcbin; the native runtime may not link"
     fi
+    # the launcher here is a wrapper script: name the release directory (vstd) for the native build
+    local vdir
+    vdir=$(sed -n 's/^D=//p' "$VERUS_ROLLING" 2>/dev/null | sed "s|\$V|$v|")
+    if [ -z "${VERUS_LIB_DIR:-}" ] && [ -f "$vdir/libvstd.rlib" ]; then export VERUS_LIB_DIR="$vdir"; fi
     scons --verus-path="$VERUS_ROLLING" 2>&1 | tee "$log" || return 1
     python3 scripts/trigger_inventory.py parse "$log" --label "$v rolling (triggers-mode selective)" \
         --verus-version "$v" --root . --allow-empty -o "$out/trigger-inventory-rolling.json" &&
