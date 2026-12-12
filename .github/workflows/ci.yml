@@ -330,8 +330,6 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0   # Mako's verify.sh rebuilds the frozen spec with `git archive <commit>` (A17b: a shallow clone has no such object)
 
       - name: Resolve latest rolling release
         id: verus
@@ -433,11 +431,6 @@ jobs:
         run: scripts/locality/audit_surface_check.sh $HOME/verus/verus audit-surface
       - name: TiKV slice regression harness (the drivers on an in-memory engine, roadmap §5)
         run: VERUS=$HOME/verus/verus scripts/bench/tikv/run.sh
-
-      # Mako's core is a crate of its own: its verify.sh rebuilds the frozen spec export, verifies the core, and runs
-      # its manifest, schema and index checks (A17: the main workflow did not call it before)
-      - name: "Mako core (verify.sh: proof, manifest, schemas, index)"
-        run: SPEC_EXPORT_DIR=$RUNNER_TEMP/mako-spec src/ports/mako/verify.sh --verus $HOME/verus/verus
 
       - name: Verify Verita entry point
         run: |

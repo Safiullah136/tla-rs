@@ -91,7 +91,21 @@ the predicate from its clauses in a lemma of its own (`lemma_pinv_pushed_intro`,
 `lemma_pa_chain_inv_intro`), where the solver's context is the predicate alone, and states two
 halves of a conjunction separately. No spec, contract or executable code changes.
 
-The full gate's result is recorded with the commit that reports it.
+**Two proofs over the default resource limit.** `lemma_lift_prefix` (`RaftTla`) and
+`lemma_term_conf_certs_commit_exists_own` (`RaftOR`) verify at the default limit when checked alone and
+exceed it in the whole-crate run with the gate's flags. Both carry `rlimit(40)`.
+
+**The native runtime in the rolling job.** tla-rs's build links its native runtime against the
+verified rlib. Two things were particular to our server: cargo must be the rustc the rolling Verus was
+built with (`RUST_TOOLCHAIN_ROLLING`), and the launcher is a wrapper script, so vstd's directory has
+to be named (`VERUS_LIB_DIR`, read by `scripts/build_lion_runtime.sh`).
+
+**Gate.** On `191fb07c`, clean and pushed, with Verus 0.2026.10.18: all six jobs pass (format, test,
+lint, rolling, drift, mako). 12,217 verified, 0 errors, 0 trigger notes; 2,735 transpiler tests pass;
+the native runtime builds; the audit surface matches its index; Verita's entry point verifies.
+
+Mako's core is no longer a CI job from the commit after that one (the user's decision, 2026-12-12):
+`src/ports/mako/verify.sh` stays and runs by hand.
 
 ## 6. Open items
 
