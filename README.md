@@ -8,38 +8,41 @@
 [Quick start](docs/quickstart.md) ·
 [Documentation](docs/overview.md)
 
-ReFlex proves that an existing Rust implementation follows its protocol specification, so the code
-inherits the specification's safety properties. The proofs are written in
-[Verus](https://github.com/verus-lang/verus) and checked by machine. The code is ported, not rewritten:
-its functions, data structures and I/O schedule stay as upstream wrote them.
+ReFlex is a framework for formally verifying existing distributed systems written in Rust. It proves
+that an implementation refines its protocol specification (Raft, for example), so the safety
+properties proved of the specification also hold for the code. The proofs are written in
+[Verus](https://github.com/verus-lang/verus). The system is not rewritten for verification. We port
+it to Verus and keep its functions, data structures and I/O schedule as they are upstream.
 
-An AI agent does the proof work. You name the system and the property; the agent writes the
-specification and the proof; the verifier rejects anything that does not hold.
+Most of the proof is written by an AI coding agent such as Claude Code. A developer picks the
+component and the property to verify and reviews a small part of the result. Verus checks every
+proof, so a wrong proof from the agent does not get through.
 
 ## Demo
 
 [![A Claude Code session in which ReFlex verifies OpenRaft's replication stream and finds a bug](docs/assets/openraft-demo.gif)](https://reflex-prover.github.io/#demo)
 
-ReFlex finds a real bug in OpenRaft ([full-size player](https://reflex-prover.github.io/#demo)). In an unedited
-Claude Code session, ReFlex is asked to verify OpenRaft's replication stream. Verus rejects the
-proof; the cause is a race in OpenRaft
-([#2245](https://github.com/databendlabs/openraft/issues/2245)) that could make a follower apply an
-entry the cluster had overwritten. The session fixes the code and proves the fix.
+This is an unedited recording of a Claude Code session that uses ReFlex to verify OpenRaft's
+replication stream. Verus rejects the proof because of a race in OpenRaft
+([#2245](https://github.com/databendlabs/openraft/issues/2245)), in which a follower could apply an
+entry that the cluster had already overwritten. The agent then fixes the code and proves the fixed
+version. The website has a [full-size player](https://reflex-prover.github.io/#demo).
 
 ## Results
 
-Reported in the paper, over six production systems:
+The paper evaluates ReFlex on six production systems.
 
 | | |
 |---|---|
-| **48 bugs found** | 34 of them previously unknown, across all six systems |
-| **1 person, 1 Claude subscription** | verified all six systems, in 8 to 42 hours each |
-| **≤ 2.2% of the proof needs a human** | agents write the rest; people review where the proof meets real I/O |
-| **86–93% of the original code kept verbatim** | and the verified systems perform comparably to the originals |
+| Bugs found | 48, of which 34 were not known before |
+| Effort | one person with one Claude subscription, 8 to 42 hours per system |
+| Proof written by a person | at most 2.2% of the proof lines |
+| Original code kept verbatim | 86–93% |
+| Performance | comparable to the original systems |
 
 ## Verified systems
 
-All of these are on `main` and verify together as one crate. Line counts are produced by
+The systems below are all on `main` and verify together as one crate. The line counts come from
 [`scripts/locality/paper_table.py`](scripts/locality/paper_table.py).
 
 | System | Component | Spec and properties | Top theorem | Verified code / proof (lines) | Docs |
@@ -54,28 +57,35 @@ All of these are on `main` and verify together as one crate. Line counts are pro
 | [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol | [`theorem_exec_delta`](src/ports/deltars/coupling/dist_bridge.rs) | 1,541 / 4,234 | [roadmap](docs/ghost-log/delta-rs/roadmap.md) |
 | [Qdrant](https://github.com/qdrant/qdrant) | `ConsensusStateMachine` (cluster metadata) | Metadata operations and the crash rule | [`theorem_exec_qdrant`](src/ports/qdrant/host/dist_bridge.rs) | 3,112 / 11,339 | [roadmap](docs/ghost-log/qdrant/roadmap.md) |
 
-Each result holds for the listed component at a pinned upstream revision
-([`third_party/*.lock`](third_party/)), under the scope and host contracts in the case's documents.
-The [case-study index](docs/ghost-log/README.md#4-case-studies) states what each case trusts and
-excludes, and links the findings and the fixes.
+Each result is for the listed component at a pinned upstream revision
+([`third_party/*.lock`](third_party/)). The scope and the assumptions about the host are in each
+case's documents, and the [case-study index](docs/ghost-log/README.md#4-case-studies) lists what each
+case trusts and excludes, with links to the bugs found and their fixes.
 
-Verified a system with ReFlex? [Send a pull request](CONTRIBUTING.md#add-a-system-you-verified) to add it here.
+If you have verified a system with ReFlex, please
+[send a pull request](CONTRIBUTING.md#add-a-system-you-verified) to add it to this table.
 
 ## Try it
 
-**Feeling lucky?** Open a clone of this repository in a coding agent (Claude Code, Codex or similar)
-and say:
+### Feeling lucky?
+
+Clone this repository, open it in a coding agent (Claude Code, Codex or similar), and give it this
+prompt:
 
 ```text
 Verify <component> of <my system's repository URL> with ReFlex.
 Follow docs/ghost-log/agent-playbook.md phase by phase.
 ```
 
-The [quick start](docs/quickstart.md#verify-your-own-system-with-an-ai-agent) has the full prompt,
-which also names the property, the specification and the revision, and says what you review.
+The [quick start](docs/quickstart.md#verify-your-own-system-with-an-ai-agent) has a longer prompt
+that also gives the property, the specification and the upstream revision, and it explains which
+parts you need to review yourself.
 
-**Check a proof yourself.** With [Verus](https://github.com/verus-lang/verus/releases) installed
-(the [quick start](docs/quickstart.md) pins the version), one case's top theorem checks with:
+### Check a proof
+
+You need [Verus](https://github.com/verus-lang/verus/releases); the
+[quick start](docs/quickstart.md) gives the version we test with. This checks the top theorem of the
+delta-rs case:
 
 ```bash
 git clone https://github.com/reflex-prover/reflex.git && cd reflex
@@ -85,13 +95,14 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::deltars::coupling::di
 
 ## Learn more
 
-- [The paper](https://reflex-prover.github.io/#paper): the method and the evaluation.
-- [How it works, what a person reviews, scope and limits](docs/overview.md).
-- [Verification guide](docs/ghost-log/verification-guide.md) and
-  [agent playbook](docs/ghost-log/agent-playbook.md): verifying a new system, step by step.
-- [tla-rs](docs/tla-rs-overview.md): this repository's origin, with its specifications, examples and
-  spec-to-code tools.
-- [Contributing](CONTRIBUTING.md).
+- The [paper](https://reflex-prover.github.io/#paper) describes the method and the evaluation.
+- The [overview](docs/overview.md) explains how ReFlex works, what a person has to review, and what
+  the proofs do not cover.
+- The [verification guide](docs/ghost-log/verification-guide.md) and the
+  [agent playbook](docs/ghost-log/agent-playbook.md) walk through verifying a new system.
+- This repository used to be tla-rs. Its specifications, examples and spec-to-code tools are
+  described in the [tla-rs overview](docs/tla-rs-overview.md).
+- [CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute.
 
 ## Citation
 

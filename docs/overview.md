@@ -1,8 +1,8 @@
 # ReFlex: how it works, what to review, where things are
 
-This page holds the detail the [README](../README.md) leaves out. The paper is the full account of the
-method; the [project overview](ghost-log/README.md) and the
-[verification guide](ghost-log/verification-guide.md) are the working references.
+This page has the details that the [README](../README.md) leaves out. The paper describes the method
+in full. For day-to-day work, use the [project overview](ghost-log/README.md) and the
+[verification guide](ghost-log/verification-guide.md).
 
 ## How it works
 
@@ -22,37 +22,42 @@ Upstream Rust code ──port (logic unchanged)──▶ Rust code Verus accepts
                                                safety properties
 ```
 
-1. **Port.** Change only what Verus rejects, and record each change.
-2. **Record.** Before a step's first effect, the proof fixes a *permission*: the spec action, its
-   writes in order, its messages. Each recorded write and message must be the permission's next one.
-3. **Match.** The log replays to the concrete state (StateMatch), and the messages the host actually
-   sent and received are the ones the log records (IOMatch).
-4. **Compose.** The nodes' logs form one behavior of the distributed spec, whose safety is proved once.
+1. Port the code. We change only what Verus rejects and record each change.
+2. Record effects in a ghost log. Before the first effect of a step, the proof fixes a *permission*,
+   which names the spec action, its writes in order, and its messages. Every write and message
+   recorded after that must be the next one the permission allows.
+3. Match the log to the code. Replaying the log gives the concrete state (StateMatch), and the
+   messages the host sent and received are the ones in the log (IOMatch).
+4. Compose the nodes. The logs of all nodes together form one behavior of the distributed spec, and
+   the spec's safety is proved once.
 
-The [project overview](ghost-log/README.md) explains the method;
-the [contract framework](ghost-log/theory/contract-framework.md) gives the proof rules.
+The [project overview](ghost-log/README.md) explains the method in more detail, and the
+[contract framework](ghost-log/theory/contract-framework.md) gives the proof rules.
 
 ## What a person reviews
 
-A verified theorem holds under its assumptions. Whether it is the right theorem is a human question:
+Verus checks that the theorem follows from its assumptions. It cannot check that the theorem and
+the assumptions are the ones you want, so a person has to review the following:
 
-- the **spec** and the properties proved of it;
-- the **views** from concrete state and wire messages to spec state and messages;
-- the **trusted contracts**: network, storage, clock, codecs, and the host's call sequence;
-- the **scope**: features and paths outside the proof;
-- the **port ledger**: every line that differs from upstream.
+- the spec, and the properties proved of it;
+- the views that map concrete state and wire messages to spec state and spec messages;
+- the trusted contracts for the network, storage, clock and codecs, and for the order in which the
+  host calls the component;
+- the scope, meaning the features and code paths that the proof leaves out;
+- the port ledger, which lists every line that differs from upstream.
 
-Each case collects these in a `surface/` directory and an audit index. Start with
+Each case collects these in a `surface/` directory and an audit index. A good place to start is
 [raft-rs's audit surface](ghost-log/raftrs/audit-surface.md) and the guide's
 [review procedure](ghost-log/verification-guide.md#10-give-reviewers-a-single-starting-point).
 
 ## Scope and limits
 
-- The proofs are about **safety**. Liveness needs a separate argument.
-- A proof covers the **ported component**, not the whole system. Engines, transports and hosts enter
-  as stated contracts; if a host breaks one, the theorem does not apply.
-- Port ledgers and differential tests are evidence that the port matches upstream. They are not a
-  proof of equivalence.
+- The proofs are about safety. We do not prove liveness.
+- A proof covers the ported component and does not cover the whole system. Storage engines,
+  transports and hosts appear as stated contracts, and the theorem does not apply to a host that
+  breaks one of them.
+- The port ledgers and differential tests give evidence that the port matches upstream, but we do
+  not prove the two equivalent.
 - Shared-memory concurrency is verified where a case models it (TiKV's latches and scheduler). The
   framework does not cover arbitrary concurrent Rust.
 

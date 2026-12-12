@@ -1,6 +1,6 @@
 # Contributing
 
-Pull requests are welcome: fixes, new library lemmas, and new verified systems.
+We welcome pull requests, including fixes, new library lemmas and new verified systems.
 
 ## Add a system you verified
 
@@ -12,11 +12,12 @@ table of verified systems in the [README](README.md).
 
 ## Ground rules
 
-- Reuse the library's interfaces and lemmas before adding a proof mechanism.
-- Keep ported code's behavior; record adaptations and intended fixes in separate ledgers.
-- Propose spec changes with their reason and their effect on the properties.
-- Do not hand-edit generated code; see [CLAUDE.md](CLAUDE.md) for how to tell which code is generated.
-- Report the command, the Verus version, the commit and the counts with every result.
+- Use the library's existing interfaces and lemmas where you can before adding a new proof mechanism.
+- Do not change the behavior of ported code. Record adaptations and intended fixes in separate ledgers.
+- When you propose a spec change, give the reason and say how it affects the properties.
+- Do not edit generated code by hand. [CLAUDE.md](CLAUDE.md) explains how to tell which code is
+  generated.
+- With every verification result, report the command, the Verus version, the commit and the counts.
 
 ## Checks
 

@@ -1,13 +1,14 @@
 # Quick start
 
-Two ways in: check the proofs that are here, or have an agent verify a system of your own.
+This page shows how to check the proofs in this repository and how to have an agent verify a system
+of your own.
 
 ## Check the proofs
 
-**Requirements.** Tested on x86-64 Linux.
+We test on x86-64 Linux. You need:
 
-- Verus `0.2026.10.18.7d82994` with Rust `1.99.1` (the version the numbers below were measured with)
-- Python 3 for the scripts; `scons` and .NET 6 only for the full CI build
+- Verus `0.2026.10.18.7d82994` with Rust `1.99.1`. The numbers below were measured with this version.
+- Python 3 for the scripts. `scons` and .NET 6 are needed only for the full CI build.
 
 ```bash
 git clone https://github.com/reflex-prover/reflex.git && cd reflex
@@ -30,7 +31,7 @@ export VERUS_BIN="$HOME/verus-x86-linux/verus"
 # verification results:: 32 verified, 0 errors
 ```
 
-This takes a few minutes; most of the time is Verus loading the crate.
+This takes a few minutes, most of which Verus spends loading the crate.
 
 **2. Check one case's top theorem** (delta-rs):
 
@@ -71,7 +72,7 @@ theorem_exec_<case> verifies, the whole crate verifies with 0 errors, the negati
 controls are all rejected, and the final report is written.
 ```
 
-What the agent does, and the finished case to copy from at each step:
+The table lists what the agent does in each phase and a finished case it can copy from.
 
 | Phase | Work | Output | Copy from |
 |---|---|---|---|
@@ -84,10 +85,10 @@ What the agent does, and the finished case to copy from at each step:
 | 7 | Compose to the top theorem | `theorem_exec_<case>` | [quinn exec_bridge](../src/ports/quinn/connection/streams/exec_bridge.rs) |
 | 8 | Negative controls, whole-crate run, report | scripts, `verification-summary.md` | [delta-rs controls](../scripts/deltars/negative_controls.py) |
 
-What you do: confirm the component and the properties (Phase 1), review the spec (Phase 2), decide on
-any finding the agent reports, and review the trusted contracts at the end. The
-[verification guide](ghost-log/verification-guide.md) covers each step in depth and is the
-reference for doing the work by hand.
+Your part is to confirm the component and the properties (Phase 1), review the spec (Phase 2),
+decide what to do about any bug the agent reports, and review the trusted contracts at the end. The
+[verification guide](ghost-log/verification-guide.md) covers each step in depth, and you can also
+follow it to do the work by hand.
 
-The quality of the result depends on the model. Use a strong one, and trust the verifier and the
-negative controls, not the agent's summary.
+Results depend on the model, so use a strong one. When the agent says it is done, check the
+verifier's output and the negative controls yourself; the agent's summary can be wrong.
