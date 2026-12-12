@@ -5,7 +5,7 @@
     <img src="https://img.shields.io/badge/website-reflex--prover.github.io-2ea44f.svg" alt="Website">
   </a>
   <a href="https://reflex-prover.github.io/assets/paper/reflex.pdf">
-    <img src="https://img.shields.io/badge/paper-PDF-b31b1b.svg" alt="Paper">
+    <img src="https://img.shields.io/badge/paper-PDF-blue.svg" alt="Paper">
   </a>
   <a href="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml">
     <img src="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
@@ -22,8 +22,9 @@
   <a href="docs/overview.md">Documentation</a>
 </p>
 
-ReFlex lets AI agents formally prove that the systems you already run are correct, 
-  without rewriting them.
+ReFlex defines a flexible refinement structure that connects real-world distributed systems code
+to a formal specification. With it, AI agents can formally prove that the systems you already run
+are correct, without rewriting them.
 * ReFlex makes formal proofs **auditable**. Only 2.2% of the proof needs a human to review (thanks to the refinement structure). 
 * ReFlex is **efficient**. Verifying real-world systems takes a few hours with one Claude subscription.
 
