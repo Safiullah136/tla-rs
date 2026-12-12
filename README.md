@@ -1,8 +1,4 @@
-<h1 align="center">ReFlex</h1>
-
-<h3 align="center">
-Verify the Rust distributed systems you already run
-</h3>
+<h1 align="center">ReFlex <br> Verify real-world distributed systems, fast and cheap.</h1>
 
 <p align="center">
   <a href="https://reflex-prover.github.io/">
@@ -26,38 +22,29 @@ Verify the Rust distributed systems you already run
   <a href="docs/overview.md">Documentation</a>
 </p>
 
-ReFlex formally verifies distributed systems that are already written in Rust. It ports the existing
-code to [Verus](https://github.com/verus-lang/verus) while keeping its features, structure and
-performance, and proves that the code refines its protocol specification (Raft, for example), so
-every safety property of the specification also holds for the implementation.
+ReFlex lets AI agents formally prove that the distributed systems you already run are correct, 
+  without rewriting them.
 
-An AI coding agent (e.g., Claude Code, Codex) writes the proof. A developer chooses the component
-and the property to verify and reviews a small part of the result, and Verus rejects any proof that
-is wrong.
+ReFlex makes formal proofs **auditable**. Only 2.2% of the proof needs a human to review (thanks to the refinement structure). 
 
-## Results
+ReFlex is **efficient**. Verifying real-world systems takes a few hours with one Claude subscription.
 
-The paper evaluates ReFlex on six production systems.
-
-| | |
-|---|---|
-| Bugs found | 48, of which 34 were not known before |
-| Effort | one person with one Claude subscription, 8 to 42 hours per system |
-| Part of the proof that needs a person | at most 2.2%; agents write the rest |
-| Original code kept verbatim | 86–93% |
-| Performance | comparable to the original systems |
+We used ReFlex to verify six open-source projects (see Verified Systems).
+* Bugs found: 48 (34 were unknown)
+* Token cost: one person with one Claude subscription, 8 to 42 hours per system
+* Human effort: Review 2.2% of the proof
 
 ## Demo
 
-[![A Claude Code session in which ReFlex verifies OpenRaft's replication stream and finds a bug](docs/assets/openraft-demo.gif)](https://reflex-prover.github.io/#demo)
-
-This is an unedited recording of a Claude Code session that uses ReFlex to verify OpenRaft's
+We recorded a Claude Code session that uses ReFlex to verify OpenRaft's
 replication stream. Verus rejects the proof because of a race in OpenRaft
 ([#2245](https://github.com/databendlabs/openraft/issues/2245)), in which a follower could apply an
-entry that the cluster had already overwritten. The agent then fixes the code and proves the fixed
-version. The website has a [full-size player](https://reflex-prover.github.io/#demo).
+entry that the cluster had already overwritten. The agent fixed the code and proved the fixed
+version. 
 
-## Verified systems
+[![A Claude Code session in which ReFlex verifies OpenRaft's replication stream and finds a bug](docs/assets/openraft-demo.gif)](https://reflex-prover.github.io/#demo)
+
+## Verified Systems
 
 | System | Component | Spec and properties |
 |---|---|---|
@@ -74,18 +61,12 @@ version. The website has a [full-size player](https://reflex-prover.github.io/#d
 The [full list](docs/verified-systems.md) links each system's documents and lists the bugs that
 were found.
 
-### Add your system
 
-We want this list to grow. If you have verified a system with ReFlex, please send a pull request
-that adds it to the [list of verified systems](docs/verified-systems.md#add-your-system), together
-with any bugs you found.
-
-## Try it
+## Try It Out!
 
 ### Feeling lucky?
 
-Clone this repository, open it in a coding agent (Claude Code, Codex or similar), and give it this
-prompt:
+Clone this repository, open it in a coding agent, and give it this prompt:
 
 ```text
 Verify <component> of <my system's repository URL> with ReFlex.
@@ -100,7 +81,7 @@ parts you need to review yourself.
 
 You need [Verus](https://github.com/verus-lang/verus/releases); the
 [quick start](docs/quickstart.md) gives the version we test with. This checks the top theorem of the
-OpenRaft case, which takes about nine minutes:
+OpenRaft case, which takes less than 10 minutes:
 
 ```bash
 git clone https://github.com/reflex-prover/reflex.git && cd reflex
@@ -110,15 +91,25 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
 
 ## Learn more
 
-- The [paper](https://reflex-prover.github.io/assets/paper/reflex.pdf) describes the method and the evaluation.
-- The [overview](docs/overview.md) explains how ReFlex works, what a person has to review, and what
+- Our [paper](https://reflex-prover.github.io/assets/paper/reflex.pdf) documents the approach.
+- [Overview](docs/overview.md) explains how ReFlex works, what you need to review, and what
   the proofs do not cover.
-- The [verification guide](docs/ghost-log/verification-guide.md) and the
-  [agent playbook](docs/ghost-log/agent-playbook.md) walk through verifying a new system.
+- [Verification Guide](docs/ghost-log/verification-guide.md) and
+  [Agent Playbook](docs/ghost-log/agent-playbook.md) walk through the process of verifying a new system.
 <!-- - This repository used to be tla-rs. Its specifications, examples and spec-to-code tools are
-  described in the [tla-rs overview](docs/tla-rs-overview.md). -->
+  described in the [tla-rs overview](docs/tla-rs-overview.md).
 - [CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute.
+-->
 
+### We Would Love to Hear From You!
+
+We keep a [list of verified systems](docs/verified-systems.md#add-your-system), together
+with the bugs ReFlex found.
+
+If you use ReFlex to verify your systems, let us know! We would love to hear your experience 
+and help the best we can.
+
+<!--
 ## Citation
 
 ```bibtex
@@ -130,6 +121,7 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
   primaryClass  = {cs.DC}
 }
 ```
+-->
 
 ## License
 
