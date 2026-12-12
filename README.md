@@ -82,9 +82,8 @@ parts you need to review yourself.
 
 ### Check a proof
 
-You need [Verus](https://github.com/verus-lang/verus/releases); the
-[quick start](docs/quickstart.md) gives the version we test with. This checks the top theorem of the
-OpenRaft case, which takes less than 10 minutes:
+Use [Verus](https://github.com/verus-lang/verus/releases) ([Quick Start](docs/quickstart.md) gives the version we use). 
+The following command checks the top theorem of the OpenRaft demo.
 
 ```bash
 git clone https://github.com/reflex-prover/reflex.git && cd reflex
