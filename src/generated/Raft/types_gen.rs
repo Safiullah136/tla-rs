@@ -27,7 +27,7 @@ impl Clone for CLogEntry {
     fn clone(&self) -> (res: Self)
     ensures
         res@ == self@,
-        res.valid() == self.valid(),
+        self.valid() ==> res.valid(),
         res.term == self.term,
         res.value == self.value,
     {
@@ -69,8 +69,8 @@ pub struct CReadReq {
 impl Clone for CReadReq {
     fn clone(&self) -> (res: Self)
     ensures
-        res@ == self@,
-        res.valid() == self.valid(),
+        crate::common::collections::hash_wf::hash_set_ok(&self.acks) ==> res@ == self@,
+        self.valid() ==> res.valid(),
         res.ctx == self.ctx,
         res.tag == self.tag,
         res.read_index == self.read_index,
@@ -90,7 +90,7 @@ impl Clone for CReadReq {
 
 impl CReadReq {
     pub open spec fn valid(&self) -> bool {
-        true
+        &&& crate::common::collections::hash_wf::hash_set_ok(&self.acks)
     }
 }
 
@@ -130,8 +130,8 @@ impl Clone for CState {
     #[verifier(external_body)]
     fn clone(&self) -> (res: Self)
     ensures
-        res@ == self@,
-        res.valid() == self.valid(),
+        crate::common::collections::hash_wf::hash_set_ok(&*self.votes_granted) && crate::common::collections::hash_wf::hash_map_ok(&*self.match_index) && crate::common::collections::hash_wf::hash_map_ok(&*self.next_index) && crate::common::collections::hash_wf::hash_set_ok(&*self.config) && crate::common::collections::hash_wf::hash_set_ok(&*self.outgoing) && crate::common::collections::hash_wf::hash_set_ok(&*self.served_ctxs) ==> res@ == self@,
+        self.valid() ==> res.valid(),
         res.current_term == self.current_term,
         res.role == self.role,
         res.has_voted == self.has_voted,
@@ -161,6 +161,12 @@ impl Clone for CState {
 impl CState {
     pub open spec fn valid(&self) -> bool {
         &&& self.role.valid()
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.votes_granted)
+        &&& crate::common::collections::hash_wf::hash_map_ok(&*self.match_index)
+        &&& crate::common::collections::hash_wf::hash_map_ok(&*self.next_index)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.config)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.outgoing)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.served_ctxs)
     }
 }
 
@@ -197,7 +203,7 @@ impl Clone for CRaftPacket {
     fn clone(&self) -> (res: Self)
     ensures
         res@ == self@,
-        res.valid() == self.valid(),
+        self.valid() ==> res.valid(),
         res.src == self.src,
         res.dst == self.dst,
     {
@@ -236,8 +242,8 @@ pub struct CConstants {
 impl Clone for CConstants {
     fn clone(&self) -> (res: Self)
     ensures
-        res@ == self@,
-        res.valid() == self.valid(),
+        crate::common::collections::hash_wf::hash_set_ok(&self.servers) && crate::common::collections::hash_wf::hash_set_ok(&self.init_config) ==> res@ == self@,
+        self.valid() ==> res.valid(),
         res.my_id == self.my_id,
     {
         CConstants {
@@ -250,7 +256,8 @@ impl Clone for CConstants {
 
 impl CConstants {
     pub open spec fn valid(&self) -> bool {
-        true
+        &&& crate::common::collections::hash_wf::hash_set_ok(&self.servers)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&self.init_config)
     }
 }
 
