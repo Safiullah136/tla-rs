@@ -1,7 +1,7 @@
 <h1 align="center">ReFlex</h1>
 
 <h3 align="center">
-Verify the Rust distributed systems you already run, without rewriting them
+Verify the Rust distributed systems you already run
 </h3>
 
 <p align="center">
