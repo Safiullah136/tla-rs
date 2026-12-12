@@ -31,6 +31,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `current_term`: the generic `ghost_set` at this field.
     pub fn set_current_term(&mut self, Ghost(v): Ghost<int>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::CurrentTerm, LogValue::VInt(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::CurrentTerm, LogValue::VInt(v))),
             replay(self.log@@) == (LState { current_term: v, ..replay(old(self).log@@) }),
@@ -50,6 +51,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `role`: the generic `ghost_set` at this field.
     pub fn set_role(&mut self, Ghost(v): Ghost<LServerRole>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::Role, LogValue::VRole(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::Role, LogValue::VRole(v))),
             replay(self.log@@) == (LState { role: v, ..replay(old(self).log@@) }),
@@ -69,6 +71,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `has_voted`: the generic `ghost_set` at this field.
     pub fn set_has_voted(&mut self, Ghost(v): Ghost<bool>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::HasVoted, LogValue::VBool(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::HasVoted, LogValue::VBool(v))),
             replay(self.log@@) == (LState { has_voted: v, ..replay(old(self).log@@) }),
@@ -88,6 +91,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `voted_for`: the generic `ghost_set` at this field.
     pub fn set_voted_for(&mut self, Ghost(v): Ghost<int>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::VotedFor, LogValue::VInt(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::VotedFor, LogValue::VInt(v))),
             replay(self.log@@) == (LState { voted_for: v, ..replay(old(self).log@@) }),
@@ -107,6 +111,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `log`: the generic `ghost_set` at this field.
     pub fn set_log(&mut self, Ghost(v): Ghost<Seq<LLogEntry>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::RaftLog, LogValue::VLog(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::RaftLog, LogValue::VLog(v))),
             replay(self.log@@) == (LState { log: v, ..replay(old(self).log@@) }),
@@ -126,6 +131,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `commit_index`: the generic `ghost_set` at this field.
     pub fn set_commit_index(&mut self, Ghost(v): Ghost<int>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::CommitIndex, LogValue::VInt(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::CommitIndex, LogValue::VInt(v))),
             replay(self.log@@) == (LState { commit_index: v, ..replay(old(self).log@@) }),
@@ -145,6 +151,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `votes_granted`: the generic `ghost_set` at this field.
     pub fn set_votes_granted(&mut self, Ghost(v): Ghost<Set<int>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::VotesGranted, LogValue::VIntSet(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::VotesGranted, LogValue::VIntSet(v))),
             replay(self.log@@) == (LState { votes_granted: v, ..replay(old(self).log@@) }),
@@ -164,6 +171,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `match_index`: the generic `ghost_set` at this field.
     pub fn set_match_index(&mut self, Ghost(v): Ghost<Map<u64, u64>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::MatchIndex, LogValue::VU64Map(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::MatchIndex, LogValue::VU64Map(v))),
             replay(self.log@@) == (LState { match_index: v, ..replay(old(self).log@@) }),
@@ -183,6 +191,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `next_index`: the generic `ghost_set` at this field.
     pub fn set_next_index(&mut self, Ghost(v): Ghost<Map<u64, u64>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::NextIndex, LogValue::VU64Map(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::NextIndex, LogValue::VU64Map(v))),
             replay(self.log@@) == (LState { next_index: v, ..replay(old(self).log@@) }),
@@ -202,6 +211,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `pending_reads`: the generic `ghost_set` at this field.
     pub fn set_pending_reads(&mut self, Ghost(v): Ghost<Seq<LReadReq>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::PendingReads, LogValue::VReads(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::PendingReads, LogValue::VReads(v))),
             replay(self.log@@) == (LState { pending_reads: v, ..replay(old(self).log@@) }),
@@ -221,6 +231,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `served_ctxs`: the generic `ghost_set` at this field.
     pub fn set_served_ctxs(&mut self, Ghost(v): Ghost<Set<int>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::ServedCtxs, LogValue::VIntSet(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::ServedCtxs, LogValue::VIntSet(v))),
             replay(self.log@@) == (LState { served_ctxs: v, ..replay(old(self).log@@) }),
@@ -240,6 +251,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `config`: the generic `ghost_set` at this field.
     pub fn set_config(&mut self, Ghost(v): Ghost<Set<int>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::Config, LogValue::VIntSet(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::Config, LogValue::VIntSet(v))),
             replay(self.log@@) == (LState { config: v, ..replay(old(self).log@@) }),
@@ -259,6 +271,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `outgoing`: the generic `ghost_set` at this field.
     pub fn set_outgoing(&mut self, Ghost(v): Ghost<Set<int>>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::Outgoing, LogValue::VIntSet(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::Outgoing, LogValue::VIntSet(v))),
             replay(self.log@@) == (LState { outgoing: v, ..replay(old(self).log@@) }),
@@ -278,6 +291,7 @@ impl<T: Storage> Raft<T> {
     /// Records a write of `conf_index`: the generic `ghost_set` at this field.
     pub fn set_conf_index(&mut self, Ghost(v): Ghost<int>)
         requires old(self).hlog_inv(), log_wf(old(self).log@@),
+            crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::ConfIndex, LogValue::VInt(v)),
         ensures
             self.log@@ == old(self).log@@.push(GEntry::Set(LogField::ConfIndex, LogValue::VInt(v))),
             replay(self.log@@) == (LState { conf_index: v, ..replay(old(self).log@@) }),

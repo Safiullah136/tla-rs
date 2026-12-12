@@ -1678,6 +1678,11 @@ pub open spec fn held_after(o: Held, cond: bool, f: LogField, v: LogValue) -> He
     crate::protocol::ghost_log_handle::after_held::<crate::protocol::Raft::ghost_log::RaftP>(o, cond, f, v)
 }
 
+/// The write `(f, v)` (when `cond`) is the next one the held permission lists: what recording it requires.
+pub open spec fn can(o: Held, cond: bool, f: LogField, v: LogValue) -> bool {
+    cond ==> held_after(o, cond, f, v) is Some
+}
+
 /// [experiment] One step of a permission's writes: recording `(f, v)` (when `cond`) leaves `rest` expected, and the
 /// writes lead where the rest leads from the state after it.
 pub proof fn lemma_pre(p: RPerm, s: LState, cond: bool, f: LogField, v: LogValue, rest: Sets)
@@ -2720,6 +2725,7 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).hlog_inv(),
             log_wf(old(self).log@@),
+            can(old(self).log@.held(), true, f, v), // the write is the next one the segment's permission lists
         ensures
             log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
             crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
@@ -2737,7 +2743,7 @@ impl<T: Storage> Raft<T> {
             self.log@.held() == held_after(old(self).log@.held(), true, f, v), // [experiment] the permission's next write, or none is held
     {
         let ghost l = self.log@@;
-        proof { reveal(crate::protocol::ghost_log_handle::after_held); if held_after(self.log@.held(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } lemma_seg_set(l, f, v, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Set(f, v)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Set(f, v)); } // [A21]
+        proof { reveal(crate::protocol::ghost_log_handle::after_held); self.log.borrow_mut().set_next(f, v); lemma_seg_set(l, f, v, self.c@); if routed(l) { lemma_routed_push_non_close(l, GEntry::Set(f, v)); } crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<crate::protocol::Raft::ghost_log::RaftP>(l, GEntry::Set(f, v)); } // [A21]
         proof {
             if old(self).wire_ok() { self.lemma_wire_ok_push(l, GEntry::Set(f, v)); }
             assert forall|d: int| #[trigger] seg_sends_to(l, d) implies seg_sends_to(self.log@@, d) by {
@@ -2776,6 +2782,7 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).hlog_inv(),
             log_wf(old(self).log@@),
+            can(old(self).log@.held(), cond, f, v), // the write, when recorded, is the next one the segment's permission lists
         ensures
             log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
             crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
@@ -2794,7 +2801,7 @@ impl<T: Storage> Raft<T> {
             self.log@.held() == held_after(old(self).log@.held(), cond, f, v), // [experiment]
     {
         let ghost l = self.log@@;
-        proof { reveal(crate::protocol::ghost_log_handle::after_held); if cond { if held_after(self.log@.held(), true, f, v) is Some { self.log.borrow_mut().set_next(f, v); } else { self.log.borrow_mut().set(f, v); } } } // [A21]
+        proof { reveal(crate::protocol::ghost_log_handle::after_held); if cond { self.log.borrow_mut().set_next(f, v); } } // [A21]
         proof {
             if cond {
                 lemma_seg_set(l, f, v, self.c@);
@@ -3849,6 +3856,11 @@ impl<T: Storage> Raft<T> {
             m.term == old(self).r.term,
             m.from != old(self).r.id,
             s0 == replay(old(self).log@@),
+            // a single-entry (or empty) append records its two writes: they are the next two the permission lists
+            m.entries@.len() < 2 ==> {
+                let h1 = held_after(old(self).log@.held(), true, LogField::RaftLog, LogValue::VLog(old(self).r.raft_log.log_view_over(s0.log)));
+                h1 is Some && held_after(h1, true, LogField::CommitIndex, LogValue::VInt(old(self).r.raft_log.committed as int)) is Some
+            },
             // the view before the write: the log and commit were `rl0`'s, the rest is as now
             s0 == (LState { log: rl0.log_view_over(s0.log), commit_index: rl0.committed as int, ..old(self).state_view() }),
             rl0.wf(), rl0.spec_last_index() >= 0,
@@ -3911,7 +3923,7 @@ impl<T: Storage> Raft<T> {
                 let e = append_groups(voters, my_id, src, l, s0, *m, k);
                 assert(l.is_prefix_of(e)) by { assert(l =~= e.take(l.len() as int)); }
                 crate::protocol::ghost_log_stepwise::record_to::<crate::protocol::Raft::ghost_log::RaftP>(self.log.borrow_mut(), e);
-            } else { reveal(crate::protocol::ghost_log_handle::after_held); let f1 = LogField::RaftLog; let v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log)); let f2 = LogField::CommitIndex; let v2 = LogValue::VInt(self.r.raft_log.committed as int); if held_after(self.log@.held(), true, f1, v1) is Some { self.log.borrow_mut().set_next(f1, v1); } else { self.log.borrow_mut().set(f1, v1); } if held_after(self.log@.held(), true, f2, v2) is Some { self.log.borrow_mut().set_next(f2, v2); } else { self.log.borrow_mut().set(f2, v2); } } } // [A21] [experiment] the permission's next writes, when there is one
+            } else { reveal(crate::protocol::ghost_log_handle::after_held); let f1 = LogField::RaftLog; let v1 = LogValue::VLog(self.r.raft_log.log_view_over(s0.log)); let f2 = LogField::CommitIndex; let v2 = LogValue::VInt(self.r.raft_log.committed as int); self.log.borrow_mut().set_next(f1, v1); self.log.borrow_mut().set_next(f2, v2); } } // [A21] [experiment] the permission's next writes, when there is one
         proof {
             let e = self.log@@;
             assert(log_grows(l, e)); // [A11]

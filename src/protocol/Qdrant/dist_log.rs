@@ -105,20 +105,25 @@ pub proof fn al_apply<M: Machine>(tracked g: &mut GLog<Apply<M>>, o: M::O, r: M:
     let label = ALabel::<M>::Apply { me: c.me, idx, o, r };
     g.lemma_ok();
     lemma_seg_open_from::<Apply<M>>(s0, l0, opener, c);
-    g.open(opener);
+    // the permission at the open: the spec's `Apply`, its one write and its answer
+    let perm = Perm::<Apply<M>> { label, post, sends: seq![m] };
+    let nowr = Seq::<(<Apply<M> as LogProtocol>::Field, <Apply<M> as LogProtocol>::Value)>::empty();
+    crate::protocol::ghost_log_handle::lemma_after_pre::<Apply<M>>(n0, true, AField::Node(post), (), nowr);
+    assert(crate::protocol::ghost_log_handle::apply_all::<Apply<M>>(post, nowr) == post) by {
+        reveal_with_fuel(crate::protocol::ghost_log_handle::apply_all, 1);
+    }
+    let wrs = crate::protocol::ghost_log_handle::pre_if::<Apply<M>>(true, AField::Node(post), (), nowr);
+    assert(wrs.drop_first() =~= nowr);
+    g.open_with(opener, perm, wrs);
     let l1 = g@;
     lemma_picks_push(l0, opener, sent_of::<M>());
     lemma_picks_push(l0, opener, recv_of::<M>());
     g.lemma_ok();
     lemma_seg_set_from::<Apply<M>>(s0, l1, AField::Node(post), (), c);
-    g.set(AField::Node(post), ());
+    g.set_next(AField::Node(post), ());
     let l2 = g@;
     lemma_picks_push(l1, Entry::<Apply<M>>::Set(AField::Node(post), ()), sent_of::<M>());
     lemma_picks_push(l1, Entry::<Apply<M>>::Set(AField::Node(post), ()), recv_of::<M>());
-    let perm = Perm::<Apply<M>> { label, post, sends: seq![m] };
-    assert(perm.sends.take(0) =~= Seq::<AMsg<M>>::empty());
-    // certified: from the segment's start state, the permission is the spec's `Apply`
-    g.certify(perm);
     g.lemma_ok();
     lemma_seg_send_from::<Apply<M>>(s0, l2, 0, m, c);
     g.send(0, m);
@@ -126,7 +131,7 @@ pub proof fn al_apply<M: Machine>(tracked g: &mut GLog<Apply<M>>, o: M::O, r: M:
     let l3 = g@;
     lemma_picks_push(l2, Entry::<Apply<M>>::Send(0, m), sent_of::<M>());
     lemma_picks_push(l2, Entry::<Apply<M>>::Send(0, m), recv_of::<M>());
-    g.close();
+    g.close_done();
     lemma_picks_push(l3, Entry::<Apply<M>>::Close(label), sent_of::<M>());
     lemma_picks_push(l3, Entry::<Apply<M>>::Close(label), recv_of::<M>());
     g.lemma_ok();

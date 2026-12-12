@@ -66,7 +66,7 @@ use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::{RPerm, certified, next_send}; // [SR] the send rule
-use crate::ports::raftrs::coupling::{Sets, Held, no_sets, wr, app, app_all, held_after, lemma_pre, lemma_no_sets}; // [experiment] permissions given before the records
+use crate::ports::raftrs::coupling::{Sets, Held, no_sets, wr, app, app_all, held_after, can, lemma_pre, lemma_no_sets}; // [experiment] permissions given before the records
 use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, recv_modeled, ci_view, ghost_frame, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
 use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, gated_conf_payload, gated_shape, simple_shape, leave_shape, enter_shape, gated_singles, adds_of, removes_of, learners_of, last_change, payload_cc, lemma_change_view, lemma_gated_shapes_exclusive, lemma_adds_removes_disjoint, lemma_ids_of_in, lemma_last_change_in, axiom_spec_cc_v2_empty, ents_view};
 use crate::ports::raftrs::eraftpb::{parse_conf_change_v1, parse_conf_change_v2, conf_change_into_v2, ConfChangeTransition};
@@ -2276,6 +2276,36 @@ impl<T: Storage> Raft<T> {
         held_after(o3, pre.served_g() != Set::<int>::empty(), LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()))
     }
 
+    /// Every write `reset(term)` records is the next one the held permission lists: what `reset` requires.
+    pub open spec fn reset_can(pre: &Raft<T>, term: u64) -> bool {
+        let o0 = pre.log@.held();
+        let t1 = held_after(o0, true, LogField::CurrentTerm, LogValue::VInt(term as int));
+        let t2 = held_after(t1, true, LogField::HasVoted, LogValue::VBool(false));
+        let t3 = held_after(t2, true, LogField::VotedFor, LogValue::VInt(0int));
+        let o1 = if pre.r.term != term { t3 } else { o0 };
+        let o2 = held_after(o1, pre.votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+        let o3 = held_after(o2, pre.reads_view() != Seq::<LReadReq>::empty(), LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()));
+        &&& pre.r.term != term ==> t1 is Some && t2 is Some && t3 is Some
+        &&& can(o1, pre.votes_g() != Set::<int>::empty(), LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()))
+        &&& can(o2, pre.reads_view() != Seq::<LReadReq>::empty(), LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty()))
+        &&& can(o3, pre.served_g() != Set::<int>::empty(), LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty()))
+    }
+
+    /// `become_follower(term, _)`'s writes are the next ones the held permission lists.
+    pub open spec fn bf_can(pre: &Raft<T>, term: u64) -> bool {
+        &&& Self::reset_can(pre, term)
+        &&& can(Self::reset_held(pre, term), role_view(pre.r.state) != LServerRole::Follower, LogField::Role, LogValue::VRole(LServerRole::Follower))
+    }
+
+    /// `become_candidate`'s writes are the next ones the held permission lists.
+    pub open spec fn bc_can(pre: &Raft<T>) -> bool {
+        let h0 = Self::reset_held(pre, (pre.r.term + 1) as u64);
+        let h1 = held_after(h0, true, LogField::HasVoted, LogValue::VBool(true));
+        let h2 = held_after(h1, true, LogField::VotedFor, LogValue::VInt(rank(pre.universe(), pre.r.id)));
+        &&& Self::reset_can(pre, (pre.r.term + 1) as u64)
+        &&& h1 is Some && h2 is Some && held_after(h2, true, LogField::Role, LogValue::VRole(LServerRole::Candidate)) is Some
+    }
+
     /// [experiment] The writes `reset(term)` records, in its order, before the writes `rest`: what a permission
     /// given before a `reset` lists for it.
     pub open spec fn reset_sets(p0: &Raft<T>, term: u64, rest: Sets) -> Sets {
@@ -2299,7 +2329,7 @@ impl<T: Storage> Raft<T> {
     /// `rest` leads from `reset_state`.
     pub proof fn lemma_reset_sets(p0: &Raft<T>, term: u64, perm: RPerm, s: LState, rest: Sets)
         ensures
-            p0.log@.held() == Some((perm, Self::reset_sets(p0, term, rest))) ==> Self::reset_held(p0, term) == Some((perm, rest)),
+            p0.log@.held() == Some((perm, Self::reset_sets(p0, term, rest))) ==> Self::reset_held(p0, term) == Some((perm, rest)) && Self::reset_can(p0, term),
             app_all(s, Self::reset_sets(p0, term, rest)) == app_all(Self::reset_state(s, p0, term), rest),
     {
         let tc = p0.r.term != term;
@@ -2344,7 +2374,7 @@ impl<T: Storage> Raft<T> {
     /// where `rest` leads from `bf_state`.
     pub proof fn lemma_bf_sets(p0: &Raft<T>, term: u64, perm: RPerm, s: LState, rest: Sets)
         ensures
-            p0.log@.held() == Some((perm, Self::bf_sets(p0, term, rest))) ==> Self::bf_held(p0, term) == Some((perm, rest)),
+            p0.log@.held() == Some((perm, Self::bf_sets(p0, term, rest))) ==> Self::bf_held(p0, term) == Some((perm, rest)) && Self::bf_can(p0, term),
             app_all(s, Self::bf_sets(p0, term, rest)) == app_all(Self::bf_state(s, p0, term), rest),
     {
         let rch = role_view(p0.r.state) != LServerRole::Follower;
@@ -2378,7 +2408,7 @@ impl<T: Storage> Raft<T> {
     /// where `rest` leads from `bc_state`.
     pub proof fn lemma_bc_sets(p0: &Raft<T>, perm: RPerm, s: LState, rest: Sets)
         ensures
-            p0.log@.held() == Some((perm, Self::bc_sets(p0, rest))) ==> Self::bc_held(p0) == Some((perm, rest)),
+            p0.log@.held() == Some((perm, Self::bc_sets(p0, rest))) ==> Self::bc_held(p0) == Some((perm, rest)) && Self::bc_can(p0),
             app_all(s, Self::bc_sets(p0, rest)) == app_all(Self::bc_state(s, p0), rest),
     {
         let t = (p0.r.term + 1) as u64;
@@ -2461,6 +2491,7 @@ impl<T: Storage> Raft<T> {
             old(self).wf(), old(self).gate_base(), old(self).coupled(), old(self).c_bound(),
             old(self).hlog_inv(), log_wf(old(self).log@@), routed(old(self).log@@),
             term < u64::MAX,
+            Self::reset_can(old(self), term), // the writes are the next ones the segment's permission lists
         ensures
             self.tv == old(self).tv, // [fix F10] (B45) no Ready is marked
             crate::ports::raftrs::certs::no_sends_from(self.log@@, old(self).log@@.len() as int), // [B45, T1] and nothing is sent
@@ -3030,6 +3061,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // the same one, or the follower half of an accept).
     pub fn become_follower(&mut self, term: u64, leader_id: u64)
         requires old(self).inv_core(), term < u64::MAX,
+            Self::bf_can(old(self), term), // the writes are the next ones the segment's permission lists
         ensures
             crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
             self.inv_mid(),
@@ -3117,6 +3149,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // the self-vote is tallied.
     pub fn become_candidate(&mut self)
         requires old(self).inv_core(), old(self).r.term < u64::MAX - 1, old(self).r.promotable,
+            Self::bc_can(old(self)), // the writes are the next ones the segment's permission lists
             old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
             log_conf_free(old(self).log_view(), old(self).conf_g(), old(self).r.raft_log.committed as int), // [A9]
         ensures
@@ -6174,6 +6207,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 let p1 = *self;
                 assert(Self::bf_sets(&p1, term, no_sets()) == Self::bf_sets(&p0, term, no_sets()));
                 Self::lemma_bf_sets(&p1, term, aperm, s_lose, no_sets());
+            } else {
+                // not a candidate: `become_follower` records nothing here, so it needs no permission
+                let q = *self;
+                assert(q.votes_g() == Set::<int>::empty());
+                assert(q.reads_view() =~= Seq::<LReadReq>::empty());
+                assert(q.served_g() == Set::<int>::empty());
+                assert(role_view(q.r.state) == LServerRole::Follower);
+                assert(Self::bf_can(&q, term));
             } }
             self.become_follower(term, INVALID_ID);
             self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
@@ -6448,6 +6489,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     let p1 = *self;
                     assert(Self::bf_sets(&p1, term, no_sets()) == Self::bf_sets(&p0, term, no_sets()));
                     Self::lemma_bf_sets(&p1, term, aperm, s_lose, no_sets());
+                } else {
+                    // not a candidate: `become_follower` records nothing here, so it needs no permission
+                    let q = *self;
+                    assert(q.votes_g() == Set::<int>::empty());
+                    assert(q.reads_view() =~= Seq::<LReadReq>::empty());
+                    assert(q.served_g() == Set::<int>::empty());
+                    assert(role_view(q.r.state) == LServerRole::Follower);
+                    assert(Self::bf_can(&q, term));
                 } }
                 self.become_follower(term, INVALID_ID);
                 proof {
@@ -6530,6 +6579,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     let p1 = *self;
                     assert(Self::bf_sets(&p1, m.term, no_sets()) == Self::bf_sets(&p0, m.term, no_sets()));
                     Self::lemma_bf_sets(&p1, m.term, aperm, s_lose, no_sets());
+                } else {
+                    // not a candidate: `become_follower` records nothing here, so it needs no permission
+                    let q = *self;
+                    assert(q.votes_g() == Set::<int>::empty());
+                    assert(q.reads_view() =~= Seq::<LReadReq>::empty());
+                    assert(q.served_g() == Set::<int>::empty());
+                    assert(role_view(q.r.state) == LServerRole::Follower);
+                    assert(Self::bf_can(&q, m.term));
                 } }
                 self.become_follower(m.term, m.from);
                 self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
@@ -6553,6 +6610,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     let p1 = *self;
                     assert(Self::bf_sets(&p1, m.term, no_sets()) == Self::bf_sets(&p0, m.term, no_sets()));
                     Self::lemma_bf_sets(&p1, m.term, aperm, s_lose, no_sets());
+                } else {
+                    // not a candidate: `become_follower` records nothing here, so it needs no permission
+                    let q = *self;
+                    assert(q.votes_g() == Set::<int>::empty());
+                    assert(q.reads_view() =~= Seq::<LReadReq>::empty());
+                    assert(q.served_g() == Set::<int>::empty());
+                    assert(role_view(q.r.state) == LServerRole::Follower);
+                    assert(Self::bf_can(&q, m.term));
                 } }
                 self.become_follower(m.term, m.from);
                 self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));
@@ -6577,6 +6642,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     let p1 = *self;
                     assert(Self::bf_sets(&p1, m.term, no_sets()) == Self::bf_sets(&p0, m.term, no_sets()));
                     Self::lemma_bf_sets(&p1, m.term, aperm, s_lose, no_sets());
+                } else {
+                    // not a candidate: `become_follower` records nothing here, so it needs no permission
+                    let q = *self;
+                    assert(q.votes_g() == Set::<int>::empty());
+                    assert(q.reads_view() =~= Seq::<LReadReq>::empty());
+                    assert(q.served_g() == Set::<int>::empty());
+                    assert(role_view(q.r.state) == LServerRole::Follower);
+                    assert(Self::bf_can(&q, m.term));
                 } }
                 self.become_follower(m.term, m.from);
                 self.close_seg_done_if(Ghost(was_cand), Ghost(aperm));

@@ -31,18 +31,19 @@ group "use spec_of as a value" "expected mode proof\|mode spec" 2 '
     proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::spec_of(l, c) }
     proof fn bad2(v: TLog) -> (tracked g: TlHandle) { TlHandle::spec_of(v) }'
 group "keep a copy of a handle and put it back" "use of moved value" 2 '
-    proof fn bad1<P: LocalInv>(tracked g: GLog<P>, f: P::Field, v: P::Value) -> (tracked r: GLog<P>) { let tracked saved = g; let tracked mut h = g; h.set(f, v); saved }
+    proof fn bad1<P: LocalInv>(tracked g: GLog<P>, f: P::Field, v: P::Value) -> (tracked r: GLog<P>) { let tracked saved = g; let tracked h = g; saved }
     proof fn bad2(tracked g: TlHandle) -> (tracked r: (TlHandle, TlHandle)) { let tracked a = g; let tracked b = g; (a, b) }'
 
 # --- against the rule ---
-group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history / a log value not shown legal / a certification that drops recorded sends / taking back a record that is no dangling opener / a restarted log not shown legal / a history rewritten instead of extended / a history rolled back to a point that is no prefix / a Qdrant event log rewritten" "precondition not satisfied" 15 '
+group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / a write that is not the permission's next / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history / a log value not shown legal / a certification that drops recorded sends / taking back a record that is no dangling opener / a restarted log not shown legal / a history rewritten instead of extended / a history rolled back to a point that is no prefix / a Qdrant event log rewritten" "precondition not satisfied" 16 '
     proof fn bad1<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is None { g.send(0, m); }
     proof fn bad2<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is Some { g.send(0, m); }
-    proof fn bad3<P: LocalInv>(tracked g: &mut GLog<P>) requires old(g).perm() is None { g.close(); }
-    proof fn bad4<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires old(g).perm() is None { g.certify(p); }
+    proof fn bad3<P: LocalInv>(tracked g: &mut GLog<P>) requires old(g).perm() is None { g.close_done(); }
+    proof fn bad4<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires old(g).perm() is None { g.certify_with(p, Seq::empty()); }
+    proof fn bad17<P: LocalInv>(tracked g: &mut GLog<P>, f: P::Field, v: P::Value) requires old(g).perm() is Some { g.set_next(f, v); }
     proof fn bad5<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P>>) { crate::protocol::ghost_log_stepwise::record_closed::<P>(g, es); }
     proof fn bad9<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>) requires old(g)@.is_prefix_of(l2) { crate::protocol::ghost_log_stepwise::record_to::<P>(g, l2); }
-    proof fn bad10<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires crate::protocol::ghost_log_node::certified::<P>(old(g)@, old(g).consts(), p) { g.certify(p); }
+    proof fn bad10<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires crate::protocol::ghost_log_node::certified::<P>(old(g)@, old(g).consts(), p) { g.certify_with(p, Seq::empty()); }
     proof fn bad11<P: LocalInv>(tracked g: &mut GLog<P>, l0: Seq<Entry<P>>) requires old(g)@.len() > 0, old(g)@ == l0.push(old(g)@.last()) { g.retract_opener(l0); }
     proof fn bad12<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::from_log(l, c) }
     proof fn bad13<A>(tracked g: &mut GHist<A>, l: Seq<A>) { g.extend_to(l); }

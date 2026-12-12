@@ -25,7 +25,7 @@ table names the library interface and a case to copy from.
 | 2 | **IOMatch is complete** | Both halves, as an invariant: every message the code handed out is a `Send` the log records, and every receipt the log names is a message the code was handed. The comparison is against the host's own records, not the log read twice | `GHist` for the two records; `picks` in [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) | [quinn `io_rec`](../../src/ports/quinn/connection/streams/couple.rs), [delta-rs `io_ok`](../../src/ports/deltars/coupling/writer.rs) |
 | 3 | **The network is wrapped** | Every place a message leaves goes through a send interface whose precondition is "this message stands in the log as a recorded send". Nothing reaches the wire unrecorded | a `sent_last`-style predicate per case | [quinn's six send interfaces](../../src/ports/quinn/connection/streams/state.rs), [delta-rs `put_opts`](../../src/ports/deltars/shims/object_store.rs) |
 | 4 | **Tickets carry permissions** | Where actions interleave and a ticket stands for an unfinished one, the ticket holds the permission of its action, and every record made under it is an event that permission allows | [ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs), [bridge](../../src/protocol/ghost_log_tickets_bridge.rs) | [OpenRaft `tl_ok`](../../src/ports/openraft/coupling/tickets.rs), kept by [`tl_rule_step`](../../src/ports/openraft/coupling/tlh.rs); [Qdrant's event log](../../src/ports/qdrant/host/events.rs) through [ghost_log_tickets_env](../../src/protocol/ghost_log_tickets_env.rs) |
-| 5 | **Certify before send; close only checks** | A segment is shown to be one spec action, with its post state and its messages, *before* its first message is recorded and handed out. The close proves nothing about legality: it checks that what the permission allowed is what was recorded | `GLog::certify`, `send`, `close`; `Perm` in [ghost_log_node](../../src/protocol/ghost_log_node.rs) | [delta-rs `wl_segment`](../../src/protocol/Delta/dist_log.rs), [raft-rs `ghost_send_cert`](../../src/ports/raftrs/coupling.rs) |
+| 5 | **Permission before the first record; every record is the permission's next** | A segment is shown to be one spec action, with its post state, its writes in order and its messages, *before* anything is recorded. Each write and each message recorded must then be the permission's next one, and the close needs only that none is left | `GLog::open_with` / `certify_with`, `set_next`, `send`, `close_done`; `Perm` in [ghost_log_node](../../src/protocol/ghost_log_node.rs) | [delta-rs `wl_segment`](../../src/protocol/Delta/dist_log.rs), [raft-rs `ghost_set` / `close_seg_done`](../../src/ports/raftrs/coupling.rs) |
 | 6 | **Composition to the distributed spec** | The nodes' logs, under premises about single calls and single packets only, form a behavior of the distributed spec; the spec's safety theorem then gives the claimed properties | `ComposeProtocol` and `theorem_compose` in [ghost_log_compose](../../src/protocol/ghost_log_compose.rs); `RunProtocol` in [ghost_log_run](../../src/protocol/ghost_log_run.rs); `ExecBridge` and `theorem_exec_run` in [ghost_log_exec](../../src/protocol/ghost_log_exec.rs) | [delta-rs `theorem_exec_delta`](../../src/ports/deltars/coupling/dist_bridge.rs), [quinn `theorem_exec_quinn`](../../src/ports/quinn/connection/streams/exec_bridge.rs) |
 
 The six are not independent. Protection (1) is what makes the send rule (5) hold between the two ends of a
@@ -255,7 +255,7 @@ resource as a handle from [ghost_log_handle](../../src/protocol/ghost_log_handle
 
 | Handle | For | How it changes |
 |---|---|---|
-| `GLog<P>` | The node's ghost log | `open`, `set`, `mark`, `certify`, `send`, `close`. With the permission given before the records (`open_with`, `certify_with`, which list the writes to come), `set_next` records only the permission's next write and `close_done` has nothing left to show. Whole segments computed as a value are recorded through `record_closed` / `record_to` ([ghost_log_stepwise.rs](../../src/protocol/ghost_log_stepwise.rs)), which use these operations: the handle has no operation that takes whole segments. Its type invariant is the log's legality from its start state, well-formedness, and the send rule (Step 7), so they hold at every program point, with no clause in your invariant |
+| `GLog<P>` | The node's ghost log | `open_with` (or `open` then `certify_with`), `set_next`, `send`, `close_done`, and `mark` / `mark_at`. The permission is given before the records and lists the writes to come; `set_next` records only its next write, `send` only its next message, and `close_done` has nothing left to show. Whole segments computed as a value are recorded through `record_closed` / `record_to` ([ghost_log_stepwise.rs](../../src/protocol/ghost_log_stepwise.rs)), which use these operations: the handle has no operation that takes whole segments. Its type invariant is the log's legality from its start state, well-formedness, and the send rule (Step 7), so they hold at every program point, with no clause in your invariant |
 | `GHist<A>` | A grow-only record: messages handed out, messages handed in, replies, a store's history | `push` and `extend_to` (a prefix must be kept); `checkpoint` / `rollback` for a path that did not happen |
 | `guarded_resource!(Name, Point, V, Env, ok, step, before)` | Any other ghost value with a rule of its own (a ticket history, a per-node event log) | `update` must show `step(old, new, env)`; `reset` must show `ok`; `rollback` must show `before` |
 
@@ -368,25 +368,33 @@ may still have an open tail.
 A segment is recorded in this order, and the handle enforces it:
 
 ```text
-g.open(opener)            a receipt or a tick; the log must be closed
-g.set(field, value) ...   the state writes
-g.certify(perm)           perm = Perm { label, post, sends }
-g.send(dst, m) ...        each m must be the next message of perm.sends
-g.close()                 requires: replay == perm.post, recorded sends == perm.sends
+g.open_with(opener, perm, sets)   a receipt or a tick; perm = Perm { label, post, sends }; sets = the writes, in order
+g.set_next(field, value) ...      each write must be the next one of sets
+g.send(dst, m) ...                each m must be the next message of perm.sends
+g.close_done()                    requires: no write left, recorded sends == perm.sends
 ```
 
-- **`certify` is where the action is proved.** Its precondition is `certified_from(start, log, consts, perm)`:
-  from the state at the segment's start, `perm.label` is a spec action (`action_holds`: guard, parameters,
-  updates, unchanged fields) that leaves `perm.post` and sends `perm.sends`. This is the whole action, proved
-  once, before anything leaves.
-- **`send` needs a certificate.** It is rejected in a segment with no permission, and for a message that is not
+- **The permission is where the action is proved.** `open_with` requires that, from the current state,
+  `perm.label` is a spec action (`action_holds`: guard, parameters, updates, unchanged fields) that leaves
+  `perm.post` and sends `perm.sends`, and that the writes `sets` lead from the current state to `perm.post`. This
+  is the whole action, proved once, before anything is recorded. A step that learns which action it is only
+  after its opener (raft-rs: the handler is chosen after the receipt is recorded) uses `open` and then
+  `certify_with(perm, sets)` before its first write or message.
+- **A write needs the permission.** `set_next` is rejected in a segment with no permission, and for a write
+  that is not the permission's next one. A write may repeat a field (a reset, then the new value): the list is
+  ordered and holds the intermediate values.
+- **`send` needs the permission.** It is rejected in a segment with no permission, and for a message that is not
   the permission's next one. So a message cannot be recorded, and through the send interface cannot leave,
   unless the segment it belongs to is already known to be an action.
-- **`close` proves nothing about legality.** It checks that the state reached is the permission's post state
-  and that the messages recorded are all of the permission's messages: what was permitted is what was recorded.
-  A segment that forgot a message, or wrote a field the action does not write, fails here.
-- `certify` may be called again in the same segment (a later helper knows more); the sends already recorded must
-  be a prefix of the new permission's.
+- **`close_done` proves nothing.** It requires that no write of the permission is left and that the messages
+  recorded are all of the permission's. That the state reached is the permission's follows from the handle's
+  invariant. So at every point an open segment is a prefix of one legal action.
+- `certify_with` may be called again in the same segment (a later helper knows more); the sends already
+  recorded must be a prefix of the new permission's, and the writes it lists must lead from the state recorded
+  so far to its post state.
+- A helper that records writes inside a caller's segment states them in its contract: raft-rs's `reset`
+  requires `reset_can` (its writes are the permission's next ones) and the caller's permission lists
+  `reset_sets`.
 
 Why this order, and not "check at close": between the first send and the close, other code runs, and with
 concurrency or an early return the close may never be reached. A message already on the wire must not depend

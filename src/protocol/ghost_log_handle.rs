@@ -7,11 +7,12 @@
 //!   `tracked` (linear: no copy can be kept and put back), and its type invariant is the log-side invariant plus
 //!   the send rule: **the closed prefix refines, and the open segment has recorded a `Send` only under a
 //!   certification that permits it**. The operations are the only ways to change it, and each one states what it
-//!   needs to keep the invariant: `open`, `set`, `mark` record freely; `certify` gives the open segment its
-//!   permission; `send` needs the permission to name the message next; `close` needs the segment to be what the
-//!   permission says, and proves nothing about the action. [experiment] With the permission given before the
-//!   records (`open_with`, `certify_with`: it lists the writes to come, in order), `set_next` records only the
-//!   permission's next write and `close_done` has nothing left to show. There is no operation that takes whole
+//!   needs to keep the invariant. A segment gets its permission before it records anything: `open_with` (at
+//!   the opener) or `certify_with` (after an `open`, before the first record) takes the action, its end state,
+//!   its messages and its writes in order, and shows the action legal. Then `set_next` records only the
+//!   permission's next write, `send` only its next message, and `close_done` needs only that all of them are
+//!   recorded. There is no write without a permission and no close that checks the state afterwards; a mark
+//!   (`mark`, `mark_at`) is no event of an action and needs none. There is no operation that takes whole
 //!   segments: a step that computes its segments as a value records them through `record_closed` / `record_to`
 //!   (`ghost_log_stepwise`), which use the operations above, so every write and message recorded that way is
 //!   one a permission named.
@@ -259,15 +260,6 @@ impl<P: LocalInv> GLog<P> {
         *self = GLog { s0: self.s0, log: self.log.push(e), c: self.c, cert: None };
     }
 
-    /// Records one write to protocol state. A write needs no certification: what it must be is settled at the close.
-    pub proof fn set(tracked &mut self, f: P::Field, v: P::Value)
-        ensures self@ == old(self)@.push(Entry::<P>::Set(f, v)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() == old(self).perm(), self.owed() is None,
-    {
-        use_type_invariant(&*self);
-        lemma_seg_set_from::<P>(self.s0, self.log, f, v, self.c);
-        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Set(f, v)), c: self.c, cert: match self.cert { Some(pc) => Some((pc.0, None)), None => None } };
-    }
-
     /// Records a host-boundary mark on a closed log.
     pub proof fn mark(tracked &mut self, m: P::Mark)
         requires fully_closed::<P>(old(self)@),
@@ -277,21 +269,6 @@ impl<P: LocalInv> GLog<P> {
         lemma_push_mark_from::<P>(self.s0, self.log, m, self.c);
         lemma_fully_closed_props::<P>(self.log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)));
         *self = GLog { s0: self.s0, log: self.log.push(crate::protocol::ghost_log_core::mark_entry::<P>(m)), c: self.c, cert: None };
-    }
-
-    /// Certifies the open segment: from its start state, `perm` is its label's action and the label fits its
-    /// trigger. Done before the segment's first send. A segment may be certified again (a step that names its
-    /// action at each send): the new permission must begin with the sends already recorded, so no recorded send
-    /// is ever left without a certification that names it.
-    pub proof fn certify(tracked &mut self, perm: Perm<P>)
-        requires
-            certified_from::<P>(old(self).start(), old(self)@, old(self).consts(), perm),
-            seg_sends::<P>(old(self)@).len() <= perm.sends.len(),
-            perm.sends.take(seg_sends::<P>(old(self)@).len() as int) == seg_sends::<P>(old(self)@),
-        ensures self@ == old(self)@, self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() == Some(perm),
-    {
-        use_type_invariant(&*self);
-        *self = GLog { s0: self.s0, log: self.log, c: self.c, cert: Some((perm, None)) };
     }
 
     /// Records a send: the segment is certified, and `m` is the next message its permission names.
@@ -307,24 +284,6 @@ impl<P: LocalInv> GLog<P> {
         lemma_seg_send_from::<P>(self.s0, self.log, dst, m, self.c);
         assert(p.sends.take(n + 1) =~= p.sends.take(n).push(p.sends[n]));
         *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Send(dst, m)), c: self.c, cert: self.cert };
-    }
-
-    /// Closes the certified segment: the state reached and the messages sent are the permission's. The close
-    /// shows nothing about the action: that was the certification's.
-    pub proof fn close(tracked &mut self)
-        requires
-            old(self).perm() is Some,
-            replay_from::<P>(old(self).start(), old(self)@) == old(self).perm().unwrap().post,
-            seg_sends::<P>(old(self)@) == old(self).perm().unwrap().sends,
-        ensures
-            self@ == old(self)@.push(Entry::<P>::Close(old(self).perm().unwrap().label)), self.consts() == old(self).consts(), self.start() == old(self).start(),
-            self.perm() is None, fully_closed::<P>(self@),
-    {
-        use_type_invariant(&*self);
-        let p = self.cert.unwrap().0;
-        lemma_seg_close_from::<P>(self.s0, self.log, p.label, self.c);
-        lemma_fully_closed_props::<P>(self.log.push(Entry::<P>::Close(p.label)));
-        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Close(p.label)), c: self.c, cert: None };
     }
 
     /// [experiment] Opens a segment with its permission: the action it is to be, shown legal from the current
@@ -445,7 +404,12 @@ impl<P: LocalInv> GLog<P> {
             self.perm() is None, fully_closed::<P>(self@),
     {
         use_type_invariant(&*self);
-        self.close();
+        let p = self.cert.unwrap().0;
+        // the state reached is the permission's: no write is left, and the writes left lead to its state
+        assert(replay_from::<P>(self.s0, self.log) == p.post);
+        lemma_seg_close_from::<P>(self.s0, self.log, p.label, self.c);
+        lemma_fully_closed_props::<P>(self.log.push(Entry::<P>::Close(p.label)));
+        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Close(p.label)), c: self.c, cert: None };
     }
 
     /// Takes back an opener that nothing followed: the group it opened turned out to be no action. `l0`, the

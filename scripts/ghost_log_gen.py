@@ -81,6 +81,9 @@ def port_file(sc):
         # [A21] a port whose log sits behind a handle states the invariant through its own predicate (`log_inv_pre`)
         pre = p.get('log_inv_pre', f"log_inv(old(self).{p['log_field']}, old(self).{p['consts']})")
         out.append(f"        requires {pre}, log_wf(old(self).{p['log_field']}),\n")
+        # a port whose writes are recorded under a permission states that this write is its next one (`set_pre`)
+        if p.get('set_pre'):
+            out.append("            " + p['set_pre'].replace('{variant}', f['variant']).replace('{value}', f['value']) + ",\n")
         out.append(f"        ensures\n")
         out.append(f"            self.{p['log_field']} == old(self).{p['log_field']}.push(GEntry::Set(LogField::{f['variant']}, LogValue::{f['value']}(v))),\n")
         out.append(f"            replay(self.{p['log_field']}) == ({sc['state']} {{ {f['name']}: v, ..replay(old(self).{p['log_field']}) }}),\n")

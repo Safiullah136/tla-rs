@@ -88,20 +88,25 @@ proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: D
     let pre = wnode(*g);
     g.lemma_ok();
     lemma_seg_open_from::<DeltaD>(s0, l0, opener, c);
-    g.open(opener);
+    // the permission at the open: the label's action, its one write and its messages
+    let perm = Perm::<DeltaD> { label, post, sends };
+    let nowr = Seq::<(<DeltaD as LogProtocol>::Field, <DeltaD as LogProtocol>::Value)>::empty();
+    crate::protocol::ghost_log_handle::lemma_after_pre::<DeltaD>(pre, true, DField::Node(post), (), nowr);
+    assert(crate::protocol::ghost_log_handle::apply_all::<DeltaD>(post, nowr) == post) by {
+        reveal_with_fuel(crate::protocol::ghost_log_handle::apply_all, 1);
+    }
+    let wrs = crate::protocol::ghost_log_handle::pre_if::<DeltaD>(true, DField::Node(post), (), nowr);
+    assert(wrs.drop_first() =~= nowr);
+    g.open_with(opener, perm, wrs);
     let l1 = g@;
     lemma_picks_push(l0, opener, sent_of());
     lemma_picks_push(l0, opener, recv_of());
     g.lemma_ok();
     lemma_seg_set_from::<DeltaD>(s0, l1, DField::Node(post), (), c);
-    g.set(DField::Node(post), ());
+    g.set_next(DField::Node(post), ());
     let l2 = g@;
     lemma_picks_push(l1, Entry::<DeltaD>::Set(DField::Node(post), ()), sent_of());
     lemma_picks_push(l1, Entry::<DeltaD>::Set(DField::Node(post), ()), recv_of());
-    let perm = Perm::<DeltaD> { label, post, sends };
-    assert(perm.sends.take(0) =~= Seq::<DMsg>::empty());
-    // certified: from the segment's start state, the permission is the label's action
-    g.certify(perm);
     g.lemma_ok();
     if sends.len() == 1 {
         lemma_seg_send_from::<DeltaD>(s0, l2, 0, sends[0], c);
@@ -115,7 +120,7 @@ proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: D
         assert(sent_rec(l2) + sends =~= sent_rec(l2));
     }
     let l3 = g@;
-    g.close();
+    g.close_done();
     lemma_picks_push(l3, Entry::<DeltaD>::Close(label), sent_of());
     lemma_picks_push(l3, Entry::<DeltaD>::Close(label), recv_of());
     g.lemma_ok();
