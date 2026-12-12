@@ -14,6 +14,7 @@
 #   VERUS_ROLLING   launcher of the rolling release to check against (CI resolves the
 #                   newest prerelease; the script warns when the local one is older)
 #   RUST_TOOLCHAIN  bin directory of the Rust toolchain used by cargo/clippy/rustfmt
+#   RUST_TOOLCHAIN_ROLLING  bin directory of the rolling release's toolchain (cargo and rustc), for its native build
 set -uo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
@@ -115,6 +116,16 @@ job_rolling() {
     newest=${newest#release/rolling/}
     if [ -n "$newest" ] && [ "$newest" != "$v" ]; then
         echo "WARNING: local rolling is $v; CI would resolve $newest (see memory: build a shim for it)"
+    fi
+    # the native runtime links the verified rlib, so its cargo must be the rustc the rolling Verus was built with
+    # (CI installs that toolchain for this job); RUST_TOOLCHAIN_ROLLING names its bin directory
+    local tc tcbin
+    tc=$(sed -n 's/^TC=//p' "$VERUS_ROLLING" 2>/dev/null)
+    tcbin=${RUST_TOOLCHAIN_ROLLING:-/tmp/verus-test/rustup-full/toolchains/$tc/bin}
+    if [ -x "$tcbin/cargo" ]; then
+        PATH="$tcbin:$PATH"
+    else
+        echo "WARNING: no cargo for the rolling release's toolchain ($tc) at $tcbin; the native runtime may not link"
     fi
     scons --verus-path="$VERUS_ROLLING" 2>&1 | tee "$log" || return 1
     python3 scripts/trigger_inventory.py parse "$log" --label "$v rolling (triggers-mode selective)" \
