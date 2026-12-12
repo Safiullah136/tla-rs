@@ -2,6 +2,9 @@
 
 **Verify the Rust distributed systems you already run, without rewriting them.**
 
+[![CI](https://github.com/reflex-prover/reflex/actions/workflows/ci.yml/badge.svg)](https://github.com/reflex-prover/reflex/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 [Website](https://reflex-prover.github.io/) ·
 [Paper](https://reflex-prover.github.io/#paper) ·
 [Demo](https://reflex-prover.github.io/#demo) ·
