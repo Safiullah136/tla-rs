@@ -8,7 +8,7 @@ Verify the Rust distributed systems you already run
   <a href="https://reflex-prover.github.io/">
     <img src="https://img.shields.io/badge/website-reflex--prover.github.io-2ea44f.svg" alt="Website">
   </a>
-  <a href="https://reflex-prover.github.io/#paper">
+  <a href="https://reflex-prover.github.io/assets/paper/reflex.pdf">
     <img src="https://img.shields.io/badge/paper-PDF-b31b1b.svg" alt="Paper">
   </a>
   <a href="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml">
@@ -110,7 +110,7 @@ verus --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
 
 ## Learn more
 
-- The [paper](https://reflex-prover.github.io/#paper) describes the method and the evaluation.
+- The [paper](https://reflex-prover.github.io/assets/paper/reflex.pdf) describes the method and the evaluation.
 - The [overview](docs/overview.md) explains how ReFlex works, what a person has to review, and what
   the proofs do not cover.
 - The [verification guide](docs/ghost-log/verification-guide.md) and the
