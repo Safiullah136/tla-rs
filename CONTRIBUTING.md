@@ -19,8 +19,19 @@ found, to the [list of verified systems](docs/verified-systems.md#add-your-syste
   generated.
 - With every verification result, report the command, the Verus version, the commit and the counts.
 
+## Review process
+
+`main` is protected. Every change goes through a pull request, and a pull request can be merged when:
+
+- one maintainer has approved it (a new push dismisses earlier approvals);
+- the GitHub checks pass: Format, Test, Lint and the model-check drift guard;
+- all review conversations are resolved.
+
+Force pushes to `main` and deleting it are disabled.
+
 ## Checks
 
-Every pull request runs formatting, lints, the transpiler tests and the model checks on GitHub. The
+GitHub runs formatting, lints, the transpiler tests and the model checks on every pull request. The
 Verus verification of the whole crate takes longer than GitHub's runners allow, so a maintainer runs
-it on our server (`scripts/ci_local.sh`) and the result appears on the commit as `ci-local/*` statuses.
+it on our server (`scripts/ci_local.sh`) before merging a change that touches verified code, and the
+result appears on the commit as `ci-local/*` statuses.
