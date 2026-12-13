@@ -100,7 +100,7 @@ impl CommandExt for ResolveLock {
 
 verus! { // [port, T1c] the resolve, with its certificate: the chain of commits and rollbacks over the locks it was given
 
-broadcast use vstd::std_specs::hash::group_hash_axioms, vstd::std_specs::hash::axiom_random_state_builds_valid_hashers;
+broadcast use {vstd::std_specs::hash::group_hash_axioms, vstd::std_specs::hash::axiom_random_state_builds_valid_hashers, crate::ports::hash_wf::group_tables_wf}; // group_tables_wf: [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 
 /// [T1c] `TimeStamp` obeys the hash table's key model (a newtype over `u64` with the derived `Hash` / `Eq`): the
 /// assumption vstd asks for a user key type (`trusted.txt`).
@@ -323,7 +323,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                         }
                         res
                     }
-                    Err(MvccError(box MvccErrorInner::TxnLockNotFound { .. }))
+                    Err(MvccError(deref!(MvccErrorInner::TxnLockNotFound { .. })))
                         if current_lock.is_pessimistic_lock() =>
                     {
                         None

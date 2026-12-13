@@ -24,6 +24,8 @@ use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
+
+broadcast use crate::ports::hash_wf::group_tables_wf; // [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 /// The membership configuration of the cluster.
 ///
 /// It could be a joint of one, two or more configs, i.e., a quorum is a node set that is superset
@@ -920,6 +922,7 @@ where
         ensures r.configs.len() == self.configs.len(),
             forall|i: int| 0 <= i < r.configs.len() ==> (#[trigger] r.configs[i])@ == self.configs[i]@, r.nodes@ == self.nodes@,   // [O8-3] the configurations and the nodes are cloned
     {
+        proof { assert(vstd::pervasive::obeys_clone_eq::<N>()); }   // [trusted, Verus 0.2026.12] the cloned nodes are the nodes; see ports/hash_wf.rs
         Membership { configs: self.configs.clone(), nodes: self.nodes.clone() }
     }
 }

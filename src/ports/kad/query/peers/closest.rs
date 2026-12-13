@@ -51,8 +51,7 @@ use crate::ports::kad::surface::views::peer_rank; // [port, K3]
 verus! { // [port, K2] the waiting counter, the progress counter, the result counter and the timeout
 
 broadcast use { // [port, K2]
-    axiom_distance_obeys_cmp, axiom_dist_val_injective,
-};
+    axiom_distance_obeys_cmp, axiom_dist_val_injective, crate::ports::hash_wf::group_tables_wf}; // group_tables_wf: [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 
 /// A peer iterator for a dynamically changing list of peers, sorted by increasing
 /// distance to a chosen target.
@@ -1318,7 +1317,7 @@ impl ClosestPeersIter {
     #[verifier::external_body] // [port, K3] iterator adapters over the map's values; trusted for what it states
     pub fn into_result(self) -> (r: impl Iterator<Item = PeerId>)
         ensures // [port, K3] the first `num_results` answered peers, in distance order
-            r.obeys_prophetic_iter_laws(), r.will_return_none(),
+            r.obeys_prophetic_iter_laws(), r.produces().all(|p: bool| p),
             self.result_is(r.remaining().map_values(|p: PeerId| peer_rank(p))),
     {
         self.closest_peers

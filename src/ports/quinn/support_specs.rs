@@ -53,6 +53,7 @@ pub assume_specification[ <u64 as From<VarInt>>::from ](v: VarInt) -> (r: u64)
 
 /// [port, Q3] `VarInt`'s derived order (`#[derive(PartialOrd)]` on its one `u64` field) compares the integers it
 /// holds (trusted, as the other `VarInt` specifications; it gives `<`, `>` and the rest their meaning).
+#[verifier::assume_external_impl]
 impl vstd::std_specs::cmp::PartialOrdSpecImpl for VarInt {
     open spec fn obeys_partial_cmp_spec() -> bool { true }
     open spec fn partial_cmp_spec(&self, other: &VarInt) -> Option<core::cmp::Ordering> {
@@ -81,6 +82,16 @@ pub assume_specification[ <VarInt as From<u32>>::from ](x: u32) -> (r: VarInt)
 pub broadcast proof fn axiom_stream_id_key_model()
     ensures
         #[trigger] vstd::std_specs::hash::obeys_key_model::<crate::ports::quinn::StreamId>(),
+{
+    admit();
+}
+
+/// `StreamId`'s derived `==` is equality of values. Verus 0.2026.12 states the hash-table operations through
+/// `eq_spec`, so the key model's "`==` is by content" now has to be said for `eq_spec` too: the same trust as
+/// `axiom_stream_id_key_model`, spelled for the new vstd.
+pub broadcast proof fn axiom_stream_id_concrete_eq()
+    ensures
+        #[trigger] vstd::laws_eq::obeys_concrete_eq::<crate::ports::quinn::StreamId>(),
 {
     admit();
 }
@@ -128,6 +139,7 @@ pub trait ExBufMut {
         ensures final(self).bytes() == old(self).bytes() + src@;
 }
 
+#[verifier::assume_external_impl]
 impl BufMutSpecImpl for Vec<u8> { open spec fn bytes(&self) -> Seq<u8> { self@ } }
 
 /// [port, Q3] The codec's encodings (trusted support, as its preconditions): a value's, a `VarInt`'s (the QUIC
@@ -187,26 +199,36 @@ pub struct ExIpv4Addr(std::net::Ipv4Addr);
 #[verifier::external_body]
 pub struct ExIpv6Addr(std::net::Ipv6Addr);
 
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for u8 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for u16 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for u32 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for u64 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for std::net::Ipv4Addr {
     open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for std::net::Ipv6Addr {
     open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for VarInt { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { var_enc(vi(*self)) } }
 /// A frame type encodes as the `VarInt` of its number (frame.rs: `write_var(self.0)`).
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for FrameType {
     open spec fn encodable(&self) -> bool { true }
     open spec fn enc(&self) -> Seq<u8> { var_enc(crate::ports::quinn::frame::ft_val(*self)) }
 }
 /// A stream id encodes as the `VarInt` of its value.
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for StreamId {
     open spec fn encodable(&self) -> bool { self.spec_value() < varint_bound() }
     open spec fn enc(&self) -> Seq<u8> { var_enc(self.spec_value()) }
 }
 /// Error codes (`write_var` of the code): not written by the core.
+#[verifier::assume_external_impl]
 impl CodecSpecImpl for crate::ports::quinn::transport_error::Code {
     uninterp spec fn encodable(&self) -> bool;
     uninterp spec fn enc(&self) -> Seq<u8>;
@@ -286,10 +308,8 @@ pub broadcast proof fn axiom_byte_vec_len(v: &Vec<u8>)
 pub assume_specification<T>[ Option::<Option<T>>::flatten ](o: Option<Option<T>>) -> (r: Option<T>)
     ensures r == (match o { Some(x) => x, None => None });
 
-/// `Result::inspect_err`: calls `f` on the error, returns the result unchanged.
-pub assume_specification<T, E, F: FnOnce(&E)>[ Result::<T, E>::inspect_err ](r: Result<T, E>, f: F) -> (ret: Result<T, E>)
-    requires r matches Err(e) ==> f.requires((&e,)),
-    ensures ret == r;
+// `Result::inspect_err` (calls `f` on the error, returns the result unchanged): vstd states it since 0.2026.12, with the
+// same contract, so the port's own specification is gone.
 
 /// Overwriting a key a map already holds leaves its domain (proved).
 pub broadcast proof fn lemma_insert_existing_dom<K, V>(m: Map<K, V>, k: K, v: V)

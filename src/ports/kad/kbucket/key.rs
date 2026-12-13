@@ -52,6 +52,8 @@ crate::ports::kad::shims::uint::construct_uint! {
 /// `Key`s have an XOR metric as defined in the Kademlia paper, i.e. the bitwise XOR of
 /// the hash digests, interpreted as an integer. See [`Key::distance`].
 verus! { // [port, K2] the key types are visible to the verifier
+
+broadcast use crate::ports::hash_wf::group_tables_wf; // [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 // [port, K3, T9-derive] `#[derive(Clone)]` -> the same clone, written out below with its contract
 #[derive(Copy, Debug)]
 pub struct Key<T> {
@@ -199,7 +201,14 @@ impl<T> Hash for Key<T> {
 verus! { // [port, K2]
 #[verifier::external_body] // [port, K2] opaque to the verifier
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
+#[verifier::external_derive] // Verus 0.2026.12 checks derives on opaque types; these stay outside verification, as before
 pub struct KeyBytes(Array<u8, U32>);
+
+/// [trusted, Verus 0.2026.12] The derived `Clone` of `KeyBytes` (a `Copy` array of bytes) returns its argument.
+/// Verus up to 0.2026.10 gave a derived clone this contract by itself; with the derive outside verification
+/// (`external_derive`) it is stated here.
+pub assume_specification[ <KeyBytes as Clone>::clone ](k: &KeyBytes) -> (r: KeyBytes)
+    ensures r == *k;
 } // verus! [port, K2]
 
 verus! { // [port, K2]
@@ -222,6 +231,7 @@ impl KeyBytes {
 // comparisons of the `U256`, written out with their specification (below); `Default` moves outside
 #[verifier::external_body]
 #[derive(Copy, Clone, Debug)]
+#[verifier::external_derive] // Verus 0.2026.12 checks derives on opaque types; these stay outside verification, as before
 pub struct Distance(pub U256);
 
 /// [port, K3] The hashed bytes of a byte string (SHA-256 into the key space; trusted injective, KG1).

@@ -18,6 +18,8 @@ use crate::ports::quinn::range_set::{rs_has, rs_set};
 
 verus! {
 
+
+broadcast use crate::ports::hash_wf::group_tables_wf; // [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 // ---- [port, Q2] the assembler's specification (own)
 //
 // The receive part sees the assembler through four functions of its state and `asm_wf`, its invariant. The
@@ -1407,6 +1409,7 @@ impl Assembler {
             while let Some(duplicate) = recvd.replace_next(&mut replace)
                 invariant
                     replace.ok(recvd@), replace.seen_ok(recvd@), replace.m0@ == m0, replace.r0@ == r0,
+                    recvd.tree_wf(),
                     u0 == rs_set(m0), r0.end - r0.start <= allocation_size,
                     replace.seen@ == offset, offset + bytes@.len() == r0.end, r0.start <= offset,
                     r0.end <= self.end, self.end < 0x4000_0000_0000_0000,
@@ -1428,6 +1431,7 @@ impl Assembler {
                         && (u0.contains(k as int) || (r0.start <= k && k < r0.end)) && !dlv.contains(k),
                 ensures
                     replace.ok(recvd@), replace.seen_ok(recvd@), replace.m0@ == m0, replace.r0@ == r0,
+                    recvd.tree_wf(),
                     u0 == rs_set(m0), r0.end - r0.start <= allocation_size,
                     replace.seen@ == offset, offset + bytes@.len() == r0.end, r0.start <= offset,
                     r0.end <= self.end, self.end < 0x4000_0000_0000_0000,

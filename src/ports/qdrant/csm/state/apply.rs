@@ -14,6 +14,8 @@ use crate::protocol::Qdrant::types as qt;
 
 verus! {
 
+
+broadcast use crate::ports::hash_wf::group_tables_wf; // [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 impl ClusterState {
     /// Apply one action. Cannot fail.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
@@ -47,7 +49,7 @@ impl ClusterState {
     {
         broadcast use crate::ports::qdrant::support_specs::group_string_keys,
             crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms,
-            crate::ports::raftrs::shims::axiom_key_of;
+            crate::ports::raftrs::shims::group_get_mut, crate::ports::hash_wf::group_hash_wf;
         match action {
             Action::AddPeer { peer_id, uri } => {
                 self.peer_address_by_id.insert(*peer_id, uri.clone());

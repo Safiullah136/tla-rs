@@ -14,6 +14,8 @@ use vstd::prelude::*;
 
 verus! {
 
+
+broadcast use crate::ports::hash_wf::group_tables_wf; // [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 impl<NID, N> QuorumSet for Membership<NID, N>
 where
     NID: NodeId,
@@ -43,6 +45,7 @@ where
     /// [contract audit, B row 51] The voters: the union of the configs.
     open spec fn ids_spec(&self) -> Set<NID> { crate::ports::openraft::coupling::quorum::union_upto(self.configs@, self.configs@.len() as int) }
 
+    #[verifier::prophetic]
     open spec fn ids_cond() -> bool { vstd::laws_cmp::obeys_cmp::<NID>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<NID>() }   // [contract audit, B row 51]
 
     #[verifier::loop_isolation(false)]

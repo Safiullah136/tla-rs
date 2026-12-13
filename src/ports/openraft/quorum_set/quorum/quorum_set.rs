@@ -17,6 +17,8 @@ use vstd::prelude::*;
 
 verus! {
 
+
+broadcast use crate::ports::hash_wf::group_tables_wf; // [trusted, Verus 0.2026.12] see ports/hash_wf.rs
 /// Common interface for every quorum rule supported by this crate.
 ///
 /// A quorum is a collection of nodes that a read or write operation in a distributed system has to
@@ -64,6 +66,7 @@ pub trait QuorumSet {
 
     /// [contract audit, B row 51] When `ids` returns exactly `ids_spec`: the id type's order and clone are the
     /// specified ones (`BTreeSet::insert` is specified under `obeys_cmp`).
+    #[verifier::prophetic] // Verus 0.2026.12: `call_ensures` (in `clone_is_identity`) is prophetic
     spec fn ids_cond() -> bool;
 
     /// Return all voter IDs in this quorum set.
@@ -91,6 +94,7 @@ where T: QuorumSet
 
     open spec fn ids_spec(&self) -> Set<Self::Id> { (**self).ids_spec() }   // [contract audit, B row 51]
 
+    #[verifier::prophetic]
     open spec fn ids_cond() -> bool { T::ids_cond() }   // [contract audit, B row 51]
 
     fn ids(&self) -> BTreeSet<Self::Id> {
