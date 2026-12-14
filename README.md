@@ -5,7 +5,7 @@
     <img src="https://img.shields.io/badge/website-reflex--prover.github.io-2ea44f.svg" alt="Website">
   </a>
   <a href="https://arxiv.org/pdf/2612.17672">
-    <img src="https://img.shields.io/badge/paper-PDF-blue.svg" alt="Paper">
+    <img src="https://img.shields.io/badge/arXiv-2612.17672-blue.svg" alt="arXiv 2612.17672">
   </a>
   <a href="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml">
     <img src="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
