@@ -4,7 +4,7 @@
   <a href="https://reflex-prover.github.io/">
     <img src="https://img.shields.io/badge/website-reflex--prover.github.io-2ea44f.svg" alt="Website">
   </a>
-  <a href="https://reflex-prover.github.io/assets/paper/reflex.pdf">
+  <a href="https://arxiv.org/pdf/2612.17672">
     <img src="https://img.shields.io/badge/paper-PDF-blue.svg" alt="Paper">
   </a>
   <a href="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml">
@@ -100,7 +100,7 @@ verus --cfg vstd_hash_wf --crate-type=dylib src/lib.rs --verify-module ports::op
 
 ## Learn More
 
-- [Our paper](https://reflex-prover.github.io/assets/paper/reflex.pdf) documents the approach.
+- [Our paper](https://arxiv.org/pdf/2612.17672) documents the approach.
 - [Overview](docs/overview.md) explains how ReFlex works, what you need to review, and what
   the proofs do not cover.
 - [Verification Guide](docs/ghost-log/verification-guide.md) and
