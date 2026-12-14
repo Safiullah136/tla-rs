@@ -19,20 +19,20 @@ to reproduce each.
 |---|---:|
 | Specification | 1,136 |
 | Verified implementation | 2,692 |
-| Proof | 10,271 |
+| Proof | 10,299 |
 | Trusted code (§2, "Size in lines") | 200 |
 | To audit for I/O (message readings and wrapper clauses) | 52 |
 
-Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py`.
-*Specification*: the non-proof lines of the specification's files; its safety proof (5,746 lines) is in no
-row, and neither are the lemmas about the algorithm (3,598 lines: `refine.rs`, what a propagation pass
-computes; `outputs.rs`, what the output summary must be; `acyclic.rs`, what the cycle check decides). Those
-three modules hold no executable line and reason about the algorithm, not about a line of code, so they are
-counted on the specification's side. *Verified implementation*: the executable lines inside `verus!`, outside
-the unverified functions. *Proof*: the protocol-side log instance (1,752) and the implementation side (8,519):
-every verification line in the ported code (contracts, proof blocks, assertions, ghost variables, the records
-added to the ghost log, spec and proof functions) and the port's proof modules. A line that mixes executable
-code with an inline ghost argument counts as implementation.
+Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py` on the tree
+of 2026-12-14. *Specification*: the non-proof lines of the specification's files; its safety proof (5,746
+lines) is in no row, and neither are the lemmas about the algorithm (3,598 lines: `refine.rs`, what a
+propagation pass computes; `outputs.rs`, what the output summary must be; `acyclic.rs`, what the cycle check
+decides). Those three modules hold no executable line and reason about the algorithm, not about a line of
+code, so they are counted on the specification's side. *Verified implementation*: the executable lines inside
+`verus!`, outside the unverified functions. *Proof*: the protocol-side log instance (1,752) and the
+implementation side (8,547): every verification line in the ported code (contracts, proof blocks, assertions,
+ghost variables, the records added to the ghost log, spec and proof functions) and the port's proof modules.
+A line that mixes executable code with an inline ghost argument counts as implementation.
 
 *To audit for I/O*: what a reader checks by hand to know that the records are the real messages. It is the
 message readings of §2 (T3, 48 lines; `python3 scripts/locality/message_views.py funcs.json timely`, over the
@@ -121,8 +121,7 @@ accounting cannot be restored: finding D6-1 (`findings.md`). The assumption excl
 
 **Size in lines: 200.** The bodies of the port's own unverified functions, the code that runs and that Verus
 does not check, are 200 lines in 18 functions: construction 101 (`allocate_with` 71, `assemble` 26),
-scheduling and logging 74, other functions 20, the I/O wrappers 5. There are no external APIs particular to
-this case. Not counted: the specifications of std operations that every case needs (collections, time, shared
+scheduling and logging 74, other functions 20, the I/O wrappers 5. Not counted: the specifications of std operations that every case needs (collections, time, shared
 cells), here 257 lines in 81 items (the std gaps 217, the shared cells 40), which state library behaviour and
 nothing about this system; and the statements of the port's own unverified functions (signatures, `requires`,
 `ensures`). With everything counted, the 105 items of T4, T5 and T6 come to 279 statement lines and 270 body

@@ -18,17 +18,17 @@ and of the theorem, the sizes from the VIR dump of that tree. Earlier counts in 
 |---|---:|
 | Specification | 300 |
 | Verified implementation | 3,342 |
-| Proof | 5,267 |
+| Proof | 5,320 |
 | Trusted code (§2, "Size in lines") | 119 |
 | To audit for I/O (message readings and wrapper clauses) | 114 |
 
-Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py`.
-*Specification*: the non-proof lines of the specification's files; its safety proof (487 lines) is in no row.
-*Verified implementation*: the executable lines inside `verus!`, outside the unverified functions. *Proof*:
-the protocol-side log instance (951) and the implementation side (4,316): every verification line in the
-ported code (contracts, proof blocks, assertions, ghost variables, the records added to the ghost log, spec
-and proof functions) and the port's proof modules. A line that mixes executable code with an inline ghost
-argument counts as implementation.
+Non-blank, non-comment lines of this tree, counted by `python3 scripts/locality/paper_table.py` on the tree
+of 2026-12-14. *Specification*: the non-proof lines of the specification's files; its safety proof (487
+lines) is in no row. *Verified implementation*: the executable lines inside `verus!`, outside the unverified
+functions. *Proof*: the protocol-side log instance (951) and the implementation side (4,369): every
+verification line in the ported code (contracts, proof blocks, assertions, ghost variables, the records added
+to the ghost log, spec and proof functions) and the port's proof modules. A line that mixes executable code
+with an inline ghost argument counts as implementation.
 
 *To audit for I/O*: what a reader checks by hand to know that the records are the real messages. It is the
 message readings of §2 (T3, 107 lines; `python3 scripts/locality/message_views.py funcs.json smoltcp`, over
@@ -139,7 +139,7 @@ Both are about the socket's own code, which is why they are here and not in §3:
 
 **Size in lines: 119.** The bodies of the port's own unverified functions, the code that runs and that Verus
 does not check, are 119 lines in 18 functions: the CUBIC congestion controller 112 (floating point, which
-Verus does not support), seven lines in three other files. There are no external APIs particular to this case.
+Verus does not support), seven lines in three other files.
 Not counted: the specifications of std operations that every case needs (collections, time, shared cells),
 here 23 lines in 7 items (`shims.rs`), which state library behaviour and nothing about this system; and the
 statements of the port's own unverified functions (signatures, `requires`, `ensures`). With everything
@@ -258,5 +258,4 @@ All from the tree at `c6641b57`.
 - §3: the `requires` of every `pub` and `pub(crate)` function of `impl Socket` (53 functions, 29 with a
   `requires`), the closure clauses of `dispatch`, and `tcp_run_ok` and `net_ok` of the theorem.
 
-There is no generated audit index for smoltcp on this branch; the T3 closure and the list of functions were
-computed for this document. From reading: the eight duties, T6, and what T5's functions are trusted for.
+The T3 closure and the list of functions were computed for this document. From reading: the eight duties, T6, and what T5's functions are trusted for.

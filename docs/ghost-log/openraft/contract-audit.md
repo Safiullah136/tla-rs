@@ -99,7 +99,7 @@ the carrier.
 | 18 | K | the quorum-loss probe interval is non-zero | scope restriction | same | `Raft::new` never calls `Config::validate` |
 | 19, 20 | B | the log has an id at the purge index; the purge target is at or above the scheduled one | **violated** | holds | the #2177/#2222 restart state |
 | 23 | K | voters are nodes of the membership | holds | holds | **proved** 2026-12-05 (§9) |
-| 24 | B | a pre-vote winner is still a member | holds | looks violable | §9 (2026-12-05): a refused request's commit step can remove the pre-candidate; not witnessed yet |
+| 24 | B | a pre-vote winner is still a member | holds | holds | **proved** 2026-12-14 (§9): `Engine::round_member`, a clause of `Engine::wf`; the sequence recorded on 2026-12-05 does not reach it false on upstream (two Engine tests) |
 | 25 | B | a conflict lies above the purged prefix and the committed membership | derived from F-O1 | same | §6.8; stays (§9) |
 | 26 | B | the batch continues the truncated log | derived from F-O1 | same | §6.8; **proved** 2026-12-05 (§9), from row 25 |
 
@@ -110,7 +110,7 @@ the carrier.
 | K28 | K | a vote request leaves after the vote IO, which follows earlier log IO | holds | holds | write IO serialized, `save_vote` durable on return, commands run in order |
 | K29, K32, K36, K44, K47 | K | network inputs are well formed (vote and append requests and replies, `HigherVote`, snapshot requests) | holds | holds | RaftCore passes them unchecked; honest peers assumed. K36 contains K2 (scope restriction) |
 | B30, B33 | B | static voters; a batch holds no membership entry | discharged | discharged | |
-| B31 | B | an election winner holds a log | holds | holds | still trusted (`engine_impl.rs:1234`), contrary to the doc |
+| B31 | B | an election winner holds a log | holds | holds | still trusted (`engine_impl.rs:1234`), contrary to the doc; **proved** 2026-12-14 (§9) |
 | S34 / K34 | S/K | the matching updater; a success names a log id this leader sent | holds | holds | S34 is still trusted (`replication_handler/mod.rs:302`), contrary to the doc |
 | K35 | K | a flushed log io of this leader names an id of its log | holds | holds | |
 | B37 | B | request content at or below this node's commit is its log | violated (F-O2), derived (F-O1) | derived (F-O1) | §6.8 |
@@ -120,7 +120,7 @@ the carrier.
 | K41 | K | the restart rebuilds the certificate's state | **violated** (#2177, #2222) + scope restriction | holds within scope | §6.6, **checked** |
 | K42, K45 | K | the restart and `refresh_server_state` membership and vote | scope restriction | scope restriction | a restarting learner is outside |
 | K46 | K | a built snapshot lies at or below the commit | holds | holds | |
-| B47, B25, S43 | B/S | the snapshot lies in one log; the conflict point; the conflict updater | holds | holds | |
+| B47, B25, S43 | B/S | the snapshot lies in one log; the conflict point; the conflict updater | holds | holds | S43 **proved** 2026-12-14 under K8, now a stated premise (§9) |
 | K48 | K | ReadIndex and a monotone clock | scope restriction (LeaseRead) | same | there is no default; the caller picks per read |
 | K49 | K | the credited time is the answered RPC's | violated (F-O3) | violated (F-O3) | #2246 |
 | K50, K52, K53, K57, K58 | K | read queue; commit channel; log reader; one leader state per request; heartbeat shape | holds | holds | main's new `.await` in `next_request` comes after the request is built |
@@ -145,7 +145,7 @@ the carrier.
 | K3s | a snapshot install is reported only once durable | open | open | the trait asks only that the snapshot be "saved" |
 | K5 | the replication stream (retired; now K53/57/58/60) | commit clause violated (F-O1) | same | |
 | K6 | a monotone clock | holds | holds | |
-| K7, K8 | `enable_leader_restore` on; `allow_log_reversion` off | scope restriction (defaults inside) | same | main replaced the direct resume (#2236); K7 dropped on `openraft-fix` (2026-11-02) with #2236 ported |
+| K7, K8 | `enable_leader_restore` on; `allow_log_reversion` off | scope restriction (defaults inside) | same | main replaced the direct resume (#2236); K7 dropped on `openraft-fix` (2026-11-02) with #2236 ported. K8 is stated in the code since 2026-12-14: `EngineConfig::no_reversion`, required by `handle_notification`, and `!allow` in `allow_next_revert` (§9) |
 | K9 | LeaseRead out of scope | scope restriction | same | LeaseRead is a supported policy |
 | K10 | a transfer-induced election checks voter status | holds in practice | the voter wording fails | a learner target campaigns on main |
 | K11 | SaveVote finishes before the next command | holds | holds | the executor enforces it given the storage contract; the old "nothing enforces it" note is corrected |
@@ -529,12 +529,145 @@ checks the membership before `pre_elect`; nothing checks it again when the pre-v
 - Next: an Engine unit test that drives this sequence (as for F-O1), then the row becomes a finding row or a
   scope note. The code edits of the attempt are not kept.
 
-**Status of the 27 O3 rows (2026-10-31; row 9 updated 2026-11-02, rows 3, 4, 13, 17, 22, 23, 26 and 27 2026-12-05):**
-- **Proved:** 2 (with the ported fix), 3, 4, 6, 7, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 26, 27. Row 17 is a
-  K row at the client boundary (a precondition of the write path).
+**Row 24: the sequence does not reach it false (2026-12-14).** Two Engine unit tests on unmodified upstream at
+the pin (49488dd5) drive the sequence above and its neighbour; both pass in debug and in release
+(`scripts/bench/openraft/witness/upstream/run_row24.sh`, patch `row24_pre_vote_removed_voter_test.patch`; rustc
+1.100.1). The tests call `Engine::append_entries` and then `RaftState::update_committed`, which is what
+`RaftCore::handle_append_entries_request` does less the reply.
+- The recorded sequence stops at its fourth step. The delayed request is refused and its commit step runs, but
+  the local commit does not move. The vote that N granted replaced the accepted io by a vote io
+  (`update_vote` calls `accept_log_io(IOId::new(vote))`), and `do_calculate_local_committed` returns nothing
+  unless the accepted io is a log io of a committed vote. The 2026-12-05 note read the accepted io as still at
+  the earlier leader's vote; it is not. N stays a voter of the committed membership, and the election that the
+  quorum starts is one upstream allows (`is_voter_in_effective_or_committed`).
+- The neighbour: N's vote is still the leader's, its lease has run out, the round is open, and the delayed
+  request is the current leader's. It is accepted, the commit moves, and N is in neither membership. Accepting it
+  ends the round (`update_vote` reaches `become_following` for a vote that is not this node's), so the responses
+  that arrive later start nothing.
+- Why no third way was found, by reading the code, not by proof. A non-leader's commit moves only in
+  `update_committed`, and only when the accepted io is a log io whose vote is at least the cluster commit's. Every
+  change of the vote resets the accepted io to the new vote with no log id; it gets a log id again from an
+  accepted AppendEntries (which ends the round, and whose own commit step raises the cluster commit to that
+  vote), from a snapshot (which ends the round, and whose log id is the new commit itself), or on a leader. A
+  restart builds the accepted io from the stored vote, again with no log id.
+- So the row is not a finding. It is still assumed: the clause of 2026-12-05 was rejected because the commit
+  lemma does not carry the two facts above, that a refused request's commit step leaves the local commit where it
+  was, and that an accepted one closes the round. A proof would add them to `lemma_learn_post` and the accept and
+  conflict lemmas.
+
+**Rows 31 and 43: proved (2026-12-14).** Two of the three rows about the code's own state that were left in
+`coupling.md` §10. Row 31 followed from the invariant as it stood; row 43 needed K8 written down.
+
+- **Row 31** (the winner of an election holds a log, which `ghost_become_leader` needs for the spec's
+  `LBecomeLeader`). No invariant had to change. `RaftState::lemma_member_holds_log` (`coupling/member.rs`):
+  - a campaigner is a node of the effective membership or a voter of the committed one (`candidate_wf`'s member
+    clause);
+  - a membership with a node or a voter is not the default one, so the effective membership has a log id
+    (`mem_ok`: with no membership entry, both memberships are empty);
+  - that id is the log's (`mem_ids_in`, rows 12 and 21's clause): held at its index, or at most the purged id, or
+    the initialization entry's at index 0, which the log holds or has purged (`zero_held`, row 26's clause). In
+    each case the log-id list has a key or a purged id, so `last_spec()` is `Some`.
+
+  `Engine::lemma_inv_member_holds_log` states it under `inv_g1`; `establish_leader` calls it in place of the row.
+  `coupling.md` §10 had expected "a `RaftState` invariant relating the membership's log id to the log ids": that is
+  `mem_ids_in` with `zero_held`, both added for other rows.
+- **Row 43** (after the conflict updater the entry keeps its id and its matching). The id half was proved with rows
+  11 and 16. The matching half is true only with log reversion off: `Updater::update_conflicting` resets the
+  matching to `None` exactly when the entry's `allow_log_reversion` or the configuration's is set and the conflict
+  lies below the matching. Until now nothing in the code said the two flags were off (K8 was a scope note).
+  - The updater now ensures: with both flags off the matching is unchanged; and the entry's flag is only ever
+    cleared.
+  - **The entry's flag** is an invariant, a new clause of `Leader::wf`: `Leader::no_reversion` (`no_revert` of the
+    progress entries, opaque, as row 14's `ends_le`). A fresh entry has the flag off (`ProgressData::new`,
+    `ProgressEntry::empty`, the two entry closures); `next_send`, the matching updater and the two stream loops
+    leave it; the conflict updater only clears it; the vector's reorderings keep the entries
+    (`lemma_no_revert_members`); `lemma_after_flush` and `lemma_after_ack` carry it. The one function that sets
+    it, `ReplicationHandler::allow_next_revert`, now requires `!allow`. No verified function calls it, so the
+    clause costs no step anything.
+  - **The configuration's flag** is an external contract, stated by name: `EngineConfig::no_reversion()`
+    (`!allow_log_reversion`). `ReplicationHandler::update_conflicting` requires it, `update_progress` passes it
+    up, and the carrier's `handle_notification` requires it of its Engine's configuration: the host that builds
+    the configuration owes it (`Config::allow_log_reversion` unset or `false`, the default;
+    `verification-summary.md` §3, D14). It was not made a clause of `Engine::wf`: the configuration comes from an
+    unverified constructor (`EngineConfig::new`), so the clause would be a premise on the fresh node all the same,
+    and `wf` is revealed at about 150 sites, through which a clause about the configuration would have to be
+    carried. A premise at the one entry point whose code reads the flag is the smaller change and hides nothing.
+
+  With an entry's flag or the configuration's on, the row is false (the matching is reset): that is the K8 scope,
+  unchanged.
+
+Whole crate on eeb1220b (Verus 0.2026.12.11 with `--cfg vstd_hash_wf`, default rlimit): 13,270 verified, 0 errors,
+0 trigger notes. Nothing else went over its limit with the new `Leader::wf` clause; no rlimit was added or raised.
+The Python lints (`port_diff2_lint.py`, `ghost_fields_lint.py`, `io_boundary_lint.py`, `openraft_channel_lint.py`)
+pass; the full gate (`scripts/ci_local.sh`) was not run on this branch. 20 calls of `boundary_row` are left (7 of
+them protocol facts: rows 5, 8, 24, 25, 39, 47, 59).
+
+**Row 24: proved (2026-12-14).** The last row about the code's own state. The call in
+`Engine::handle_pre_vote_resp` is gone; the fact is a clause of the invariant, and the two facts the tests showed
+(above) are now in the lemmas.
+
+- **The clause.** `Engine::round_member` (`engine/engine_impl.rs`), a conjunct of `Engine::wf`: a node with an open
+  Pre-Vote round that is not a leader is a node of the effective membership or a voter of the committed one. A
+  leader is left out because its membership changes under an open round (it proposes and commits memberships, its
+  own removal included). `elect` and `do_elect` now ask for the membership only of a node that is not a leader:
+  `do_elect` returns at once on a leader, before anything reads it. `pre_elect` still requires the membership (the
+  carrier's tick checks it), and it is where a round opens.
+- **Accepted requests close the round.** `VoteHandler::update_vote` already ensured that a vote of another node,
+  once accepted, leaves no pre-candidate. The accept step's and the conflict step's premises (`acc_req`,
+  `conflict_req` in `coupling/follow.rs`) now say so (`mid.pre_candidate is None`), and `Engine::append_entries`
+  proves it at both calls with no new proof text. The snapshot install's premises did not change: its lemma
+  takes the Engine's `wf` after the install as a premise, and the handler proves it as before. These are the
+  three steps of a node that is not a leader at which a membership is installed or cut.
+- **A refused request's commit step moves no commit past the node's membership.** This is the step the
+  2026-12-05 attempt failed at. Three additions carry it:
+  - `inv_owed(v)`, the invariant between `append_entries` and the carrier's commit step, gains "a request at the
+    current vote left no pre-candidate" (`v == vote ==> pre_candidate is None`). So with the round open the
+    request's vote is strictly below the current one, and nothing is owed: `cc_vote_ok` holds, not its
+    `owed` alternative.
+  - `RaftState::cc_vote_ok` gains `commit_not_due` (`coupling/view.rs`): when the cluster commit is of the accepted
+    io's own vote and the accepted io names a log id, the local commit is already at least the smaller of the two
+    log ids, which is the value `do_calculate_local_committed` would return (`local_commit_spec`). The clause
+    that was there covered only a cluster commit of a lower vote (the accepted id is within the commit). The new
+    one is the fact the 2026-12-05 note missed: a commit step that finds the cluster commit unchanged computes
+    nothing new. The commit step itself establishes it (the new commit is the greater of the old one and that
+    minimum); a vote change resets the accepted io to one without a log id, where it holds trivially; the
+    snapshot install keeps it (`lemma_snap_not_due` in `coupling/snap.rs`: the commit becomes the snapshot's id,
+    and the accepted io is the snapshot's or one whose minimum was within the old commit). Every other step of
+    a node that is not a leader proved it without help.
+  - `Engine::lemma_learn_round` (`coupling/fcommit.rs`), called by `lemma_learn_post`: with the round open and no
+    leader, the commit step keeps the node a member. If the cluster commit stays, it is of the accepted io's
+    vote (`commit_not_due`: no move) or of a lower one; if it becomes the request's, the old one was at most the
+    request's vote, which is below the accepted io's (the current vote, committed: a log io that names a log id
+    is not the demoted vote's). In both lower cases the accepted id is within the commit by index (the older
+    clause of `cc_vote_ok`), and so is the new commit, the smaller of it and the cluster commit's id
+    (`lemma_learn_lc` now states `l.index <= a.index`; `lemma_learn_round_low` does the vote order).
+- **One case does move the commit: index 0.** "Within the commit by index" leaves a commit that goes from none
+  to the initialization entry's id (the invariant does not exclude an accepted id at index 0 with no commit; no
+  run that reaches this case was looked for). The commit can then make the effective membership the committed
+  one. It keeps the node a member all the same (`RaftState::lemma_member_commit_zero`, `coupling/member.rs`): the effective
+  entry is then at index 0, so is the committed one if it has a voter at all, both read as the initial
+  configuration (`mem_ok`), a well-formed membership with no outgoing configuration is a single configuration
+  (`lemma_one_config`), and ranks are injective on the universe, so the two have the same voters.
+- **The limit.** Two lemmas of the accept step that take the whole invariant and read none of this went over
+  their limits with the two new clauses (`lemma_acc_log` at the default, `lemma_acc_mono_order` at its 20). Both
+  now hide what they do not read (`commit_not_due`; `lemma_acc_log` also `cc_vote_ok`, `round_member` and the
+  leader's and the wire's parts, as `lemma_acc_agree` already did). No limit was added or raised.
+- **What the proof does not say.** It is the port's invariant, so it holds of the port under the port's premises
+  (the host rows, B rows 37 to 40 at the request). `pre_elect`'s own premise, that the node is a member when the
+  round opens, is the carrier's check and unchanged.
+
+Whole crate on f72ae765 (Verus 0.2026.12.11 with `--cfg vstd_hash_wf`, default rlimit): 13,275 verified, 0 errors,
+0 trigger notes (13,270 before, and five new proof functions). The Python lints (`port_diff2_lint.py`,
+`ghost_fields_lint.py`, `io_boundary_lint.py`, `openraft_channel_lint.py`, `statematch_lint.py`) pass; the full
+gate (`scripts/ci_local.sh`) was not run on this branch. 19 calls of `boundary_row` are left (6 of them protocol
+facts: rows 5, 8, 25, 39, 47, 59).
+
+**Status of the 27 O3 rows (2026-10-31; row 9 updated 2026-11-02, rows 3, 4, 13, 17, 22, 23, 26 and 27 2026-12-05,
+row 24 2026-12-14):**
+- **Proved:** 2 (with the ported fix), 3, 4, 6, 7, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 26, 27. Row 17
+  is a K row at the client boundary (a precondition of the write path).
 - **Gone:** row 1 (F-O5's fix removed the assertion it served); row 9, which had become finding row 5, deleted with
   upstream's fix #2196 for #2169, ported (`fixes.md`).
-- **Still trusted:** 5, 8, 18, 24, 25. Rows 5, 8 and 25 need the cluster-committed prefix in every later leader's
-  log (above this node's commit), which no local fact gives; row 18 is a configuration check (`check_host`); row 24
-  looks violable (above).
+- **Still trusted:** 5, 8, 18, 25. Rows 5, 8 and 25 need the cluster-committed prefix in every later leader's
+  log (above this node's commit), which no local fact gives; row 18 is a configuration check (`check_host`).
 
