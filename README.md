@@ -31,9 +31,8 @@ are correct, without rewriting them.
 * ReFlex makes formal proofs **auditable**. Only 2.2% of the proof needs a human to review (thanks to the refinement structure). 
 * ReFlex is **efficient**. Verifying real-world systems takes a few hours with one Claude subscription.
 
-We used ReFlex to verify nine open-source projects (see [Verified Systems](#verified-systems)).
-For the six evaluated in our paper:
-* Bugs found: 48 (34 were unknown)
+We used ReFlex to verify nine open-source projects (see [Verified Systems](#verified-systems)):
+* Bugs found: 72 (53 were unknown)
 * Token cost: one person with one Claude subscription, 8 to 42 hours per system
 * Human effort: Review 2.2% of the proof
 
