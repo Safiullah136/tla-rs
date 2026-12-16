@@ -818,3 +818,223 @@ The acceptance of the replay is not characterised exactly either (it would need 
 when the plan's effect from it is the goal and either it is the goal or the plan is sure to be accepted there
 (`sure(x)`, a sufficient condition on the view, with `sure ==> Ok` ensured by the plan).
 
+
+## 18. QD18: one theorem for the four properties (2026-12-14, the user: join them in `theorem_exec_qdrant`)
+
+Until QD18 the case proved its four properties in five statements that nothing joined
+(`verification-summary.md` §1): the run theorem took the peers' boundaries as a premise and concluded the
+refinement and P3; P1 was a statement about a loop nothing called, and the run had no restart; P2 was a theorem
+of the model; P4 was a postcondition for one entry. QD18 makes `theorem_exec_qdrant` (`host/dist_bridge.rs`) the
+one statement: its premise is a run driven by the entry point, and its conclusion carries the refinement, P3, P1,
+P2 and P4. No specification changed (`dist.rs`, `model.rs`, `safety.rs` are as they were), no library file
+changed, no executable line changed, no trusted item was added.
+
+**The run, driven** (`p_driven`). A peer's run is the manager as the host builds it (`p_init`: an empty log and
+empty records, its index, the configuration's start as the log's and as storage's compared part, the shared
+context, a cache coupled with storage) followed by steps (`p_step`), each one of three:
+
+- a call of `apply_entries` in scope (`entry::entries_pre`: D8 and no configuration change in the queued range),
+  by its contract `entry::applied_entries`, which the function now ensures as one predicate: the context and the
+  log's constants stay, the log grows, and `agree_inv`, `io_inv`, `rx_inv` hold again. It holds whatever the call
+  returns, so a call that fails with a service error in the middle of an entry's plan is a step;
+- a restart (`restarted`): what is on disk stays (the table of contents and the persistent state, with the apply
+  queue's cursor; the WAL), the log and the records are history, and the cache is rebuilt from storage
+  (`CachedStateMachine::new`) or marked for it;
+- the host's bookkeeping between calls (`hosted`): the WAL and the apply queue change, nothing else.
+
+`lemma_p_driven` gives the boundaries the old premise asked for (`p_run_ok`: `p_bound` at every point), by
+induction from `p_init` along the steps. So the theorem no longer assumes the coupling at the boundaries; it
+assumes that the run is made of these steps (D3), and reads the coupling off the entry point's contract.
+
+**P1 in the run: the reading waits for the replay** (`protocol/Qdrant/dist_log.rs`, `aread`). Until QD18 the
+agreement log's reading stopped at the first application that did not complete. Now a failed application of an
+operation that may be attempted again leaves the reading waiting for that operation (`ARead::pend`): the node's
+state and the log stay; a further failed attempt of the same operation keeps it waiting; the attempt that completes
+is the operation's one `Apply` segment, certified at the node state where the first attempt began (the handle's
+`certify`, as before: `lemma_aread`). An application of another operation while it waits, or a failure where no
+replay is covered, ends the reading as before. The spec has no action for a failed attempt and none was added: a
+failed attempt is no step, and the operation is applied once.
+
+Where a replay is covered (`Retry::retriable`, for the machine `QM` in `host/agreement.rs`): P1's scope and
+premises at the state where the first attempt begins (`replay.rs`: `p1_scope`, `p1_premises`, which exclude L9,
+E1, E1b, E1c and ask P2's invariant there), for an operation that is not a deletion and not one the model does
+not see.
+
+The coupling (`agree_inv`, now `agree_core` of the reading, the shared context, the log's start, the driver's
+invariant and storage; opaque, so the driver's code carries it whole) says, while the reading is alive: the
+driver's invariant holds; if the reading waits for nothing, storage's compared part is the reading's state; if it
+waits for `o`, storage is where failed attempts of `o` leave it (`retry_pt`: the compared part where the first
+attempt began, or a point on the trajectory of the first attempt's plan with the aliases and the peers kept: the
+invariant of `retry::apply_until_done`'s loop).
+
+`lemma_retry_step` is P1 at the reading: from such a storage one more attempt either completes, and then storage's
+compared part is the machine's step from the state where the first attempt began (`rp::lemma_p1_retry`: the replay
+reaches the goal, or is rejected because the crash had reached it), or fails again, and storage is again such a
+point (`rp::lemma_shaped_prefix`). `lemma_agree_step` is the coupling over one application of
+`apply_normal_entry`, from `apply_with_state_machine`'s postconditions (`applied_one`, `retried_one`,
+`stuttered_one`, `p3_one`, and the two new ones below). In the theorem, a peer is *settled* when its reading is
+alive and waits for nothing; P3 is concluded for settled peers, at the end against the committed sequence and at
+every point of the run against the operations the peer applied, so a peer that crashed in the middle of a plan,
+restarted and replayed is in the conclusion with one application of the operation.
+
+`retry::apply_until_done` itself is still called by nothing: it is the same argument as a loop over one manager,
+and the run uses its lemmas, not the function.
+
+**P2 along the run.** `m_pre(h, o)`: the refinement's premises for a committed operation at a compared part (the
+model does not see it, or reads it as a step whose premises hold: `premises_w`). `m_scoped(c, s0, ops)`: `s0`
+satisfies P2's invariant and every operation of `ops` meets `m_pre` where it is applied. The coupling's second
+clause: while the reading is alive, if the operations it applied are `m_scoped`, its state satisfies `safety::inv`;
+and if it waits for `o` and `o` meets `m_pre`, so will the state after `o`. It is kept by `lemma_p2_direct` (a
+completed application: the model's step by `applied_one` and `theorem_p2_step`, a stutter by `stuttered_one`, a
+rejection) and `lemma_p2_first` (a first failure: the goal of the replay satisfies the invariant). The second
+needs a fact the driver did not state: `p2_one`, a new postcondition of `apply_with_state_machine`, says that for
+an operation P1 covers that the model reads as a step under its premises, the plan's state-changing actions lead
+to a state that satisfies the invariant (the plan refines the step: one more line in the loop's invariant, proved
+where the plan is returned). The theorem concludes, for every point of every peer's run: the operations applied
+are a prefix of the committed sequence, and if the peer is settled and they are `m_scoped`, the model's view of
+its storage satisfies `inv`. `m_scoped` is a condition in the conclusion, not a premise of the theorem: the
+theorem still has no premise about operations.
+
+**P4 along the run.** Three conclusions. At every point of every peer's run the answers handed to the notifier
+are the results of the applications the log closed, in order (`io_inv`). At the end, a peer's `j`-th answer that
+is not a service error is the answer to the `j`-th committed operation with the result of the peer's application
+of it, and it is in the network of the spec's last state (`lemma_sent_in_net`: a send a log records joined the
+network when its segment ran); every such answer is one of these while the reading is alive. And at every point of
+the behavior an answer in the network names the committed operation at its index and its sender had applied it
+(`theorem_apply_safety` at every state of the behavior, not only the last).
+
+**The message reading changed (T3, out).** `replies_sent` read the `j`-th answer of the send record as the
+peer's answer for its `j`-th operation. With replays the record also holds the service errors the failed attempts
+were answered with, so the reading is now: the `j`-th answer that is not a service error (`agreement::cans`). A
+service error is no message of the spec. This is what `responded_one` already said of one entry (a service error
+makes no claim; the entry is applied again); Qdrant does tell the client of the error before any application
+completed, and P4 does not cover that answer.
+
+| Step | What | Status |
+|---|---|---|
+| QD18-1 | the reading with replays (`aread`, `takes`, `waits`, `comp`; `lemma_aread_run`), the coupling (`agree_core`, `retry_pt`), `lemma_retry_step`, `lemma_agree_step` | done 2026-12-14 |
+| QD18-2 | P2 at the reading (`m_pre`, `m_scoped`, `lemma_p2_direct`, `lemma_p2_first`); `p2_one` and "a rejection leaves the cache unmarked" as postconditions of `apply_with_state_machine` | done 2026-12-14 |
+| QD18-3 | the step contract `applied_entries` ensured by `apply_entries`; `p_init`, `restarted`, `hosted`, `p_step`, `p_driven`; `lemma_p_driven` | done 2026-12-14 |
+| QD18-4 | the theorem: the old conclusions for settled peers, P3 and P1 along the run, P2 along the run, P4 (three conclusions) | done 2026-12-14 |
+| QD18-5 | the twenty iterator chains verified as loops against their contracts (`iter_chains.rs`, `plan.rs`; `port-audit.md` QT23), none found false; `apply_entries_impl` at the default resource limit; `plan_set_shard_replica_state` from `rlimit(80)` to the default too (its loop's invariant and its postcondition opaque, the plan's end in `lemma_set_dead` and `lemma_set_live`; `port-audit.md` QD18); one trusted axiom added (`axiom_string_ord`) | done 2026-12-15; no function of the port is above the default resource limit |
+
+**What is not joined, and why.**
+
+- *A failed attempt outside the first slice's P1* ends the peer's reading, as every failure did before. Not
+  covered: a deletion (P1 states the view; the aliases a replayed deletion leaves are not proved equal to those
+  one deletion leaves, which P3's compared part needs); the operations of `wide.rs` (resharding, moves, and the
+  first slice's with moves registered: `retried_w` and `apply_until_done_w` prove the replay on the collection's
+  view under `w_pre`, and what is missing is the lemma that takes `w_end` to the machine's step `p3_next` and
+  the trajectory's crash points to a `retry_pt` of their own).
+- *The event log's refinement* (`theorem_events_refine`) is not a conclusion: the model-level reading of the log
+  (`hist`, `node_inv`, `events_inv`) reads a failed attempt as `Unknown` and claims nothing after it, and
+  `apply_entries` keeps `events_inv` only when it returns `Ok`. P2 does not go through it any more (it goes through
+  the agreement log's reading), so nothing in the theorem depends on it.
+- *The restart is a model of one.* The port has no constructor and no start-up code; `restarted` says what a
+  restart keeps and loses, and that Qdrant's restart is that is D3.
+- *A crash that is not a failed call* (the process dies between two actions of a plan, with no error returned, no
+  close recorded and no answer) is not a step of the run: the run's points are the returns of calls.
+
+**Negative controls** (`scripts/qdrant/negative_controls.py`, `qd18-*`; each must fail): a replay without P1's
+premises; a replayed deletion; the reading taking another operation while it waits; a service error's answer read
+as an answer of the spec; P2 without the premises on the operations; a restart that does not keep storage; a start
+whose storage is not the configuration's; `assert(false)` in the branch of a crash during a replay. The anchors of
+`qd9-noscope` and `qd9-incomplete` moved with the reading.
+
+**What ran (2026-12-14).** Code of commit `0f56f3d2`, Verus 0.2026.12.11 with `--cfg vstd_hash_wf`, default
+resource limit, whole crate: 13,294 verified, 0 errors, exit 0, no trigger notes. The four lints pass. The eight
+`qd18-*` controls and `qd9-noscope`, `qd9-incomplete`, `qd9-vacuity` were run on `0f56f3d2` (module runs) and all
+fail. `qd9-vacuity` (`assert(false)` at the end of `theorem_exec_qdrant`) fails by exceeding the resource limit,
+not by a failed assertion, so it is weaker evidence than the others; `qd18-vacuity` fails by a failed assertion.
+The other controls of the script were not rerun; `qd12-vacuity` and `qd12-mv-vacuity` had lost their anchors in
+`plan.rs` before this step.
+
+## 19. QD19: the shard-key and peer operations (2026-12-15/16, the user: bring the five trusted plans in)
+
+Five plans were trusted since QD2-c and outside every theorem: `plan_create_shard_key`, `plan_drop_shard_key`,
+`plan_add_peer`, `plan_remove_peer`, `plan_remove_peer_from_collection`. QD19 gives the model their four
+operations (approved by the user; `spec.md` §6), verifies the five plans, and proves for each that an accepted plan
+is the model's step under stated premises, and so keeps P2. It does not bring them into the run of
+`theorem_exec_qdrant`.
+
+**Step 1: what Qdrant checks** (`findings.md`, "Findings from the shard-key and peer operations"). Read at the pin
+and probed with two tests on the unmodified pin (W16, W17; both fail on their intended P2 assertion):
+
+- `RemovePeer` removes the peer's replicas with no check for a shard's last source of truth (K6, witnessed at the
+  CSM level). The API handler refuses a peer that holds shards unless `force` is given, and `force` is documented
+  to do this: an observation, not a bug. A race between that check and the apply was read, not witnessed.
+- `DropShardKey` leaves the ordinary transfers of the dropped shards registered (K7, witnessed at the CSM level;
+  the proposer does not check it either). K3's shape.
+- `CreateShardKey` accepts an empty replica list (L15; Qdrant's TODO; the proposer never builds one), replicas in
+  `Partial` (L16; intended), and picks ids from the keys' lists, not from the shards (L17; shown on a constructed
+  state).
+
+**The model** (`model.rs`, `actions.rs`, `p2.rs`; `spec.md` §6). `CreateShardKey`, `DropShardKey`, `AddPeer`,
+`RemovePeer`, each with the guard P2 needs (new ids, non-empty lists and a source-giving state; no transfer names a
+dropped shard; no shard loses its last source). Four storage actions were added to the action alphabet
+(`PutShards`, `RemoveKey`, `AddPeer`, `RemovePeer`), and `op_coll` covers the two peer operations. No existing
+operation, guard or invariant changed, and no state field was added. `theorem_p2_step` covers the four.
+
+**The coupling** (`couple.rs`). `CreateAndRegisterShards` with any number of shards and `RemoveShardKey` are now
+read as model actions (`PutShards`, `RemoveKey`; before, the first was read only with one shard and the second not
+at all). `AddPeer` and `RemovePeer` change the peers, which the compared part keeps as addresses that `hstep`
+leaves alone; so they are read at a level of their own (`act_view_p`, `refines_p`, `theorem_plan_keeps_p2_p`) and
+the `_w` names and the compared-part machinery keep their meaning. `apply_action` proves the view after each of
+the four actions (a new postcondition for the peers' reading; proof text in the arms of `CreateAndRegisterShards`,
+`RemoveShardKey`, `AddPeer`, `RemovePeer`; no executable line changed).
+
+**The plans** (`csm/state/plan.rs`, `keys.rs`, `iter_chains.rs`; rewrites in `port-audit.md`, QD19). All five are
+verified at the default resource limit, with no `assume`, no `admit` and no resource-limit attribute. Eight
+trusted helpers were added (`port-audit.md`): five error constructors, the URI parse, the comparison of two shard
+keys, and `shard_id_add` for Qdrant's unchecked sum of shard ids.
+
+| plan | contract | premises of the refinement |
+|---|---|---|
+| `plan_add_peer` | an accepted plan refines `AddPeer` (`refines_p`); it is empty or one `AddPeer`; an error is a service error | none |
+| `plan_create_shard_key` | an accepted plan is one `CreateAndRegisterShards` and refines `CreateShardKey` as `create_key_view` reads it (the collection resolved, the ids from `key_base`, the default state from the node's `is_distributed` and the peers' versions) | `create_key_pre`: the ids fit `u32`; every placement entry lists a peer (L15); the state is a source of truth (L16); no shard has one of the new ids (L17) |
+| `plan_drop_shard_key` | an accepted plan refines `DropShardKey`; its actions create and drop no collection | `gate_w` and `drop_key_pre`: no resharding of the key's ring in progress; no transfer or move names a shard of the key (K7) |
+| `plan_remove_peer_from_collection` | with the peer idle in the collection, the actions are in the scope and lead to the model's `without_peer`; they create and drop no collection | `gate_w` and `peer_idle` |
+| `plan_remove_peer` | an accepted plan refines `RemovePeer` (`refines_p`) and ends with the `RemovePeer` action | `gate_w` and `remove_peer_pre`: in every collection the peer is idle and no shard loses its last source (K6) |
+
+`ConsensusStateMachine::plan` states them together (`keys::keys_refines`), and `keys::theorem_keys_p2` concludes
+P2 for one plan: from a state that satisfies the invariant, under the premises, the plan's actions lead to a state
+that satisfies it.
+
+**Not done, and why.**
+
+- *The run theorem.* The four operations are not in `m_pre` / `m_scoped`, `p3_scope` or the P1 scopes, so
+  `theorem_exec_qdrant` says nothing of a run that applies one (a peer's reading ends there, as before). For the
+  peer operations this is structural: Qdrant applies them through configuration-change entries only, the port's
+  handler of those is trusted, and the run excludes them (`no_conf_changes`). For the shard-key operations three
+  things are missing: the model's reading of `CreateShardKey` depends on the node's `is_distributed`, which
+  `op_view_w(s, o)` and `m_pre` do not carry; `p3_next` (the compared part after the operation, as a function) is
+  not defined for them; and the compared-part step `hstep` would have to be checked for `PutShards` and
+  `RemoveKey` along P3's proof.
+- *P1* (a replay after a crash) for the four operations: not attempted. `CreateShardKey` replayed after its one
+  action finds the key present and is rejected with a bad request (read in the plan, not run), which a replay
+  would have to read as done; that reading was not built.
+- *Forced aborts.* `DropShardKey` with a resharding of the key's ring in progress, and `RemovePeer` of a peer that
+  drives a resharding, call `plan_abort_resharding` with `force`, for which that function has no contract. The
+  plans' bodies are verified on those paths; their refinement is not. The model has the forced abort
+  (`abort_resharding_forced`) and P2 is proved for it.
+- *A peer in transfers or moves.* The model's `RemovePeer` aborts them; the plan's loop over the peer's transfers
+  is verified to run but not proved to refine the model (the premise `peer_idle` excludes it).
+- The witnesses are at the CSM level; none was run on a cluster or through the API. K6's race was not witnessed.
+- The VIR dump behind two figures of `verification-summary.md` was not redone (§5 there).
+
+**Controls** (`scripts/qdrant/negative_controls.py`, eight `qd19-*`): the model's P2 proof fails without each of
+the four guards in bold in `spec.md` §6 (empty replica list, state, a named shard, the last source); the
+refinements fail without the premises on new ids, on named shards and on the last source; `assert(false)` at the
+end of `RemovePeer`'s refinement lemma fails.
+
+**What ran (2026-12-16).** Code of commit `a40d2347` (branch `qdrant-ops`, with `origin/main` 14e50287 merged in),
+Verus 0.2026.12.11 with `--cfg vstd_hash_wf`, default resource limit, whole crate
+(`verus --crate-type=dylib --expand-errors --cfg vstd_hash_wf src/lib.rs`): 13,482 verified, 0 errors, exit 0, no
+trigger notes (14e50287 alone: 13,435). The four lints and `trust_loc.py qdrant --groups` exit 0. The eight
+`qd19-*` controls were run on `a40d2347` (module runs) and all fail, seven by a failed assertion or precondition
+at the place the mutation aims at (`evidence/qd19-controls.txt`). In the run of `qd19-drop-pre` the intended
+assertion in `plan_drop_shard_key` fails, and `plan_set_shard_replica_state`, which the mutation does not touch,
+also exceeded the resource limit once; it verifies on the unmutated tree (three runs: one module run, two
+whole-crate runs), so its margin under the default limit is small. The other controls of the script were not
+rerun.
+

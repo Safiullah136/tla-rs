@@ -54,7 +54,8 @@ consensus-thread signals: `plan` refuses them.
 
 The first cut (QD1-4, 2026-11-08): `src/ports/qdrant/{deps, support_specs}.rs`, `csm/{action, state/mod, state/apply}.rs`.
 `verus-1018`: 33 verified, 0 errors, 0 trigger notes. Of `apply.rs`'s 278 code lines, 227 are kept verbatim (81.7%).
-The loops that moved into wrappers keep their original expressions verbatim (QT8).
+The loops that moved into wrappers keep their original expressions verbatim (QT8); since QD18 (the end of this
+section) those wrappers are verified loops (QT23) and no longer trusted.
 
 | Id | Transformation | Where | Why |
 |---|---|---|---|
@@ -464,8 +465,7 @@ Contracts QD12 adds (gate-condition taxonomy):
 | a removed or deactivated replica takes part in no move, or in moves (with or without an ordinary transfer, QD12-5h), on a cluster with the cancellation fix; or it is deactivated in a resharding state and its moves all belong to the resharding in progress (QD12-5g; QD12-5e/5f: exactly one move; QD12-5d: in none; before: no move registered at all) | 3a | `couple.rs` (`touch_free`, `touch_ok`, `touch_related`, `touched_dead`) |
 | P1's scope: no move is registered | 3a | `replay.rs` (`meta_p1_scope`, `calm`) |
 | `transfers_of_replica` (trusted): its no-repeat clause is stated of the matching transfers (two moves may share a name) | 1b | `support_specs.rs` |
-| `plan_set_shard_replica_state` verifies with `rlimit(80)` (40 until QD17-4a: a fourth case in the loop's invariant) | — | `plan.rs` |
-| `apply_entries_impl` verifies with `rlimit(60)` | — | `host/entry.rs` |
+| `plan_set_shard_replica_state` verifies at the default resource limit (QD18; `rlimit(80)` from QD17-4a, a fourth case in the loop's invariant, then `rlimit(40)`): its loop's invariant, what its end needs from before the loop, and its postcondition for an accepted change are opaque (`set_loop_inv`, `set_exit_facts`, `set_post_ok`); only the loop's body and the two lemmas of the plan's end reveal them | — | `plan.rs` |
 | `set_keeps`, `rs_free` (premises) and `rs_next` (agreement) are opaque: only the plans' proofs reveal them, so the host's proofs do not unfold the resharding steps | — | `couple.rs`, `agree.rs` |
 
 **QD17 (2026-12-02/03): P1 for resharding and moves.** No ported line changed. The plans gained contracts and proof
@@ -482,3 +482,145 @@ port-owned function: `host/retry.rs`, `apply_until_done_w`. No new trusted code 
 | the same, an operation on a move: a shard is under one key; a start's destination, if in a transfer state, is in this resharding's (L9 for a move) | premise | `reshard.rs` (`mv_pre`) |
 | the same, a deactivation or a removal: no ordinary transfer in the collection (the first premise); the replica in at most one move, which is aborted, and then not on the shard a scale-up fills (the second premise; L13, L14); the cancellation fix on every peer where a move names the replica (always, for a removal) | premise, 3a | `reshard.rs` (`set_pre`, `set_one`, `set_needs_fix`, `rm_pre`) |
 | the same, a removal that aborts a move: the abort does not make the removed replica its shard's last source of truth (fails only at a state P2 excludes) | premise | `reshard.rs` (`rm_stable`) |
+
+
+**QD18 (2026-12-14/15): the iterator chains verified.** The twenty helpers that kept Qdrant's `filter`/`find`/`retain`/
+`map`/`collect` expressions and its `for` loops over hash tables in trusted bodies (QT8) are verified against their
+contracts. Verus rejects a closure in an iterator adaptor, so each chain is written as a loop with the same result
+(QT23); the loops over hash tables run over std's own iterators (`iter`, `keys`, `values`), whose items vstd specifies,
+so the order is the table's, as before. Where the result is a `Vec`, its order is the iteration order, as `collect`
+gives it. The two sorts are std's, called as upstream calls them, by vstd's specification of `sort_by_key` and
+`sort_unstable`. No contract was weakened; four were added or strengthened (below). The fifteen helpers that were in
+`support_specs.rs` moved, with the lemmas about the iterators' items, into the new port-owned file `iter_chains.rs`
+(`support_specs.rs` re-exports it, so no caller changed); the five of `plan.rs` stay there.
+
+`apply_entries_impl` verifies at Verus's default resource limit (its `rlimit(60)` is gone; no other change).
+So does `plan_set_shard_replica_state` (its `rlimit(80)` is gone), in two steps; no executable line and no clause
+of its contract changed. First, two of its listing proofs moved into lemmas (`lemma_involving_listed`,
+`lemma_touch_listed`): from about 60 million resource units to about 36 million, of which the body's one query took
+about 34 (the default allows 30 a query). Second, the proof of the plan's end left the body. The body's query had
+the facts of every path before the loop, the loop's invariant and the four cases of the last proof block (`slice`,
+`tm`, `p4`, `rs`) in one context. Now:
+
+- the loop's invariant is one opaque predicate, `set_loop_inv`, over the state, the actions so far and the proof's
+  ghost values (`SetGhost`, in `couple.rs`, holds those the loop leaves alone); the loop's body reveals it, the code after the loop
+  does not;
+- what the plan's end uses from before the loop (the change passed Qdrant's checks, what the flags `took`, `rs`,
+  `tm`, `one4` stand for, the actions before the loop and their crash points in P1's wide case) is a second opaque
+  predicate, `set_exit_facts`, proved once before the loop;
+- the postcondition for an accepted change is a third, `set_post_ok` (the clauses of the `ensures`, word for word,
+  for an `Ok` of a given list);
+- `lemma_set_dead` (a deactivation, after the loop) and `lemma_set_live` (any other change) prove `set_post_ok` for
+  the actions so far with the last action added; they hold the former last proof blocks. The body calls them before
+  the last `push` and reveals `set_post_ok` after it.
+
+Measured (Verus 0.2026.12.11, runs of the module): the body 18.7 million resource units in its two queries
+together, `lemma_set_dead` 3.6, `lemma_set_live` 0.6. The body's figure moves with the file's other content: 20.6
+and 21.6 in two runs of an earlier form of the same proof, and 27.8 in a run with three probe copies of the
+function in the file, where the body's first query took about 21 and the loop's the rest.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT23 | `peers.iter().map(\|&peer_id\| (peer_id, init_state)).collect()` → a new map, then `while i < peers.len() { let peer_id = peers[i]; r.insert(peer_id, init_state); i += 1; }` | `replicas_with_state` (`iter_chains.rs`, as the next fourteen) | closure in `map`; `collect` into a map |
+| QT23 | `mapping.entry(shard_key.clone()).or_default().extend(shards.iter().map(\|&(shard_id, _, _)\| shard_id))` → `let shard_ids = mapping.shard_key_to_shard_ids.entry(shard_key.clone()).or_insert(HashSet::new());` then `while i < shards.len() { let (shard_id, _, _) = &shards[i]; shard_ids.insert(*shard_id); i += 1; }` | `extend_key_mapping` | vstd specifies `or_insert`, not `or_default` (the default set is the empty one); closure in `map`; no `extend` |
+| QT23 | `for shard_id in shard_ids { shards.remove(shard_id); }` → `for shard_id in shard_ids.iter() { shards.remove(shard_id); }` | `remove_shards` | vstd specifies `HashSet::iter`, not `IntoIterator for &HashSet` |
+| QT23 | `transfers.iter().find(\|transfer\| key.check(transfer)).cloned()` → `for transfer in transfers.iter() { if key.check(transfer) { return Some(transfer.clone()); } } None` | `find_transfer` | closure in `find` |
+| QT23 | `transfers.retain(\|transfer\| !key.check(transfer))` → `for transfer in transfers.iter() { if key.check(transfer) { dropped.push(transfer.clone()); } }`, then `while i < dropped.len() { transfers.remove(&dropped[i]); i += 1; }` | `retain_other_transfers` | no specification of `retain`; a set cannot lose elements while it is iterated, so the matching transfers are cloned first (at most one has the key in a state the gate admits) |
+| QT23 | `for alias in remove { aliases.remove(alias); } for (alias, collection) in set { aliases.insert(alias.clone(), collection.clone()); }` → the same two loops over `remove.iter()` and `set.iter()` | `update_aliases` | vstd specifies `BTreeSet::iter` and `BTreeMap::iter`, not `IntoIterator` for the references |
+| QT23 | `transfers.iter().find(\|transfer\| transfer.key() == key)` → `for transfer in transfers.iter() { if transfer.key() == key { return Some(transfer); } } None` | `transfer_set_find` | closure in `find` |
+| QT23 | `replicas.iter().filter_map(\|(&peer_id, &state)\| state.is_active().then_some(peer_id)).collect()` → `for (peer_id, state) in replicas.iter() { if state.is_active() { r.push(*peer_id); } }` | `active_replica_peers` | closure in `filter_map` |
+| QT23 | `transfers.iter().filter(\|transfer\| { if fixed_cancellation { transfer.is_source_or_target(peer_id, shard_id) } else { transfer.shard_id == shard_id && (transfer.from == peer_id \|\| transfer.to == peer_id) } }).map(ShardTransfer::key).collect()` → `for transfer in transfers.iter() { let keep = if fixed_cancellation { .. } else { .. }; if keep { r.push(transfer.key()); } }` (the condition verbatim) | `transfers_of_replica` | closure in `filter` |
+| QT23 | the same chain with the pre-fix branch `transfer.from == peer_id \|\| transfer.to == peer_id` → the same loop | `transfers_of_removed_replica` | closure in `filter` |
+| QT23 | `distribution.into_iter().map(\|(shard_id, peers)\| { let replicas = peers.into_iter().map(\|peer_id\| (peer_id, ReplicaState::Initializing)).collect(); (shard_id, ShardInfo { replicas }) }).collect()` → `for (shard_id, peers) in distribution { let mut replicas = HashMap::new(); for peer_id in peers { replicas.insert(peer_id, ReplicaState::Initializing); } r.insert(shard_id, ShardInfo { replicas }); }` | `initializing_shards` | closures in `map`; `collect` into maps (a later entry for a shard replaces an earlier one in both forms) |
+| QT23 | `aliases.collection_aliases(collection).collect()`, with `collection_aliases` = `self.0.iter().filter(move \|&(_, target)\| target == collection_name).map(\|(alias, _)\| alias.clone())` → `for (alias, target) in aliases.0.iter() { if target.as_str() == collection { r.insert(alias.clone()); } }` | `aliases_of` | closures in `filter` and `map`; `String == str` as `as_str() == ` |
+| QT23 | `transfers.iter().filter(\|existing\| existing.key() != transfer.key() && existing.shard_id == transfer.shard_id).find(\|existing\| existing.from == transfer.from \|\| existing.to == transfer.from \|\| existing.from == transfer.to \|\| existing.to == transfer.to)` → `for existing in transfers.iter() { if <the filter's condition> { if <the find's condition> { return Some(existing); } } } None` | `conflicting_transfer` | closures in `filter` and `find` |
+| QT23 | `mapping.iter().find(\|(_, shard_ids)\| shard_ids.contains(&shard_id)).map(\|(key, _)\| key)` → `for (key, shard_ids) in mapping.shard_key_to_shard_ids.iter() { if shard_ids.contains(&shard_id) { return Some(key); } } None` | `shard_key_of` | closures in `find` and `map` (and QT3) |
+| QT23 | `transfers.sort_by_key(\|&key\| (key.shard_id, key.to_shard_id, key.from, key.to))` → the same call with the closure's parameter typed and its result stated: `\|key: &ShardTransferKey\| -> (k: ..) ensures k == (key.shard_id, key.to_shard_id, key.from, key.to) { .. }` | `sort_transfer_keys` | a closure passed to a specified function carries its contract; no pattern parameter |
+| QT23 | `shard_ids.into_iter().filter(\|&id\| id != shard_id).collect()` → `for id in shard_ids { if id != shard_id { r.push(id); } }` | `other_shard_ids` (`plan.rs`) | closure in `filter` |
+| QT23 | `transfers.iter().filter(\|transfer\| { let is_related = ..; let should_skip = ..; is_related && !should_skip }).collect()` → `for transfer in transfers.iter() { let is_related = ..; let should_skip = ..; if is_related && !should_skip { list.push(transfer); } }` (the two lines verbatim); `transfers.sort_by_key(\|transfer\| transfer_sort_key(transfer.key()))` stays, with the closure's parameter typed and its result stated | `related_transfers` | closure in `filter` |
+| QT23 | `Some(shard_key) => state.shards_key_mapping.get(shard_key).into_iter().flatten().copied().collect()` → `match ..get(shard_key) { Some(listed) => for shard_id in listed.iter() { ids.push(*shard_id); }, None => {} }`; `None => state.shards.keys().copied().filter(\|&shard_id\| shard_belongs_to_key(state, shard_id, None)).collect()` → `for shard_id in state.shards.keys() { let shard_id = *shard_id; if shard_belongs_to_key(state, shard_id, None) { ids.push(shard_id); } }`; `shard_ids.sort_unstable()` stays | `shard_ids_for_key` | `flatten`, `copied`, closure in `filter` (and QT3) |
+| QT23 | `Some(shard_key) => ..get(shard_key).is_some_and(\|shard_ids\| shard_ids.contains(&shard_id))` → a match on the `Option` (QT16); `None => ..values().all(\|shard_ids\| !shard_ids.contains(&shard_id))` → `for shard_ids in ..values() { if shard_ids.contains(&shard_id) { return false; } } true` | `shard_belongs_to_key` | closures in `is_some_and` and `all` (and QT3) |
+| QT23 | `for (&shard_id, shard) in &state.shards { .. for (&peer_id, &replica_state) in &shard.replicas { .. } }` → `for (shard_id, shard) in state.shards.iter() { let shard_id = *shard_id; .. for (peer_id, replica_state) in shard.replicas.iter() { let peer_id = *peer_id; let replica_state = *replica_state; .. } }`; the bodies, their four `continue`s and the `push` verbatim | `plan_restore_resharding_replicas` | vstd specifies `HashMap::iter`, not `IntoIterator for &HashMap`; no reference patterns in a `for` |
+| QT16 (more) | `self.method.is_some_and(\|method\| method.is_resharding())` and `self.to_shard_id.is_some_and(\|to_shard_id\| key.shard_id == to_shard_id)` as matches; `collection.into()` as `collection.to_string()` | `ShardTransfer::is_related_to_resharding` (`deps.rs`), `plan_restore_resharding_replicas` | closures; as before |
+
+Each loop over a hash table that the proof reads binds the iterator to a name first (`let iter = transfers.iter();`)
+and loops over it (`for transfer in it: iter`), so that the invariant can speak of the items still to come; the
+loop's ghost counter (`n`) is proof only.
+
+Contracts QD18 adds or strengthens (none is trusted: the bodies are verified):
+
+| Contract | Where |
+|---|---|
+| `shard_belongs_to_key` returns `code_belongs` (it had no contract; `plan_restore_resharding_replicas` and `shard_ids_for_key` read it) | `plan.rs` |
+| `ShardTransferKey::check` is equality with the transfer's key; `ShardTransfer::is_source_or_target`, `is_source`, `is_target` and `is_related_to_resharding` state what they compute (`spec_source_or_target`, `code_related`) and moved into `verus!`, bodies verbatim | `deps.rs` |
+| `AliasMapping::insert` and `remove` state their effect on the map | `deps.rs` |
+| `transfer_sort_key` states its tuple | `plan.rs` |
+
+Trusted, new (category 1a): `axiom_string_ord`, "`String`'s `Ord` obeys the comparison laws" (`support_specs.rs`,
+admitted as the key model is).
+vstd states the laws for integers, tuples and `Option`, not for `String`; the two alias helpers iterate and build
+B-trees keyed by `String`. Removed from the trusted base: the twenty bodies above and their twenty contracts.
+
+**QD18 (2026-12-14): one theorem for the four properties** (`roadmap.md` §18). No ported line changed. Contracts
+and proof only: `apply_with_state_machine` (two postconditions, one invariant line, one proof block),
+`apply_normal_entry` (one clause restated, its agreement case analysis replaced by `lemma_agree_step`),
+`apply_entries` (the step contract `applied_entries`, one ghost binding, two proof blocks). Port-owned:
+`host/agreement.rs` (the replay at the reading, P2's clause), `host/dist_bridge.rs` (the driven run and the
+theorem), `protocol/Qdrant/dist_log.rs` (the reading that waits). No new trusted code and no new trusted
+contract. The message reading of the send record changed: an answer that is a service error is no message of the
+specification (`replies_sent`, `cans`).
+
+| scope or premise added | category | where |
+|---|---|---|
+| a failed attempt is replayed in the run where the first slice's P1 covers the operation at the first state (`p1_scope`, `p1_premises`), not for a deletion nor a local operation; any other failed attempt ends the peer's reading (QD18) | 3a | `host/agreement.rs` (`retriable`, `retry_pt`) |
+| the run's steps: a call of `apply_entries` by its contract, a restart that keeps what is on disk, the host's bookkeeping of the WAL and the apply queue (QD18; D3) | 2 | `host/dist_bridge.rs` (`p_step`, `p_init`) |
+
+**QD19 (2026-12-15/16): the shard-key and peer plans verified** (`roadmap.md` §19). `plan_create_shard_key`,
+`plan_drop_shard_key`, `plan_add_peer`, `plan_remove_peer` and `plan_remove_peer_from_collection` were trusted since
+QD2-c; they are verified, with contracts. New port-owned file: `keys.rs` (the operations' readings, the premises, the
+lemmas). `apply_action` gains one postcondition (the view after an action, read with the peers' two actions) and
+proof text in four arms; `remove_shards` and `create_custom_shards_in_initializing_state` gain a contract each. No
+executable line of `apply.rs` changed. The rewrites, each for something Verus rejects:
+
+| id | Qdrant's text → the port's | where | what Verus rejects |
+|---|---|---|---|
+| QT17 (more) | `uri.parse().map_err(\|err\| StorageError::service_error(format!("Failed to parse peer URI: {err}")))?` → `parse_peer_uri(uri)?`, a trusted function with that text; the contract is the error's variant | `plan_add_peer`, `support_specs.rs` | `str::parse` into the opaque `Uri`; closure; `format!` |
+| QT16 (more) | `Ok(vec![Action::AddPeer { peer_id, uri }])` → the vector bound to a name (`r`), then `Ok(r)` | `plan_add_peer`, `plan_create_shard_key` | the proof names the result |
+| QT16 (more) | `.sharding_method.unwrap_or_default()` → `match .. { Some(sharding_method) => sharding_method, None => ShardingMethod::Auto }` | `plan_create_shard_key`, `plan_drop_shard_key` | `unwrap_or_default` has no specification (as in `plan_abort_resharding_up`) |
+| QT3 (more) | `collection_state.shards_key_mapping.contains_key(shard_key)` and `.shards_key_mapping.get(shard_key)` → the same calls on the field `.shards_key_mapping.shard_key_to_shard_ids` | `plan_create_shard_key`, `plan_drop_shard_key` | `Deref` of `ShardKeyMapping` |
+| QT17 (more) | five `StorageError::bad_request(format!(..))` → the trusted constructors `err_key_on_auto`, `err_key_exists`, `err_key_placement_empty`, `err_key_unknown_peers`, `err_key_drop_on_auto` with the messages verbatim; the contract is the variant (`BadRequest`) | `plan_create_shard_key`, `plan_drop_shard_key`, `support_specs.rs` | `format!` |
+| QT23 (more) | `placement.iter().flatten().filter(\|peer_id\| !self.peer_address_by_id.contains_key(peer_id)).collect()` → `unknown_peers(placement, &self.peer_address_by_id)`: two nested `while` loops by index that push `&list[j]` when the map lacks it | `unknown_peers` (`iter_chains.rs`, as the next six) | `flatten`; closure in `filter` |
+| QT23 (more) | `collection_state.shards_key_mapping.iter_shard_ids().max()` → `max_shard_id(&collection_state.shards_key_mapping)`: a loop over the map's `iter()` and each set's `iter()` that keeps the larger id (`if shard_id >= m`, as std's `max` keeps the last of equal elements) | `max_shard_id` | `impl Iterator` result; `max` |
+| QT21 (more) | `max_id + 1` and `base_id + idx as ShardId` → `shard_id_add(max_id, 1)`, `shard_id_add(base_id, idx as ShardId)`: a trusted function whose body is `a + b`, with the sum stated where it fits `u32` | `plan_create_shard_key`, `new_key_shards`, `support_specs.rs` | Verus asks for a proof of no overflow; Qdrant's sum is unchecked (it panics in a debug build and wraps in a release build past `u32::MAX`), and the port keeps it |
+| QT16 (more) | `initial_state.unwrap_or_else(\|\| { .. })` → `match *initial_state { Some(init_state) => init_state, None => { .. } }` with the closure's body verbatim | `plan_create_shard_key` | closure |
+| QT23 (more) | `placement.iter().enumerate().map(\|(idx, replicas)\| (base_id + idx as ShardId, replicas.clone(), init_state)).collect()` → `new_key_shards(placement, base_id, init_state)`: a `while` loop by index that pushes the same triple | `new_key_shards` | `enumerate`; closure in `map` |
+| QT18 (more) | `shard_key.clone()` → `clone_shard_key(shard_key)` | `plan_create_shard_key`, `plan_drop_shard_key` | the opaque `ShardKey` |
+| QT13 (more) | `create_custom_shards_in_initializing_state()` now states its result (`spec_custom_init_version()`, an uninterpreted version) | `support_specs.rs` | the default state of a new key's replicas is a function of it |
+| QT10 (more) | `if let Some(resharding) = &collection_state.resharding && let Some(resharding_shard_key) = &resharding.shard_key && resharding_shard_key == shard_key { .. }` → three nested `if`s | `plan_drop_shard_key` | let chain |
+| QT22 (more) | `resharding_shard_key == shard_key` → `shard_key_eq(resharding_shard_key, shard_key)`, a trusted function with that expression | `plan_drop_shard_key`, `support_specs.rs` | `ShardKey` is opaque: its derived `PartialEq` is structural equality (as `opt_key_ne`) |
+| QT16 (more) | `AbortReshardingScope::default()` → `AbortReshardingScope { skip_replica: None, skip_transfer: None }` | `plan_drop_shard_key`, `plan_remove_peer_from_collection` | a derived `Default` has no specification |
+| QT16 (more) | `actions.extend(abort)`, `actions.extend(collection_actions)` → `extend_vec(&mut actions, ..)` | the three plans | `Vec::extend` |
+| QT23 (more) | `shard_ids.iter().copied().collect()` then `shard_ids.sort_unstable()` → `sorted_shard_ids(shard_ids)`: a loop over `iter()` that pushes `*shard_id`, then `sort_unstable()` | `sorted_shard_ids` | `copied`, `collect` |
+| QT16 (more) | `actions.extend([Action::InvalidateCleanLocalShards { .. }, Action::RemoveShardKey { .. }])` → two `push`es in that order | `plan_drop_shard_key` | `extend` with an array |
+| QT23 (more) | `actions.extend(shard_ids.into_iter().map(\|shard_id\| Action::DropShard { .. }))` and `actions.extend(shards.into_iter().map(\|shard_id\| Action::RemoveReplica { .. }))` → `while j < v.len() { let shard_id = v[j]; actions.push(..); j += 1; }` | `plan_drop_shard_key`, `plan_remove_peer_from_collection` | closure in `map` |
+| QT23 (more) | `self.collections.keys().cloned().collect()` then `collections.sort()` → `sorted_collection_names(&self.collections)`: a loop over `keys()` that pushes `name.clone()`, then `sort()` | `sorted_collection_names` | `cloned`, `collect` |
+| QT16 (more) | `for collection in collections { .. &collection .. }` and `for key in transfers { .. }` → `while i < v.len()` by index (`&collections[i]`, passed as `collection.as_str()`; `transfers[i]`, with `i += 1` before the body's `continue`) | `plan_remove_peer`, `plan_remove_peer_from_collection` | `for` over a `Vec` by value |
+| QT23 (more) | `state.resharding.as_ref().filter(\|resharding\| resharding.peer_id == peer_id)` → `match state.resharding.as_ref() { Some(resharding) => if resharding.peer_id == peer_id { Some(resharding) } else { None }, None => None }`, bound to a name (`resharding_of_peer`) | `plan_remove_peer_from_collection` | closure in `Option::filter` |
+| QT16 (more) | `collection.into()` → `collection.to_string()` | `plan_remove_peer_from_collection` | `Into` |
+| QT23 (more) | `.transfers.iter().filter(\|transfer\| transfer.from == peer_id \|\| transfer.to == peer_id).map(ShardTransfer::key).collect()` → `transfers_of_peer(&.. .transfers, peer_id)`: a loop over `iter()` with the same test that pushes `transfer.key()` | `transfers_of_peer` | closure in `filter` |
+| QT8 (more) | `transfers.sort_by_key(\|&key\| transfer_sort_key(key))` → `sort_transfer_keys(&mut transfers)` | `plan_remove_peer_from_collection` | as in `plan_remove_replica` |
+| QT23 (more) | `.shards.iter().filter_map(\|(&shard_id, shard)\| shard.replicas.contains_key(&peer_id).then_some(shard_id)).collect()` then `shards.sort_unstable()` → `shards_of_peer(&.. .shards, peer_id)`: a loop over `iter()` with the same test, then `sort_unstable()` | `shards_of_peer` | closure in `filter_map` |
+
+| trusted item added | category | what it promises |
+|---|---|---|
+| `parse_peer_uri` | 1a (the `http` crate's parser) | a failure is a service error |
+| `shard_id_add` | 1a (machine arithmetic) | the sum, where it fits `u32` |
+| `shard_key_eq` | 1a (a derived `PartialEq`) | structural equality |
+| `err_key_on_auto`, `err_key_exists`, `err_key_placement_empty`, `err_key_unknown_peers`, `err_key_drop_on_auto` | 1a (`format!`) | the error's variant |
+
+| scope or premise added | category | where |
+|---|---|---|
+| `CreateShardKey` refines the model where the ids fit `u32`, every placement entry lists a peer, the replicas' state is a source of truth, and no shard has one of the new ids (L15, L16, L17) | 3a | `keys.rs` (`create_key_pre`) |
+| `DropShardKey` refines the model where no resharding of the key's ring is in progress and no registered transfer or move names a shard of the key (K7) | 3a | `keys.rs` (`drop_key_pre`) |
+| `RemovePeer` refines the model where, in every collection, the peer is idle (it drives no resharding and no transfer or move has it as source or destination) and no shard loses its last source of truth (K6) | 3a | `keys.rs` (`remove_peer_pre`) |
+| the four operations are outside the run of `theorem_exec_qdrant` (`m_pre`): their refinement and P2 are statements about one plan (`keys::keys_refines`, `keys::theorem_keys_p2`) | 3a | `csm/mod.rs` (`plan`), `keys.rs` |

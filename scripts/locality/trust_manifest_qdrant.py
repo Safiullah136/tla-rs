@@ -26,6 +26,7 @@ GROUPS = {
         support_specs.rs:axiom_qdrant_keys admit
         support_specs.rs:axiom_str_key_of_string admit
         support_specs.rs:axiom_str_key_view admit
+        support_specs.rs:axiom_string_ord admit
         support_specs.rs:clone_result external_body
         support_specs.rs:debug_check external_body
         support_specs.rs:debug_unreachable external_body
@@ -75,34 +76,7 @@ GROUPS = {
         csm/action.rs:apply_collection_config_diffs external_body
         csm/aliases.rs:apply_alias_actions external_body
         csm/mod.rs:shard_distribution external_body
-        csm/state/plan.rs:plan_add_peer external_body
         csm/state/plan.rs:plan_change_aliases external_body
-        csm/state/plan.rs:plan_create_shard_key external_body
-        csm/state/plan.rs:plan_drop_shard_key external_body
-        csm/state/plan.rs:plan_remove_peer external_body
-        csm/state/plan.rs:plan_remove_peer_from_collection external_body
-    """,
-    "T5 iterator chains": """
-        csm/state/plan.rs:other_shard_ids external_body
-        csm/state/plan.rs:plan_restore_resharding_replicas external_body
-        csm/state/plan.rs:related_transfers external_body
-        csm/state/plan.rs:shard_belongs_to_key external_body
-        csm/state/plan.rs:shard_ids_for_key external_body
-        support_specs.rs:active_replica_peers external_body
-        support_specs.rs:aliases_of external_body
-        support_specs.rs:conflicting_transfer external_body
-        support_specs.rs:extend_key_mapping external_body
-        support_specs.rs:find_transfer external_body
-        support_specs.rs:initializing_shards external_body
-        support_specs.rs:remove_shards external_body
-        support_specs.rs:replicas_with_state external_body
-        support_specs.rs:retain_other_transfers external_body
-        support_specs.rs:shard_key_of external_body
-        support_specs.rs:sort_transfer_keys external_body
-        support_specs.rs:transfer_set_find external_body
-        support_specs.rs:transfers_of_removed_replica external_body
-        support_specs.rs:transfers_of_replica external_body
-        support_specs.rs:update_aliases external_body
     """,
     "value builders: error constructors": """
         csm/state/plan.rs:missing_transfer external_body
@@ -119,6 +93,11 @@ GROUPS = {
         support_specs.rs:err_collection_missing external_body
         support_specs.rs:err_destination_dead external_body
         support_specs.rs:err_destination_missing external_body
+        support_specs.rs:err_key_drop_on_auto external_body
+        support_specs.rs:err_key_exists external_body
+        support_specs.rs:err_key_on_auto external_body
+        support_specs.rs:err_key_placement_empty external_body
+        support_specs.rs:err_key_unknown_peers external_body
         support_specs.rs:err_hashring_missing external_body
         support_specs.rs:err_internal_signal external_body
         support_specs.rs:err_last_active external_body
@@ -159,6 +138,9 @@ GROUPS = {
         deps.rs:matches external_body
         deps.rs:new external_body
         support_specs.rs:opt_key_ne external_body
+        support_specs.rs:parse_peer_uri external_body
+        support_specs.rs:shard_id_add external_body
+        support_specs.rs:shard_key_eq external_body
         support_specs.rs:shard_number_after external_body
         support_specs.rs:shard_number_differs external_body
         support_specs.rs:shard_number_of external_body
@@ -169,6 +151,7 @@ GROUPS = {
         csm/state/mod.rs:spec_all_peers_at_version uninterp
         support_specs.rs:abort_transfers_on_shard_drop_fix_from_version external_body
         support_specs.rs:create_custom_shards_in_initializing_state external_body
+        support_specs.rs:spec_custom_init_version uninterp
         support_specs.rs:spec_abort_fix_version uninterp
     """,
     "T5 driver": """

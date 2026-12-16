@@ -14,13 +14,17 @@ place and undone, so run it in a clean checkout of its own (it refuses a dirty t
                  qd12-mixed-wf, qd12-mixed-listing,
                  qd13-mv-start, qd13-mv-keys, qd13-mv-abort, qd13-mv-vacuity,
                  qd13-w-start, qd13-w-remove, qd13-w-dead, qd13-w-deadscope, qd13-w-vacuity,
-                 qd14-nocross, qd14-sentsame, qd14-recvdsame, qd14-rxdrop, qd14-lint)
+                 qd14-nocross, qd14-sentsame, qd14-recvdsame, qd14-rxdrop, qd14-lint,
+                 qd18-nopremise, qd18-delete, qd18-otherop, qd18-serviceanswer, qd18-p2, qd18-restart, qd18-init,
+                 qd18-vacuity,
+                 qd19-create-empty, qd19-create-state, qd19-create-fresh, qd19-drop-named, qd19-drop-pre,
+                 qd19-remove-source, qd19-remove-pre, qd19-vacuity)
   A control whose module is LINT runs scripts/io_boundary_lint.py instead of the verifier; it must report the mutation.
 """
 import os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VERUS = os.path.expanduser("~/.local/verus-shim/verus-1018")
+VERUS = os.path.expanduser("~/.local/verus-shim/verus-1211")
 ENTRY = "src/ports/qdrant/host/entry.rs"
 BRIDGE = "src/ports/qdrant/host/dist_bridge.rs"
 EVENTS = "src/ports/qdrant/host/events.rs"
@@ -30,18 +34,19 @@ PLAN = "src/ports/qdrant/csm/state/plan.rs"
 COUPLE = "src/ports/qdrant/couple.rs"
 MODEL = "src/protocol/Qdrant/model.rs"
 SM = "src/ports/qdrant/host/state_machine.rs"
+KEYS = "src/ports/qdrant/keys.rs"
 
 # name -> (file, text, replacement, module to verify, what the control shows)
 CONTROLS = {
     "qd9-norecord": (ENTRY, "            self.events.borrow_mut().update(el, ());\n        }\n        self.notify_operation(", "        }\n        self.notify_operation(",
         "ports::qdrant::host::entry",
         "the send rule: an answer handed out with no close recorded in the log (the notifier's precondition)"),
-    "qd9-noscope": (DISTLOG, "        if p.alive && d.completed && M::scope(c.c, p.node.st, d.o) {\n            al_apply::<M>(&mut g, d.o, d.r);",
-        "        if p.alive && d.completed {\n            al_apply::<M>(&mut g, d.o, d.r);",
+    "qd9-noscope": (DISTLOG, "    p.alive && M::scope(c.c, p.node.st, d.o) && (p.pend is None || p.pend == Some(d.o))\n",
+        "    p.alive && (p.pend is None || p.pend == Some(d.o))\n",
         "protocol::Qdrant::dist_log",
         "certification: the reading keeps a segment for an operation outside the machine's scope (the handle refuses it)"),
     "qd9-incomplete": (AGREE, "    r is Ok || !(r->Err_0 is ServiceError)\n}", "    true\n}",
-        "ports::qdrant::host::entry",
+        "ports::qdrant::host::agreement",
         "StateMatch: the reading keeps a segment for an application that did not complete (a service error)"),
     "qd9-otherresult": (ENTRY, "let ghost seg = Seg { op: operation, label: reading(m0, operation, result), r: result };",
         "let ghost seg = Seg { op: operation, label: reading(m0, operation, result), r: Ok(true) };",
@@ -50,6 +55,34 @@ CONTROLS = {
     "qd9-vacuity": (BRIDGE, "    (sched, ds)\n}", "    assert(false);\n    (sched, ds)\n}",
         "ports::qdrant::host::dist_bridge",
         "vacuity: the end-to-end theorem's premises do not prove false"),
+    # QD18 (roadmap.md §18): the run driven by the entry point, with failed attempts, replays and restarts; P2 and P4
+    "qd18-nopremise": (AGREE, "    &&& rp::p1_scope(w, c, o) && rp::p1_premises(w, o) && !rp::p1_deletes(o) && !local_op(o)\n    &&& hview(s) == h ||",
+        "    &&& rp::p1_scope(w, c, o) && !rp::p1_deletes(o) && !local_op(o)\n    &&& hview(s) == h ||",
+        "ports::qdrant::host::agreement",
+        "P1 in the run: a replay without P1's premises at the first state (the witnessed defects L9, E1, E1b, E1c)"),
+    "qd18-delete": (AGREE, "    &&& rp::p1_scope(w, c, o) && rp::p1_premises(w, o) && !rp::p1_deletes(o) && !local_op(o)\n    &&& hview(s) == h ||",
+        "    &&& rp::p1_scope(w, c, o) && rp::p1_premises(w, o) && !local_op(o)\n    &&& hview(s) == h ||",
+        "ports::qdrant::host::agreement",
+        "P1 in the run: a replayed deletion read as one application (P1 says nothing of the aliases it leaves)"),
+    "qd18-otherop": (DISTLOG, "    p.alive && M::scope(c.c, p.node.st, d.o) && (p.pend is None || p.pend == Some(d.o))\n",
+        "    p.alive && M::scope(c.c, p.node.st, d.o)\n",
+        "ports::qdrant::host::agreement",
+        "P1 in the run: after a failed attempt the reading takes another operation's application"),
+    "qd18-serviceanswer": (AGREE, "} else if completed(rs.last().1) { cans(rs.drop_last()).push(rs.last()) }", "} else if true { cans(rs.drop_last()).push(rs.last()) }",
+        "ports::qdrant::host::agreement",
+        "P4: a service error's answer read as an answer of the spec (it answers an application that did not complete)"),
+    "qd18-p2": (AGREE, "    local_op(o) || (op_view_w(w, o) is Some && premises_w(w, op_view_w(w, o).unwrap()))\n", "    true\n",
+        "ports::qdrant::host::agreement",
+        "P2 along the run: without the refinement's premises on the operations applied"),
+    "qd18-restart": (BRIDGE, "    &&& b.persistent == a.persistent && b.toc == a.toc && b.wal == a.wal\n", "    &&& b.wal == a.wal\n",
+        "ports::qdrant::host::dist_bridge",
+        "the run's steps: a restart that does not keep storage"),
+    "qd18-init": (BRIDGE, "    &&& m.host_inv()\n    &&& hview(m.storage()) == cfg.s0\n", "    &&& m.host_inv()\n",
+        "ports::qdrant::host::dist_bridge",
+        "the run's start: a manager whose storage is not the configuration's start"),
+    "qd18-vacuity": (AGREE, "            rp::lemma_shaped_prefix(h.0, a0, j, again, k);\n", "            rp::lemma_shaped_prefix(h.0, a0, j, again, k);\n            assert(false);\n",
+        "ports::qdrant::host::agreement",
+        "vacuity: a crash during a replay is not excluded by the premises"),
     # QD10 (roadmap.md §11): the event log read as a ticket history of the library
     "qd10-stutter": (EVENTS, "        Label::Stutter => end.0 == start.0,\n", "        Label::Stutter => true,\n",
         "ports::qdrant::host::events",
@@ -76,8 +109,8 @@ CONTROLS = {
     "qd12-quiet": (COUPLE, "    st is Dead && s.collections.contains_key(c) ==> s.collections[c].resharding is None\n}", "    true\n}",
         "ports::qdrant::csm::state::plan",
         "P1's scope is needed: a replica deactivated while a resharding is in progress aborts the resharding, whose replay is not proved"),
-    "qd12-vacuity": (PLAN, "                assert(qm::abort_resharding_keep(coll, scope.skip_replica, keep) == Some(cur));",
-        "                assert(qm::abort_resharding_keep(coll, scope.skip_replica, keep) == Some(cur));\n                assert(false);",
+    "qd12-vacuity": (PLAN, "            if ok { assert(qm::abort_resharding_keep(coll, scope.skip_replica, keep) == Some(cur)); }",
+        "            if ok { assert(qm::abort_resharding_keep(coll, scope.skip_replica, keep) == Some(cur)); assert(false); }",
         "ports::qdrant::csm::state::plan",
         "vacuity: the abort's premises do not prove false"),
     # the leads of QD12 (findings.md): each premise dropped, the plan's refinement must fail where the code lacks the check
@@ -104,8 +137,8 @@ CONTROLS = {
         "            && Some(spec_key(list[i])) != skip\n",
         "ports::qdrant::reshard",
         "the abort unregisters every related move: a listing that may leave some out is not the model's abort"),
-    "qd12-mv-vacuity": (PLAN, "                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));\n                assert(qm::move_step(collw, mop) == Some(cur));",
-        "                assert(cur == qm::finish_move_after(collw, move_view(*transfer)));\n                assert(qm::move_step(collw, mop) == Some(cur));\n                assert(false);",
+    "qd12-mv-vacuity": (PLAN, "            if mw && rs_free(g0, mop) { assert(qm::move_step(collw, mop) == Some(cur)); }",
+        "            if mw && rs_free(g0, mop) { assert(qm::move_step(collw, mop) == Some(cur)); assert(false); }",
         "ports::qdrant::csm::state::plan",
         "vacuity: a move's finish premises do not prove false"),
     "qd12-touch": (COUPLE, "            state is Dead ==> mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer) || touch_related(coll, shard, peer),\n",
@@ -156,8 +189,8 @@ CONTROLS = {
         "                    // model's step; a deletion takes its aliases, the others touch neither the aliases nor the peers\n                    let opv = op_view_w(st, *operation).unwrap();\n                    assert(refines_w(st, opv, acts));\n                    assert(false);",
         "ports::qdrant::csm",
         "vacuity: P3's scope for the first slice's operations with moves registered does not prove false"),
-    "qd12-touch-vacuity": (PLAN, "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));",
-        "                assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));\n                assert(false);",
+    "qd12-touch-vacuity": (PLAN, "        assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));",
+        "        assert(qm::set_outcome(coll0, shard_id, peer_id, st) == Some(fin));\n        assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the one-move case's premises do not prove false"),
     "qd12-rm-touch": (COUPLE, "        qm::Op::RemoveReplica { c: _, shard, peer } => mv_untouched(coll, shard, peer) || touch_ok(coll, shard, peer),\n",
@@ -176,8 +209,8 @@ CONTROLS = {
         "        ==> true\n",
         "ports::qdrant::csm::state::plan",
         "the abort-first case needs the replica's moves to be the aborted resharding's: another move stays registered"),
-    "qd12-multi-vacuity": (PLAN, "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@, None);",
-        "                    lemma_touch_all(coll0, shard_id, peer_id, transfers@, None);\n                    assert(false);",
+    "qd12-multi-vacuity": (PLAN, "        lemma_touch_all(coll0, shard_id, peer_id, transfers, None);",
+        "        lemma_touch_all(coll0, shard_id, peer_id, transfers, None);\n        assert(false);",
         "ports::qdrant::csm::state::plan",
         "vacuity: the several-moves case's premises do not prove false"),
     # QD14 (host.md §8): the I/O boundary on the library's records
@@ -200,6 +233,35 @@ CONTROLS = {
         "        proof { self.recvd.borrow_mut().cross(Seq::<QIo>::empty()); } // control: a crossing outside the wrappers\n        self.persistent.save_if_dirty()?; // [port, QT-H10] `.context(..)` dropped",
         "LINT",
         "no way past: the receive record extended outside its wrapper (it verifies: only the lint stands in the way)"),
+    # QD19 (roadmap.md §19): the shard-key and peer operations; the model's guards and the plans' premises
+    "qd19-create-empty": (MODEL, "                        !coll.shards.contains_key(sh) && shards[sh] != Set::<PeerId>::empty()\n",
+        "                        !coll.shards.contains_key(sh)\n",
+        "protocol::Qdrant::p2",
+        "P2 in the model: a shard key created with a shard that lists no peer (L15: Qdrant's planner accepts it)"),
+    "qd19-create-state": (MODEL, "                && (state.active() || state.founding());\n", ";\n",
+        "protocol::Qdrant::p2",
+        "P2 in the model: a shard key created with replicas in a state that is no source of truth (L16: `Partial`)"),
+    "qd19-create-fresh": (KEYS, "    &&& forall|i: int| 0 <= i < op.placement@.len() ==> !st.shards@.contains_key(#[trigger] ((base + i) as ShardId))\n", "",
+        "ports::qdrant::keys",
+        "the refinement: a new shard key's ids taken by shards under no key (L17: the plan replaces them)"),
+    "qd19-drop-named": (MODEL, "                    Some(c1) => if key_unnamed(c1, key) { Some(remove_key(c1, key)) } else { None },",
+        "                    Some(c1) => Some(remove_key(c1, key)),",
+        "protocol::Qdrant::p2",
+        "P2 in the model: a shard key dropped while a registered transfer names one of its shards (K7)"),
+    "qd19-drop-pre": (KEYS, "    &&& qm::key_unnamed(coll, skey_id(op.shard_key))\n}", "}",
+        "ports::qdrant::csm::state::plan",
+        "the refinement: `plan_drop_shard_key` without the premise that no transfer names a shard of the key (K7)"),
+    "qd19-remove-source": (MODEL, "        Some(after) => if keeps_sources(coll, after) { Some(after) } else { None },\n        None => None,\n    }\n}\n\n/// A hash-ring commit",
+        "        Some(after) => Some(after),\n        None => None,\n    }\n}\n\n/// A hash-ring commit",
+        "protocol::Qdrant::p2",
+        "P2 in the model: a peer removed while it holds a shard's last source of truth (K6)"),
+    "qd19-remove-pre": (KEYS, "        peer_idle(view(s).collections[c], peer)\n        && qm::keeps_sources(view(s).collections[c], qm::without_peer(view(s).collections[c], peer))\n",
+        "        peer_idle(view(s).collections[c], peer)\n",
+        "ports::qdrant::keys",
+        "the refinement: `plan_remove_peer` without the premise that no shard loses its last source (K6)"),
+    "qd19-vacuity": (KEYS, "    assert(qa::apply(mid, act_view_p(a).unwrap()) == target);\n}", "    assert(qa::apply(mid, act_view_p(a).unwrap()) == target);\n    assert(false);\n}",
+        "ports::qdrant::keys",
+        "vacuity: the premises of `RemovePeer`'s refinement do not prove false"),
 }
 
 def run(name, verus):
@@ -212,7 +274,8 @@ def run(name, verus):
         if module == "LINT":
             r = subprocess.run([sys.executable, "scripts/io_boundary_lint.py"], cwd=ROOT, capture_output=True, text=True)
         else:
-            r = subprocess.run([verus, "--crate-type=dylib", "src/lib.rs", "--verify-module", module], cwd=ROOT,
+            cfg = subprocess.run(["bash", "scripts/verus_cfg.sh", verus], cwd=ROOT, capture_output=True, text=True).stdout.split()
+            r = subprocess.run([verus, *cfg, "--crate-type=dylib", "src/lib.rs", "--verify-module", module], cwd=ROOT,
                                capture_output=True, text=True)
     finally:
         open(p, "w").write(orig)
