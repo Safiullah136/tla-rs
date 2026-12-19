@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ARTIFACT_DIR="${ARTIFACT_DIR:-$PROJECT_ROOT/reports/model_check}"
 OUTPUT_PATH="${OUTPUT_PATH:-}"
-STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/model_checker_status.md}"
+STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/dev/model_checker_status.md}"
 
 if [[ ! -d "$ARTIFACT_DIR" ]]; then
     echo "Error: artifact directory not found: $ARTIFACT_DIR" >&2
@@ -135,7 +135,7 @@ for case_entry in "${EXACT_GUARD_CASES[@]}"; do
     else
         OUTPUT+="| \`${artifact_rel}\` | \`${expected_guard}\` | \`${observed_guard}\` | rejected: undocumented exactness change |"$'\n'
         EXACT_POLICY_ERRORS+=(
-            "${artifact_rel}: expected ${expected_guard}, observed ${observed_guard} (missing correctness bug fix documentation in docs/model_checker_status.md)"
+            "${artifact_rel}: expected ${expected_guard}, observed ${observed_guard} (missing correctness bug fix documentation in docs/dev/model_checker_status.md)"
         )
     fi
 done

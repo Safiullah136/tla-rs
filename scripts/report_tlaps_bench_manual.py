@@ -230,7 +230,7 @@ def main():
             vals.append(f"{sum(g['status'] == 'proved' for g in goals)}/{len(goals)}")
         vals.append(str(sum(g["status"] == "refuted" for g in result["goals"])))
         rows.append(f"| {result['source'].split('/')[0]} | {result['port'] or 'not ported'} | {' | '.join(vals)} |")
-    rows += ["", "[Verification log](verification.log), [per-goal results and source hashes](results.json), [proof scope and correspondence](../../docs/tlaps-bench-manual.md).", "",
+    rows += ["", "[Verification log](verification.log), [per-goal results and source hashes](results.json), [proof scope and correspondence](../../docs/dev/tlaps-bench-manual.md).", "",
              "The etcd `LeaderCompleteness` and `MoreUpToDate` counterexamples are checked in Verus and replayed against the unchanged pinned TLA+ source. [Leader completeness evidence](etcd_counterexample/results.json), [up-to-date log evidence](etcd_uptodate_counterexample/results.json).", "",
              "Four low-level ZooKeeper invariants have [checked counterexamples](zookeeper_counterexample/results.json). Its three remaining goals hit [out-of-domain accesses in the original source](zookeeper_bad_index/results.json). Evaluation errors count as neither proofs nor Boolean invariant violations.", "",
              "Direct-induction probe failures and solver limits leave a goal open. They do not establish a protocol counterexample. Initialization alone does not count as a proved benchmark goal.", "",

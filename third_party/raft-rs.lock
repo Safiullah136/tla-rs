@@ -1,0 +1,9 @@
+# Pinned upstream reference for the raft-rs port (stage-2 A1).
+# The checkout itself is gitignored; scripts/fetch_raftrs.sh materialises it.
+# Every diff-1 ledger entry in docs/ghost-log/raftrs-port-audit.md is measured
+# against exactly this commit (scripts/port_diff.sh).
+url=https://github.com/tikv/raft-rs
+commit=ad13f3d90780f53aea2488c6a4b76c0d334bf136
+describe=v0.7.0-29-gad13f3d
+commit_date=2026-05-13
+pinned_on=2026-09-07

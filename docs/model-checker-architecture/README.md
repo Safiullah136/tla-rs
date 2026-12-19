@@ -46,7 +46,7 @@ Required separation of concerns:
 - `artifacts/engine-crosswalk.csv`: machine-checkable row schema for the comparison matrix.
 
 ## Source Inputs vs Finished Tutorial (Phase 35.8.2)
-`docs/model_checker_status.md` and `docs/model-checking-source-first.md` are source inputs, not the finished tutorial deliverable for this phase.
+`docs/dev/model_checker_status.md` and `docs/dev/model-checking-source-first.md` are source inputs, not the finished tutorial deliverable for this phase.
 This folder must not merely paraphrase those inputs.
 
 What this folder adds beyond source-input restatement:
@@ -95,7 +95,7 @@ Category definitions:
 Per-file ownership in this tutorial set:
 - optimization audit claims belong in `tlars-only-optimizations.md`,
 - feature differences and consequence analysis belong in `comparison.md`,
-- limitation/blocker tracking belongs in `tlars-source-first-model-checking.md` (`Main Known Limits`) and `docs/model_checker_status.md`,
+- limitation/blocker tracking belongs in `tlars-source-first-model-checking.md` (`Main Known Limits`) and `docs/dev/model_checker_status.md`,
 - reporting-surface differences belong in `walkthrough.md` and `comparison.md` output/reporting sections.
 
 Guardrail:

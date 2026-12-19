@@ -1,0 +1,1477 @@
+//! Ghost-log machinery for log-based refinement.
+//!
+//! See docs/ghost-log/method/design.md. This module is the log layer:
+//!
+//!   Entry / replay     recover the abstract state from the log
+//!   segmentation       Close entries partition the log into action segments
+//!   refines            every closed segment is one atomic LNextAtomic step
+//!
+//! Deliberately standalone: depends only on the Raft spec types and the
+//! atomic action predicates (raft.rs / raft_refinement.rs), never on the
+//! transpiler or generated code, so the same shape can later be lifted out
+//! for non-tla-rs implementations (roadmap "framework risk" clause).
+//!
+//! Everything here is ghost; nothing is emitted into executable code.
+
+use vstd::prelude::*;
+use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
+use crate::protocol::Raft::membership::*;
+use crate::protocol::Raft::raft_composite::*;
+use crate::protocol::Raft::raft_refinement::LNextAtomic;
+
+verus! {
+
+// ---------------------------------------------------------------
+// Log entries
+// ---------------------------------------------------------------
+
+// [A14 T2] `LogField`, `LogValue`, `init_state` and `apply_set` are generated from
+// `ghost_log_schema.json` (`ghost_log_fields.rs`, scripts/ghost_log_gen.py).
+pub use crate::protocol::Raft::ghost_log_fields::{LogField, LogValue, init_state, apply_set};
+
+/// Names the atomic action a `Close` entry claims for its segment, carrying
+/// the action's parameters as the witness for the LNextAtomic disjunct.
+///
+/// Two layers of guarantee: refinement alone would hold for ANY parameter
+/// values that satisfy the action predicate (the existential only needs
+/// some witness), but contract ① (`wf` / `label_compatible`) additionally
+/// pins message-derived parameters to the group's `Recv` payload, so a
+/// label cannot claim parameters its trigger never carried.
+#[allow(inconsistent_fields)]
+pub enum ActionLabel {
+    Timeout,
+    StepDown { new_term: int },
+    GrantVote {
+        candidate_term: int,
+        candidate_last_log_term: int,
+        candidate_last_log_index: int,
+        candidate_id: int,
+    },
+    ReceiveVoteGranted { vote_term: int, vote_granted: bool, voter: int },
+    BecomeLeader,
+    ClientRequest { value: int },
+    HandleAppendResponse {
+        resp_term: int,
+        resp_success: bool,
+        resp_match_index: int,
+        resp_follower: int,
+        follower: u64,
+        new_match_index: u64,
+    },
+    AdvanceCommitIndex { new_commit_index: int },
+    /// Stage-2 Phase 0 hardening: rejecting an AppendEntries is an atomic
+    /// action that sends the failure response.
+    RejectAppendEntries {
+        ae_term: int,
+        ae_prev_index: int,
+        ae_prev_term: int,
+        ae_has_entry: bool,
+    },
+    /// A0.5 closability hardening: refusing a vote sends the refusal.
+    RejectVote {
+        candidate_term: int,
+        candidate_last_log_term: int,
+        candidate_last_log_index: int,
+        candidate_id: int,
+    },
+    /// A candidate or a leader steps aside at the same term (A0.5's
+    /// LoseElection and A7-4's Abdicate, one action since 2026-09-25).
+    StepAside,
+    /// Round 3 (H7): the leader send -- entry of any term, carried commit up
+    /// to the leader's, no bookkeeping change (probe state, heartbeats).
+    SendAppendEntries {
+        follower: int,
+        entry_term: int,
+        entry_value: int,
+        entry_change: LConfChange,
+        prev_log_index: int,
+        prev_log_term: int,
+        has_entry: bool,
+        leader_commit: int,
+        read_ctx: int,
+    },
+    /// Round 3 (H1/H2/H7): the follower accept -- duplicate kept,
+    /// conflicting tail truncated, entry recorded with its own term.
+    FollowerAppendEntries {
+        ae_term: int,
+        ae_leader: int,
+        ae_prev_index: int,
+        ae_prev_term: int,
+        ae_entry_term: int,
+        ae_value: int,
+        ae_change: LConfChange,
+        ae_has_entry: bool,
+        ae_leader_commit: int,
+    },
+    /// A heartbeat: entry-less AppendEntries at prev 0, commit moved to
+    /// heartbeat_commit_after; the answer echoes the heartbeat's read context.
+    FollowerHeartbeat { ae_term: int, ae_leader_commit: int, ae_read_ctx: int },
+    /// Round 3 (H4): success answer for a prev position already committed.
+    FollowerStaleAppend { ae_term: int, ae_prev_index: int },
+    /// A commit position shared (spontaneous, one broadcast packet: what a
+    /// vote request or refusal carries beside the vote, and all a pre-vote
+    /// message carries) and one learned (bound to the CommitInfo or read
+    /// answer that named it).
+    ShareCommit { commit: int, commit_term: int },
+    LearnCommit { info_term: int, commit: int, commit_term: int },
+    /// [A8] ReadIndex: the request (raft-rs MsgReadIndex, a local or forwarded
+    /// message the model does not see: its parameters are pinned by the
+    /// coupling) and the leader's count of an echo (bound to the
+    /// AppendResponse carrying it). The probe rides a SendAppendEntries, the
+    /// echo a FollowerHeartbeat (2026-09-25).
+    ReadRequest { ctx: int, tag: int, has_origin: bool, origin: int },
+    ReadRecvAck { ack_term: int, ctx: int, voter: int },
+    /// The leader answers the reads up to `ctx` (a quorum of its current
+    /// configuration acknowledged it): spontaneous, right after the count, the
+    /// request (a single server) or the configuration change that made it so.
+    ReadAnswer { ctx: int },
+    /// [A13] The addressee of a read answer takes it: no state change (bound to
+    /// the ReadIndexResp received).
+    TakeReadAnswer,
+    /// [A9] membership: the initial configuration is loaded (raft-rs
+    /// `Raft::new`), the leader proposes one change, the host applies the
+    /// next committed change. All spontaneous.
+    LoadConfig,
+    ProposeConfChange { change: LConfChange },
+    ApplyConfChange { conf_index: int },
+    // [A10] snapshots: the leader's send (routed to its follower), the
+    // follower's install (bound to the Snapshot payload it received)
+    SendSnapshot { follower: int, snap_index: int },
+    InstallSnapshot { term: int, index: int, snap_term: int, prefix: Seq<LLogEntry> },
+    /// A0.5: reject handling with a hint-directed backtrack target.
+    HandleAppendReject {
+        resp_term: int,
+        resp_success: bool,
+        resp_match_index: int,
+        resp_follower: int,
+        follower: u64,
+        new_next_index: u64,
+    },
+}
+
+/// One ghost-log entry. Control logic never enters the log: guards are
+/// discharged from path conditions at the code site, not recorded.
+// [A14 T1] The entry type is the protocol-independent core's, at Raft
+// (`ghost_log_core.rs`): `Recv(src, msg)`, `Tick`, `Set(field, value)`,
+// `Send(dst, msg)`, `Close(label)`, and the host-boundary `Mark`s, which no
+// predicate here reads (not an opener, not a close, not a send). The first
+// field of `Recv` is the sender's server index (A4: the distributed model's
+// packet `src`; the responses of the group are routed back to it, `routed`);
+// a broadcast records one `Send`, copies may go to every server (`dst_ok`).
+pub type Entry = crate::protocol::ghost_log_core::Entry<RaftP>;
+
+/// [A14 H2] What a host-boundary mark records: a Ready handed out, with its
+/// number and the hard state it carries (the certificate's); a Ready reported
+/// persisted. Plain data: the port's `HardState` maps onto the triple.
+pub enum LMark {
+    Ready { number: u64, term: u64, vote: u64, commit: u64 },
+    Persisted(u64),
+    /// [A26-1] `Expose(Deliver)`: the application now holds the committed prefix of the log up to this index (the
+    /// entries handed to it, or a snapshot of that prefix). Carries no data: what was delivered is the replay at the
+    /// mark's position, and the node's record of deliveries (`RawNode::delivered`) holds what really crossed.
+    Deliver(u64),
+}
+
+/// Raft as an instance of the core: its state, fields, values, labels and
+/// messages, with `init_state`, `apply_set` and `action_holds` below.
+pub struct RaftP;
+
+impl crate::protocol::ghost_log_core::LogProtocol for RaftP {
+    type State = LState;
+    type Field = LogField;
+    type Value = LogValue;
+    type Label = ActionLabel;
+    type Msg = LRaftMessage;
+    type Consts = LConstants;
+    type Mark = LMark;
+    /// [A26-6] `Expose`: a `Ready` (what the host is told to persist and send), a delivery to the application.
+    /// `Confirm`: the host's report "persisted up to n".
+    open spec fn mark_expose(m: LMark) -> bool { !(m is Persisted) }
+
+    open spec fn init() -> LState { init_state() }
+    open spec fn apply(s: LState, f: LogField, v: LogValue) -> LState { apply_set(s, f, v) }
+    /// [A15] Raft's local conditions are about the log's shape (`wf`, `routed`), not the
+    /// replayed state: every entry is enabled.
+    open spec fn enabled(s: LState, e: Entry) -> bool { true }
+    open spec fn action_holds(label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>) -> bool {
+        action_holds(label, s, s_, c, sent)
+    }
+    open spec fn init_ok(s: LState, c: LConstants) -> bool { LInit(s, c) }
+    open spec fn next(s: LState, s_: LState, c: LConstants) -> bool { LNextAtomic(s, s_, c) }
+    proof fn lemma_init_ok(c: LConstants) { lemma_init_state_satisfies_linit(c); }
+    proof fn lemma_action_next(label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>) {
+        lemma_action_refines_atomic(label, s, s_, c, sent);
+    }
+}
+
+/// [A14 T1] Raft's log-shape conditions, as the core's `LocalInv`: which labels a
+/// trigger justifies (`label_compatible`) and where an action's sends go (`dst_ok`).
+impl crate::protocol::ghost_log_local::LocalInv for RaftP {
+    open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) -> bool { label_compatible(label, trigger) }
+    open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) -> bool { dst_ok(label, trigger, dst) }
+}
+
+// ---------------------------------------------------------------
+// Replay
+// ---------------------------------------------------------------
+
+/// Fold the log into the abstract state. Only `Set` entries change state.
+/// [A14 T1] The core's `replay` at Raft.
+pub open spec fn replay(log: Seq<Entry>) -> LState {
+    crate::protocol::ghost_log_core::replay::<RaftP>(log)
+}
+
+// ---------------------------------------------------------------
+// Segmentation
+// ---------------------------------------------------------------
+
+pub open spec fn is_close(e: Entry) -> bool { crate::protocol::ghost_log_core::is_close(e) }
+
+pub open spec fn close_label(e: Entry) -> ActionLabel { crate::protocol::ghost_log_core::close_label(e) }
+
+/// `b` is a segment boundary: the log start, or just after a `Close`.
+pub open spec fn is_boundary(log: Seq<Entry>, b: int) -> bool { crate::protocol::ghost_log_core::is_boundary(log, b) }
+
+/// `(i, j)` delimit one closed segment: `i` is a boundary, `log[j-1]` is the
+/// segment's `Close`, and no `Close` sits strictly between them.
+pub open spec fn adjacent_boundaries(log: Seq<Entry>, i: int, j: int) -> bool { crate::protocol::ghost_log_core::adjacent_boundaries(log, i, j) }
+
+/// Position just after the last `Close` (0 if none): the frontier of the
+/// closed prefix. Entries at or after it belong to the open segment.
+pub open spec fn last_boundary(log: Seq<Entry>) -> int { crate::protocol::ghost_log_core::last_boundary(log) }
+
+/// The messages sent in log positions `[lo, hi)`, in order.
+pub open spec fn sends_between(log: Seq<Entry>, lo: int, hi: int) -> Seq<LRaftMessage> { crate::protocol::ghost_log_core::sends_between(log, lo, hi) }
+
+// ---------------------------------------------------------------
+// Refinement
+// ---------------------------------------------------------------
+
+/// The labelled atomic action holds between `s` and `s_` with output `sent`.
+/// The label is the witness selecting the LNextAtomic disjunct; guard,
+/// update and sent obligations are exactly the spec predicate's conjuncts.
+pub open spec fn action_holds(
+    label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>,
+) -> bool {
+    match label {
+        // [A9] the election guards travel with the label (LNextAtomic repeats them)
+        ActionLabel::Timeout => LTimeout(s, s_, c, sent) && timeout_ok(s, c),
+        ActionLabel::StepDown { new_term } => LStepDown(s, s_, c, new_term, sent),
+        ActionLabel::GrantVote {
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+        } => LGrantVote(
+            s, s_, c,
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+            sent,
+        ) && candidate_log_ok(s, candidate_last_log_term, candidate_last_log_index),
+        ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } =>
+            LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent)
+            && vote_term == s.current_term,
+        ActionLabel::BecomeLeader => LBecomeLeader(s, s_, c, sent),
+        ActionLabel::ClientRequest { value } => LClientRequest(s, s_, c, value, sent),
+        // Round 3 (H8): a success response is only counted at the leader's
+        // current term (raft-rs drops lower-term messages; with truncation a
+        // stale match is unsafe).
+        ActionLabel::HandleAppendResponse {
+            resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
+        } => LHandleAppendResponse(
+            s, s_, c,
+            resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
+            sent,
+        ) && follower as int == resp_follower && new_match_index as int == resp_match_index
+          && resp_term == s.current_term,
+        ActionLabel::AdvanceCommitIndex { new_commit_index } =>
+            LAdvanceCommitIndex(s, s_, c, new_commit_index, sent),
+        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } =>
+            LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent),
+        ActionLabel::RejectVote {
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+        } => LRejectVote(
+            s, s_, c,
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+            sent,
+        ),
+        ActionLabel::StepAside => LStepAside(s, s_, c, sent),
+        ActionLabel::HandleAppendReject {
+            resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
+        } => LHandleAppendReject(
+            s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
+            follower, new_next_index, sent,
+        ) && follower as int == resp_follower,
+        ActionLabel::SendAppendEntries {
+            follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry,
+            leader_commit, read_ctx,
+        } => LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent),
+        ActionLabel::FollowerAppendEntries {
+            ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change,
+            ae_has_entry, ae_leader_commit,
+        } => LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent),
+        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit, ae_read_ctx } =>
+            LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, ae_read_ctx, sent),
+        ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } =>
+            LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent),
+        ActionLabel::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
+        ActionLabel::LearnCommit { info_term, commit, commit_term } =>
+            LLearnCommit(s, s_, c, info_term, commit, commit_term, sent),
+        ActionLabel::ReadRequest { ctx, tag, has_origin, origin } =>
+            LReadRequest(s, s_, c, ctx, tag, has_origin, origin, sent),
+        ActionLabel::ReadRecvAck { ack_term, ctx, voter } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent),
+        ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
+        ActionLabel::TakeReadAnswer => LTakeReadAnswer(s, s_, c, sent),
+        ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
+        ActionLabel::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
+        ActionLabel::ApplyConfChange { conf_index } => LApplyConfChange(s, s_, c, conf_index, sent),
+        ActionLabel::SendSnapshot { follower, snap_index } => LSendSnapshot(s, s_, c, follower, snap_index, sent),
+        ActionLabel::InstallSnapshot { term, index, snap_term, prefix } =>
+            LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent),
+    }
+}
+
+/// The closed segment `(i, j)` is one atomic step of the spec.
+pub open spec fn segment_refines(log: Seq<Entry>, i: int, j: int, c: LConstants) -> bool { crate::protocol::ghost_log_core::segment_refines(log, i, j, c) }
+
+/// Every closed segment of the log is one atomic step. The base state is
+/// `init_state()` by construction, so no separate LInit conjunct is needed.
+/// [A14 L1] Opaque: an implementation's contracts name `log_inv`, and what
+/// it means is the business of the lemmas below (push, close, restrict, the
+/// entry theorem), never of a handler's proof. Revealed only here.
+pub open spec fn refines(log: Seq<Entry>, c: LConstants) -> bool { crate::protocol::ghost_log_core::refines(log, c) }
+
+/// The log-side half of the implementation invariant: only the closed
+/// prefix is required to refine; the open segment is unconstrained.
+/// (The other half, coupling alpha(self) == replay(log), lives with the
+/// implementation struct.)
+pub open spec fn log_inv(log: Seq<Entry>, c: LConstants) -> bool { crate::protocol::ghost_log_core::log_inv(log, c) }
+
+/// The open segment contains no state writes: the replayed state at the
+/// closed frontier equals the replayed state of the whole log. Handlers
+/// require/ensure this at their boundaries so that the next segment's
+/// start state is the state the previous close left behind; it is
+/// deliberately broken mid-action (that is what an open segment is for)
+/// and re-established by `Close`.
+pub open spec fn no_open_writes(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::no_open_writes::<RaftP>(log) }
+
+/// The open segment has sent nothing yet. Without this, a `Send` dangling
+/// from an earlier call would be attributed to the next segment that
+/// closes, corrupting its `sent_packets` obligation. Same boundary
+/// discipline as `no_open_writes`.
+pub open spec fn no_open_sends(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::no_open_sends::<RaftP>(log) }
+
+/// Everything is closed: no open segment at all. The handler-boundary
+/// discipline of contract ①: a top-level handler receives a fully closed
+/// log and returns a fully closed log (no-op paths roll their group
+/// opener back). Implies no_open_writes and no_open_sends. Deliberately
+/// stronger than needed for refinement alone; Ready-style deferred-effect
+/// implementations would have to relax it (explicitly deferred).
+pub open spec fn fully_closed(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_core::fully_closed(log) }
+
+// ---------------------------------------------------------------
+// Contract ① : well-formedness
+// ---------------------------------------------------------------
+
+/// Group openers: the entries that start a trigger group.
+pub open spec fn is_opener(e: Entry) -> bool { crate::protocol::ghost_log_core::is_opener(e) }
+
+/// Every Raft message carries a term.
+pub open spec fn msg_term(m: LRaftMessage) -> int {
+    match m {
+        LRaftMessage::RequestVote { term, .. } => term,
+        LRaftMessage::VoteResponse { term, .. } => term,
+        LRaftMessage::AppendEntries { term, .. } => term,
+        LRaftMessage::AppendResponse { term, .. } => term,
+        LRaftMessage::CommitInfo { term, .. } => term,
+        LRaftMessage::ReadIndexResp { term, .. } => term,
+        LRaftMessage::Snapshot { term, .. } => term,
+    }
+}
+
+/// The trigger of the group that position `upto` belongs to: the nearest
+/// opener strictly before `upto`. None if there is no opener yet.
+pub open spec fn group_trigger(log: Seq<Entry>, upto: int) -> Option<Entry> { crate::protocol::ghost_log_core::group_trigger(log, upto) }
+
+/// [A13] The receipt of a read answer (raft-rs `MsgReadIndexResp`): the one trigger a
+/// spontaneous action may not close, so that a received answer's segment is a receive
+/// in the composition's sense (`compose_bridge::theorem_read_output`).
+pub open spec fn read_answer_trigger(t: Entry) -> bool {
+    t is Recv && t->Recv_1 is ReadIndexResp
+}
+
+/// Contract ① binding: which action labels a given trigger can justify,
+/// and how the label's parameters must match the trigger's payload.
+/// This is what makes label parameters witnesses instead of fabrications:
+/// a `GrantVote` can only be claimed inside a group opened by the
+/// RequestVote message carrying exactly those parameters.
+pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) -> bool {
+    match trigger {
+        Option::None => false,
+        Option::Some(t) => match label {
+            // Spontaneous actions. A timeout is timer-driven. The other
+            // spontaneous actions have no message-derived parameters (their
+            // values are pinned by the coupling), and raft-rs performs them
+            // inside message groups too -- a leader appends its no-op entry
+            // and broadcasts on election, pushes and commits on an
+            // AppendResponse (round 3, H6) -- so any trigger justifies them,
+            // [A13] but a read answer's receipt: that group is a receive
+            // (`LearnCommit`, `TakeReadAnswer`, `StepDown` close it).
+            ActionLabel::Timeout => t is Tick,
+            // a share is spontaneous: raft-rs attaches the position to a vote
+            // request (a Tick group) or to a refusal (the request's group)
+            ActionLabel::ShareCommit { .. } => !read_answer_trigger(t),
+            ActionLabel::ClientRequest { .. } => !read_answer_trigger(t),
+            ActionLabel::SendAppendEntries { .. } => !read_answer_trigger(t),
+            ActionLabel::AdvanceCommitIndex { .. } => !read_answer_trigger(t),
+            // [A8] a read request is a local or forwarded message the model does
+            // not see (like a client request); the probe rides an append
+            ActionLabel::ReadRequest { .. } => !read_answer_trigger(t),
+            ActionLabel::ReadAnswer { .. } => !read_answer_trigger(t),
+            // [A9] the three membership actions are spontaneous: a load at
+            // construction, a proposal (a local message the model does not
+            // see), an apply by the host
+            ActionLabel::LoadConfig => !read_answer_trigger(t),
+            ActionLabel::ProposeConfChange { .. } => !read_answer_trigger(t),
+            ActionLabel::ApplyConfChange { .. } => !read_answer_trigger(t),
+            // [A10] a leader's snapshot send is spontaneous (raft-rs sends one in
+            // place of an append); an install is bound to the Snapshot received
+            ActionLabel::SendSnapshot { .. } => !read_answer_trigger(t),
+            ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => match t {
+                Entry::Recv(_, LRaftMessage::Snapshot { term: t2, index: i2, snap_term: st2, prefix: p2 }) =>
+                    term == t2 && index == i2 && snap_term == st2 && prefix == p2,
+                _ => false,
+            },
+            // [A13] a read answer taken is bound to the answer received
+            ActionLabel::TakeReadAnswer => match t {
+                Entry::Recv(_, LRaftMessage::ReadIndexResp { .. }) => true,
+                _ => false,
+            },
+            // the echo rides the AppendResponse (a heartbeat's answer)
+            ActionLabel::ReadRecvAck { ack_term, ctx, voter } => match t {
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, follower: v2, read_ctx: c2, .. }) =>
+                    ack_term == term && ctx == c2 && voter == v2 && c2 != 0,
+                _ => false,
+            },
+            // Message-triggered actions: parameters bound to the payload.
+            ActionLabel::StepDown { new_term } => match t {
+                Entry::Recv(_, m) => msg_term(m) == new_term,
+                _ => false,
+            },
+            ActionLabel::GrantVote {
+                candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+            } => match t {
+                Entry::Recv(_, LRaftMessage::RequestVote {
+                    term, candidate, last_log_index, last_log_term, ..
+                }) => {
+                    &&& candidate_term == term
+                    &&& candidate_id == candidate
+                    &&& candidate_last_log_index == last_log_index
+                    &&& candidate_last_log_term == last_log_term
+                },
+                _ => false,
+            },
+            ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } => match t {
+                Entry::Recv(_, LRaftMessage::VoteResponse { term, granted, voter: v, .. }) => {
+                    &&& vote_term == term
+                    &&& vote_granted == granted
+                    &&& voter == v
+                },
+                _ => false,
+            },
+            // A3: a single-node cluster wins its election inside the Tick
+            // group of its own timeout (raft-rs `campaign` -> `poll` -> Won),
+            // and abdication follows the same tally. Neither carries a
+            // parameter, so any trigger justifies them.
+            ActionLabel::BecomeLeader => !read_answer_trigger(t),
+            ActionLabel::FollowerAppendEntries {
+                ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change,
+                ae_has_entry, ae_leader_commit,
+            } => match t {
+                Entry::Recv(_, LRaftMessage::AppendEntries {
+                    term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry,
+                    leader_commit, ..
+                }) => {
+                    &&& ae_term == term
+                    &&& ae_leader == leader
+                    &&& ae_prev_index == prev_index
+                    &&& ae_prev_term == prev_term
+                    &&& ae_entry_term == entry_term
+                    &&& ae_value == value
+                    &&& ae_change == entry_change
+                    &&& ae_has_entry == has_entry
+                    &&& ae_leader_commit == leader_commit
+                },
+                _ => false,
+            },
+            ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit, ae_read_ctx } => match t {
+                Entry::Recv(_, LRaftMessage::AppendEntries { term, prev_index, has_entry, leader_commit, read_ctx, .. }) => {
+                    &&& ae_term == term
+                    &&& !has_entry
+                    &&& prev_index == 0
+                    &&& ae_leader_commit == leader_commit
+                    &&& ae_read_ctx == read_ctx
+                },
+                _ => false,
+            },
+            ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => match t {
+                Entry::Recv(_, LRaftMessage::AppendEntries { term, prev_index, .. }) => {
+                    &&& ae_term == term
+                    &&& ae_prev_index == prev_index
+                },
+                _ => false,
+            },
+            // The position comes from a CommitInfo, or from a read answer
+            // (raft-rs step_follower: maybe_commit(m.index, m.term)).
+            ActionLabel::LearnCommit { info_term, commit, commit_term } => match t {
+                Entry::Recv(_, LRaftMessage::CommitInfo { term, commit: cm, commit_term: ct }) => {
+                    &&& info_term == term
+                    &&& commit == cm
+                    &&& commit_term == ct
+                },
+                Entry::Recv(_, LRaftMessage::ReadIndexResp { term, index, .. }) => {
+                    &&& info_term == term
+                    &&& commit == index
+                    &&& commit_term == term
+                },
+                _ => false,
+            },
+            ActionLabel::HandleAppendResponse {
+                resp_term, resp_success, resp_match_index, resp_follower, ..
+            } => match t {
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower, .. }) => {
+                    &&& resp_term == term
+                    &&& resp_success == success
+                    &&& resp_match_index == match_index
+                    &&& resp_follower == follower
+                },
+                _ => false,
+            },
+            ActionLabel::RejectAppendEntries {
+                ae_term, ae_prev_index, ae_prev_term, ae_has_entry,
+            } => match t {
+                Entry::Recv(_, LRaftMessage::AppendEntries {
+                    term, prev_index, prev_term, has_entry, ..
+                }) => {
+                    &&& ae_term == term
+                    &&& ae_prev_index == prev_index
+                    &&& ae_prev_term == prev_term
+                    &&& ae_has_entry == has_entry
+                },
+                _ => false,
+            },
+            ActionLabel::RejectVote {
+                candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+            } => match t {
+                Entry::Recv(_, LRaftMessage::RequestVote {
+                    term, candidate, last_log_index, last_log_term, ..
+                }) => {
+                    &&& candidate_term == term
+                    &&& candidate_id == candidate
+                    &&& candidate_last_log_index == last_log_index
+                    &&& candidate_last_log_term == last_log_term
+                },
+                _ => false,
+            },
+            ActionLabel::StepAside => !read_answer_trigger(t),
+            ActionLabel::HandleAppendReject {
+                resp_term, resp_success, resp_match_index, resp_follower, ..
+            } => match t {
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower, .. }) => {
+                    &&& resp_term == term
+                    &&& resp_success == success
+                    &&& resp_match_index == match_index
+                    &&& resp_follower == follower
+                },
+                _ => false,
+            },
+        },
+    }
+}
+
+/// Contract ① as a log predicate:
+///   W1 -- openers appear only at segment boundaries (a trigger cannot
+///         fire in the middle of an action);
+///   W2 -- every Close is justified by its group's trigger, with the
+///         label's parameters bound to the trigger's payload.
+/// [A14 T1] The core's `wf` at Raft (`label_compatible` binds the labels to the triggers).
+pub open spec fn wf(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::wf::<RaftP>(log) }
+
+// ---------------------------------------------------------------
+// Basic lemmas
+// ---------------------------------------------------------------
+
+/// The constructive base state satisfies the spec's LInit predicate.
+pub proof fn lemma_init_state_satisfies_linit(c: LConstants)
+    ensures
+        LInit(init_state(), c),
+{
+}
+
+/// Every labelled action is one LNextAtomic step: the label is a sound
+/// witness for the disjunction. This is the bridge to the oracle
+/// (raft_refinement.rs) and to the 17-branch atomic spec.
+pub proof fn lemma_action_refines_atomic(
+    label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>,
+)
+    requires
+        action_holds(label, s, s_, c, sent),
+    ensures
+        LNextAtomic(s, s_, c),
+{
+    match label {
+        ActionLabel::Timeout => {
+            assert(LTimeout(s, s_, c, sent) && timeout_ok(s, c));
+        },
+        ActionLabel::StepDown { new_term } => {
+            assert(LStepDown(s, s_, c, new_term, sent));
+        },
+        ActionLabel::GrantVote {
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+        } => {
+            assert(LGrantVote(
+                s, s_, c,
+                candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+                sent,
+            ) && candidate_log_ok(s, candidate_last_log_term, candidate_last_log_index));
+        },
+        ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } => {
+            assert(LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent));
+        },
+        ActionLabel::BecomeLeader => {
+            assert(LBecomeLeader(s, s_, c, sent));
+        },
+        ActionLabel::ClientRequest { value } => {
+            assert(LClientRequest(s, s_, c, value, sent));
+        },
+        ActionLabel::HandleAppendResponse {
+            resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
+        } => {
+            assert(LHandleAppendResponse(
+                s, s_, c,
+                resp_term, resp_success, resp_match_index, resp_follower, follower,
+                new_match_index, sent,
+            ));
+        },
+        ActionLabel::AdvanceCommitIndex { new_commit_index } => {
+            assert(LAdvanceCommitIndex(s, s_, c, new_commit_index, sent));
+        },
+        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
+            assert(LRejectAppendEntries(
+                s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent,
+            ));
+        },
+        ActionLabel::RejectVote {
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+        } => {
+            assert(LRejectVote(
+                s, s_, c,
+                candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+                sent,
+            ));
+        },
+        ActionLabel::StepAside => {
+            assert(LStepAside(s, s_, c, sent));
+        },
+        ActionLabel::SendAppendEntries {
+            follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry,
+            leader_commit, read_ctx,
+        } => {
+            assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
+        },
+        ActionLabel::FollowerAppendEntries {
+            ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change,
+            ae_has_entry, ae_leader_commit,
+        } => {
+            assert(LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent, ));
+        },
+        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit, ae_read_ctx } => {
+            assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, ae_read_ctx, sent));
+        },
+        ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => {
+            assert(LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent));
+        },
+        ActionLabel::ShareCommit { commit, commit_term } => {
+            assert(LShareCommit(s, s_, c, commit, commit_term, sent));
+        },
+        ActionLabel::LearnCommit { info_term, commit, commit_term } => {
+            assert(LLearnCommit(s, s_, c, info_term, commit, commit_term, sent));
+        },
+        ActionLabel::ReadRequest { ctx, tag, has_origin, origin } => {
+            assert(LReadRequest(s, s_, c, ctx, tag, has_origin, origin, sent));
+        },
+        ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
+            assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+        },
+        ActionLabel::ReadAnswer { ctx } => { assert(LReadAnswer(s, s_, c, ctx, sent)); },
+        ActionLabel::TakeReadAnswer => { assert(LTakeReadAnswer(s, s_, c, sent)); },
+        ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
+        ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
+        ActionLabel::ApplyConfChange { conf_index } => { assert(LApplyConfChange(s, s_, c, conf_index, sent)); },
+        ActionLabel::SendSnapshot { follower, snap_index } => { assert(LSendSnapshot(s, s_, c, follower, snap_index, sent)); },
+        ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => {
+            assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent));
+        },
+        ActionLabel::HandleAppendReject {
+            resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
+        } => {
+            assert(LHandleAppendReject(
+                s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
+                follower, new_next_index, sent,
+            ));
+        },
+    }
+}
+
+/// The empty log refines vacuously.
+pub proof fn lemma_empty_log_refines(c: LConstants)
+    ensures
+        refines(Seq::<Entry>::empty(), c),
+        log_inv(Seq::<Entry>::empty(), c),
+{
+    crate::protocol::ghost_log_core::lemma_empty_log_refines::<RaftP>(c);
+}
+
+// ---------------------------------------------------------------
+// Prefix stability under push
+// ---------------------------------------------------------------
+
+/// Pushing an entry does not disturb any strict prefix.
+pub proof fn lemma_take_push(log: Seq<Entry>, e: Entry, j: int)
+    requires
+        0 <= j <= log.len(),
+    ensures
+        log.push(e).take(j) == log.take(j),
+{
+    crate::protocol::ghost_log_core::lemma_take_push::<RaftP>(log, e, j);
+}
+
+/// `sends_between` over a range that ends before the push is unchanged.
+pub proof fn lemma_sends_between_push(log: Seq<Entry>, e: Entry, lo: int, hi: int)
+    requires
+        hi <= log.len(),
+    ensures
+        sends_between(log.push(e), lo, hi) == sends_between(log, lo, hi),
+{
+    crate::protocol::ghost_log_core::lemma_sends_between_push::<RaftP>(log, e, lo, hi);
+}
+
+/// No `Close` sits at or after the last boundary: the open segment really
+/// is open.
+pub proof fn lemma_no_close_after_last_boundary(log: Seq<Entry>)
+    ensures
+        forall|k: int|
+            last_boundary(log) <= k < log.len() ==> !is_close(#[trigger] log[k]),
+{
+    crate::protocol::ghost_log_core::lemma_no_close_after_last_boundary::<RaftP>(log);
+}
+
+/// The G2 workhorse, first half: appending a non-`Close` entry (Set / Recv /
+/// Send) leaves the closed prefix, and therefore `log_inv`, untouched.
+/// Mid-segment states keep the invariant for free.
+pub proof fn lemma_log_inv_push_non_close(log: Seq<Entry>, e: Entry, c: LConstants)
+    requires
+        log_inv(log, c),
+        !is_close(e), !(crate::protocol::ghost_log_core::is_mark(e)), // [A14 H2] a mark on a closed log moves the boundary: `lemma_push_mark`
+    ensures
+        log_inv(log.push(e), c),
+        last_boundary(log.push(e)) == last_boundary(log),
+{
+    crate::protocol::ghost_log_core::lemma_log_inv_push_non_close::<RaftP>(log, e, c);
+}
+
+/// The G2 workhorse, second half: closing a segment. If the closed prefix
+/// refined before, and the one new segment is a valid atomic step, the
+/// whole extended log's closed prefix refines. The caller (the handler
+/// closing the action) owes exactly `action_holds` for the new segment --
+/// nothing about older segments is re-proved.
+pub proof fn lemma_log_inv_push_close(log: Seq<Entry>, label: ActionLabel, c: LConstants)
+    requires
+        log_inv(log, c),
+        action_holds(
+            label,
+            replay(log.take(last_boundary(log))),
+            replay(log),
+            c,
+            sends_between(log, last_boundary(log), log.len() as int),
+        ),
+    ensures
+        log_inv(log.push(Entry::Close(label)), c),
+        last_boundary(log.push(Entry::Close(label))) == log.len() + 1,
+{
+    crate::protocol::ghost_log_core::lemma_log_inv_push_close::<RaftP>(log, label, c);
+}
+
+/// `last_boundary` is itself a boundary.
+pub proof fn lemma_last_boundary_is_boundary(log: Seq<Entry>)
+    ensures
+        is_boundary(log, last_boundary(log)),
+        0 <= last_boundary(log) <= log.len(),
+{
+    crate::protocol::ghost_log_core::lemma_last_boundary_is_boundary::<RaftP>(log);
+}
+
+/// `sends_between` computed inside a prefix agrees with the full log.
+pub proof fn lemma_sends_between_take_prefix(log: Seq<Entry>, b: int, lo: int, hi: int)
+    requires
+        0 <= lo,
+        hi <= b <= log.len(),
+    ensures
+        sends_between(log.take(b), lo, hi) == sends_between(log, lo, hi),
+{
+    crate::protocol::ghost_log_core::lemma_sends_between_take_prefix::<RaftP>(log, b, lo, hi);
+}
+
+// ---------------------------------------------------------------
+// Single-push unfolding helpers (what an instrumented handler uses
+// after each appended entry)
+// ---------------------------------------------------------------
+
+/// Appending a `Set` advances the replayed state by exactly that write.
+pub proof fn lemma_replay_push_set(log: Seq<Entry>, f: LogField, v: LogValue)
+    ensures
+        replay(log.push(Entry::Set(f, v))) == apply_set(replay(log), f, v),
+{
+    crate::protocol::ghost_log_core::lemma_replay_push_set::<RaftP>(log, f, v);
+}
+
+/// Appending a Recv / Send / Close leaves the replayed state unchanged.
+pub proof fn lemma_replay_push_passive(log: Seq<Entry>, e: Entry)
+    requires
+        !(e is Set),
+    ensures
+        replay(log.push(e)) == replay(log),
+{
+    crate::protocol::ghost_log_core::lemma_replay_push_passive::<RaftP>(log, e);
+}
+
+/// Appending a `Send` appends its payload to the open segment's output.
+pub proof fn lemma_sends_between_push_send(log: Seq<Entry>, dst: int, m: LRaftMessage, lo: int)
+    requires
+        0 <= lo <= log.len(),
+    ensures
+        sends_between(log.push(Entry::Send(dst, m)), lo, log.len() as int + 1)
+            == sends_between(log, lo, log.len() as int).push(m),
+{
+    crate::protocol::ghost_log_core::lemma_sends_between_push_send::<RaftP>(log, dst, m, lo);
+}
+
+/// Appending a non-`Send` leaves the open segment's output unchanged.
+pub proof fn lemma_sends_between_push_non_send(log: Seq<Entry>, e: Entry, lo: int)
+    requires
+        !(e is Send),
+        0 <= lo <= log.len(),
+    ensures
+        sends_between(log.push(e), lo, log.len() as int + 1)
+            == sends_between(log, lo, log.len() as int),
+{
+    crate::protocol::ghost_log_core::lemma_sends_between_push_non_send::<RaftP>(log, e, lo);
+}
+
+// ---------------------------------------------------------------
+// Well-formedness maintenance
+// ---------------------------------------------------------------
+
+/// `fully_closed` subsumes the two open-segment disciplines.
+pub proof fn lemma_fully_closed_props(log: Seq<Entry>)
+    requires fully_closed(log),
+    ensures no_open_writes(log), no_open_sends(log), replay(log.take(last_boundary(log))) == replay(log),
+{ crate::protocol::ghost_log_local::lemma_fully_closed_props::<RaftP>(log); }
+
+/// `group_trigger` looks only at positions before `upto`, so a push
+/// beyond `upto` cannot change it.
+pub proof fn lemma_group_trigger_push(log: Seq<Entry>, e: Entry, j: int)
+    requires 0 <= j <= log.len(),
+    ensures group_trigger(log.push(e), j) == group_trigger(log, j),
+{
+    crate::protocol::ghost_log_core::lemma_group_trigger_push::<RaftP>(log, e, j);
+}
+
+// ---------------------------------------------------------------
+// The instrumentation API: one bundled lemma per kind of push.
+// A handler calls exactly one of these after each appended entry.
+// ---------------------------------------------------------------
+
+/// Push a Set / Send: keeps log_inv, wf, the closed prefix, and the
+/// current group's trigger.
+pub proof fn lemma_push_plain(log: Seq<Entry>, e: Entry, c: LConstants)
+    requires log_inv(log, c), wf(log), !is_opener(e), !is_close(e), !(crate::protocol::ghost_log_core::is_mark(e)),
+    ensures
+        log_inv(log.push(e), c),
+        wf(log.push(e)),
+        last_boundary(log.push(e)) == last_boundary(log),
+        log.push(e).take(last_boundary(log)) == log.take(last_boundary(log)),
+        group_trigger(log.push(e), log.push(e).len() as int) == group_trigger(log, log.len() as int),
+{ crate::protocol::ghost_log_local::lemma_push_plain::<RaftP>(log, e, c); }
+
+/// [A14 H2] Push a host-boundary mark. Only on a fully closed log: a Ready or a
+/// persistence report comes between actions. The closed prefix grows over it.
+pub proof fn lemma_push_mark(log: Seq<Entry>, m: LMark, c: LConstants)
+    requires log_inv(log, c), wf(log), fully_closed(log),
+    ensures
+        log_inv(log.push(crate::protocol::ghost_log_core::mark_entry(m)), c),
+        wf(log.push(crate::protocol::ghost_log_core::mark_entry(m))),
+        fully_closed(log.push(crate::protocol::ghost_log_core::mark_entry(m))),
+        replay(log.push(crate::protocol::ghost_log_core::mark_entry(m))) == replay(log),
+        group_trigger(log.push(crate::protocol::ghost_log_core::mark_entry(m)), log.push(crate::protocol::ghost_log_core::mark_entry(m)).len() as int) == group_trigger(log, log.len() as int),
+{ crate::protocol::ghost_log_local::lemma_push_mark::<RaftP>(log, m, c); }
+
+/// Push a group opener (Recv / Tick). Only legal on a fully closed log:
+/// a trigger cannot fire in the middle of an action (rule W1).
+pub proof fn lemma_push_opener(log: Seq<Entry>, e: Entry, c: LConstants)
+    requires log_inv(log, c), wf(log), fully_closed(log), is_opener(e),
+    ensures
+        log_inv(log.push(e), c),
+        wf(log.push(e)),
+        last_boundary(log.push(e)) == last_boundary(log),
+        log.push(e).take(last_boundary(log)) == log.take(last_boundary(log)),
+        group_trigger(log.push(e), log.push(e).len() as int) == Option::Some(e),
+{ crate::protocol::ghost_log_local::lemma_push_opener::<RaftP>(log, e, c); }
+
+/// Close the open segment. The caller owes exactly: the segment is one
+/// atomic action (action_holds) and the label is justified by the group's
+/// trigger (label_compatible). Restores fully_closed.
+pub proof fn lemma_push_close(log: Seq<Entry>, label: ActionLabel, c: LConstants)
+    requires
+        log_inv(log, c), wf(log),
+        action_holds(label, replay(log.take(last_boundary(log))), replay(log), c, sends_between(log, last_boundary(log), log.len() as int)),
+        label_compatible(label, group_trigger(log, log.len() as int)),
+    ensures
+        log_inv(log.push(Entry::Close(label)), c),
+        wf(log.push(Entry::Close(label))),
+        fully_closed(log.push(Entry::Close(label))),
+        replay(log.push(Entry::Close(label))) == replay(log),
+        group_trigger(log.push(Entry::Close(label)), log.push(Entry::Close(label)).len() as int) == group_trigger(log, log.len() as int),
+{ crate::protocol::ghost_log_local::lemma_push_close::<RaftP>(log, label, c); }
+
+// ---------------------------------------------------------------
+// The segment-view API: derived quantities of the open segment, and
+// one bundled lemma per push kind stated purely in those terms. This
+// is the surface a handler (or the future instrumentation macro)
+// touches; the evolution of every derived quantity is the library's
+// problem, not the caller's.
+// ---------------------------------------------------------------
+
+/// The frozen state at the open segment's start.
+pub open spec fn seg_state(log: Seq<Entry>) -> LState { crate::protocol::ghost_log_local::seg_state::<RaftP>(log) }
+
+/// What the open segment has sent so far.
+pub open spec fn seg_sends(log: Seq<Entry>) -> Seq<LRaftMessage> { crate::protocol::ghost_log_local::seg_sends::<RaftP>(log) }
+
+/// The current group's trigger.
+pub open spec fn seg_trigger(log: Seq<Entry>) -> Option<Entry> { crate::protocol::ghost_log_local::seg_trigger::<RaftP>(log) }
+
+/// Open a group: fresh segment whose start state is the current replay.
+pub proof fn lemma_seg_open(log: Seq<Entry>, e: Entry, c: LConstants)
+    requires log_inv(log, c), wf(log), fully_closed(log), is_opener(e),
+    ensures
+        log_inv(log.push(e), c),
+        wf(log.push(e)),
+        replay(log.push(e)) == replay(log),
+        seg_state(log.push(e)) == replay(log),
+        seg_sends(log.push(e)) == Seq::<LRaftMessage>::empty(),
+        seg_trigger(log.push(e)) == Option::Some(e),
+        log.push(e).len() == log.len() + 1,
+{ crate::protocol::ghost_log_local::lemma_seg_open::<RaftP>(log, e, c); }
+
+/// Append a state write: replay advances by exactly that write; the
+/// segment's start state, sends and trigger are untouched.
+pub proof fn lemma_seg_set(log: Seq<Entry>, f: LogField, v: LogValue, c: LConstants)
+    requires log_inv(log, c), wf(log),
+    ensures
+        log_inv(log.push(Entry::Set(f, v)), c),
+        wf(log.push(Entry::Set(f, v))),
+        replay(log.push(Entry::Set(f, v))) == apply_set(replay(log), f, v),
+        seg_state(log.push(Entry::Set(f, v))) == seg_state(log),
+        seg_sends(log.push(Entry::Set(f, v))) == seg_sends(log),
+        seg_trigger(log.push(Entry::Set(f, v))) == seg_trigger(log),
+{ crate::protocol::ghost_log_local::lemma_seg_set::<RaftP>(log, f, v, c); }
+
+/// Append a send: it lands at the end of the segment's output; the
+/// replayed state and the segment's start state are untouched.
+pub proof fn lemma_seg_send(log: Seq<Entry>, dst: int, m: LRaftMessage, c: LConstants)
+    requires log_inv(log, c), wf(log),
+    ensures
+        log_inv(log.push(Entry::Send(dst, m)), c),
+        wf(log.push(Entry::Send(dst, m))),
+        replay(log.push(Entry::Send(dst, m))) == replay(log),
+        seg_state(log.push(Entry::Send(dst, m))) == seg_state(log),
+        seg_sends(log.push(Entry::Send(dst, m))) == seg_sends(log).push(m),
+        seg_trigger(log.push(Entry::Send(dst, m))) == seg_trigger(log),
+{ crate::protocol::ghost_log_local::lemma_seg_send::<RaftP>(log, dst, m, c); }
+
+/// Close the segment. The caller owes exactly the two tickets, both
+/// stated in segment-view terms: the segment is the claimed atomic
+/// action, and the label matches the group's trigger.
+pub proof fn lemma_seg_close(log: Seq<Entry>, label: ActionLabel, c: LConstants)
+    requires
+        log_inv(log, c), wf(log),
+        action_holds(label, seg_state(log), replay(log), c, seg_sends(log)),
+        label_compatible(label, seg_trigger(log)),
+    ensures
+        log_inv(log.push(Entry::Close(label)), c),
+        wf(log.push(Entry::Close(label))),
+        fully_closed(log.push(Entry::Close(label))),
+        replay(log.push(Entry::Close(label))) == replay(log),
+        seg_trigger(log.push(Entry::Close(label))) == seg_trigger(log),
+{ crate::protocol::ghost_log_local::lemma_seg_close::<RaftP>(log, label, c); }
+
+// ---------------------------------------------------------------
+// The log-layer entry theorem (design doc §3.3, machine form):
+// a closed, refining log IS a behavior of the atomic spec.
+// ---------------------------------------------------------------
+
+/// A behavior of the atomic spec: starts in an LInit state and steps
+/// through LNextAtomic.
+pub open spec fn is_behavior(tr: Seq<LState>, c: LConstants) -> bool { crate::protocol::ghost_log_core::is_behavior::<RaftP>(tr, c) }
+
+/// The segment boundaries of a log, in order: position 0, plus the
+/// position just after every Close.
+pub open spec fn boundaries(log: Seq<Entry>) -> Seq<int> { crate::protocol::ghost_log_core::boundaries(log) }
+
+/// The state trajectory a log induces: the replayed state at every
+/// segment boundary.
+pub open spec fn trace_of(log: Seq<Entry>) -> Seq<LState> { crate::protocol::ghost_log_core::trace_of(log) }
+
+/// Structural facts about the boundary sequence. [A14 H2] The last entry is
+/// the position after the last Close; the closed prefix may run past it,
+/// over marks only.
+pub proof fn lemma_boundaries_basic(log: Seq<Entry>)
+    ensures
+        boundaries(log).len() >= 1,
+        boundaries(log)[0] == 0,
+        boundaries(log).last() <= last_boundary(log),
+        forall|k: int| boundaries(log).last() <= k < last_boundary(log) ==> crate::protocol::ghost_log_core::is_mark(#[trigger] log[k]),
+        forall|k: int| boundaries(log).last() <= k < log.len() ==> !is_close(#[trigger] log[k]),
+        forall|k: int|
+            0 <= k < boundaries(log).len() ==> 0 <= #[trigger] boundaries(log)[k] <= log.len(),
+{
+    crate::protocol::ghost_log_core::lemma_boundaries_basic::<RaftP>(log);
+}
+
+/// [A14 H2] Every boundary position but 0 is right after a Close.
+pub proof fn lemma_boundaries_closes(log: Seq<Entry>)
+    ensures forall|k: int| 0 <= k < boundaries(log).len() ==>
+        (#[trigger] boundaries(log)[k] == 0 || (0 < boundaries(log)[k] <= log.len() && is_close(log[boundaries(log)[k] - 1]))),
+{
+    crate::protocol::ghost_log_core::lemma_boundaries_closes::<RaftP>(log);
+}
+
+/// Appending non-Close entries does not add boundaries.
+pub proof fn lemma_boundaries_no_close_ext(l1: Seq<Entry>, l2: Seq<Entry>)
+    requires
+        l1.len() <= l2.len(),
+        l2.take(l1.len() as int) == l1,
+        forall|k: int| l1.len() <= k < l2.len() ==> !is_close(#[trigger] l2[k]),
+    ensures
+        boundaries(l2) == boundaries(l1),
+{
+    crate::protocol::ghost_log_core::lemma_boundaries_no_close_ext::<RaftP>(l1, l2);
+}
+
+/// Refinement restricts to any prefix: segments are local objects.
+pub proof fn lemma_refines_restrict(log: Seq<Entry>, b: int, c: LConstants)
+    requires
+        refines(log, c),
+        0 <= b <= log.len(),
+    ensures
+        refines(log.take(b), c),
+{
+    crate::protocol::ghost_log_core::lemma_refines_restrict::<RaftP>(log, b, c);
+}
+
+/// THE ENTRY THEOREM -- the reusable half of the method, stated once,
+/// about logs only, blind to any implementation:
+///
+///     every fully closed log whose segments each refine an atomic
+///     action induces (via replay at its boundaries) a genuine behavior
+///     of the atomic spec: LInit at the start, LNextAtomic at every step.
+///
+/// The implementation-side induction (coupling + inv maintenance)
+/// delivers the premises for every reachable log; this theorem converts
+/// them into the spec-level conclusion.
+pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
+    requires
+        log_inv(log, c),
+        fully_closed(log),
+    ensures
+        is_behavior(trace_of(log), c),
+{
+    crate::protocol::ghost_log_core::theorem_log_refines::<RaftP>(log, c);
+}
+
+// ---------------------------------------------------------------
+// Non-vacuity witness: a concrete StepDown ; GrantVote run
+// ---------------------------------------------------------------
+
+/// End-to-end witness that the machinery is not vacuous, and the minimal
+/// G2 example: one incoming RequestVote closes TWO atomic actions. The
+/// log is built entry by entry the way an instrumented handler would,
+/// and `log_inv` holds at every intermediate (mid-segment) state.
+pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
+    ensures
+        exists|log: Seq<Entry>| #![auto]
+            log_inv(log, c) && last_boundary(log) == log.len()
+            && replay(log).current_term == 5int
+            && replay(log).voted_for == 9int,
+{
+    let m = LRaftMessage::RequestVote {
+        term: 5int, candidate: 9int, last_log_index: 0int, last_log_term: 0int,
+    };
+    let resp = LRaftMessage::VoteResponse {
+        term: 5int, granted: true, voter: c.my_id,
+    };
+
+    let l0 = Seq::<Entry>::empty();
+    lemma_empty_log_refines(c);
+    assert(replay(l0) == init_state());
+
+    // -- receive the message; step_down writes term and clears vote state --
+    let e1 = Entry::Recv(0int, m);
+    let l1 = l0.push(e1);
+    lemma_log_inv_push_non_close(l0, e1, c);
+    lemma_replay_push_passive(l0, e1);
+
+    let e2 = Entry::Set(LogField::CurrentTerm, LogValue::VInt(5int));
+    let l2 = l1.push(e2);
+    lemma_log_inv_push_non_close(l1, e2, c);
+    lemma_replay_push_set(l1, LogField::CurrentTerm, LogValue::VInt(5int));
+
+    let e3 = Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower));
+    let l3 = l2.push(e3);
+    lemma_log_inv_push_non_close(l2, e3, c);
+    lemma_replay_push_set(l2, LogField::Role, LogValue::VRole(LServerRole::Follower));
+
+    let e4 = Entry::Set(LogField::HasVoted, LogValue::VBool(false));
+    let l4 = l3.push(e4);
+    lemma_log_inv_push_non_close(l3, e4, c);
+    lemma_replay_push_set(l3, LogField::HasVoted, LogValue::VBool(false));
+
+    let e5 = Entry::Set(LogField::VotedFor, LogValue::VInt(0int));
+    let l5 = l4.push(e5);
+    lemma_log_inv_push_non_close(l4, e5, c);
+    lemma_replay_push_set(l4, LogField::VotedFor, LogValue::VInt(0int));
+
+    let e6 = Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+    let l6 = l5.push(e6);
+    lemma_log_inv_push_non_close(l5, e6, c);
+    lemma_replay_push_set(l5, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
+
+    // -- close the StepDown segment --
+    let s_mid = replay(l6);
+    assert(s_mid.current_term == 5int);
+    assert(last_boundary(l6) == 0);
+    assert(l6.take(0) =~= Seq::<Entry>::empty());
+    assert(replay(l6.take(0)) == init_state());
+    assert(sends_between(l6, 0, 6) == Seq::<LRaftMessage>::empty()) by {
+        lemma_sends_between_push_non_send(l5, e6, 0);
+        lemma_sends_between_push_non_send(l4, e5, 0);
+        lemma_sends_between_push_non_send(l3, e4, 0);
+        lemma_sends_between_push_non_send(l2, e3, 0);
+        lemma_sends_between_push_non_send(l1, e2, 0);
+        lemma_sends_between_push_non_send(l0, e1, 0);
+    }
+    let step_down = ActionLabel::StepDown { new_term: 5int };
+    assert(LStepDown(init_state(), s_mid, c, 5int, Seq::<LRaftMessage>::empty()));
+    lemma_log_inv_push_close(l6, step_down, c);
+    let l7 = l6.push(Entry::Close(step_down));
+    lemma_replay_push_passive(l6, Entry::Close(step_down));
+
+    // -- grant the vote --
+    let e8 = Entry::Set(LogField::HasVoted, LogValue::VBool(true));
+    let l8 = l7.push(e8);
+    lemma_log_inv_push_non_close(l7, e8, c);
+    lemma_replay_push_set(l7, LogField::HasVoted, LogValue::VBool(true));
+
+    let e9 = Entry::Set(LogField::VotedFor, LogValue::VInt(9int));
+    let l9 = l8.push(e9);
+    lemma_log_inv_push_non_close(l8, e9, c);
+    lemma_replay_push_set(l8, LogField::VotedFor, LogValue::VInt(9int));
+
+    let e10 = Entry::Send(0int, resp);
+    let l10 = l9.push(e10);
+    lemma_log_inv_push_non_close(l9, e10, c);
+    lemma_replay_push_passive(l9, e10);
+
+    // -- close the GrantVote segment --
+    let s_final = replay(l10);
+    assert(last_boundary(l10) == 7);
+    assert(l10.take(7) =~= l7);
+    assert(replay(l10.take(7)) == s_mid);
+    assert(sends_between(l10, 7, 10) == seq![resp]) by {
+        lemma_sends_between_push_send(l9, 0int, resp, 7);
+        lemma_sends_between_push_non_send(l8, e9, 7);
+        lemma_sends_between_push_non_send(l7, e8, 7);
+        assert(sends_between(l7, 7, 7) == Seq::<LRaftMessage>::empty());
+        assert(Seq::<LRaftMessage>::empty().push(resp) =~= seq![resp]);
+    }
+    let grant = ActionLabel::GrantVote {
+        candidate_term: 5int,
+        candidate_last_log_term: 0int,
+        candidate_last_log_index: 0int,
+        candidate_id: 9int,
+    };
+    assert(LGrantVote(s_mid, s_final, c, 5int, 0int, 0int, 9int, seq![resp]));
+    lemma_log_inv_push_close(l10, grant, c);
+    let l11 = l10.push(Entry::Close(grant));
+    lemma_replay_push_passive(l10, Entry::Close(grant));
+
+    assert(log_inv(l11, c) && last_boundary(l11) == l11.len()
+        && replay(l11).current_term == 5int && replay(l11).voted_for == 9int);
+}
+
+
+// ---------------------------------------------------------------
+// Contract ③ (A4): routing. Where a segment's sends may go, so that the
+// per-node log determines the distributed model's packets. A response
+// goes back to the group's sender; a leader-driven push goes to its
+// follower; the broadcast actions (Timeout) and the spontaneous ones
+// place no constraint.
+// ---------------------------------------------------------------
+
+/// The destinations the action `label`, triggered by `trigger`, admits.
+pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) -> bool {
+    match label {
+        ActionLabel::SendAppendEntries { follower, .. } => dst == follower,
+        ActionLabel::Timeout => true,
+        ActionLabel::ShareCommit { .. } => true, // a broadcast, like Timeout
+        ActionLabel::ClientRequest { .. } => true,
+        ActionLabel::AdvanceCommitIndex { .. } => true,
+        ActionLabel::BecomeLeader => true,
+        ActionLabel::StepAside => true,
+        // [A8] a probe goes to its follower; a read's answers go to the
+        // followers that forwarded the reads (not to the echoing peer): the
+        // composition routes a ReadIndexResp by the origin the message names
+        // (ghost_log_compose `pkt_dst`), so the certificate pins nothing here
+        ActionLabel::ReadRequest { .. } => true,
+        ActionLabel::ReadRecvAck { .. } => true,
+        ActionLabel::ReadAnswer { .. } => true,
+        // [A9] no sends
+        ActionLabel::LoadConfig => true,
+        ActionLabel::ProposeConfChange { .. } => true,
+        ActionLabel::ApplyConfChange { .. } => true,
+        // [A10] a snapshot goes to its follower; the install's reply to the sender (default)
+        ActionLabel::SendSnapshot { follower, .. } => dst == follower,
+        _ => match trigger {
+            Option::Some(Entry::Recv(src, _)) => dst == src,
+            _ => false,
+        },
+    }
+}
+
+/// The sends of one closed segment `(i, j)` are routed by its label.
+pub open spec fn segment_routed(log: Seq<Entry>, i: int, j: int) -> bool { crate::protocol::ghost_log_local::segment_routed::<RaftP>(log, i, j) }
+
+/// Every closed segment is routed.
+pub open spec fn routed(log: Seq<Entry>) -> bool { crate::protocol::ghost_log_local::routed::<RaftP>(log) }
+
+/// What a close owes for routing: the open segment's sends go where the
+/// label says.
+pub open spec fn seg_dsts_ok(log: Seq<Entry>, label: ActionLabel) -> bool { crate::protocol::ghost_log_local::seg_dsts_ok::<RaftP>(log, label) }
+
+/// A range with no sends has no `Send` entries.
+pub proof fn lemma_no_send_entries(log: Seq<Entry>, lo: int, hi: int)
+    requires sends_between(log, lo, hi).len() == 0,
+    ensures forall|t: int| lo <= t < hi ==> !((#[trigger] log[t]) is Send),
+{ crate::protocol::ghost_log_local::lemma_no_send_entries::<RaftP>(log, lo, hi); }
+
+/// A non-Close push leaves the frontier of the closed prefix where it was.
+pub proof fn lemma_last_boundary_push_non_close(log: Seq<Entry>, e: Entry)
+    requires !is_close(e), !(crate::protocol::ghost_log_core::is_mark(e)), // [A14 H2]
+    ensures last_boundary(log.push(e)) == last_boundary(log),
+{
+    crate::protocol::ghost_log_core::lemma_last_boundary_push_non_close::<RaftP>(log, e);
+}
+
+pub proof fn lemma_routed_empty()
+    ensures routed(Seq::<Entry>::empty()),
+{ crate::protocol::ghost_log_local::lemma_routed_empty::<RaftP>(); }
+
+/// A non-Close push touches no closed segment.
+pub proof fn lemma_routed_push_non_close(log: Seq<Entry>, e: Entry)
+    requires routed(log), !is_close(e),
+    ensures routed(log.push(e)),
+{ crate::protocol::ghost_log_local::lemma_routed_push_non_close::<RaftP>(log, e); }
+
+/// A Close routes its own segment; older segments are untouched.
+pub proof fn lemma_routed_push_close(log: Seq<Entry>, label: ActionLabel)
+    requires routed(log), seg_dsts_ok(log, label),
+    ensures routed(log.push(Entry::Close(label))),
+{ crate::protocol::ghost_log_local::lemma_routed_push_close::<RaftP>(log, label); }
+
+// ---------------------------------------------------------------
+// [A14 T3] The ghost operations in proof form (`ghost_log_local`'s group
+// lemmas at Raft): for a node whose log is written in ghost code (Mako).
+// ---------------------------------------------------------------
+
+/// What a group operation keeps: `log_inv`, `wf` and `routed`.
+pub open spec fn group_ok(log: Seq<Entry>, c: LConstants) -> bool { crate::protocol::ghost_log_local::group_ok::<RaftP>(log, c) }
+
+/// Every send of the open segment goes to `d`.
+pub open spec fn seg_sends_to(log: Seq<Entry>, d: int) -> bool { crate::protocol::ghost_log_local::seg_sends_to::<RaftP>(log, d) }
+
+/// Open a group at a boundary with the opener `e` (a receipt or a tick).
+pub proof fn lemma_group_open(log: Seq<Entry>, e: Entry, c: LConstants)
+    requires group_ok(log, c), fully_closed(log), is_opener(e),
+    ensures
+        group_ok(log.push(e), c),
+        replay(log.push(e)) == replay(log),
+        seg_state(log.push(e)) == replay(log),
+        seg_sends(log.push(e)) == Seq::<LRaftMessage>::empty(),
+        seg_trigger(log.push(e)) == Option::Some(e),
+        forall|d: int| seg_sends_to(log.push(e), d),
+{ crate::protocol::ghost_log_local::lemma_group_open::<RaftP>(log, e, c); }
+
+/// Record a write to a field the spec tracks.
+pub proof fn lemma_group_set(log: Seq<Entry>, f: LogField, v: LogValue, c: LConstants)
+    requires group_ok(log, c),
+    ensures
+        group_ok(log.push(Entry::Set(f, v)), c),
+        replay(log.push(Entry::Set(f, v))) == apply_set(replay(log), f, v),
+        seg_state(log.push(Entry::Set(f, v))) == seg_state(log),
+        seg_sends(log.push(Entry::Set(f, v))) == seg_sends(log),
+        seg_trigger(log.push(Entry::Set(f, v))) == seg_trigger(log),
+        forall|d: int| #[trigger] seg_sends_to(log, d) ==> seg_sends_to(log.push(Entry::Set(f, v)), d),
+{ crate::protocol::ghost_log_local::lemma_group_set::<RaftP>(log, f, v, c); }
+
+/// Record a message sent to `dst`.
+pub proof fn lemma_group_send(log: Seq<Entry>, dst: int, m: LRaftMessage, c: LConstants)
+    requires group_ok(log, c),
+    ensures
+        group_ok(log.push(Entry::Send(dst, m)), c),
+        replay(log.push(Entry::Send(dst, m))) == replay(log),
+        seg_state(log.push(Entry::Send(dst, m))) == seg_state(log),
+        seg_sends(log.push(Entry::Send(dst, m))) == seg_sends(log).push(m),
+        seg_trigger(log.push(Entry::Send(dst, m))) == seg_trigger(log),
+        seg_sends_to(log, dst) ==> seg_sends_to(log.push(Entry::Send(dst, m)), dst),
+{ crate::protocol::ghost_log_local::lemma_group_send::<RaftP>(log, dst, m, c); }
+
+/// Close the open segment as one atomic action; its sends go nowhere or all
+/// to the one admitted destination `d`.
+pub proof fn lemma_group_close(log: Seq<Entry>, label: ActionLabel, d: int, c: LConstants)
+    requires
+        group_ok(log, c),
+        action_holds(label, seg_state(log), replay(log), c, seg_sends(log)),
+        label_compatible(label, seg_trigger(log)),
+        seg_sends(log) == Seq::<LRaftMessage>::empty()
+            || (seg_sends_to(log, d) && dst_ok(label, seg_trigger(log), d)),
+    ensures
+        group_ok(log.push(Entry::Close(label)), c),
+        fully_closed(log.push(Entry::Close(label))),
+        replay(log.push(Entry::Close(label))) == replay(log),
+        seg_trigger(log.push(Entry::Close(label))) == seg_trigger(log),
+        seg_state(log.push(Entry::Close(label))) == replay(log),
+        seg_sends(log.push(Entry::Close(label))) == Seq::<LRaftMessage>::empty(),
+        forall|d2: int| seg_sends_to(log.push(Entry::Close(label)), d2),
+{ crate::protocol::ghost_log_local::lemma_group_close::<RaftP>(log, label, d, c); }
+
+// ---------------------------------------------------------------
+// [A11] Growth of a log: what the persistence frontier relies on
+// ---------------------------------------------------------------
+
+/// The log only grows: `post` extends `pre`. [A14 T1] The core's.
+pub open spec fn log_grows(pre: Seq<Entry>, post: Seq<Entry>) -> bool { crate::protocol::ghost_log_core::log_grows(pre, post) }
+
+pub proof fn lemma_log_grows_trans(a: Seq<Entry>, b: Seq<Entry>, c: Seq<Entry>)
+    requires log_grows(a, b), log_grows(b, c),
+    ensures log_grows(a, c),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_trans::<RaftP>(a, b, c);
+}
+
+pub proof fn lemma_log_grows_push(a: Seq<Entry>, e: Entry)
+    ensures log_grows(a, a.push(e)),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_push::<RaftP>(a, e);
+}
+
+pub proof fn lemma_log_grows_keeps(a: Seq<Entry>, b: Seq<Entry>, k: int)
+    requires log_grows(a, b), 0 <= k < a.len(),
+    ensures b[k] == a[k],
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_keeps::<RaftP>(a, b, k);
+}
+
+pub proof fn lemma_log_grows_refl(a: Seq<Entry>)
+    ensures log_grows(a, a),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_refl::<RaftP>(a);
+}
+
+/// [A11] A push keeps every prefix (the automatic form: what lets `inv`'s
+/// certificates survive the ghost helpers without a word in each).
+pub broadcast proof fn lemma_log_grows_push_auto(a: Seq<Entry>, l: Seq<Entry>, e: Entry)
+    requires log_grows(a, l),
+    ensures #[trigger] log_grows(a, l.push(e)),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_push::<RaftP>(l, e);
+    crate::protocol::ghost_log_core::lemma_log_grows_trans::<RaftP>(a, l, l.push(e));
+}
+
+/// [A19] A log grows from itself (the automatic form: a path of a step that records nothing).
+pub broadcast proof fn lemma_log_grows_refl_auto(a: Seq<Entry>)
+    ensures #[trigger] log_grows(a, a),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_refl::<RaftP>(a);
+}
+
+/// [A19] Growth composes (the automatic form): what lets a step's contract chain the growth its callees
+/// promise, `H ⪯ H'` of the step template (`raw_node.rs`, `step_contract!`).
+pub broadcast proof fn lemma_log_grows_trans_auto(a: Seq<Entry>, b: Seq<Entry>, c: Seq<Entry>)
+    requires log_grows(a, b), log_grows(b, c),
+    ensures #![trigger log_grows(a, b), log_grows(b, c)] log_grows(a, c),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_trans::<RaftP>(a, b, c);
+}
+
+/// [A19] A log with a dangling opener grew from the log under it (the automatic form: what a handler that may
+/// drop its caller's opener states its growth from).
+pub broadcast proof fn lemma_log_grows_dangling(l: Seq<Entry>, l0: Seq<Entry>)
+    requires dangling_opener(l, l0),
+    ensures #![trigger dangling_opener(l, l0)] log_grows(l0, l),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_push::<RaftP>(l0, l.last());
+}
+
+/// [A19] The log-growth rules a step's contract is proved with: the growth its callees promise, chained.
+pub broadcast group group_log_grows {
+    lemma_log_grows_refl_auto,
+    lemma_log_grows_trans_auto,
+    lemma_log_grows_dangling,
+}
+
+/// [A19] And a push grows the log: for the ghost operations that write the log themselves (`coupling.rs`). Kept out
+/// of the group above: chained back along a long log's pushes it costs the large handlers their rlimit.
+pub broadcast group group_log_grows_push {
+    group_log_grows,
+    lemma_log_grows_push_auto,
+}
+
+/// A log ending in a dangling opener on top of `l0`: the shape a handler
+/// leaves when it opened a group for a message and then did nothing. [A14 T1] The core's.
+pub open spec fn dangling_opener(log: Seq<Entry>, l0: Seq<Entry>) -> bool { crate::protocol::ghost_log_core::dangling_opener(log, l0) }
+
+/// [A11] A `Close` at `k` puts the last boundary past it.
+pub proof fn lemma_last_boundary_ge_close(l: Seq<Entry>, k: int)
+    requires 0 <= k < l.len(), is_close(l[k]),
+    ensures last_boundary(l) >= k + 1,
+{
+    crate::protocol::ghost_log_core::lemma_last_boundary_ge_close::<RaftP>(l, k);
+}
+
+/// [A11] A fully closed prefix ends at or below the last boundary: what an open
+/// group's rollback (`settle`) and the accept rewrite leave untouched.
+pub proof fn lemma_closed_prefix_le_last_boundary(f: Seq<Entry>, l: Seq<Entry>)
+    requires fully_closed(f), log_grows(f, l),
+    ensures f.len() <= last_boundary(l),
+{
+    crate::protocol::ghost_log_core::lemma_closed_prefix_le_last_boundary::<RaftP>(f, l);
+}
+
+/// [A11] Rolling a dangling opener back keeps a fully closed prefix.
+pub proof fn lemma_log_grows_drop_opener(f: Seq<Entry>, l0: Seq<Entry>, l: Seq<Entry>)
+    requires fully_closed(f), log_grows(f, l), dangling_opener(l, l0),
+    ensures log_grows(f, l0),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_drop_opener::<RaftP>(f, l0, l);
+}
+
+} // verus!

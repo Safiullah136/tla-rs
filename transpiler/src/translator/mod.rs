@@ -761,7 +761,11 @@ impl ProofNeeds {
                                 element,
                                 field_name,
                             });
-                        } else if method == "push" {
+                        } else if method == "push" && !Self::expr_has_nested_clone(&args[0]) {
+                            // A pushed element that clones a non-Copy value (a struct
+                            // literal with a `.clone()` field) is only view-equal to any
+                            // reconstruction of it, so its commute lemma is emitted at the
+                            // push site, on the element as it sits in the vector.
                             self.push_sites.push(PushSite {
                                 source_view: format!("{}@", source),
                                 element,
@@ -791,7 +795,33 @@ impl ProofNeeds {
 
     /// Extract field source from a reference expression.
     /// Given `Unary("&", Field(Var("s"), "pending_sent"))`, returns `"s.pending_sent"`.
-    fn extract_field_source(expr: &ExecExpr) -> Option<String> {
+    /// Whether `expr` contains a `.clone()` below its top level (the top-level
+    /// `Clone(Var)` of a push argument is rewritten to `*var` by
+    /// `deref_mutation_args`; a nested one, such as a struct-literal field, stays a
+    /// clone and yields a value that is only view-equal to the original).
+    pub(crate) fn expr_has_nested_clone(expr: &ExecExpr) -> bool {
+        fn go(e: &ExecExpr) -> bool {
+            match e {
+                ExecExpr::Clone(_) => true,
+                ExecExpr::Unary { expr, .. } => go(expr),
+                ExecExpr::Cast(inner, _) => go(inner),
+                ExecExpr::Field(base, _) => go(base),
+                ExecExpr::Struct { fields, .. } | ExecExpr::StructUpdate { fields, .. } => {
+                    fields.iter().any(|(_, v)| go(v))
+                }
+                ExecExpr::Tuple(items) | ExecExpr::VecLit(items) => items.iter().any(go),
+                ExecExpr::Call { args, .. } => args.iter().any(go),
+                ExecExpr::MethodCall { receiver, args, .. } => go(receiver) || args.iter().any(go),
+                _ => false,
+            }
+        }
+        match expr {
+            ExecExpr::Clone(_) => false,
+            _ => go(expr),
+        }
+    }
+
+    pub(crate) fn extract_field_source(expr: &ExecExpr) -> Option<String> {
         match expr {
             ExecExpr::Unary { op, expr } if op == "&" || op == "*" => {
                 Self::extract_field_source(expr)
@@ -971,15 +1001,26 @@ impl ProofNeeds {
         // is for message tuples in branches, not for struct fields. Inline branch proofs
         // handle the empty message vec case separately.
         if self.has_empty_vec && !self.has_delegating_call_in_conditional {
-            let func_name = if let Some(field) = first_field {
-                format!("lemma_empty_{}_map", field)
+            if struct_vec_fields.is_empty() {
+                stmts.push(ExecExpr::Call {
+                    func: "lemma_empty_seq_map".to_string(),
+                    args: vec![],
+                });
             } else {
-                "lemma_empty_seq_map".to_string()
-            };
-            stmts.push(ExecExpr::Call {
-                func: func_name,
-                args: vec![],
-            });
+                // One call per struct-vec field, in name order: with several
+                // such fields of DIFFERENT element types (Raft: `log` of
+                // CLogEntry and `pending_reads` of CReadReq since A8) each
+                // field's empty literal needs its own lemma, and the calls are
+                // free where the field is not set.
+                let mut fields: Vec<&String> = struct_vec_fields.keys().collect();
+                fields.sort();
+                for field in fields {
+                    stmts.push(ExecExpr::Call {
+                        func: format!("lemma_empty_{}_map", field),
+                        args: vec![],
+                    });
+                }
+            }
         }
 
         // Emit per-call push-map-commute invocations with specific arguments.
@@ -2927,10 +2968,16 @@ impl Translator {
     /// requires properties of `s.field`.
     ///
     /// Generates: `proof { assert(s_mid@.field =~= s@.field); }`
-    /// for each field mentioned in `extra_requires` of any called function.
+    /// for each field mentioned in `extra_requires` of any called function, or of the
+    /// enclosing function itself (`own_requires`): a bound the caller assumes of
+    /// `s.field` reaches the delegated call only through the helper's result, and the
+    /// callee's preconditions need not name the field (`CHandleAppendResponse` asks
+    /// for `*new_match_index < u64::MAX`, which follows from the caller's bound on
+    /// `s.log` once `s_mid` is known to keep the log).
     fn inject_helper_preserves_proofs(
         body: ExecExpr,
         extra_requires: &HashMap<String, Vec<String>>,
+        own_requires: &[String],
     ) -> ExecExpr {
         // Find Let bindings of helper calls: let s_mid = Chelper(s, ...)
         // Then scan for Call expressions that use s_mid and have extra_requires mentioning s.field
@@ -2938,7 +2985,7 @@ impl Translator {
         if helper_bindings.is_empty() {
             return body;
         }
-        Self::inject_preserves_in_branches(body, &helper_bindings, extra_requires)
+        Self::inject_preserves_in_branches(body, &helper_bindings, extra_requires, own_requires)
     }
 
     /// Find let bindings of the form `let var = Chelper(input, ...)` in the top-level block.
@@ -2981,6 +3028,7 @@ impl Translator {
         expr: ExecExpr,
         helper_bindings: &[(String, String)],
         extra_requires: &HashMap<String, Vec<String>>,
+        own_requires: &[String],
     ) -> ExecExpr {
         match expr {
             ExecExpr::If {
@@ -2993,20 +3041,26 @@ impl Translator {
                     *then_branch,
                     helper_bindings,
                     extra_requires,
+                    own_requires,
                 )),
                 else_branch: else_branch.map(|eb| {
                     Box::new(Self::inject_preserves_in_branches(
                         *eb,
                         helper_bindings,
                         extra_requires,
+                        own_requires,
                     ))
                 }),
             },
             ExecExpr::Block(stmts) => {
                 let mut new_stmts = Vec::new();
                 for stmt in stmts {
-                    let stmt =
-                        Self::inject_preserves_in_branches(stmt, helper_bindings, extra_requires);
+                    let stmt = Self::inject_preserves_in_branches(
+                        stmt,
+                        helper_bindings,
+                        extra_requires,
+                        own_requires,
+                    );
                     new_stmts.push(stmt);
                 }
                 ExecExpr::Block(new_stmts)
@@ -3031,10 +3085,25 @@ impl Translator {
                     if let Some((_, original_input)) =
                         helper_bindings.iter().find(|(bound, _)| bound == &arg_name)
                     {
-                        // Check if the callee has extra_requires mentioning fields
-                        if let Some(requires) = extra_requires.get(&callee_name) {
+                        // Check if the callee, or the enclosing function, has
+                        // extra_requires mentioning fields
+                        let callee_requires = extra_requires
+                            .get(&callee_name)
+                            .map(|v| v.as_slice())
+                            .unwrap_or(&[]);
+                        {
                             let mut proof_stmts = Vec::new();
-                            for req in requires {
+                            let own_first = if callee_requires
+                                .iter()
+                                .any(|req| req.contains(&format!("{}.log", original_input)))
+                            {
+                                None
+                            } else {
+                                own_requires
+                                    .iter()
+                                    .find(|req| req.contains(&format!("{}.log", original_input)))
+                            };
+                            for req in callee_requires.iter().chain(own_first) {
                                 // Extract field names from requires like "s.log@.len() < u64::MAX as int"
                                 // Look for patterns: original_input.field
                                 let field_pattern = format!("{}.log", original_input);
@@ -3840,6 +3909,7 @@ impl Translator {
                 // This field is `receiver.insert(val)`, `receiver.remove(val)`, or `receiver.push(val)`
                 // Generate: let mut __fname = <clone>(receiver); __fname.method(args);
                 let tmp_name = format!("__{}", fname);
+                let recv_source = ProofNeeds::extract_field_source(&recv);
 
                 // Clone the receiver based on field type:
                 // - struct_vec_fields (push): use clone_<field>(&recv)
@@ -3889,11 +3959,21 @@ impl Translator {
                 let needs_deref = method == "insert" || method == "push";
                 let deref_args: Vec<ExecExpr> = self.deref_mutation_args(args, ctx, needs_deref);
 
+                let inline_proof = self.inline_push_commute(
+                    &fname,
+                    recv_source.as_deref(),
+                    &tmp_name,
+                    &method,
+                    &deref_args,
+                );
                 pre_stmts.push(ExecExpr::MethodCall {
                     receiver: Box::new(ExecExpr::Var(tmp_name.clone())),
                     method,
                     args: deref_args,
                 });
+                if let Some(pb) = inline_proof {
+                    pre_stmts.push(pb);
+                }
 
                 new_fields.push((fname, ExecExpr::Var(tmp_name)));
             } else if let Some((cond, recv, method, args)) =
@@ -3902,6 +3982,7 @@ impl Translator {
                 // Conditional mutation: if cond { receiver.insert(val) } else { receiver }
                 // Generate: let mut __fname = clone(receiver); if cond { __fname.insert(*val); }
                 let tmp_name = format!("__{}", fname);
+                let recv_source = ProofNeeds::extract_field_source(&recv);
 
                 let clone_call = if self.is_struct_vec_field(&fname) {
                     if is_arc_field {
@@ -3936,10 +4017,21 @@ impl Translator {
                 let deref_args = self.deref_mutation_args(args, ctx, needs_deref);
 
                 // Wrap mutation in conditional
+                let inline_proof = self.inline_push_commute(
+                    &fname,
+                    recv_source.as_deref(),
+                    &tmp_name,
+                    &method,
+                    &deref_args,
+                );
                 let mutation_stmt = ExecExpr::MethodCall {
                     receiver: Box::new(ExecExpr::Var(tmp_name.clone())),
                     method,
                     args: deref_args,
+                };
+                let mutation_stmt = match inline_proof {
+                    Some(pb) => ExecExpr::Block(vec![mutation_stmt, pb]),
+                    None => mutation_stmt,
                 };
                 // Verus doesn't support `is` in exec mode, so use match for variant checks
                 if let ExecExpr::IsVariant {
@@ -4245,6 +4337,39 @@ impl Translator {
     fn is_vec_field(&self, field_name: &str) -> bool {
         self.config.vec_fields.contains(field_name)
             || self.config.hashmap_index_fields.contains(field_name)
+    }
+
+    /// The push-commute lemma for a push whose element carries a nested clone: a
+    /// proof block to place right after `tmp.push(element)`, instantiated with the
+    /// element as it now sits in the vector (`tmp@.last()`), which is the value the
+    /// postcondition is about. Returns None when the final proof block can instantiate
+    /// the lemma from the element expression itself.
+    fn inline_push_commute(
+        &self,
+        fname: &str,
+        source: Option<&str>,
+        tmp_name: &str,
+        method: &str,
+        args: &[ExecExpr],
+    ) -> Option<ExecExpr> {
+        if method != "push" || args.len() != 1 || !ProofNeeds::expr_has_nested_clone(&args[0]) {
+            return None;
+        }
+        let source = source?;
+        let func = if self.is_struct_vec_field(fname) {
+            format!("lemma_{}_push_map_commute", fname)
+        } else {
+            "lemma_seq_push_map_commute".to_string()
+        };
+        Some(ExecExpr::ProofBlock {
+            stmts: vec![ExecExpr::Call {
+                func,
+                args: vec![
+                    ExecExpr::Var(format!("{}@", source)),
+                    ExecExpr::Var(format!("{}@.last()", tmp_name)),
+                ],
+            }],
+        })
     }
 
     /// Check if a field is a struct-typed Vec requiring `clone_<field>()` wrapper.
@@ -7173,7 +7298,7 @@ impl Translator {
         let body = Self::strip_double_ref_on_inputs(body, &ctx);
 
         // If generate_proofs is enabled, analyze the body and append proof blocks
-        let body = self.maybe_append_proof_block(body, &return_type);
+        let body = self.maybe_append_proof_block_in(body, &return_type, Some(&exec_name));
 
         // When assume_postconditions is enabled, use targeted proof reduction where possible.
         // Otherwise keep the existing trusted fallback.
@@ -7251,7 +7376,7 @@ impl Translator {
         let body = Self::strip_double_ref_on_inputs(body, &ctx);
 
         // If generate_proofs is enabled, analyze the body and append proof blocks
-        let body = self.maybe_append_proof_block(body, &return_type);
+        let body = self.maybe_append_proof_block_in(body, &return_type, Some(&exec_name));
 
         // For string-constant helpers (e.g., Follower == "follower"),
         // the ensures clause may be hard to verify automatically.
@@ -7364,7 +7489,20 @@ impl Translator {
     ///   `StructExpr { ... }`
     /// into:
     ///   `Block [ Let { result = StructExpr }, ProofBlock { lemma_calls }, Var(result) ]`
+    #[cfg(test)]
     fn maybe_append_proof_block(&self, body: ExecExpr, return_type: &ExecType) -> ExecExpr {
+        self.maybe_append_proof_block_in(body, return_type, None)
+    }
+
+    /// `maybe_append_proof_block` for the body of the function named `fn_name`
+    /// (its exec name), whose own `extra_requires` then take part in the
+    /// field-preservation proofs.
+    fn maybe_append_proof_block_in(
+        &self,
+        body: ExecExpr,
+        return_type: &ExecType,
+        fn_name: Option<&str>,
+    ) -> ExecExpr {
         if !self.config.generate_proofs {
             return body;
         }
@@ -7428,7 +7566,11 @@ impl Translator {
         // result (e.g., s_mid from Cstep_down_if_needed) is passed to a delegated
         // call whose extra_requires reference fields of the original input.
         let body = if needs.has_delegating_call_in_conditional {
-            Self::inject_helper_preserves_proofs(body, &self.config.extra_requires)
+            let own_requires = fn_name
+                .and_then(|name| self.config.extra_requires.get(name))
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            Self::inject_helper_preserves_proofs(body, &self.config.extra_requires, own_requires)
         } else {
             body
         };
@@ -9137,6 +9279,20 @@ impl Translator {
                         }
                     }
                 }
+                // `s_ == LState { f: expr, .. }`: the same, field by field.
+                if let Expr::Ident(name) = lhs.as_ref() {
+                    if ctx.is_output(name) {
+                        if let Expr::Struct { fields, .. } = rhs.as_ref() {
+                            for (_, fexpr) in fields {
+                                if let Some(guard) = self.detect_overflow_guard(fexpr, ctx) {
+                                    if !guards.contains(&guard) {
+                                        guards.push(guard);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -9607,6 +9763,10 @@ impl Translator {
             Expr::Ident(name) => {
                 if scalar_params.contains(name) {
                     format!("*{} as int", name)
+                } else if view_params.contains(name) {
+                    // A struct/enum-typed parameter compared as a whole (e.g. an
+                    // entry's `LConfChange`): its view.
+                    format!("{}@", name)
                 } else {
                     name.clone()
                 }
@@ -9781,6 +9941,11 @@ impl Translator {
             Expr::Ident(name) if scalar_params.contains(name) => {
                 // Scalar input param (int/nat → &u64): dereference
                 format!("*{}", name)
+            }
+            Expr::Ident(name) if view_params.contains(name) => {
+                // A struct/enum-typed input param used as a whole in a
+                // spec-level comparison (e.g. an entry's `LConfChange`): its view.
+                format!("{}@", name)
             }
             // Index expressions: lift base to spec level
             Expr::Index(base, idx) => {
@@ -13225,9 +13390,30 @@ impl Translator {
                         }
                     }
                 }
-                // Check for s_ == s (full copy)
                 if let Expr::Ident(name) = lhs.as_ref() {
                     if ctx.is_output(name) {
+                        // `s_ == LState { f1: e1, ..., fk: ek }`: the whole post-state
+                        // as one literal (the atomic Raft actions since the 2026-09
+                        // spec cleanup). Read as per-field assignments, so that Arc
+                        // wrapping, set-mutation hoisting and the overflow guards apply
+                        // exactly as for `s_.f == e` conjuncts. A literal with a
+                        // self-referential field (`f: s_.f`) keeps the old path.
+                        if let Expr::Struct { fields, .. } = rhs.as_ref() {
+                            let self_ref = fields.iter().any(|(f, e)| {
+                                matches!(e, Expr::Field(b, fname)
+                                    if fname == f && matches!(b.as_ref(), Expr::Ident(n) if n == name))
+                            });
+                            if !self_ref {
+                                for (f, e) in fields {
+                                    field_assignments
+                                        .entry(name.clone())
+                                        .or_default()
+                                        .push((f.clone(), e.clone()));
+                                }
+                                continue;
+                            }
+                        }
+                        // s_ == s (full copy) or a struct literal with self-references
                         other_exprs.push(expr.clone());
                         continue;
                     }
@@ -14314,12 +14500,17 @@ impl Translator {
                     .collect();
                 // Use translate_path to handle both struct names and enum variant paths
                 // e.g., RslMessage::RslMessage1a -> CMessage::CMessage1a
-                // Always append `..` to allow partial field binding (e.g., VoteResponse { term, granted, voter, .. })
-                format!(
-                    "{} {{ {}, .. }}",
-                    self.translate_path(name),
-                    field_strs.join(", ")
-                )
+                // Always append `..` to allow partial field binding (e.g., VoteResponse { term, granted, voter, .. });
+                // a pattern binding no field (`Variant { .. }`) must not emit a leading comma.
+                if field_strs.is_empty() {
+                    format!("{} {{ .. }}", self.translate_path(name))
+                } else {
+                    format!(
+                        "{} {{ {}, .. }}",
+                        self.translate_path(name),
+                        field_strs.join(", ")
+                    )
+                }
             }
             crate::ast::Pattern::Variant { name, fields } => {
                 // Use translate_path to handle full enum variant paths
@@ -26139,6 +26330,60 @@ mod tests {
         assert_eq!(needs.push_sites.len(), 1);
         assert_eq!(needs.push_sites[0].source_view, "s.log@");
         assert_eq!(needs.push_sites[0].element, "entry");
+    }
+
+    #[test]
+    fn test_scan_block_skips_push_with_nested_clone() {
+        // A pushed struct literal with a `.clone()` field (a non-Copy field since
+        // A9-2's `CConfChange::EnterJoint` carries sets) is only view-equal to any
+        // reconstruction, so its commute lemma is emitted at the push site and the
+        // final proof block must not instantiate it from the element expression.
+        let entry = ExecExpr::Struct {
+            name: "CLogEntry".to_string(),
+            fields: vec![
+                (
+                    "term".to_string(),
+                    ExecExpr::Unary {
+                        op: "*".to_string(),
+                        expr: Box::new(ExecExpr::Var("ae_term".to_string())),
+                    },
+                ),
+                (
+                    "change".to_string(),
+                    ExecExpr::Clone(Box::new(ExecExpr::Var("ae_change".to_string()))),
+                ),
+            ],
+        };
+        assert!(ProofNeeds::expr_has_nested_clone(&entry));
+        // a top-level clone is rewritten to `*var` by deref_mutation_args, not nested
+        assert!(!ProofNeeds::expr_has_nested_clone(&ExecExpr::Clone(
+            Box::new(ExecExpr::Var("v".to_string()))
+        )));
+
+        let stmts = vec![
+            ExecExpr::Let {
+                pattern: "mut __log".to_string(),
+                ty: None,
+                value: Box::new(ExecExpr::Call {
+                    func: "clone_log_inner".to_string(),
+                    args: vec![ExecExpr::Unary {
+                        op: "&".to_string(),
+                        expr: Box::new(ExecExpr::Field(
+                            Box::new(ExecExpr::Var("s".to_string())),
+                            "log".to_string(),
+                        )),
+                    }],
+                }),
+            },
+            ExecExpr::MethodCall {
+                receiver: Box::new(ExecExpr::Var("__log".to_string())),
+                method: "push".to_string(),
+                args: vec![entry],
+            },
+        ];
+        let mut needs = ProofNeeds::default();
+        needs.scan_block_for_mutation_sites(&stmts);
+        assert!(needs.push_sites.is_empty());
     }
 
     #[test]

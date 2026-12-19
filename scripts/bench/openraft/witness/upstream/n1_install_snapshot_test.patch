@@ -1,0 +1,73 @@
+--- a/openraft/src/engine/handler/following_handler/install_snapshot_test.rs
++++ b/openraft/src/engine/handler/following_handler/install_snapshot_test.rs
+@@ -526,3 +526,70 @@
+         snapshot: (),
+     });
+ }
++
++#[test]
++fn test_install_snapshot_beyond_higher_term_uncommitted_tail() -> anyhow::Result<()> {
++    // Five voters, 0 to 4; this node is 0. A run like Figure 8 of the Raft paper:
++    // - Node 1 leads term 4. Entries through (4,1,9) commit. Node 1 then appends (4,1,10) to (4,1,2000)
++    //   and replicates them to node 3 only.
++    // - Node 2 wins term 5 with the votes of nodes 0, 2 and 4, appends (5,2,10), sends it to node 0
++    //   only, and is deposed. Node 0 is then cut off.
++    // - Node 3 wins term 6 with the votes of nodes 1, 3 and 4, and commits term 4's entries with an
++    //   entry of its own, (6,3,2001).
++    // - Node 4 receives the entries in chunks. Each request carries the commit (6,3,2001); a follower
++    //   commits the smaller of that and its last entry, so node 4 applies through (4,1,2000) and builds
++    //   a snapshot there before it receives (6,3,2001).
++    // - Node 4 leads term 7 and purges its log up to the snapshot, less `max_in_snapshot_log_to_keep`.
++    //   When node 0 comes back, node 4 has no log to probe it with and sends the snapshot.
++    // The snapshot's last included entry belongs to an older term than node 0's last entry, and it lies
++    // past node 0's last index.
++    let m01234 = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {0, 1, 2, 3, 4}], []);
++    let mut eng = {
++        let mut eng = Engine::<UTConfig>::testing_default(0);
++        eng.state.enable_validation(false); // Disable validation for incomplete state
++
++        eng.state.vote.update(
++            UTConfig::<()>::now(),
++            Duration::from_millis(500),
++            Vote::new_committed(7, 4),
++        );
++        eng.state.apply_progress_mut().accept(log_id(4, 1, 9));
++        eng.state.log_ids = LogIdList::new(None, vec![
++            //
++            log_id(1, 1, 1),
++            log_id(4, 1, 9),
++            log_id(5, 2, 10),
++        ]);
++
++        eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
++            last_log_id: Some(log_id(1, 1, 1)),
++            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m01234.clone()),
++        };
++
++        eng.state.server_state = eng.calc_server_state();
++
++        eng
++    };
++
++    let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
++        meta: SnapshotMetaOf::<UTConfig> {
++            last_log_id: Some(log_id(4, 1, 2000)),
++            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m01234.clone()),
++        },
++        snapshot: (),
++    });
++
++    // The snapshot replaces the whole log, (5,2,10) included: its log id is smaller than the last log
++    // id, but it lies past the last index.
++    assert_eq!(
++        Some(Condition::Snapshot::<UTConfig> {
++            log_id: log_id(4, 1, 2000)
++        }),
++        cond
++    );
++    assert!(eng.state.log_ids.key_log_ids().is_empty());
++    assert_eq!(Some(&log_id(4, 1, 2000)), eng.state.log_ids.purged());
++    assert_eq!(Some(&log_id(4, 1, 2000)), eng.state.local_committed());
++
++    Ok(())
++}

@@ -1,0 +1,66 @@
+--- a/stores/memstore/src/lib.rs	2026-10-05 03:52:37.023983447 +0000
++++ b/stores/memstore/src/lib.rs	2026-10-08 02:19:44.474055313 +0000
+@@ -179,6 +179,11 @@
+ 
+     /// When set to true, the next `limited_get_log_entries` call will return an IO error.
+     pub fail_next_limited_get: AtomicBool,
++
++    /// [F-O2 witness] When set, `append` keeps the entries readable but does not report them flushed: the callback
++    /// is held until `flush_pending`, and `crash_drop_unflushed` removes them as a crash before the flush would.
++    pub lossy: AtomicBool,
++    pending: Mutex<Vec<(Vec<u64>, IOFlushed<TypeConfig>)>>,
+ }
+ 
+ impl MemLogStore {
+@@ -194,9 +199,30 @@
+             vote: RwLock::new(None),
+             return_empty_limited_get: AtomicBool::new(false),
+             fail_next_limited_get: AtomicBool::new(false),
++            lossy: AtomicBool::new(false),
++            pending: Mutex::new(Vec::new()),
+         }
+     }
+ 
++    /// [F-O2 witness] Turn the lossy mode on or off.
++    pub fn set_lossy(&self, value: bool) {
++        self.lossy.store(value, Ordering::Relaxed);
++    }
++
++    /// [F-O2 witness] A crash before the flush: the entries appended in lossy mode are gone, their callbacks dropped.
++    pub async fn crash_drop_unflushed(&self) -> Vec<u64> {
++        let pending: Vec<(Vec<u64>, IOFlushed<TypeConfig>)> = std::mem::take(&mut *self.pending.lock().unwrap());
++        let mut dropped = Vec::new();
++        let mut log = self.log.write().await;
++        for (indexes, _callback) in pending {
++            for i in indexes {
++                log.remove(&i);
++                dropped.push(i);
++            }
++        }
++        dropped
++    }
++
+     /// Set whether `limited_get_log_entries` should return empty results.
+     /// This is for testing graceful handling of faulty storage implementations.
+     pub fn set_return_empty_limited_get(&self, value: bool) {
+@@ -453,12 +479,20 @@
+     async fn append<I>(&mut self, entries: I, callback: IOFlushed<TypeConfig>) -> Result<(), io::Error>
+     where I: IntoIterator<Item = EntryOf<TypeConfig>> + OptionalSend {
+         let mut log = self.log.write().await;
++        let mut indexes = Vec::new();
+         for entry in entries {
+             let s =
+                 serde_json::to_string(&entry).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
++            indexes.push(entry.index());
+             log.insert(entry.index(), s);
+         }
+ 
++        if self.lossy.load(Ordering::Relaxed) {
++            // [F-O2 witness] submitted, not flushed
++            self.pending.lock().unwrap().push((indexes, callback));
++            return Ok(());
++        }
++
+         callback.io_completed(Ok(()));
+         Ok(())
+     }

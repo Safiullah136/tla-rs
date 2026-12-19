@@ -1,0 +1,12 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 50f909d..d59bda9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -24,3 +24,7 @@ k8s-openapi = { version = ">=0.27", features = ["v1_32"] }
+ env_logger = "0.10"
+ rand = "0.8"
+ cmd_lib = "1"
++tower = { version = "0.5", features = ["util"] }
++http = "1"
++http-body-util = "0.1"
++bytes = "1"

@@ -1,4 +1,4 @@
-//! Paper-based Tiga model. See docs/tiga-proof-plan.md for proof status and scope.
+//! Paper-based Tiga model. See docs/dev/tiga-proof-plan.md for proof status and scope.
 pub mod types;
 pub mod normal;
 pub mod recovery;

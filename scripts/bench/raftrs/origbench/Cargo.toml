@@ -1,0 +1,11 @@
+[package]
+name = "origbench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+raft = { path = "../../../../third_party/raft-rs" }
+slog = "2"
+
+[profile.release]
+opt-level = 3

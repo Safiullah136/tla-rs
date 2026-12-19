@@ -1,0 +1,57 @@
+{
+  "out": "src/ports/raftrs/surface/scope_gen.rs",
+  "doc_out": "docs/ghost-log/raftrs/gate.md",
+  "rows": "`coupling.md` §5, the B rows",
+  "modeled_msg_types": [
+    {"type": "MsgRequestVote", "count": "2", "says": "the spec's RequestVote, and the CommitInfo it carries (`ci_view`)"},
+    {"type": "MsgRequestVoteResponse", "count": "2", "says": "the spec's VoteResponse, and the CommitInfo it carries"},
+    {"type": "MsgAppend", "count": "max(1, entries)", "says": "AppendEntries; an append with k > 1 entries is k components, one per entry at prev `index + i` (`msg_view_at`); an append with one or no entry is one component (with no entry: `has_entry: false`, the follower's heartbeat-shaped append)"},
+    {"type": "MsgAppendResponse", "says": "AppendResponse (match or reject)"},
+    {"type": "MsgHeartbeat", "says": "an AppendEntries with no entry and prev 0/0 (LFollowerHeartbeat); [A8] a non-empty `context` is the read probe, read as the `read_ctx` field (one component; until 2026-09-25 it was a second one)"},
+    {"type": "MsgHeartbeatResponse", "says": "a successful AppendResponse reporting nothing (match 0); [A8] a non-empty `context` is the read echo, read as the `read_ctx` field"},
+    {"type": "MsgRequestPreVote", "says": "[A7] pre-vote: reads as the CommitInfo it carries (LShareCommit)"},
+    {"type": "MsgRequestPreVoteResponse", "count": "0 (grant) / 1 (refusal)", "says": "[A7] a refusal reads as a CommitInfo; a grant carries nothing"},
+    {"type": "MsgReadIndexResp", "says": "[A8] a read answer (ReadIndexResp)"},
+    {"type": "MsgSnapshot", "says": "[A10] a snapshot (LSendSnapshot / LInstallSnapshot)"}
+  ],
+  "unmodeled_msg_types": [
+    {"type": "MsgHup, MsgBeat, MsgPropose, MsgUnreachable", "why": "local: never on the wire (a forwarded MsgPropose is a zero-component wire message)"},
+    {"type": "MsgSnapStatus, MsgCheckQuorum", "why": "local reports; MsgCheckQuorum's step is the spec's LStepAside (coupling.md §4)"},
+    {"type": "MsgReadIndex", "why": "the read request: local at the leader (LReadRequest); a follower's forward is a zero-component wire message", "ref": "A8"},
+    {"type": "MsgTransferLeader, MsgTimeoutNow", "why": "leader transfer is outside the gate; both are zero-component wire messages whose term is not consulted", "ref": "B28, B29"}
+  ],
+  "gate_base": [
+    {"id": "node-id", "kind": "feature", "expr": "self.r.id != 0", "says": "node 0 is no node (raft-rs's \"no vote\" / \"no node\")"},
+    {"id": "sync-store", "kind": "feature", "expr": "self.r.raft_log.store.synchronous()", "says": "the store serves committed reads synchronously (raft-rs aborts on `LogTemporarilyUnavailable` when it gathers committed entries for a Ready); a deferring store is outside", "ref": "0b-0"},
+    {"id": "last-index", "kind": "invariant", "expr": "self.r.raft_log.spec_last_index() >= 0", "says": "the log's end is a position"},
+    {"id": "no-request-snapshot", "kind": "feature", "expr": "self.r.pending_request_snapshot == INVALID_INDEX", "says": "no snapshot was requested by this node (`request_snapshot` is outside the gate)", "ref": "roadmap §3 \"left outside the gate\""},
+    {"id": "no-batching", "kind": "feature", "expr": "!self.r.batch_append", "says": "append batching is off (`try_batching` can merge new entries into an empty queued append, a message the spec has no single step for)", "ref": "B6, B30"},
+    {"id": "conf-shape", "kind": "invariant", "expr": "self.prs.conf_shape_ok()", "says": "the configuration's shape (raft-rs `check_invariants`): a progress exactly for the tracked nodes, learners are no voters, staged learners are voters of the outgoing half, an automatic leave is pending only in a joint configuration", "ref": "A9-2"},
+    {"id": "learners-in-universe", "kind": "feature", "expr": "self.prs.conf.learners@.subset_of(self.universe())", "says": "learners are nodes of the static universe", "ref": "B34"},
+    {"id": "progress-in-universe", "kind": "feature", "expr": "self.prs.progress@.dom().subset_of(self.universe())", "says": "tracked nodes are nodes of the static universe", "ref": "B34"},
+    {"id": "voters-nonempty", "kind": "invariant", "expr": "self.voters().len() > 0", "says": "the configuration is never empty (raft-rs refuses to remove the last voter, `apply_pre`); this node itself may have left it", "ref": "A9"},
+    {"id": "votes-in-universe", "kind": "feature", "expr": "self.prs.votes@.dom().subset_of(self.universe())", "says": "recorded votes name nodes of the universe (the tally counts voters only)", "ref": "A9"},
+    {"id": "voters-in-universe", "kind": "feature", "expr": "self.voters().subset_of(self.universe())", "says": "the voters stay inside the static universe: a change adding an id outside it is outside the gate; the log view ranks in this universe", "ref": "B34"},
+    {"id": "outgoing-in-universe", "kind": "feature", "expr": "self.prs.conf.voters.outgoing_view().subset_of(self.universe())", "says": "the outgoing half too", "ref": "A9-2, B34"},
+    {"id": "all-voters-in-universe", "kind": "feature", "expr": "self.all_voters().subset_of(self.universe())", "says": "both halves together", "ref": "B34"},
+    {"id": "self-in-universe", "kind": "feature", "expr": "self.universe().contains(self.r.id)", "says": "this node is a node of the initial configuration"},
+    {"id": "no-invalid-in-universe", "kind": "feature", "expr": "!self.universe().contains(INVALID_ID)", "says": "node 0 is not in the universe"},
+    {"id": "log-universe", "kind": "invariant", "expr": "self.r.raft_log.universe@ == self.universe()", "says": "the log reads its entries in the same universe"},
+    {"id": "applied-in-log", "kind": "invariant", "expr": "self.r.raft_log.applied <= self.r.raft_log.spec_last_index()", "says": "the applied entries are in the log: at or below the commit index, or, after a restart with `Config::applied` above the stored commit index, at or below the log's end [fix F1]"},
+    {"id": "no-progress-requests-snapshot", "kind": "feature", "expr": "forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>\n                self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX", "says": "no progress asks for a snapshot (`request_snapshot` is gated); the `Snapshot` progress state itself is inside (a leader's pending snapshot position is bounded in `gate_role`)", "ref": "B14"},
+    {"id": "reads-ok", "kind": "invariant", "expr": "self.reads_ok()", "says": "the read bookkeeping names voters and answers by quorum (`bindings.rs`)", "ref": "A8"},
+    {"id": "apply-unpersisted-scope", "kind": "feature", "expr": "self.r.raft_log.max_apply_unpersisted_log_limit > 0 ==>\n                (self.r.state == StateRole::Leader && self.r.raft_log.unstable.snapshot is None)", "says": "a non-zero apply-unpersisted limit is a leader's, with no snapshot pending: raft-rs's scope for the feature (its demotion resets it); what keeps a pending snapshot ahead of every entry handed out", "ref": "B48"},
+    {"id": "persisted-below-unstable", "kind": "invariant", "expr": "self.r.raft_log.persisted < self.r.raft_log.unstable.offset", "says": "the persisted position sits below the unstable window (raft-rs's invariant)", "ref": "A10"},
+    {"id": "store-hard-state", "kind": "invariant", "expr": "self.r.store_hs_core_ok()", "says": "the store's persisted hard state is one this node handed out, in Ready order", "ref": "B42"}
+  ],
+  "gate_role": [
+    {"id": "own-vote", "kind": "invariant", "role": "Candidate|Leader", "expr": "self.r.vote == self.r.id", "says": "a candidate or leader holds its own vote (raft-rs votes for itself when it campaigns; the vote only moves at a term change)"},
+    {"id": "past-term-0", "kind": "invariant", "role": "Candidate|Leader", "expr": "self.r.term >= 1", "says": "a candidate or leader is past term 0 (it incremented the term to campaign); what keeps the leader's `maybe_commit` term match inside the log", "ref": "0b-0"},
+    {"id": "progress-in-log", "kind": "invariant", "role": "Leader", "expr": "forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>\n                self.prs.progress@[id].matched <= self.r.raft_log.spec_last_index()\n                && self.prs.progress@[id].next_idx <= self.r.raft_log.spec_last_index() + 1\n                && self.prs.progress@[id].pending_snapshot <= self.r.raft_log.spec_last_index()", "says": "a leader's progress table stays inside its (append-only) log; a snapshot it sent is a committed position (`prepare_send_snapshot` sends the store's)", "ref": "A10"},
+    {"id": "self-match-persisted", "kind": "invariant", "role": "Leader", "expr": "self.prs.progress@.contains_key(self.r.id) ==> self.prs.progress@[self.r.id].matched <= self.r.raft_log.persisted", "says": "a leader's own progress is at most its persisted index: raft-rs advances it only in `on_persist_entries` (`append_entry` leaves it); what lets a commit count the leader only up to what it has persisted (Raft+'s commit guard)", "ref": "B45"},
+    {"id": "persisted-rests", "kind": "invariant", "role": "Leader", "expr": "self.persisted_rests()", "says": "a leader's persisted index is at most its commit index, or rests on its log: its log at its election (raft-rs's `become_leader` asserts `persisted == last_index`), or a covered Ready certificate whose log reaches it and agrees with the current log on that entry's term (`on_persist_entries`'s term check); what the composition places the Raft+ flush of a commit counting the leader on", "ref": "B45"},
+    {"id": "confs-below-pending", "kind": "invariant", "role": "Leader", "expr": "log_conf_free(self.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())", "says": "a leader's configuration entries sit at or below `pending_conf_index` (raft-rs sets it to the last index on election, to the entry's index on a proposal): what makes \"no pending change\" mean \"every one applied\"", "ref": "A9"},
+    {"id": "no-unapplied-conf-at-candidate", "kind": "invariant", "role": "Candidate|PreCandidate", "expr": "log_conf_free(self.log_view(), self.conf_g(), self.r.raft_log.committed as int)", "says": "a (pre-)candidate found no committed configuration entry waiting to be applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down): the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the campaign's segment closes; stated from the applied configuration's index, so a snapshot's configuration counts as applied", "ref": "A9, A10"},
+    {"id": "leader-is-voter", "kind": "invariant", "role": "Leader", "expr": "self.r.promotable", "says": "a leader is a voter of its configuration: a leader that applies its own removal or demotion steps down in `post_conf_change` (fix F5, F6; until then raft-rs kept it in office without a progress of its own and it aborted on the next commit or persist, findings.md 5 and 6, gate row B35, deleted)"}
+  ]
+}

@@ -1,0 +1,49 @@
+# quinn Q6: witnesses W1-W9 on the fork (scripts/bench/quinn/fork/witnesses.sh), 2026-11-06. The fork = the pin with
+# quinn-proto's stream core replaced by the verified port (make_fork.sh). Expected: W1-W5, W8, W9 pass (fixed on
+# the pin or in the port); W6 (Q6, contract-exposed) and W7 (Q7, a premise) fail, not fixed.
+
+== fork w1_reset_then_stop
+W1 stream 0: credited 48 after RESET_STREAM, 48 after stop() (expected 48)
+W1 100 streams: data_recvd 4800 (48 each), local_max_data - initial 4800, open window 1048576 vs configured 1048576 (+0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w2_max_stream_data_over_limit
+W2 result Err(STREAM_LIMIT_ERROR); peer-opened bidi streams (next_remote) = 0, advertised limit (max_remote) = 128
+W2 the application can accept streams: 0 of the first 3 tried
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w3_fin_below_received
+W3 FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w4_fin_below_then_reset
+W4 FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+W4 RESET_STREAM(final 16): Err(FINAL_SIZE_ERROR); data_recvd = 32, local_max_data = 1048576
+W4 then 2 x 1 MiB on two new streams (connection limit 1 MiB): [Err(FLOW_CONTROL_ERROR), Err(FLOW_CONTROL_ERROR)]; data_recvd = 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w5_received_counter_overflow
+W5 RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+W5 RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+W5 RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+W5 RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 4 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 5 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w6_finish_unaccepted
+W6 before: send_streams = 0
+W6 finish on the unaccepted stream: Ok(())
+W6 STREAM frames written: 1
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (2873326) panicked at quinn-proto/src/connection/streams/state.rs:3272:13:
+W6 ack of the FIN: panicked
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (2873326) panicked at quinn-proto/src/connection/streams/state.rs:4811:17:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w7_internal_limits
+W7a peer total 1048577 bytes vs MAX_DATA advertised 1048576 (internal limit 1049576): Ok(())
+W7b stream index 128 vs MAX_STREAMS advertised 128 (internal limit 129): Ok(())
+thread 'connection::streams::state::tests::w7_internal_limits' (2873635) panicked at quinn-proto/src/connection/streams/state.rs:4824:9:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w8_repeated_reset
+W8 peer used 1049576 of the MAX_DATA advertised (1049576), within it
+W8 retransmitted RESET_STREAM on stream 0: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s
+== fork w9_window_shrink_grow
+W9 window 1048576 after 10 rounds of -524288 / +524288, nothing read: MAX_DATA advertised 1048576 (window + 0)
+W9 peer sent 1048576 bytes on 1 streams, all accepted and unread (configured window 1048576)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.00s

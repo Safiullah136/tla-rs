@@ -1,7 +1,7 @@
 -------------------------- MODULE LamportMutexClean --------------------------
 (***************************************************************************)
 (* Lamport's 1978 distributed mutual-exclusion algorithm, rewritten into    *)
-(* the clean subset (C1-C5) defined in docs/clean_tla_subset.md.            *)
+(* the clean subset (C1-C5) defined in docs/dev/clean_tla_subset.md.            *)
 (*                                                                         *)
 (* What changed and why is recorded in rewrite.md. In short: the network    *)
 (* became one set of addressed messages, `crit` became per-node, and the    *)

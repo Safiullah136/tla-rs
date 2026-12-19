@@ -4,7 +4,7 @@ use crate::common::framework::protocol_trait::*;
 use crate::common::native::io_s::*;
 use crate::generated::Raft::raft_gen;
 use crate::generated::Raft::types_gen::*;
-use crate::implementation::Raft::membership_helpers::Chas_active_commit_quorum;
+use crate::protocol::Raft::raft_composite::*;
 use crate::implementation::Raft::message::*;
 use std::collections::HashSet;
 
@@ -22,30 +22,21 @@ fn to_wire(cm: &CRaftMessage) -> RaftMessage {
     match cm {
         CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } =>
             RaftMessage::RequestVote { term: *term, candidate_id: *candidate, last_log_index: *last_log_index, last_log_term: *last_log_term },
-        CRaftMessage::VoteResponse { term, granted, voter, voter_last_log_index, voter_last_log_term } =>
-            RaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter, voter_last_log_index: *voter_last_log_index, voter_last_log_term: *voter_last_log_term },
-        CRaftMessage::AppendEntries {
-            term,
-            leader,
-            prev_index,
-            prev_term,
-            value,
-            payload,
-            has_entry,
-            leader_commit,
-        } =>
-            RaftMessage::AppendEntries {
-                term: *term,
-                leader_id: *leader,
-                prev_log_index: *prev_index,
-                prev_log_term: *prev_term,
-                value: *value,
-                payload: payload.clone(),
-                has_entry: *has_entry,
-                leader_commit: *leader_commit,
-            },
-        CRaftMessage::AppendResponse { term, success, match_index, follower } =>
+        CRaftMessage::VoteResponse { term, granted, voter } =>
+            RaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter },
+        CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change: _, has_entry, leader_commit, read_ctx: _ } =>
+            RaftMessage::AppendEntries { term: *term, leader_id: *leader, prev_log_index: *prev_index, prev_log_term: *prev_term, entry_term: *entry_term, value: *value, has_entry: *has_entry, leader_commit: *leader_commit },
+        CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx: _ } =>
             RaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower },
+        // the composite (stage-1) spec never shares commit positions
+        CRaftMessage::CommitInfo { .. } =>
+            unreachable!("the composite Raft spec shares no commit positions"),
+        // [A8] nor read answers
+        CRaftMessage::ReadIndexResp { .. } =>
+            unreachable!("the composite Raft spec sends no read messages"),
+        // [A10] nor snapshots
+        CRaftMessage::Snapshot { .. } =>
+            unreachable!("the composite Raft spec sends no snapshots"),
     }
 }
 
@@ -53,30 +44,12 @@ fn from_wire(msg: &RaftMessage) -> Option<CRaftMessage> {
     match msg {
         RaftMessage::RequestVote { term, candidate_id, last_log_index, last_log_term } =>
             Some(CRaftMessage::RequestVote { term: *term, candidate: *candidate_id, last_log_index: *last_log_index, last_log_term: *last_log_term }),
-        RaftMessage::VoteResponse { term, granted, voter, voter_last_log_index, voter_last_log_term } =>
-            Some(CRaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter, voter_last_log_index: *voter_last_log_index, voter_last_log_term: *voter_last_log_term }),
-        RaftMessage::AppendEntries {
-            term,
-            leader_id,
-            prev_log_index,
-            prev_log_term,
-            value,
-            payload,
-            has_entry,
-            leader_commit,
-        } =>
-            Some(CRaftMessage::AppendEntries {
-                term: *term,
-                leader: *leader_id,
-                prev_index: *prev_log_index,
-                prev_term: *prev_log_term,
-                value: *value,
-                payload: payload.clone(),
-                has_entry: *has_entry,
-                leader_commit: *leader_commit,
-            }),
+        RaftMessage::VoteResponse { term, granted, voter } =>
+            Some(CRaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter }),
+        RaftMessage::AppendEntries { term, leader_id, prev_log_index, prev_log_term, entry_term, value, has_entry, leader_commit } =>
+            Some(CRaftMessage::AppendEntries { term: *term, leader: *leader_id, prev_index: *prev_log_index, prev_term: *prev_log_term, entry_term: *entry_term, value: *value, entry_change: CConfChange::NoChange, has_entry: *has_entry, leader_commit: *leader_commit, read_ctx: 0 }),
         RaftMessage::AppendResponse { term, success, match_index, follower } =>
-            Some(CRaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower }),
+            Some(CRaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower, read_ctx: 0 }),
         _ => None,
     }
 }
@@ -98,7 +71,7 @@ impl ProtocolConfig for RaftConfig {
         let mut servers = HashSet::new();
         for i in 0..n { servers.insert(i); }
         Some(RaftConfig { peers, my_index,
-            constants: CConstants { servers, quorum_size: n / 2 + 1, my_id: my_index } })
+            constants: CConstants { init_config: servers.clone(), servers, my_id: my_index } })
     }
     fn get_peers(&self) -> &Vec<EndPoint> { &self.peers }
 }
@@ -120,25 +93,10 @@ impl RaftHost {
             let ll = self.state.log.len() as u64;
             let has = ni < ll;
             let val = if has { self.state.log[ni as usize].value } else { 0 };
-            let payload = if has {
-                self.state.log[ni as usize].payload.clone()
-            } else {
-                CLogValue::Data {
-                    value: 0,
-                }
-            };
             let pi = if ni > 0 { ni } else { 0 };
             let pt = if ni > 0 && ni - 1 < ll { self.state.log[(ni - 1) as usize].term } else { 0 };
-            let (ns, sent) = raft_gen::CSendAppendEntries(
-                &self.state,
-                &config.constants,
-                &fid,
-                &val,
-                &payload,
-                &pi,
-                &pt,
-                has,
-            );
+            let (ns, sent) = raft_gen::CSendAppendEntriesStrict(
+                &self.state, &config.constants, &fid, &val, &CConfChange::NoChange, &pi, &pt, has); // [A9] the transpiled host replicates commands only
             self.state = ns;
             if !sent.is_empty() {
                 pkts.push(GenericPacket { dst: config.peers[i].clone_up_to_view(),
@@ -149,34 +107,17 @@ impl RaftHost {
     }
 
     fn find_commit_index(&self, config: &RaftConfig) -> Option<u64> {
-        // A commit search is governed by the membership phase derived from
-        // the current committed prefix. Stop the search at the first
-        // Configuration entry so one old-phase quorum cannot skip across a
-        // membership boundary.
-        let mut commit_limit = self.state.log.len() as u64;
-        let mut index = self.state.commit_index;
-
-        while index < commit_limit {
-            if matches!(
-                self.state.log[index as usize].payload,
-                CLogValue::Configuration { .. }
-            ) {
-                commit_limit = index + 1;
-                break;
-            }
-            index += 1;
-        }
-
-        let mut n = commit_limit;
+        let mut n = self.state.log.len() as u64;
         while n > self.state.commit_index {
             if self.state.log[(n - 1) as usize].term == self.state.current_term {
-                if Chas_active_commit_quorum(
-                    &self.state,
-                    &config.constants,
-                    &n,
-                ) {
-                    return Some(n);
+                let mut cnt: u64 = 1;
+                for j in 0..config.peers.len() {
+                    let p = j as u64;
+                    if p != config.my_index {
+                        if let Some(mi) = self.state.match_index.get(&p) { if *mi >= n { cnt += 1; } }
+                    }
                 }
+                if cnt >= (config.constants.init_config.len() as u64) / 2 + 1 { return Some(n); } // [A9] the transpiled host never changes its configuration
             }
             n -= 1;
         }
@@ -189,7 +130,7 @@ impl ProtocolHost for RaftHost {
     type Cfg = RaftConfig;
 
     fn init(config: &Self::Cfg) -> Option<Self> {
-        Some(RaftHost { state: raft_gen::CInit(&config.constants), client_request_counter: 0,
+        Some(RaftHost { state: crate::implementation::Raft::membership_helpers::CLoadConfig(&raft_gen::CInit(&config.constants), &config.constants), client_request_counter: 0, // [A9] load the (static) configuration
             last_heartbeat: std::time::Instant::now(), last_heartbeat_sent: std::time::Instant::now(),
             election_timeout_ms: random_election_timeout() })
     }

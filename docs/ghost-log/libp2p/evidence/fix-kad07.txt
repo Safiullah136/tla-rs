@@ -1,0 +1,24 @@
+# Fix KAD-07 (KG12), branch libp2p-kad-fixes, 2026-10-08 (on top of the earlier fixes)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list): record::store::axiom_own_record_room deleted
+verification results:: 746 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test record::store::memory::tests::own_provider_refused_when_list_full ... ok
+test result: ok. 85 passed; 0 failed (lib: upstream's 73 + 12 regression tests)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+(fork/fork_derives.py now keeps a variant a fix adds to a `thiserror` enum, with the `#[error]` text its doc gives)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test record::store::memory::tests::own_provider_refused_when_list_full ... FAILED
+panicked at protocols/kad/src/record/store/memory.rs:343:9: the local node's own record is refused, not dropped
+## the first cut's witnesses (records_witness.rs, --records), upstream vs the fork of the fixed port
+< PROVIDER_SATURATION started=true local_intent_retained=false
+> PROVIDER_SATURATION started=false local_intent_retained=false
+(`start_providing` now returns the store's error; every other line as after KAD-04)
+## lifecycle differential (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-04)

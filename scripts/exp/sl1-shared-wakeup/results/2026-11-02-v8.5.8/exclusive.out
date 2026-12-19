@@ -1,0 +1,36 @@
+== run 1
+H exclusive lock (start 470196982041542658): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196982041542658 for_update_ts=0
+A (start 470196982041542659) and B (start 470196982041542660) sent at +0ms and +200ms: op=PessimisticLock wake_up_mode=WakeUpModeForceLock
+H's release sent at +400ms
+H releases (pessimistic rollback): errors=[]
+A answered at +403ms (after the release); B answered at +1202ms (after the release)
+A (start 470196982041542659): region_error=<nil> errors=[] results=[]
+B (start 470196982041542660): region_error=<nil> errors=[locked:<primary_lock:"sl1-1793659141729451446-k" lock_version:470196982041542659 key:"sl1-1793659141729451446-k" lock_ttl:20000 lock_type:PessimisticLock lock_for_update_ts:470196982041542659 min_commit_ts:470196982041542660 duration_to_last_update_ms:798 > ] results=[type:LockResultFailed ]
+after the wake-up: k lock type=PessimisticLock start_ts=470196982041542659 for_update_ts=0
+A's pessimistic prewrite of k: region_error=<nil> errors=[]
+after A's prewrite: k lock type=Put start_ts=470196982041542659 for_update_ts=0
+== run 2
+H exclusive lock (start 470196982631366658): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196982631366658 for_update_ts=0
+A (start 470196982631366659) and B (start 470196982631366660) sent at +0ms and +200ms: op=PessimisticLock wake_up_mode=WakeUpModeForceLock
+H's release sent at +400ms
+H releases (pessimistic rollback): errors=[]
+A answered at +403ms (after the release); B answered at +1203ms (after the release)
+A (start 470196982631366659): region_error=<nil> errors=[] results=[]
+B (start 470196982631366660): region_error=<nil> errors=[locked:<primary_lock:"sl1-1793659143970856386-k" lock_version:470196982631366659 key:"sl1-1793659143970856386-k" lock_ttl:20000 lock_type:PessimisticLock lock_for_update_ts:470196982631366659 min_commit_ts:470196982631366660 duration_to_last_update_ms:799 > ] results=[type:LockResultFailed ]
+after the wake-up: k lock type=PessimisticLock start_ts=470196982631366659 for_update_ts=0
+A's pessimistic prewrite of k: region_error=<nil> errors=[]
+after A's prewrite: k lock type=Put start_ts=470196982631366659 for_update_ts=0
+== run 3
+H exclusive lock (start 470196983221452802): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196983221452802 for_update_ts=0
+A (start 470196983221452803) and B (start 470196983221452804) sent at +0ms and +200ms: op=PessimisticLock wake_up_mode=WakeUpModeForceLock
+H's release sent at +400ms
+H releases (pessimistic rollback): errors=[]
+A answered at +403ms (after the release); B answered at +1202ms (after the release)
+A (start 470196983221452803): region_error=<nil> errors=[] results=[]
+B (start 470196983221452804): region_error=<nil> errors=[locked:<primary_lock:"sl1-1793659146213487513-k" lock_version:470196983221452803 key:"sl1-1793659146213487513-k" lock_ttl:20000 lock_type:PessimisticLock lock_for_update_ts:470196983221452803 min_commit_ts:470196983221452804 duration_to_last_update_ms:798 > ] results=[type:LockResultFailed ]
+after the wake-up: k lock type=PessimisticLock start_ts=470196983221452803 for_update_ts=0
+A's pessimistic prewrite of k: region_error=<nil> errors=[]
+after A's prewrite: k lock type=Put start_ts=470196983221452803 for_update_ts=0

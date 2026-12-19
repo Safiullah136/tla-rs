@@ -3,7 +3,7 @@
 # One case table per corpus entry. See README.md for the four-tuple convention,
 # the status vocabulary, and the per-tier golden strategy.
 #
-# Tier gating (plan §"咬合"): a translator milestone may not be claimed before its
+# Tier gating (plan §"Interlock"): a translator milestone may not be claimed before its
 # tier is green.
 #   tier 0 -> 52.M1 (projection P1/P2/P5)
 #   tier 1 -> 52.M2 (messages P3 / quorum P4)

@@ -2,7 +2,7 @@
 //!
 //! Decides whether a TLA+ module is in the *clean subset* — the input contract
 //! for the global-multi-server → single-process projection. The contract itself
-//! is written up in `docs/clean_tla_subset.md`; this module is its executable
+//! is written up in `docs/dev/clean_tla_subset.md`; this module is its executable
 //! form.
 //!
 //! The linter's job is to draw the line between "a human must rewrite this" and
@@ -727,7 +727,7 @@ impl<'a> LintContext<'a> {
     ///
     /// The addressing field is **inferred, not named**: it is whichever field
     /// the receive guard tests, since that is what the framework routes on
-    /// (`docs/clean_tla_subset.md`, C4: receive is "guarded on `m` being
+    /// (`docs/dev/clean_tla_subset.md`, C4: receive is "guarded on `m` being
     /// addressed to `self`"). Hardcoding `dst` reported four clean corpus specs
     /// as violations -- Raft, EPaxos, dining philosophers and Jetpack all use
     /// the Raft-lineage `mdest`, and the name is not the point.
@@ -850,7 +850,7 @@ impl<'a> LintContext<'a> {
     /// Message records sent into `net`, as (record fields, how it was written).
     ///
     /// The contract requires each message to "carry enough addressing to say who
-    /// it is for" (`docs/clean_tla_subset.md`, C4). A record with no destination
+    /// it is for" (`docs/dev/clean_tla_subset.md`, C4). A record with no destination
     /// field cannot be routed once P3 rewrites the network away, because the
     /// framework delivers by address and there is none.
     ///
@@ -1290,7 +1290,7 @@ impl<'a> LintContext<'a> {
     /// Collect `x[e]` reads of per-node variables where `e` is not the node.
     /// Per-node variables assigned as a whole array: `x' = [i \in Node |-> ..]`.
     ///
-    /// The contract allows this only in `Init` (`docs/clean_tla_subset.md`, C2:
+    /// The contract allows this only in `Init` (`docs/dev/clean_tla_subset.md`, C2:
     /// "Writing the whole array is out ... a step that updates every node. Only
     /// `Init` may do it"). Scanning only the operators reachable from `Next` is
     /// what exempts `Init`, so the exemption needs no special case.
@@ -1337,7 +1337,7 @@ impl<'a> LintContext<'a> {
     ///
     /// `Cardinality(state)` observes every node at once, which the contract
     /// calls a cross-node read even though no index appears
-    /// (`docs/clean_tla_subset.md`, C2: "Reading the whole array is a cross-node
+    /// (`docs/dev/clean_tla_subset.md`, C2: "Reading the whole array is a cross-node
     /// read, even without an index").
     ///
     /// Frame conditions are exempt, and that exemption is the whole difficulty:
@@ -1726,7 +1726,7 @@ fn flatten_disjunction(expr: &TlaExpr) -> Vec<&TlaExpr> {
 
 /// Render a report as JSON. Hand-written to keep the linter free of a
 /// serialization dependency and to make the shape obvious at the call site;
-/// the schema is documented in `docs/clean_tla_subset.md`.
+/// the schema is documented in `docs/dev/clean_tla_subset.md`.
 /// The operators that act on behalf of a node, mapped to the name that node
 /// goes by inside each one.
 ///
@@ -2012,7 +2012,7 @@ Next == \/ \E p \in Proc : Step(p) \/ Recv(p)
     }
 
     /// Phase 52: "each message carries enough addressing to say who it is for"
-    /// (`docs/clean_tla_subset.md`, C4). A message with no destination cannot be
+    /// (`docs/dev/clean_tla_subset.md`, C4). A message with no destination cannot be
     /// routed once P3 replaces the network with framework send/receive.
     #[test]
     fn rejects_a_message_with_no_addressing_field() {
@@ -2092,7 +2092,7 @@ Next == \E p \in Proc : Send(p) \/ Recv(p)
     }
 
     /// Phase 52: "Writing the whole array is out ... a step that updates every
-    /// node. Only `Init` may do it" (`docs/clean_tla_subset.md`, C2).
+    /// node. Only `Init` may do it" (`docs/dev/clean_tla_subset.md`, C2).
     #[test]
     fn rejects_assigning_a_per_node_variable_as_a_whole_array() {
         let source = r#"---- MODULE Test ----
@@ -2159,7 +2159,7 @@ Next == \E s \in Proc : Step(s)
     }
 
     /// Phase 52: "Reading the whole array is a cross-node read, even without an
-    /// index" (`docs/clean_tla_subset.md`, C2). `Cardinality(state)` observes
+    /// index" (`docs/dev/clean_tla_subset.md`, C2). `Cardinality(state)` observes
     /// every node at once. The contract stated this; the linter did not check it.
     #[test]
     fn rejects_reading_a_per_node_variable_as_a_whole_array() {

@@ -1,0 +1,133 @@
+# Verified systems and bugs found
+
+This page lists every system verified with ReFlex in this repository and every bug the verification
+found. To add a system you verified, see [Add your system](#add-your-system).
+
+## Verified systems
+
+These components share the ReFlex crate.
+
+| System | Component | Spec and properties | Bugs found | Docs | Verified by |
+|---|---|---|---:|---|---|
+| [raft-rs](https://github.com/tikv/raft-rs) | Raft core: elections, replication, membership, snapshots, restart | Raft; safety and read output | 8 | [summary](ghost-log/raftrs/verification-summary.md), [findings](ghost-log/raftrs/findings.md) | ReFlex team |
+| [OpenRaft](https://github.com/databendlabs/openraft) | Engine and `RaftCore` | Raft (OpenRaft variant); safety and read output | 5 | [summary](ghost-log/openraft/verification-summary.md), [findings](ghost-log/openraft/findings.md) | ReFlex team |
+| [TiKV](https://github.com/tikv/tikv) | Transaction layer: MVCC, commands, latches, scheduler | Percolator; atomicity and snapshot isolation | 5 | [summary](ghost-log/tikv/verification-summary.md), [findings](ghost-log/tikv/findings.md) | ReFlex team |
+| [smoltcp](https://github.com/smoltcp-rs/smoltcp) | TCP socket | RFC 9293 endpoint; robustness to any peer, byte-stream safety | 14 | [summary](ghost-log/smoltcp/verification-summary.md), [findings](ghost-log/smoltcp/findings.md) | ReFlex team |
+| [rust-libp2p](https://github.com/libp2p/rust-libp2p) | Kademlia: routing, lookups, records, providers | Kademlia; lookup and record properties | 15 | [summary](ghost-log/libp2p/verification-summary.md), [findings](ghost-log/libp2p/findings.md) | ReFlex team |
+| [Timely Dataflow](https://github.com/TimelyDataflow/timely-dataflow) | Progress tracking | Combined progress model; frontier safety | 1 | [summary](ghost-log/timely/verification-summary.md), [findings](ghost-log/timely/findings.md) | ReFlex team |
+| [quinn](https://github.com/quinn-rs/quinn) | `quinn-proto` stream layer and flow control | RFC 9000 streams; flow-control limits, final sizes, delivery of the bytes written | 8 | [summary](ghost-log/quinn/verification-summary.md), [findings](ghost-log/quinn/findings.md) | ReFlex team |
+| [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol; one history, reports that agree with it | 3 | [summary](ghost-log/delta-rs/verification-summary.md), [findings](ghost-log/delta-rs/findings.md) | ReFlex team |
+| [Qdrant](https://github.com/qdrant/qdrant) | `ConsensusStateMachine` (cluster metadata) | Metadata operations and the crash rule; replay after a crash, shard invariants, agreement | 13 | [summary](ghost-log/qdrant/verification-summary.md), [findings](ghost-log/qdrant/findings.md) | ReFlex team |
+| [PQSee](https://github.com/ncsa/pqsee) | Corrected pqsee-rs capture port | TCP chunk order and loss, TLS dispatch and suffixes, first-writer QUIC CRYPTO | 1 | [summary](ghost-log/pqsee/verification-summary.md), [finding](ghost-log/pqsee/findings.md) | [Phuong M. Cao](https://github.com/pmcao) (NCSA), [#38](https://github.com/reflex-prover/reflex/pull/38) |
+
+Each result is for the listed component at a pinned upstream revision
+([`third_party/*.lock`](../third_party/)). The scope and the assumptions about the host are in each
+case's documents, and the [case-study index](ghost-log/README.md#4-case-studies) lists what each
+case trusts and excludes.
+
+## Bugs found
+
+The original nine projects account for 72 bugs, including the 48 reported in the paper, which were found in raft-rs, OpenRaft, TiKV,
+rust-libp2p, smoltcp and Timely Dataflow, and 24 found since in quinn, delta-rs and Qdrant. Each
+system's findings document (linked in the table above) has the details, the witness and the fix.
+For quinn, delta-rs and Qdrant each bug listed was reproduced on the unmodified upstream code or is
+tracked by the upstream issue cited, and the findings documents use their own names, given in
+parentheses.
+
+The additional PQSee finding was reproduced on the pinned Rust code before porting. The proof covers the corrected version.
+
+### Bugs in the verified components
+
+| System | ID | Bug |
+|---|---|---|
+| PQSee | PQ-01 | A later CRYPTO write could forward unframed bytes after an oversized first handshake was rejected. [Witness and fix](ghost-log/pqsee/findings.md). |
+| raft-rs | R-01 | After a leader loses leadership, delayed heartbeat responses for a reused read context can falsely confirm a pending read, causing the old leader to return stale data ([Issue #600](https://github.com/tikv/raft-rs/issues/600); in TiKV, [Issue #20507](https://github.com/tikv/tikv/issues/20507)). |
+| raft-rs | R-02 | After a crash, the persisted commit index can lag behind the applied index. Although raft-rs accepts this state on restart, the first `advance` panics, leaving the node in a crash loop ([PR #492](https://github.com/tikv/raft-rs/pull/492)). |
+| raft-rs | R-03 | The leader accesses the first entry of a ReadIndex request without checking whether it exists. A request with an empty entry list therefore crashes the leader ([Issue #595](https://github.com/tikv/raft-rs/issues/595)). |
+| raft-rs | R-04 | A new node at term zero can panic when rejecting a pre-vote: it constructs a reply with term zero, which the message-sending code rejects ([Issue #511](https://github.com/tikv/raft-rs/issues/511)). |
+| raft-rs | R-05 | After being removed from the cluster, a leader fails to step down. When it later persists or commits an entry, it may access its deleted progress record and panic ([PR #584](https://github.com/tikv/raft-rs/pull/584); [Issue #611](https://github.com/tikv/raft-rs/issues/611)). |
+| raft-rs | R-07 | A removed node can still be asked to start an election. If it wins, it accesses its deleted progress record and panics ([Issue #609](https://github.com/tikv/raft-rs/issues/609)). |
+| raft-rs | R-08 | After persisting a snapshot but before applying it, a node can start an election and scan log entries already removed by the snapshot, causing a panic ([Issue #610](https://github.com/tikv/raft-rs/issues/610)). |
+| OpenRaft | OR-01 | A stale replication stream can combine old entries with a newer term's commit, causing a follower to commit and apply an entry that other replicas have overwritten ([Issue #2245](https://github.com/databendlabs/openraft/issues/2245)). |
+| OpenRaft | OR-02 | A restored leader can reuse the ID of a lost entry, so replicas may apply different values; the restart obligation fails ([Issue #2167](https://github.com/databendlabs/openraft/issues/2167)). |
+| OpenRaft | OR-03 | A leader can change membership before committing an entry in its term. Different leaders may then commit conflicting configurations, allowing replicas to commit different entries at the same position ([PR #2194](https://github.com/databendlabs/openraft/pull/2194)). |
+| OpenRaft | OR-04 | Installing a snapshot beyond the local log can trigger an incorrect log-ID assertion and crash the node. |
+| TiKV | TX-01 | A delayed pessimistic lock request can acquire a lock after its transaction has committed. A subsequent rollback of that lock causes TiKV to panic ([Issue #20498](https://github.com/tikv/tikv/issues/20498); [Issue #43540](https://github.com/pingcap/tidb/issues/43540)). |
+| TiKV | TX-02 | A pessimistic async or one-phase commit can use a timestamp below a version the transaction observed after acquiring its lock, causing its update to be hidden by that version ([Issue #20499](https://github.com/tikv/tikv/issues/20499)). |
+| TiKV | TX-03 | A pessimistic one-phase commit can overwrite another transaction's rollback record, allowing subsequent requests to commit the rolled-back transaction ([Issue #20501](https://github.com/tikv/tikv/issues/20501)). |
+| Kademlia | KAD-01 | Kademlia does not check whether a peer's response matches the request, so a GET can return a record for another key and a PUT can succeed on an incorrect acknowledgement ([Issue #6877](https://github.com/libp2p/rust-libp2p/issues/6877)). |
+| Kademlia | KAD-02 | During bootstrap, a delayed reply from an earlier phase can be counted as a successful response to a later phase's request ([Issue #6877](https://github.com/libp2p/rust-libp2p/issues/6877)). |
+| Kademlia | KAD-03 | When a PUT specifies the same destination more than once, Kademlia counts the duplicates toward the quorum but contacts the peer only once, causing the PUT to fail even if every distinct destination acknowledges it ([Issue #6882](https://github.com/libp2p/rust-libp2p/issues/6882)). |
+| Kademlia | KAD-04 | A background job can act on an outdated record, deleting its fresh replacement or republishing the old value ([Issue #6878](https://github.com/libp2p/rust-libp2p/issues/6878)). |
+| Kademlia | KAD-05 | A record with less than one second of remaining lifetime is sent with a zero TTL, which the receiver interprets as no expiration ([Issue #6880](https://github.com/libp2p/rust-libp2p/issues/6880)). |
+| Kademlia | KAD-06 | When the local TTL limit is disabled, Kademlia discards the expiration time supplied by the sender and stores the received record without expiration ([PR #6728](https://github.com/libp2p/rust-libp2p/pull/6728)). |
+| Kademlia | KAD-07 | When the provider list is full, `start_providing` can return success without retaining the local provider record, preventing its later republication ([Issue #6881](https://github.com/libp2p/rust-libp2p/issues/6881)). |
+| Kademlia | KAD-08 | When finding the closest peers, Kademlia can visit the same bucket twice and return a peer more than once. |
+| Kademlia | KAD-09 | After a query path finishes, a peer's reply may leave its shared status as waiting. Later paths then wait for a reply that has already arrived, stalling the lookup until timeout ([Issue #6879](https://github.com/libp2p/rust-libp2p/issues/6879)). |
+| Kademlia | KAD-10 | Setting a background job's interval to zero or an excessively large value can crash the node instead of being rejected as invalid configuration. |
+| Kademlia | KAD-11 | An excessively large pending timeout is accepted by configuration but can overflow and crash the node when a peer connects to a full routing bucket. |
+| Kademlia | KAD-12 | If the local record TTL is configured to an excessively large value, an ordinary request from a peer can overflow the expiration-time calculation and crash the node. |
+| Kademlia | KAD-13 | After `stop_providing` removes a local provider record, an ongoing publication query can still announce the node as a provider ([Issue #6884](https://github.com/libp2p/rust-libp2p/issues/6884)). |
+| Kademlia | KAD-14 | A failed connection can mark a peer as failed while a request to it is still in flight. Its later reply is reported to the application even though the query counts the peer as failed. |
+| smoltcp | TCP-01 | A large RTT sample can overflow the estimator, crashing debug builds or causing release builds to use an excessive retransmission timeout. |
+| smoltcp | TCP-02 | An excessively large keep-alive interval overflows the deadline calculation, crashing debug builds and producing an incorrect deadline in release builds ([Issue #1235](https://github.com/smoltcp-rs/smoltcp/issues/1235)). |
+| smoltcp | TCP-03 | A transmit buffer larger than 2 GiB can hold more data than the sequence-number calculation supports, causing the node to panic when an acknowledgement arrives. |
+| smoltcp | TCP-04 | Applying window scaling to the SYN window lets a peer send data beyond the receive buffer, causing the node to panic ([Issue #1227](https://github.com/smoltcp-rs/smoltcp/issues/1227)). |
+| smoltcp | TCP-05 | During simultaneous open, receiving the peer's SYN before the first outgoing packet can make the receive-window calculation underflow and crash the node ([PR #1223](https://github.com/smoltcp-rs/smoltcp/pull/1223)). |
+| smoltcp | TCP-06 | If a segment's payload extends beyond the receive window, smoltcp can discard the excess data but still accept its FIN, causing the application to see EOF before receiving all data ([Issue #1228](https://github.com/smoltcp-rs/smoltcp/issues/1228)). |
+| smoltcp | TCP-07 | Closing a socket before its handshake completes can prevent the handshake from completing or leave the peer unaware that the connection was closed ([Issue #1233](https://github.com/smoltcp-rs/smoltcp/issues/1233)). |
+| smoltcp | TCP-08 | Fast retransmission can send previously unsent data beyond the peer's receive window because it does not limit the retransmitted segment to data already in flight ([Issue #1234](https://github.com/smoltcp-rs/smoltcp/issues/1234)). |
+| smoltcp | TCP-09 | After a failed fast retransmission, a keep-alive can send a zero byte at the sequence number of unacknowledged data, causing the peer to receive corrupted data ([PR #1216](https://github.com/smoltcp-rs/smoltcp/pull/1216)). |
+| smoltcp | TCP-10 | An ACK for data that has not yet been sent is accepted, causing the data to be removed from the send buffer and never delivered ([Issue #1231](https://github.com/smoltcp-rs/smoltcp/issues/1231)). |
+| smoltcp | TCP-11 | After receiving a peer's FIN, smoltcp still accepts and delivers subsequent data to the application, allowing it to read past the end of the stream ([Issue #1232](https://github.com/smoltcp-rs/smoltcp/issues/1232)). |
+| smoltcp | TCP-12 | With a 1 GiB receive buffer, smoltcp advertises an invalid window scale, causing the peer to interpret its receive window as half its intended size and limiting throughput. |
+| smoltcp | TCP-13 | A socket created with a nonempty receive buffer can return its contents as received data while still closed, even though no peer sent them. |
+| Timely | TM-01 | Records sent with an empty capability set can remain buffered in an exchange and never be delivered because their flush is not forwarded ([Issue #824](https://github.com/TimelyDataflow/timely-dataflow/issues/824); fixed by [PR #825](https://github.com/TimelyDataflow/timely-dataflow/pull/825)). |
+| quinn | QUIC-01 | A STREAM frame whose FIN lies below data already received is accepted, so the stream never finishes. A RESET_STREAM that repeats that final size then panics debug builds and switches off connection-level flow control in release builds (fixed upstream by [PR #3012](https://github.com/quinn-rs/quinn/pull/3012)) (Q4). |
+| quinn | QUIC-02 | The connection-level credit check adds without saturation. A peer that resets streams with very large final sizes can overflow the received-bytes counter and crash a build with overflow checks (Q5). |
+| quinn | QUIC-03 | The receiver checks the peer against its internal stream and data limits, not the ones it advertised. A peer that exceeds the advertised MAX_DATA or MAX_STREAMS is accepted where RFC 9000 requires the connection to be closed (Q7). |
+| quinn | QUIC-04 | A retransmitted RESET_STREAM is charged against the connection's credit a second time, so a legal retransmission can close the connection with a flow-control error (fixed upstream by [PR #3012](https://github.com/quinn-rs/quinn/pull/3012)) (Q8). |
+| quinn | QUIC-05 | Shrinking and then growing the receive window adds the growth to the advertised credit without first paying back the shrink. Repeated rounds let the peer make the receiver buffer unread data without bound ([Issue #3123](https://github.com/quinn-rs/quinn/issues/3123); fixed by [PR #3129](https://github.com/quinn-rs/quinn/pull/3129)) (Q9). |
+| quinn | QUIC-07 | When the application stops a stream that the peer has already reset, the stream's unread bytes are returned to the connection's receive window a second time, so the window grows past what the peer used. Present in release 0.11.19 and fixed on `main` before the pinned revision ([commit 6c69f9f4](https://github.com/quinn-rs/quinn/commit/6c69f9f4ed23)) (Q1). |
+| quinn | QUIC-08 | A STOP_SENDING frame that names a stream above the stream limit is ignored, where RFC 9000 requires a STREAM_LIMIT_ERROR ([Issue #2650](https://github.com/quinn-rs/quinn/issues/2650)) (Q3). |
+| delta-rs | DL-01 | When a create-only PUT of a commit is applied but answered with an error, the object-store client's retry reports that the version exists, and delta-rs treats its own commit as another writer's. It then commits the same actions again at the next version, duplicating rows, or reports a conflict for a commit that is in the table ([Issue #5086](https://github.com/delta-io/delta-rs/issues/5086); fixed by [PR #5094](https://github.com/delta-io/delta-rs/pull/5094)) (D1). |
+| delta-rs | DL-02 | A writer that creates a table and loses the race for version 0 retries without a conflict check and commits its own schema and protocol on top of the other writer's table. Both "create if not exists" and "error if exists" return success ([Issue #4982](https://github.com/delta-io/delta-rs/issues/4982); [PR #5140](https://github.com/delta-io/delta-rs/pull/5140)) (D2). |
+| delta-rs | DL-03 | The remove-versus-remove conflict check ignores removals marked `dataChange = false`. A full overwrite or an unconditional DELETE that races with an OPTIMIZE therefore commits, and the old rows stay in the table (D3; [Issue #4851](https://github.com/delta-io/delta-rs/issues/4851); fixed by [PR #4943](https://github.com/delta-io/delta-rs/pull/4943)). |
+| Qdrant | QD-01 | Deactivating the source replica of a shard transfer is validated again when a node replays the operation after a crash. If the crash fell after the transfer was aborted, the replay rejects the operation and it stays half applied on that node ([Issue #12177](https://github.com/qdrant/qdrant/issues/12177)) (E1b). |
+| Qdrant | QD-02 | The same replay rejection occurs when the deactivated replica is a transfer's destination, and the transfer stays registered. The upstream fix at the pinned revision covered replica removal only; [PR #11569](https://github.com/qdrant/qdrant/pull/11569) has since fixed this path (E1c). |
+| Qdrant | QD-03 | Removing or deactivating the source replica during a transfer to a destination that is already active leaves the shard with no active replica ([Issue #12177](https://github.com/qdrant/qdrant/issues/12177)) (K1). |
+| Qdrant | QD-04 | Starting a transfer under a name that is already registered adds a second record with that name. Peers can then pick different records and diverge ([Issue #12177](https://github.com/qdrant/qdrant/issues/12177)) (L8). |
+| Qdrant | QD-05 | Starting a transfer whose destination replica is already in a transfer state is accepted, but a node that crashes while applying it rejects it on replay ([Issue #12178](https://github.com/qdrant/qdrant/issues/12178); fixed by [PR #12181](https://github.com/qdrant/qdrant/pull/12181)) (L9). |
+| Qdrant | QD-06 | A finished scale-up of a collection's shards can leave the new shard with only a replica still marked as resharding, so the shard has no replica that holds the truth ([Issue #12179](https://github.com/qdrant/qdrant/issues/12179); fixed by [PR #12182](https://github.com/qdrant/qdrant/pull/12182)) (K2). |
+| Qdrant | QD-07 | After a scale-down finishes and drops a shard, a registered transfer can still name the dropped shard ([Issue #12176](https://github.com/qdrant/qdrant/issues/12176); fixed by [PR #12183](https://github.com/qdrant/qdrant/pull/12183)) (K3). |
+| Qdrant | QD-08 | A scale-up can start onto a shard that already exists. Aborting it then drops that shard while a shard key still lists it (since fixed upstream by [PR #11623](https://github.com/qdrant/qdrant/pull/11623)) (L10). |
+| Qdrant | QD-09 | A resharding transfer can start onto a replica of any shard, which turns that shard's only active replica into a resharding one ([Issue #12179](https://github.com/qdrant/qdrant/issues/12179); fixed by [PR #12182](https://github.com/qdrant/qdrant/pull/12182)) (K4). |
+| Qdrant | QD-10 | A shard move that finishes after its resharding has ended marks the move's destination replica as dead ([Issue #12176](https://github.com/qdrant/qdrant/issues/12176); fixed by [PR #12183](https://github.com/qdrant/qdrant/pull/12183)) (K5). |
+| Qdrant | QD-11 | Deactivating a replica of the shard that a scale-up is filling, while that replica is in a move, is rejected on replay once the shard has been dropped, so the operation stays half applied on a node that crashed midway ([comment on Issue #11696](https://github.com/qdrant/qdrant/issues/11696#issuecomment-7778013830)) (L14). |
+| Qdrant | QD-12 | Removing a replica is validated again when a node replays the operation after a crash. If the crash fell after the plan aborted a transfer into another replica, the replay rejects the removal and it stays half applied ([Issue #10894](https://github.com/qdrant/qdrant/issues/10894)) (E1). |
+| Qdrant | QD-13 | Removing a replica of the shard that a scale-up is filling aborts the scale-up and drops the shard. A node that crashes midway cannot find the shard on replay and rejects the operation ([Issue #11696](https://github.com/qdrant/qdrant/issues/11696)) (L13). |
+
+### Bugs in the code around them
+
+These bugs are in external code that breaks a contract the verified component relies on.
+
+| System | ID | Bug |
+|---|---|---|
+| raft-rs | R-09 | An uninitialized peer can grant a vote without persisting it. After a restart, it may vote again in the same term, allowing two leaders ([Issue #3572](https://github.com/tikv/tikv/issues/3572); [Issue #9579](https://github.com/tikv/tikv/issues/9579)). |
+| TiKV | TX-04 | If a TiDB instance loses its GC lease while a transaction is active, GC can remove a conflicting delete record. The transaction can then commit and resurrect the deleted row ([Issue #69833](https://github.com/pingcap/tidb/issues/69833)). |
+| TiKV | TX-05 | If a one-phase commit response is lost and a retry falls back to two-phase commit, the client can report an ordinary failure even though the transaction has committed. An application retry can then execute the transaction twice ([Issue #2062](https://github.com/tikv/client-go/issues/2062)). |
+| OpenRaft | OR-05 | A reply to an earlier replication request can be mistaken for an acknowledgement of a later request, allowing a read to complete before a quorum confirms the leader and return stale data ([Issue #2246](https://github.com/databendlabs/openraft/issues/2246)). |
+| Kademlia | KAD-15 | A client-mode peer can be mistaken for a server and added to the routing table, causing later lookups to contact a peer that cannot answer their requests ([Issue #6883](https://github.com/libp2p/rust-libp2p/issues/6883)). |
+| smoltcp | TCP-14 | smoltcp's `Instant::now()` uses wall-clock time despite the socket's monotonic-clock requirement. A backward clock adjustment delays retransmissions and other TCP timers. |
+| quinn | QUIC-06 | `Connection::send_stream` hands out a handle for a peer-opened stream that the application never accepted. Finishing it makes the count of open send streams underflow when the FIN is acknowledged, which panics debug builds and leaves the count wrong in release builds ([Issue #3124](https://github.com/quinn-rs/quinn/issues/3124)) (Q6). |
+
+## Add your system
+
+If you have verified a system with ReFlex, please send a pull request that adds it to this page:
+
+1. Add a row to the [Verified systems](#verified-systems) table with the system, the component, the
+   spec and properties, links to your documents, and your name in the last column.
+2. Add the bugs you found to the tables in [Bugs found](#bugs-found), with a link to the upstream
+   issue or fix if there is one.
+3. Check that the case is complete. [CONTRIBUTING.md](../CONTRIBUTING.md#add-a-system-you-verified)
+   says what a complete case needs.

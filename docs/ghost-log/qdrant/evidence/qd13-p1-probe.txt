@@ -1,0 +1,61 @@
+# QD13-2, probe W12: P1 for resharding and resharding transfers, on Qdrant at the pin 0dc965af (2026-11-19)
+# scripts/bench/qdrant/witness/w12_p1_probe.rs appended to tests/ops/resharding.rs; cargo test -p storage --lib w12_p1_probe -- --nocapture
+
+running 1 test
+W12 [one replica] start up: 3 actions, 4 crash points, 0 bad
+W12 [one replica] start down: 1 actions, 2 crash points, 0 bad
+W12 [one replica] abort up, no move: 5 actions, 6 crash points, 0 bad
+W12 [one replica] abort down, no move: 4 actions, 5 crash points, 0 bad
+W12 [one replica] commit read up: 2 actions, 3 crash points, 0 bad
+W12 [one replica] commit write up: 1 actions, 2 crash points, 0 bad
+W12 [one replica] finish up: 1 actions, 2 crash points, 0 bad
+W12 [one replica] finish down: 3 actions, 4 crash points, 0 bad
+W12 [one replica] move start (up): 4 actions, 5 crash points, 0 bad
+W12 [one replica] move start (down): 4 actions, 5 crash points, 0 bad
+W12 [one replica] move finish (up): 4 actions, 5 crash points, 0 bad
+W12 [one replica] move finish (down): 4 actions, 5 crash points, 0 bad
+W12 [one replica] move abort (up): 8 actions, 9 crash points, 0 bad
+W12 [one replica] move abort (down): 8 actions, 9 crash points, 0 bad
+W12 [one replica] abort up, move registered: 8 actions, 9 crash points, 0 bad
+W12 [one replica] abort down, move registered: 8 actions, 9 crash points, 0 bad
+W12 [one replica] finish down, after its move: 3 actions, 4 crash points, 0 bad
+W12 [one replica] deactivate the filled replica (up): 8 actions, 9 crash points, 0 bad
+W12 [one replica] deactivate the move's source (up): not accepted from the start state (Wrong input: Cannot deactivate the last active replica 42 of shard 0); skipped
+W12 [one replica] deactivate the move's destination (down): not accepted from the start state (Wrong input: Cannot deactivate the last active replica 42 of shard 0); skipped
+W12 [one replica] deactivate the move's source (down): not accepted from the start state (Wrong input: Cannot deactivate the last active replica 42 of shard 1); skipped
+W12 [one replica] remove the move's source (up): not accepted from the start state (Bad request: Shard 0 must have at least one active replica after removing 42); skipped
+W12 [one replica] remove the move's destination (down): not accepted from the start state (Bad request: Shard 0 must have at least one active replica after removing 42); skipped
+W12 [one replica] remove the move's source (down): not accepted from the start state (Bad request: Shard 1 must have at least one active replica after removing 42); skipped
+W12 [two replicas] start up: 3 actions, 4 crash points, 0 bad
+W12 [two replicas] start down: 1 actions, 2 crash points, 0 bad
+W12 [two replicas] abort up, no move: 5 actions, 6 crash points, 0 bad
+W12 [two replicas] abort down, no move: 4 actions, 5 crash points, 0 bad
+W12 [two replicas] commit read up: 2 actions, 3 crash points, 0 bad
+W12 [two replicas] commit write up: 1 actions, 2 crash points, 0 bad
+W12 [two replicas] finish up: 1 actions, 2 crash points, 0 bad
+W12 [two replicas] finish down: 3 actions, 4 crash points, 0 bad
+W12 [two replicas] move start (up): 4 actions, 5 crash points, 0 bad
+W12 [two replicas] move start (down): 4 actions, 5 crash points, 0 bad
+W12 [two replicas] move finish (up): 4 actions, 5 crash points, 0 bad
+W12 [two replicas] move finish (down): 4 actions, 5 crash points, 0 bad
+W12 [two replicas] move abort (up): 8 actions, 9 crash points, 0 bad
+W12 [two replicas] move abort (down): 8 actions, 9 crash points, 0 bad
+W12 [two replicas] abort up, move registered: 8 actions, 9 crash points, 0 bad
+W12 [two replicas] abort down, move registered: 8 actions, 9 crash points, 0 bad
+W12 [two replicas] finish down, after its move: 3 actions, 4 crash points, 0 bad
+W12 [two replicas] deactivate the filled replica (up): 8 actions, 9 crash points, 0 bad
+W12 [two replicas] deactivate the move's source (up): 9 actions, 10 crash points, 0 bad
+W12 [two replicas] deactivate the move's destination (down): 8 actions, 9 crash points, 0 bad
+W12 [two replicas] deactivate the move's source (down): 9 actions, 10 crash points, 0 bad
+W12 [two replicas] remove the move's source (up): 9 actions, 10 crash points, 0 bad
+W12 [two replicas] remove the move's destination (down): 9 actions, 10 crash points, 0 bad
+W12 [two replicas] remove the move's source (down): 9 actions, 10 crash points, 0 bad
+W12 total bad crash points: 0
+W12 positive control (W5): crash after 2 of 5 actions (Some("SetReplicaState { collection: \"alpha\", shard_id: 0, peer_id:")): REJECTED, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W12 positive control (W5): crash after 3 of 5 actions (Some("RevertProxyShard { collection: \"alpha\", shard_id: 0 }")): REJECTED, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W12 positive control (W5): crash after 4 of 5 actions (Some("UnregisterTransfer { collection: \"alpha\", key: ShardTransfer")): REJECTED, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W12 positive control (W5): 5 actions, 6 crash points, 3 bad
+W12 positive control bad crash points: 3
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 225 filtered out; finished in 0.01s
+

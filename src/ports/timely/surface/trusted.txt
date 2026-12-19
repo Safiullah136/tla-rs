@@ -1,0 +1,120 @@
+# The trusted surface of the Timely port (A16, 2026-10-17): what the verifier takes on faith in src/ports/timely, one
+# line each, with why. `<file>:<name>[*count]  <kind>  <reason>`, the file relative to src/ports/timely. Checked by
+# scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt (the lint
+# job): an unlisted trusted item fails, and so does a listed one that is no longer trusted. The list only shrinks.
+# Kinds: external_body (a body the verifier does not see; its contract is the trust), assume_spec (a std function vstd
+# does not specify), uninterp (an uninterpreted spec function: a hook of the shim iterators, a transport record), admit
+# (none), assume (an `assume(..)` in a proof body: the D6-1 gate in `Counter::push`, A17b). The two trusted hooks of the
+# environment events (R5b) are external bodies in progress/. The reasons are
+# the items' own doc lines, cut to one. The index: docs/ghost-log/timely/audit-surface.md.
+
+# dataflow/channels/pushers/counter.rs
+dataflow/channels/pushers/counter.rs:push          assume         [D6-1, G18] a message carrying records carries a time (`spec_record_count() > 0 ==> stamp.len() > 0`): the gate on upstream PR #813's empty `CapabilitySet`, under which `count_inv` cannot be restored (port-audit.md §4.15; verify_d6_1.sh removes it to show the failure)
+
+# dataflow/operators/capability.rs
+dataflow/operators/capability.rs:Capability          external_type  the capability type (an `Rc` behind it) hidden from the verifier; its order delegates to the timestamp's
+dataflow/operators/capability.rs:less_equal          external_body  a capability's order, delegated to the timestamp's (`less_equal`); body outside the subset (the `Rc` behind it), contract: the timestamp's spec order
+dataflow/operators/capability.rs:less_than           external_body  a capability's order, delegated to the timestamp's (`less_than`); body outside the subset (the `Rc` behind it), contract: the timestamp's spec order
+
+# progress/broadcast.rs
+progress/broadcast.rs:ProgressChannel                external_type  the transport channel the progcaster pushes to and pulls from (outside the subset); `sent()` records what was pushed
+progress/broadcast.rs:ProgressLogging                external_type  timely's progress logger (outside the subset); nothing relied on
+progress/broadcast.rs:log_recv                       external_body  The receive-side log: the `iter()` inside compacts the received batch (its keys stay).
+progress/broadcast.rs:log_send                       external_body  [port, D2, G7] The optional progress logger, opaque to the verifier; `log_send` / `log_recv` are the original's logging closures, verbatim.
+progress/broadcast.rs:pull                           external_body  `self.puller.pull()`, the message taken out of the puller's slot (the original drains it in place; the slot's content is dead either way). A
+progress/broadcast.rs:push                           external_body  `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot.
+progress/broadcast.rs:shape                          uninterp       [port, D2, T13] The two endpoints of the progress channel, opaque to the verifier (G2: the transport is a mechanism). `shape()` is the dataf
+
+# progress/frontier.rs
+progress/frontier.rs:clone_from                      external_body  `clone_from` of a `MutableAntichain` (a `Vec` clone_from, no vstd spec); contract: the same updates
+
+# progress/operate.rs
+progress/operate.rs:remaining                        uninterp       vstd's iterator-contract hooks for a shim iterator (`remaining`): used in specifications only
+progress/operate.rs:produces                         uninterp       vstd's iterator-contract hooks for a shim iterator (`produces`): used in specifications only
+
+# progress/reachability.rs
+progress/reachability.rs:TrackerLogger               external_type  timely's reachability logger (outside the subset); nothing relied on
+progress/reachability.rs:allocate_with               external_body  the tracker's allocation from a builder (`Vec` of nested `Vec`s built by iteration, outside the subset); contract: the tables as the builder's views
+progress/reachability.rs:connectivity_ports_below    external_body  [port, D2] The second `debug_assert` of `Builder::add_node`, verbatim, as a trusted helper: every port a connectivity names is below `output
+progress/reachability.rs:insert_batch                external_body  Introduces a batch of keys distinct from each other and from those present.
+progress/reachability.rs:into_sorted                 external_body  Merges all runs into one sorted vector.
+progress/reachability.rs:log_changes                 external_body  [port, D2] The logging branch at the head of `propagate_all`, verbatim; trusted (G7). `iter()` compacts the batches, which keeps them well-f
+progress/reachability.rs:position                    external_body  `get_mut`, as the position of the key's entry (the caller indexes `entries`).
+progress/reachability.rs:refuse_zero_cycle           external_body  [G1] The gate's refusal: construction stops here, where the original printed its two lines and went on. Trusted: it does not return.
+
+# progress/subgraph.rs
+progress/subgraph.rs:ChildLogger                     external_type  timely's per-child logger (outside the subset); nothing relied on
+progress/subgraph.rs:assemble                        external_body  [port, D2, T13] The constructor's last step: the fields `build` computed, as one scope. Trusted at D2 (construction is plain Rust); the post
+progress/subgraph.rs:name                            external_body  a `String` / `Rc` accessor (`name`) for logging and addressing; nothing relied on
+progress/subgraph.rs:path                            external_body  a `String` / `Rc` accessor (`path`) for logging and addressing; nothing relied on
+progress/subgraph.rs:schedule*2                      external_body  the scheduler's entry (two: the `Schedule` impl and the operator's); it drives the children through `Rc<RefCell>` cells outside the subset, then calls the verified pro...
+progress/subgraph.rs:shut_down                       external_body  tears the children down through the activation cells (outside the subset); nothing relied on
+progress/subgraph.rs:validate_progress               external_body  timely's debug validation of progress (a `debug_assert` loop over `Rc<RefCell>` children); nothing relied on
+
+# shims.rs
+shims.rs:ActivationsCell                             external_type  [D2, T13] The scope's handle on the worker's `Activations` (`Rc<RefCell<Activations>>`), opaque to the verifier. `bound()` is the number of
+shims.rs:BinaryHeap                                  external_type  the std `BinaryHeap` behind the shim (an opaque container; the shim's methods carry the sequence view)
+shims.rs:CountCell                                   external_type  [D6, T32] `Rc<RefCell<ChangeBatch<T>>>` as a push counter's `produced` cell (`pushers::Counter`), with the semantics of vstd's `InvCell`: th
+shims.rs:CountGuard                                  external_type  a guard over the shared message counter cell (an `Rc<RefCell>` outside the subset; opaque)
+shims.rs:Drain                                       external_type  the std `vec::Drain` iterator behind the shim (opaque)
+shims.rs:IntoIter                                    external_type  the std `vec::IntoIter` iterator behind the shim (opaque)
+shims.rs:PathRc                                      external_type  [D2, T13] A scope's address, `Rc<[usize]>` in timely (an `Rc` of an unsized slice, which Verus does not model), opaque to the verifier.
+shims.rs:SharedBatchCell                             external_type  `Rc<RefCell<ChangeBatch<T>>>` (the message counts entering a scope).
+shims.rs:SharedBatchGuard                            external_type  a guard over a shared pre-exchange batch cell (an `Rc<RefCell>` outside the subset; opaque)
+shims.rs:SharedProgressCell                          external_type  `Rc<RefCell<SharedProgress<T>>>`.
+shims.rs:SharedProgressGuard                         external_type  A `RefMut<SharedProgress<T>>`.
+shims.rs:VecDrain                                    external_type  `Vec::drain(..)` for the plain `Vec`s of the ported sources (`MutableAntichain::frontier`), as `SmallVec::drain`.
+shims.rs:abort                                       external_body  the panic escape hatch for code inside `verus!` (diverges, never returns)
+shims.rs:activate                                    external_body  `activations.borrow_mut().activate(path)`.
+shims.rs:as_slice                                    external_body  [D2, T13] A scope's address, `Rc<[usize]>` in timely (an `Rc` of an unsized slice, which Verus does not model), opaque to the verifier.
+shims.rs:batch                                       uninterp       the message a `Progcaster` pulled, as a spec value; used in specifications only
+shims.rs:binary_search_port                          external_body  `binary_search_by_key(&index, |(port, _)| *port).ok()` on a list of `(port, _)` pairs: a position holding `index`, if any.
+shims.rs:borrow_mut*3                                external_body  `borrow_mut()`.
+shims.rs:bound                                       uninterp       [D2, T13] The scope's handle on the worker's `Activations` (`Rc<RefCell<Activations>>`), opaque to the verifier. `bound()` is the number of
+shims.rs:checked_add_*12                             external_body  checked arithmetic of the integer timestamps (`checked_add` has no vstd spec); contract: the sum, or `None` on overflow
+shims.rs:clone_handle                                external_body  `Rc::clone`: the same contents.
+shims.rs:clone_of                                    external_body  the ghost witness that a value is a clone of another (`cloned`); contract: equality of the views
+shims.rs:decrease*3                                  uninterp       vstd's loop-termination hooks for a shim iterator; used in specifications only
+shims.rs:deref*2                                     external_body  `Deref` / `DerefMut` through the shim cell types (`Rc<RefCell>` outside the subset); contract: the contents' view
+shims.rs:deref_mut*2                                 external_body  `Deref` / `DerefMut` through the shim cell types (`Rc<RefCell>` outside the subset); contract: the contents' view
+shims.rs:drain                                       external_body  `drain(..)`: hands out every element and leaves the vector empty (a heap buffer keeps its capacity; the inline elements are handed out witho
+shims.rs:drain_vec                                   external_body  `Vec::drain(..)` (no vstd spec); contract: the elements in order, the vector left empty
+shims.rs:for_extensions_into                         external_body  `activations.borrow_mut().for_extensions(path, |index| heap.push(Reverse(index)))`: the extensions are children of this scope.
+shims.rs:from                                        assume_spec    `From<[T; N]>` for a `Vec` (an array into a vector; no vstd spec); contract: the same sequence
+shims.rs:from_batch                                  external_body  A cell holding `batch`, nothing pending.
+shims.rs:from_buf                                    external_body  `SmallVec::from_buf(buf)`: the array's elements, in order. [P-2] Inline without a `Vec` for one or two elements (a message's stamp is built
+shims.rs:from_ref                                    assume_spec    `From<&T>` of a shim wrapper (no vstd spec); contract: the view
+shims.rs:from_slice                                  external_body  `SmallVec::from(&[T])` (the `From` impl is outside `verus!`).
+shims.rs:inputs*2                                    uninterp       `Rc<RefCell<SharedProgress<T>>>`.
+shims.rs:is_empty*5                                  external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`is_empty`); contract: the sequence view
+shims.rs:is_zero                                     external_body  [port, G1] `summary == &Default::default()`: the default is the zero summary (G10), and `==` is equality on every summary type the port runs
+shims.rs:len                                         external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`len`); contract: the sequence view
+shims.rs:new*2                                       external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`new`); contract: the sequence view
+shims.rs:next*3                                      external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`next`); contract: the sequence view
+shims.rs:outputs*2                                   uninterp       The number of outputs (internals / produceds) the contents carry.
+shims.rs:partition_point                             external_body  `partition_point`: an index within bounds (where the predicate flips is the caller's business).
+shims.rs:peek                                        external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`peek`); contract: the sequence view
+shims.rs:pending                                     uninterp       the batches a `Progcaster` has pulled and not yet applied, as a spec value; used in specifications only
+shims.rs:pop                                         external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`pop`); contract: the sequence view
+shims.rs:push                                        external_body  a std collection method of the shim container types (`BinaryHeap`, `VecDeque`, the columnar `Vecs`) that vstd does not specify (`push`); contract: the sequence view
+shims.rs:record_count*3                              external_body  `Accountable::record_count` of a `Vec` / `Rc` / `Arc` container; contract `r == spec_record_count() && r >= 0`, which the flush accounting of `Counter::push` (D6) relies on
+shims.rs:release                                     external_body  Ends the borrow (the guard's drop, made explicit): the invariant must hold again.
+shims.rs:remaining*3                                 uninterp       vstd's iterator-contract hooks for a shim iterator (`remaining`); used in specifications only
+shims.rs:retain                                      external_body  `retain`: keeps a subsequence (which one is the predicate's business).
+shims.rs:retain_nonzero                              external_body  `retain(|x| x.1 != 0)` on `(T, i64)` pairs: exactly the non-zero entries, in order.
+shims.rs:retain_not_above                            external_body  [D4] `retain(|x| !element.less_equal(x))`: exactly the entries the element does not dominate, in order (the same call, specified; `Antichain
+shims.rs:set_pending                                 external_body  [D6] Ghost: set the cell's `pending` component (no runtime effect).
+shims.rs:sort                                        external_body  `sort`: a permutation, as above.
+shims.rs:sort_by_first_key                           external_body  `sort_unstable_by(|x, y| x.0.cmp(&y.0))` on pairs: a permutation, sorted by the first component (by `Ord`'s `cmp_spec`, for a key type whose
+shims.rs:sort_dedup                                  external_body  [D4] `sort_unstable()` then `dedup()`: the same set of elements (what `summarize_outputs`'s reverse-edge list needs; the order is the lookup
+shims.rs:sort_unstable_by                            external_body  `sort_unstable_by`: a permutation (what the comparator orders is stated in the caller's terms when a proof needs it, D3).
+shims.rs:sort_unstable_by_key                        external_body  `Vec::sort_unstable_by_key`: a permutation.
+shims.rs:sort_unstable_dedup                         external_body  `Vec::sort_unstable` then `dedup` on a list of indices (`maybe_shutdown`): a set-preserving contraction (every element kept was present, not
+shims.rs:split2                                      external_body  [P-2] The two elements of an inline pair, moved out (a slice pattern, which Verus does not accept: trusted, one line).
+shims.rs:split_last                                  assume_spec    `<[T]>::split_last` has no vstd spec.
+shims.rs:update                                      external_body  `ChangeBatch::update` through the guard (the contract is that method's).
+shims.rs:view                                        uninterp       `std::collections::BinaryHeap<E>`, opaque; viewed as the sequence of its elements in insertion order.
+shims.rs:produces*3                                  uninterp       vstd's iterator-contract hooks for a shim iterator (`produces`); used in specifications only
+shims.rs:wrapping_add_i64                            external_body  `i64::wrapping_add` (no vstd spec); contract: the sum modulo 2^64 (the change batches' deltas)
+shims.rs:wrapping_neg_i64                            external_body  `-x` on an `i64` delta (`i64::MIN` has no negation and wraps to itself, as the original's does in release).
+shims.rs:zero_of                                     external_body  [D4, G10] `Default::default()` of a path summary is the zero summary (`spec_zero`), as the trait's documentation promises ("`Self::default()

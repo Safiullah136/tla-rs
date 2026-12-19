@@ -152,8 +152,8 @@
         "src/protocol/EPaxos/star/model.rs"
       ],
       "evidence_paths": [
-        "docs/epaxos-safety-audit.md",
-        "docs/epaxos-star-proof.md"
+        "docs/dev/epaxos-safety-audit.md",
+        "docs/dev/epaxos-star-proof.md"
       ],
       "publication_kind": "full-paper"
     },
@@ -817,7 +817,7 @@
         "src/protocol/Tiga/recovery.rs"
       ],
       "evidence_paths": [
-        "docs/tiga-safety-audit.md"
+        "docs/dev/tiga-safety-audit.md"
       ],
       "publication_kind": "full-paper"
     },

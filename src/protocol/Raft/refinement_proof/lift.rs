@@ -1,32 +1,41 @@
-//! The raw Raft protocol, without any proof-only state, and the theorem that
-//! every one of its executions is an execution of the proof model.
+//! The raw Raft protocol, without proof-only state, and the lift of its
+//! behaviors into the proof model.
 //!
-//! The safety proof (induction.rs, refinement.rs, dynamic_*.rs) is about
-//! `RaftDistributedState`, which carries ghost history next to the protocol
-//! state. If a ghost rule ever blocked a step the protocol can take, that
-//! proof would silently cover fewer executions than the protocol has. This
-//! file closes that gap: `lemma_lift_behavior` builds, for each raw behavior,
-//! a proof-model behavior with the same protocol state at every step, and the
-//! final theorems state safety directly over raw behaviors.
-
+//! The proof model (`RaftDistributedState`) carries ghost history variables
+//! (term logs, vote logs, the global commit log, configuration certificates,
+//! read snapshots). A proof over such a model is only as good as the claim
+//! that the history variables merely record the protocol's steps. If a step
+//! of the model also *constrained* the protocol state through them, some
+//! executions of the real protocol would be missing from the model, and a
+//! safety theorem about the model would say nothing about them.
+//!
+//! This module removes that question. `RaftRawState` holds only the servers,
+//! their constants and the network. `RawNext` is the protocol step on that
+//! state, its action relation copied from `RaftActionProducesT` with the
+//! network as a parameter (`lemma_action_raw_equiv` checks the copy). The
+//! lift (`lemma_lift_behavior`) builds, for every raw behavior, a behavior of
+//! the proof model with the same protocol state at every point, computing the
+//! history variables step by step (`ghost_next`). The final theorems,
+//! `lemma_raw_behaviors_are_safe` and `lemma_raw_refinement_correct`, are
+//! stated over raw behaviors.
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::membership::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::invariants::*;
-use crate::protocol::Raft::refinement_proof::message_invariants::*;
 use crate::protocol::Raft::refinement_proof::induction::*;
 use crate::protocol::Raft::refinement_proof::refinement::*;
-use crate::protocol::Raft::refinement_proof::dynamic_invariant::*;
 use vstd::prelude::*;
 
 verus! {
 
     // =========================================================================
-    // The raw protocol (trusted specification)
+    // The raw protocol
     // =========================================================================
 
-    /// A cluster: per-server protocol state, constants, and the network.
+    /// The state of the protocol itself: servers, constants, network.
     pub struct RaftRawState {
         pub server_states: Seq<LState>,
         pub server_constants: Seq<LConstants>,
@@ -34,112 +43,9 @@ verus! {
         pub num_servers: int,
     }
 
-    pub open spec fn WellFormedRaw(rs: RaftRawState) -> bool {
-        &&& rs.num_servers > 0
-        &&& rs.num_servers <= u64::MAX as int
-        &&& rs.server_states.len() == rs.num_servers
-        &&& rs.server_constants.len() == rs.num_servers
-        &&& (forall |i: int| #![trigger rs.server_constants[i]] 0 <= i < rs.num_servers ==> {
-            &&& rs.server_constants[i].my_id == i
-            &&& rs.server_constants[i].quorum_size == rs.num_servers / 2 + 1
-            &&& rs.server_constants[i].servers =~= Set::<int>::range(0, rs.num_servers)
-        })
-    }
-
-    pub open spec fn RawInit(rs: RaftRawState) -> bool {
-        &&& WellFormedRaw(rs)
-        &&& (forall |i: int| #![trigger rs.server_states[i]] #![trigger rs.server_constants[i]]
-            0 <= i < rs.num_servers ==> LInit(rs.server_states[i], rs.server_constants[i]))
-        &&& rs.network == Set::<LRaftPacket>::empty()
-    }
-
-    /// One protocol action of `server_id`: a local action, or handling a
-    /// packet addressed to it that is in the network.
-    pub open spec fn RawActionProduces(
-        rs: RaftRawState, server_id: int,
-        s: LState, s_: LState, c: LConstants,
-        sent_packets: Seq<LRaftMessage>,
-        received_from: Option<int>,
-    ) -> bool {
-        ||| (received_from is None && LTimeout(s, s_, c, sent_packets))
-        ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-        ||| (received_from is None && (exists |phase: LMembershipPhase|
-                LAppendConfigurationEntry(s, s_, c, phase, sent_packets)))
-        ||| (received_from is None && (exists |follower: int, ev: int,
-                ep: LLogValue, pli: int, plt: int, he: bool|
-                LSendAppendEntries(s, s_, c, follower, ev, ep, pli, plt, he, sent_packets)))
-        ||| (received_from is None && (exists |nci: int| LTryAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
-        ||| (exists |pkt: LRaftPacket| #![trigger rs.network.contains(pkt)] {
-                &&& received_from == Some(pkt.src)
-                &&& rs.network.contains(pkt)
-                &&& pkt.dst == server_id
-                &&& LHandleMessage(s, s_, c, pkt.msg, sent_packets)
-            })
-    }
-
-    /// The network keeps every packet (so delivery may repeat and reorder)
-    /// and gains any subset of the step's messages (so packets may be lost).
-    /// Responses go back to the sender of the handled packet.
-    pub open spec fn RawStepWitness(
-        rs: RaftRawState, rs_: RaftRawState, server_id: int,
-        sent_packets: Seq<LRaftMessage>, received_from: Option<int>,
-    ) -> bool {
-        &&& RawActionProduces(rs, server_id, rs.server_states[server_id],
-            rs_.server_states[server_id], rs.server_constants[server_id], sent_packets, received_from)
-        &&& (forall |pkt: LRaftPacket| rs.network.contains(pkt) ==> rs_.network.contains(pkt))
-        &&& (forall |pkt: LRaftPacket| #![trigger rs_.network.contains(pkt)] #![trigger rs.network.contains(pkt)]
-            rs_.network.contains(pkt) && !rs.network.contains(pkt) ==> {
-                &&& pkt.src == server_id
-                &&& 0 <= pkt.dst < rs.num_servers
-                &&& (exists |i: int| 0 <= i < sent_packets.len() && pkt.msg == sent_packets[i])
-                &&& (match received_from {
-                    Some(src) => pkt.dst == src,
-                    None => true,
-                })
-            })
-    }
-
-    pub open spec fn RawNormalNext(rs: RaftRawState, rs_: RaftRawState) -> bool {
-        &&& WellFormedRaw(rs)
-        &&& WellFormedRaw(rs_)
-        &&& rs_.num_servers == rs.num_servers
-        &&& rs_.server_constants == rs.server_constants
-        &&& exists |server_id: int| #![trigger rs.server_states[server_id]] {
-            &&& 0 <= server_id < rs.num_servers
-            &&& (forall |j: int| #![trigger rs_.server_states[j]]
-                0 <= j < rs.num_servers && j != server_id ==>
-                rs_.server_states[j] == rs.server_states[j])
-            &&& exists |sent_packets: Seq<LRaftMessage>, received_from: Option<int>|
-                #![trigger RawStepWitness(rs, rs_, server_id, sent_packets, received_from)]
-                RawStepWitness(rs, rs_, server_id, sent_packets, received_from)
-        }
-    }
-
-    /// A crash-reboot: durable term, vote and log survive.
-    pub open spec fn RawReboot(rs: RaftRawState, rs_: RaftRawState, server_id: int) -> bool {
-        &&& WellFormedRaw(rs)
-        &&& 0 <= server_id < rs.num_servers
-        &&& LReboot(rs.server_states[server_id], rs_.server_states[server_id])
-        &&& rs_ == (RaftRawState {
-            server_states: rs.server_states.update(server_id, rs_.server_states[server_id]),
-            ..rs
-        })
-    }
-
-    pub open spec fn RawNext(rs: RaftRawState, rs_: RaftRawState) -> bool {
-        ||| RawNormalNext(rs, rs_)
-        ||| exists |server_id: int| RawReboot(rs, rs_, server_id)
-    }
-
     pub type RaftRawBehavior = Seq<RaftRawState>;
 
-    pub open spec fn IsValidRawBehavior(rb: RaftRawBehavior) -> bool {
-        &&& rb.len() > 0
-        &&& RawInit(rb[0])
-        &&& (forall |i: int| #![trigger rb[i]] 0 <= i < rb.len() - 1 ==> RawNext(rb[i], rb[i + 1]))
-    }
-
-    /// The protocol state inside a proof-model state.
+    /// The protocol state of a proof-model state.
     pub open spec fn project(ds: RaftDistributedState) -> RaftRawState {
         RaftRawState {
             server_states: ds.server_states,
@@ -149,442 +55,440 @@ verus! {
         }
     }
 
-    // =========================================================================
-    // A server never runs again as a candidate in a term it has won
-    // =========================================================================
-
-    pub open spec fn ElectionRecordsNotCandidate(ds: RaftDistributedState) -> bool {
-        forall |v: int, t: int| #![trigger ds.election_log_len.dom().contains((v, t))]
-            ds.election_log_len.dom().contains((v, t)) && 0 <= v < ds.num_servers
-            ==> !(ds.server_states[v].role is Candidate && ds.server_states[v].current_term == t)
+pub open spec fn RawWellFormed(rs: RaftRawState) -> bool {
+        &&& rs.num_servers > 0
+        &&& rs.num_servers <= u64::MAX as int
+        &&& rs.server_states.len() == rs.num_servers
+        &&& rs.server_constants.len() == rs.num_servers
+        &&& (forall |i: int| #![trigger rs.server_constants[i]] 0 <= i < rs.num_servers ==> {
+            &&& rs.server_constants[i].my_id == i
+            &&& rs.server_constants[i].servers =~= Set::<int>::range(0, rs.num_servers)
+            // [A9] the initial configuration: shared, non-empty, inside the universe
+            &&& rs.server_constants[i].init_config == rs.server_constants[0].init_config
+            &&& rs.server_constants[i].init_config.subset_of(Set::<int>::range(0, rs.num_servers))
+            &&& rs.server_constants[i].init_config.len() > 0
+        })
     }
 
-    /// Only a timeout makes a server a candidate, and it raises the term.
-    proof fn lemma_lnext_candidate_same_term(s: LState, s_: LState, c: LConstants)
-        requires
-            LNext(s, s_, c),
-            s_.role is Candidate,
-            s_.current_term == s.current_term,
-        ensures
-            s.role is Candidate,
-    {
+    pub open spec fn RawInit(rs: RaftRawState) -> bool {
+        &&& RawWellFormed(rs)
+        &&& (forall |i: int| #![trigger rs.server_states[i]] #![trigger rs.server_constants[i]] 0 <= i < rs.num_servers ==>
+            LInit(rs.server_states[i], rs.server_constants[i]))
+        &&& rs.network == Set::<LRaftPacket>::empty()
     }
 
-    pub proof fn lemma_election_records_not_candidate_inductive(
-        ds: RaftDistributedState, ds_: RaftDistributedState,
-    )
-        requires
-            ElectionRecordsNotCandidate(ds),
-            RaftSafetyInvariant(ds),
-            RaftDistributedNext(ds, ds_),
-        ensures
-            ElectionRecordsNotCandidate(ds_),
-    {
-        if !RaftDistributedNormalNext(ds, ds_) {
-            let sid = choose |sid: int| RaftDistributedReboot(ds, ds_, sid);
-            return;
-        }
-        let (server_id, sp, rf) = lemma_extract_step_with_network(ds, ds_);
-        let s = ds.server_states[server_id];
-        let s_ = ds_.server_states[server_id];
-        let c = ds.server_constants[server_id];
-        assert(RaftServerStepWitness(ds, ds_, server_id, sp, rf));
-        lemma_lnext_term_monotone(s, s_, c);
-        assert forall |v: int, t: int| #![trigger ds_.election_log_len.dom().contains((v, t))]
-            ds_.election_log_len.dom().contains((v, t)) && 0 <= v < ds_.num_servers
-            implies !(ds_.server_states[v].role is Candidate && ds_.server_states[v].current_term == t) by {
-            if ds.election_log_len.dom().contains((v, t)) {
-                if v == server_id && s_.role is Candidate && s_.current_term == t {
-                    assert(ElectionLogLenBounded(ds));
-                    assert(s.current_term >= t);
-                    lemma_lnext_candidate_same_term(s, s_, c);
-                }
-            }
-        }
-    }
-
-    // =========================================================================
-    // Ghost records never conflict with a protocol step
-    // =========================================================================
-
-    /// A step that grants a vote sends exactly one VoteResponse, from the
-    /// stepping server, for the term of the RequestVote it handles. If the
-    /// server already voted in that term, its log has not grown since: any
-    /// entry gained in the term has the term itself, while the candidate's
-    /// log summary is from an earlier term, so the vote would be refused.
-    pub proof fn lemma_granted_vote_record_consistent(
-        ds: RaftDistributedState, server_id: int,
-        s_: LState, sp: Seq<LRaftMessage>, rf: Option<int>, i: int,
-    )
-        requires
-            RaftSafetyInvariant(ds),
-            0 <= server_id < ds.num_servers,
-            RaftActionProduces(ds, server_id, ds.server_states[server_id], s_,
-                ds.server_constants[server_id], sp, rf),
-            0 <= i < sp.len(),
-            sp[i] is VoteResponse,
-            sp[i]->VoteResponse_granted,
-        ensures ({
-            let s = ds.server_states[server_id];
-            let vt = sp[i]->VoteResponse_term;
-            &&& sp[i]->VoteResponse_voter == server_id
-            &&& (ds.vote_log_len.dom().contains((server_id, vt))
-                ==> ds.vote_log_len[(server_id, vt)] == s.log.len())
-        }),
-    {
-        let s = ds.server_states[server_id];
-        let c = ds.server_constants[server_id];
-        let pkt = choose |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
-            &&& rf == Some(pkt.src)
-            &&& ds.network.contains(pkt)
-            &&& pkt.dst == server_id
-            &&& LHandleMessage(s, s_, c, pkt.msg, sp)
-        };
-        assert(pkt.msg is RequestVote);
-        let t = pkt.msg->RequestVote_term;
-        let li = pkt.msg->RequestVote_last_log_index;
-        let lt = pkt.msg->RequestVote_last_log_term;
-        let s_mid = step_down_if_needed(s, t);
-        assert(t >= s_mid.current_term && log_up_to_date(s_mid, lt, li));
-        assert(i == 0 && sp[i]->VoteResponse_term == t);
-        if ds.vote_log_len.dom().contains((server_id, t)) {
-            let big_l = ds.vote_log_len[(server_id, t)];
-            assert(VoteLogLenBounded(ds));
-            assert(big_l <= s.log.len() && s.current_term >= t);
-            assert(s_mid == s);
-            if big_l < s.log.len() {
-                let last = s.log.len() - 1;
-                assert(VoteLogLenEntryTermBound(ds));
-                assert(ds.server_states[(server_id, t).0].log[last].term >= (server_id, t).1);
-                assert(CurrentTermGeLogTerms(ds));
-                assert(ds.server_states[server_id].log[last].term <= ds.server_states[server_id].current_term);
-                assert(RequestVoteLastLogTermBound(ds));
-                assert(RequestVoteSummaryAlwaysValid(ds));
-                assert(SenderIntegrity(ds));
-                assert(TermsNonNegative(ds));
-                assert(ds.server_states[server_id].current_term >= 0);
-                assert(false);
-            }
-        }
-    }
-
-    // =========================================================================
-    // Lifting one step
-    // =========================================================================
-
-    /// Every action is an `LNext` step; a promotion keeps the term and
-    /// starts from a candidate.
-    proof fn lemma_action_is_lnext(
-        ds: RaftDistributedState, server_id: int,
-        s: LState, s_: LState, c: LConstants, sp: Seq<LRaftMessage>, rf: Option<int>,
-    )
-        requires
-            RaftActionProduces(ds, server_id, s, s_, c, sp, rf),
-        ensures
-            LNext(s, s_, c),
-            !(s.role is Leader) && s_.role is Leader
-                ==> s.role is Candidate && s_.current_term == s.current_term,
-    {
-        if !(s.role is Leader) && s_.role is Leader {
-            lemma_lnext_non_leader_to_leader_was_candidate(s, s_, c);
-        }
-    }
-
-    /// The ghost state a protocol step records.
-    pub open spec fn lifted_vote_log_len(
-        ds: RaftDistributedState, server_id: int, sp: Seq<LRaftMessage>,
-    ) -> Map<(int, int), int> {
-        if exists |i: int| #![trigger sp[i]] 0 <= i < sp.len() && sp[i] is VoteResponse && sp[i]->VoteResponse_granted {
-            let i = choose |i: int| #![trigger sp[i]] 0 <= i < sp.len() && sp[i] is VoteResponse && sp[i]->VoteResponse_granted;
-            ds.vote_log_len.insert((server_id, sp[i]->VoteResponse_term),
-                ds.server_states[server_id].log.len() as int)
-        } else {
-            ds.vote_log_len
-        }
-    }
-
-    pub open spec fn lifted_election_log_len(
-        ds: RaftDistributedState, server_id: int, s_: LState,
-    ) -> Map<(int, int), int> {
-        let s = ds.server_states[server_id];
-        if !(s.role is Leader) && s_.role is Leader {
-            ds.election_log_len.insert((server_id, s_.current_term), s.log.len() as int)
-        } else {
-            ds.election_log_len
-        }
-    }
-
-    pub open spec fn lifted_state(
-        ds: RaftDistributedState, rs_: RaftRawState,
-        server_id: int, sp: Seq<LRaftMessage>, rf: Option<int>,
-    ) -> RaftDistributedState {
-        let s = ds.server_states[server_id];
-        let s_ = rs_.server_states[server_id];
-        let c = ds.server_constants[server_id];
-        RaftDistributedState {
-            server_states: rs_.server_states,
-            server_constants: rs_.server_constants,
-            network: rs_.network,
-            num_servers: rs_.num_servers,
-            vote_log_len: lifted_vote_log_len(ds, server_id, sp),
-            configuration_commit_certificates:
-                next_configuration_commit_certificates(ds, server_id, s, s_, c, rf),
-            log_commit_certificates: next_log_commit_certificates(ds, server_id, s, s_, c, rf),
-            election_log_len: lifted_election_log_len(ds, server_id, s_),
-            committed_history: RecordCommittedPrefix(ds.committed_history, s_),
-        }
-    }
-
-    proof fn lemma_lifted_votes(
-        ds: RaftDistributedState, ds_: RaftDistributedState,
-        server_id: int, sp: Seq<LRaftMessage>, rf: Option<int>,
-    )
-        requires
-            RaftSafetyInvariant(ds),
-            0 <= server_id < ds.num_servers,
-            RaftActionProduces(ds, server_id, ds.server_states[server_id],
-                ds_.server_states[server_id], ds.server_constants[server_id], sp, rf),
-            ds_.vote_log_len == lifted_vote_log_len(ds, server_id, sp),
-        ensures
-            forall |v: int, t: int| #![trigger ds_.vote_log_len[(v, t)]] #![trigger ds.vote_log_len[(v, t)]] ds.vote_log_len.dom().contains((v, t))
-                ==> ds_.vote_log_len.dom().contains((v, t))
-                    && ds_.vote_log_len[(v, t)] == ds.vote_log_len[(v, t)],
-            ({
-                ||| (exists |vt: int| #![trigger ds_.vote_log_len.dom().contains((server_id, vt))] {
-                    &&& (exists |i: int| #![trigger sp[i]]
-                        0 <= i < sp.len()
-                        && sp[i] is VoteResponse
-                        && sp[i]->VoteResponse_term == vt
-                        && sp[i]->VoteResponse_granted
-                        && sp[i]->VoteResponse_voter == server_id)
-                    &&& ds_.vote_log_len.dom().contains((server_id, vt))
-                    &&& ds_.vote_log_len[(server_id, vt)] == ds.server_states[server_id].log.len()
-                    &&& ds_.vote_log_len
-                        == ds.vote_log_len.insert(
-                            (server_id, vt), ds.server_states[server_id].log.len() as int)
+pub open spec fn RawActionProducesT(
+        network: Set<LRaftPacket>, server_id: int,
+        s: LState, s_: LState, c: LConstants,
+        sent_packets: Seq<LRaftMessage>,
+        received_from: Option<int>,
+        target: Option<int>,
+    ) -> bool {
+        {
+            // (A) Spontaneous actions -- no message received from network
+            ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)) // [A9] guard
+            ||| (received_from is None && target is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent_packets)
+                    && target == Some(follower)))
+            ||| (received_from is None && target is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
+            ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && LStepAside(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets))) // broadcast
+            // [A8] a read request (local or forwarded: not a modeled packet)
+            ||| (received_from is None && target is None && (exists |ctx: int, tg: int, ho: bool, o: int|
+                    LReadRequest(s, s_, c, ctx, tg, ho, o, sent_packets)))
+            ||| (received_from is None && target is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
+            // [A9] membership: load at construction, one proposed change, one applied change
+            ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
+            ||| (received_from is None && target is None && (exists |i: int| LApplyConfChange(s, s_, c, i, sent_packets)))
+            // [A10] a snapshot send, to its follower
+            ||| (received_from is None && (exists |follower: int, si: int|
+                    LSendSnapshot(s, s_, c, follower, si, sent_packets) && target == Some(follower)))
+            // (B) Message-triggered actions -- received packet must be in network
+            ||| (target is None && exists |pkt: LRaftPacket| #![trigger network.contains(pkt)] {
+                    &&& received_from == Some(pkt.src)
+                    &&& network.contains(pkt)
+                    &&& pkt.dst == server_id
+                    &&& RaftMessageAction(s, s_, c, pkt.msg, sent_packets)
                 })
-                ||| (
-                    !(exists |i: int| #![trigger sp[i]]
-                        0 <= i < sp.len()
-                        && (sp[i] is VoteResponse)
-                        && sp[i]->VoteResponse_granted)
-                    && ds_.vote_log_len == ds.vote_log_len
-                )
-            }),
-    {
-        if exists |i: int| #![trigger sp[i]] 0 <= i < sp.len() && sp[i] is VoteResponse && sp[i]->VoteResponse_granted {
-            let i = choose |i: int| #![trigger sp[i]] 0 <= i < sp.len() && sp[i] is VoteResponse && sp[i]->VoteResponse_granted;
-            let vt = sp[i]->VoteResponse_term;
-            lemma_granted_vote_record_consistent(ds, server_id, ds_.server_states[server_id], sp, rf, i);
-            assert(sp[i] is VoteResponse && sp[i]->VoteResponse_term == vt
-                && sp[i]->VoteResponse_granted && sp[i]->VoteResponse_voter == server_id);
-            assert(ds_.vote_log_len.dom().contains((server_id, vt)));
-        } else {
-            assert(!(exists |i: int| #![trigger sp[i]]
-                0 <= i < sp.len() && (sp[i] is VoteResponse) && sp[i]->VoteResponse_granted));
         }
     }
 
-    proof fn lemma_lifted_elections(
-        ds: RaftDistributedState, ds_: RaftDistributedState,
-        server_id: int, sp: Seq<LRaftMessage>, rf: Option<int>,
-    )
-        requires
-            ElectionRecordsNotCandidate(ds),
-            0 <= server_id < ds.num_servers,
-            RaftActionProduces(ds, server_id, ds.server_states[server_id],
-                ds_.server_states[server_id], ds.server_constants[server_id], sp, rf),
-            ds_.election_log_len == lifted_election_log_len(ds, server_id, ds_.server_states[server_id]),
-        ensures ({
-            let s = ds.server_states[server_id];
-            let s_ = ds_.server_states[server_id];
-            &&& (forall |v: int, t: int| #![trigger ds_.election_log_len[(v, t)]] #![trigger ds.election_log_len[(v, t)]] ds.election_log_len.dom().contains((v, t))
-                ==> ds_.election_log_len.dom().contains((v, t))
-                    && ds_.election_log_len[(v, t)] == ds.election_log_len[(v, t)])
-            &&& (!(s.role is Leader) && s_.role is Leader ==> {
-                &&& ds_.election_log_len.dom().contains((server_id, s_.current_term))
-                &&& ds_.election_log_len[(server_id, s_.current_term)] == s.log.len()
+    /// One server's step: its action, and the network update (packets are
+    /// never removed; new ones come from the action's sends, routed).
+    pub open spec fn RawServerStep(
+        rs: RaftRawState, rs_: RaftRawState, server_id: int,
+        sent_packets: Seq<LRaftMessage>, received_from: Option<int>, target: Option<int>,
+    ) -> bool {
+        let s = rs.server_states[server_id];
+        let s_ = rs_.server_states[server_id];
+        let c = rs.server_constants[server_id];
+        &&& RawActionProducesT(rs.network, server_id, s, s_, c, sent_packets, received_from, target)
+        &&& (forall |pkt: LRaftPacket| rs.network.contains(pkt) ==> rs_.network.contains(pkt))
+        &&& (forall |pkt: LRaftPacket| #![trigger rs_.network.contains(pkt)] #![trigger rs.network.contains(pkt)]
+            rs_.network.contains(pkt) && !rs.network.contains(pkt) ==> {
+                &&& pkt.src == server_id
+                &&& 0 <= pkt.dst < rs.num_servers
+                &&& (exists |i: int| 0 <= i < sent_packets.len() && pkt.msg == sent_packets[i])
+                &&& routed_msg(received_from, target, pkt)
             })
-            &&& (forall |v: int, t: int|
-                #![trigger ds_.election_log_len.dom().contains((v, t))]
-                ds_.election_log_len.dom().contains((v, t))
-                && !ds.election_log_len.dom().contains((v, t))
-                ==> v == server_id
-                    && t == s_.current_term
-                    && !(s.role is Leader)
-                    && s_.role is Leader)
-        }),
-    {
-        let s = ds.server_states[server_id];
-        let s_ = ds_.server_states[server_id];
-        lemma_action_is_lnext(ds, server_id, s, s_, ds.server_constants[server_id], sp, rf);
-        if !(s.role is Leader) && s_.role is Leader {
-            assert(!ds.election_log_len.dom().contains((server_id, s_.current_term)));
-        }
     }
 
-    pub proof fn lemma_lift_normal(ds: RaftDistributedState, rs_: RaftRawState) -> (ds_: RaftDistributedState)
-        requires
-            RaftSafetyInvariant(ds),
-            ElectionRecordsNotCandidate(ds),
-            RawNormalNext(project(ds), rs_),
-        ensures
-            RaftDistributedNormalNext(ds, ds_),
-            project(ds_) == rs_,
-    {
-        let rs = project(ds);
-        let server_id = choose |server_id: int| #![trigger rs.server_states[server_id]] {
-            &&& 0 <= server_id < rs.num_servers
-            &&& (forall |j: int| #![trigger rs_.server_states[j]]
-                0 <= j < rs.num_servers && j != server_id ==>
-                rs_.server_states[j] == rs.server_states[j])
-            &&& exists |sent_packets: Seq<LRaftMessage>, received_from: Option<int>|
-                #![trigger RawStepWitness(rs, rs_, server_id, sent_packets, received_from)]
-                RawStepWitness(rs, rs_, server_id, sent_packets, received_from)
-        };
-        let (sp, rf) = choose |sp: Seq<LRaftMessage>, rf: Option<int>|
-            #![trigger RawStepWitness(rs, rs_, server_id, sp, rf)]
-            RawStepWitness(rs, rs_, server_id, sp, rf);
-        let ds_ = lifted_state(ds, rs_, server_id, sp, rf);
-        let s = ds.server_states[server_id];
-        let s_ = ds_.server_states[server_id];
-        let c = ds.server_constants[server_id];
-        assert(rs.network == ds.network);
-        assert(RaftActionProduces(ds, server_id, s, s_, c, sp, rf));
-        lemma_lifted_votes(ds, ds_, server_id, sp, rf);
-        lemma_lifted_elections(ds, ds_, server_id, sp, rf);
-        assert(RaftServerStepWitness(ds, ds_, server_id, sp, rf));
-        assert(RaftServerStepWithNetwork(ds, ds_, server_id));
-        assert(project(ds_) =~= rs_);
-        ds_
+    /// The stepping server, its sends, and the routing choice of one step.
+    pub open spec fn raw_step_by(
+        rs: RaftRawState, rs_: RaftRawState, w: (int, Seq<LRaftMessage>, Option<int>, Option<int>),
+    ) -> bool {
+        &&& 0 <= w.0 < rs.num_servers
+        &&& (forall |j: int| #![trigger rs_.server_states[j]]
+            0 <= j < rs.num_servers && j != w.0 ==> rs_.server_states[j] == rs.server_states[j])
+        &&& RawServerStep(rs, rs_, w.0, w.1, w.2, w.3)
     }
 
-    pub proof fn lemma_lift_reboot(ds: RaftDistributedState, rs_: RaftRawState, sid: int) -> (ds_: RaftDistributedState)
-        requires
-            RawReboot(project(ds), rs_, sid),
-        ensures
-            RaftDistributedReboot(ds, ds_, sid),
-            project(ds_) == rs_,
-    {
-        let ds_ = RaftDistributedState { server_states: rs_.server_states, ..ds };
-        assert(ds_ == (RaftDistributedState {
-            server_states: ds.server_states.update(sid, ds_.server_states[sid]),
-            ..ds
-        }));
-        assert(project(ds_) =~= rs_);
-        ds_
+    /// The protocol step: one server takes one atomic action.
+    pub open spec fn RawNext(rs: RaftRawState, rs_: RaftRawState) -> bool {
+        &&& RawWellFormed(rs)
+        &&& RawWellFormed(rs_)
+        &&& rs_.num_servers == rs.num_servers
+        &&& rs_.server_constants == rs.server_constants
+        &&& exists |w: (int, Seq<LRaftMessage>, Option<int>, Option<int>)| #![trigger raw_step_by(rs, rs_, w)]
+            raw_step_by(rs, rs_, w)
     }
 
-    pub proof fn lemma_lift_step(ds: RaftDistributedState, rs_: RaftRawState) -> (ds_: RaftDistributedState)
-        requires
-            RaftSafetyInvariant(ds),
-            ElectionRecordsNotCandidate(ds),
-            RawNext(project(ds), rs_),
-        ensures
-            RaftDistributedNext(ds, ds_),
-            project(ds_) == rs_,
+    pub open spec fn IsValidRawBehavior(rb: RaftRawBehavior) -> bool {
+        &&& rb.len() > 0
+        &&& RawInit(rb[0])
+        &&& (forall |i: int| #![trigger rb[i]] 0 <= i < rb.len() - 1 ==> RawNext(rb[i], rb[i + 1]))
+    }
+
+    // =========================================================================
+    // The safety properties and the refinement, over raw states
+    // =========================================================================
+
+pub open spec fn RawElectionSafety(rs: RaftRawState) -> bool {
+        forall |i: int, j: int| #![trigger rs.server_states[i], rs.server_states[j]]
+            0 <= i < rs.num_servers && 0 <= j < rs.num_servers
+            && rs.server_states[i].role is Leader
+            && rs.server_states[j].role is Leader
+            && rs.server_states[i].current_term == rs.server_states[j].current_term
+            ==> i == j
+    }
+
+pub open spec fn RawLogMatching(rs: RaftRawState) -> bool {
+        forall |i: int, j: int, k: int| #![trigger rs.server_states[i], rs.server_states[j].log[k]] #![trigger rs.server_states[i].log[k], rs.server_states[j]]
+            0 <= i < rs.num_servers && 0 <= j < rs.num_servers
+            && 0 <= k < rs.server_states[i].log.len()
+            && 0 <= k < rs.server_states[j].log.len()
+            && rs.server_states[i].log[k].term == rs.server_states[j].log[k].term
+            ==> (forall |m: int| 0 <= m <= k
+                && m < rs.server_states[i].log.len()
+                && m < rs.server_states[j].log.len()
+                ==> rs.server_states[i].log[m] == rs.server_states[j].log[m])
+    }
+
+pub open spec fn RawStateMachineSafety(rs: RaftRawState) -> bool {
+        forall |i: int, j: int, k: int| #![trigger rs.server_states[i], rs.server_states[j].log[k]] #![trigger rs.server_states[j], rs.server_states[i].log[k]]
+            0 <= i < rs.num_servers && 0 <= j < rs.num_servers
+            && 0 <= k < rs.server_states[i].commit_index
+            && 0 <= k < rs.server_states[j].commit_index
+            && k < rs.server_states[i].log.len()
+            && k < rs.server_states[j].log.len()
+            ==> rs.server_states[i].log[k] == rs.server_states[j].log[k]
+    }
+
+pub open spec fn RawMaxCommitIndex(rs: RaftRawState) -> int
+        decreases rs.num_servers
     {
-        if RawNormalNext(project(ds), rs_) {
-            lemma_lift_normal(ds, rs_)
+        if rs.num_servers <= 0 {
+            0
         } else {
-            let sid = choose |sid: int| RawReboot(project(ds), rs_, sid);
-            lemma_lift_reboot(ds, rs_, sid)
+            let last_commit = rs.server_states[rs.num_servers - 1].commit_index;
+            let rest_max = RawMaxCommitIndex(raw_drop_last(rs));
+            if last_commit > rest_max { last_commit } else { rest_max }
         }
     }
 
+pub open spec fn RawGetCommittedLog(rs: RaftRawState) -> Seq<int> {
+        // The committed log is derived from the longest commit prefix
+        // backed by majority agreement. For well-behaved behaviors,
+        // this equals the leader's log[0..commit_index].
+        //
+        // We define it as the log prefix up to the maximum commit_index
+        // among all servers, projected through any server's log.
+        // Safety invariants ensure all servers agree on committed entries.
+        let max_commit = RawMaxCommitIndex(rs);
+        if max_commit <= 0 {
+            Seq::<int>::empty()
+        } else {
+            // Use the first server that has commit_index >= max_commit
+            // (Safety invariants guarantee all such servers agree)
+            let server_id = choose |id: int| #![trigger rs.server_states[id]] 0 <= id < rs.num_servers
+                && rs.server_states[id].commit_index >= max_commit
+                && rs.server_states[id].log.len() >= max_commit;
+            ExtractLogValues(rs.server_states[server_id].log, max_commit)
+        }
+    }
+
+    pub open spec fn raw_drop_last(rs: RaftRawState) -> RaftRawState {
+        RaftRawState {
+            server_states: rs.server_states.subrange(0, rs.num_servers - 1),
+            server_constants: rs.server_constants.subrange(0, rs.num_servers - 1),
+            network: rs.network,
+            num_servers: rs.num_servers - 1,
+        }
+    }
+
+    /// `RaftSystemBehaviorRefinementCorrect` over a raw behavior.
+    pub open spec fn RawRefinementCorrect(rb: RaftRawBehavior, h: Seq<RaftSystemState>) -> bool {
+        &&& h.len() == rb.len()
+        &&& h.len() > 0
+        &&& RaftSystemInit(h[0], Set::<int>::range(0, rb[0].num_servers))
+        &&& (forall |i: int| #![trigger rb[i]] 0 <= i < rb.len() ==> {
+            &&& h[i].server_ids =~= Set::<int>::range(0, rb[i].num_servers)
+            &&& h[i].committed_log == RawGetCommittedLog(rb[i])
+        })
+        &&& (forall |i: int| #![trigger h[i]] 0 <= i < h.len() - 1 ==> RaftSystemNext(h[i], h[i + 1]))
+    }
+
     // =========================================================================
-    // Lifting a behavior
+    // The lift
     // =========================================================================
 
-    /// The proof-model state for an initial raw state: no history yet.
-    pub open spec fn lifted_init(rs: RaftRawState) -> RaftDistributedState {
+    /// The proof-model initial state over a raw initial state: every history
+    /// variable empty.
+    pub open spec fn embed_init(rs: RaftRawState) -> RaftDistributedState {
         RaftDistributedState {
             server_states: rs.server_states,
             server_constants: rs.server_constants,
             network: rs.network,
             num_servers: rs.num_servers,
-            vote_log_len: Map::<(int, int), int>::empty(),
-            configuration_commit_certificates: Map::<int, ConfigurationCommitCertificate>::empty(),
-            log_commit_certificates: Map::<int, LogCommitCertificate>::empty(),
-            election_log_len: Map::<(int, int), int>::empty(),
-            committed_history: Seq::<LLogEntry>::empty(),
+            term_log: Map::empty(),
+            term_leader: Map::empty(),
+            term_voters: Map::empty(),
+            term_commit: Map::empty(),
+            term_commit_quorum: Map::empty(),
+            vote_log: Map::empty(),
+            pre_election_votes: Set::empty(),
+            commit_log: Seq::empty(),
+            read_snaps: Map::empty(),
+            read_blocker: Map::empty(),
+            ready_reads: Set::empty(),
+            term_config: Map::empty(),
+            term_conf_index: Map::empty(),
+            term_commit_config: Map::empty(),
+            term_commit_conf_index: Map::empty(),
+            term_outgoing: Map::empty(),
+            term_commit_outgoing: Map::empty(),
+            conf_certs: Map::empty(),
+            term_conf_certs: Map::empty(),
         }
     }
 
-    /// One proof-model step, kept folded while a behavior is assembled.
-    #[verifier::opaque]
-    pub open spec fn lifted_step(ds: RaftDistributedState, ds_: RaftDistributedState) -> bool {
-        RaftDistributedNext(ds, ds_)
+    /// The next proof-model state: the protocol state of `rs_`, and the
+    /// history variables advanced exactly as `ghost_step` prescribes.
+    pub open spec fn ghost_next(
+        ds: RaftDistributedState, server_id: int, sent_packets: Seq<LRaftMessage>, rs_: RaftRawState,
+    ) -> RaftDistributedState {
+        let s = ds.server_states[server_id];
+        let s_ = rs_.server_states[server_id];
+        let c = ds.server_constants[server_id];
+        let t = s_.current_term;
+        RaftDistributedState {
+            server_states: rs_.server_states,
+            server_constants: rs_.server_constants,
+            network: rs_.network,
+            num_servers: rs_.num_servers,
+            term_log: (if s_.role is Leader { ds.term_log.insert(t, s_.log) } else { ds.term_log }),
+            term_leader: (if s_.role is Leader { ds.term_leader.insert(t, server_id) } else { ds.term_leader }),
+            term_voters: (if became_leader(s, s_) { ds.term_voters.insert(t, s_.votes_granted) } else { ds.term_voters }),
+            term_commit: (if became_leader(s, s_) {
+                ds.term_commit.insert(t, 0int)
+            } else if leader_committed(s, s_) {
+                ds.term_commit.insert(t, s_.commit_index)
+            } else {
+                ds.term_commit
+            }),
+            term_commit_quorum: (if became_leader(s, s_) {
+                ds.term_commit_quorum.insert(t, voters_of(s_))
+            } else if leader_committed(s, s_) {
+                ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
+            } else {
+                ds.term_commit_quorum
+            }),
+            term_config: (if became_leader(s, s_) { ds.term_config.insert(t, s_.config) } else { ds.term_config }),
+            term_conf_index: (if became_leader(s, s_) { ds.term_conf_index.insert(t, s_.conf_index) } else { ds.term_conf_index }),
+            term_commit_config: (if became_leader(s, s_) || leader_committed(s, s_) {
+                ds.term_commit_config.insert(t, s.config)
+            } else {
+                ds.term_commit_config
+            }),
+            term_outgoing: (if became_leader(s, s_) { ds.term_outgoing.insert(t, s_.outgoing) } else { ds.term_outgoing }),
+            term_commit_outgoing: (if became_leader(s, s_) || leader_committed(s, s_) {
+                ds.term_commit_outgoing.insert(t, s.outgoing)
+            } else {
+                ds.term_commit_outgoing
+            }),
+            term_commit_conf_index: (if became_leader(s, s_) || leader_committed(s, s_) {
+                ds.term_commit_conf_index.insert(t, s.conf_index)
+            } else {
+                ds.term_commit_conf_index
+            }),
+            conf_certs: (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
+                add_conf_certs(ds.conf_certs, s_.log, ds.commit_log.len() as int, s_.commit_index,
+                    LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+            } else {
+                ds.conf_certs
+            }),
+            term_conf_certs: (if leader_committed(s, s_) {
+                add_term_conf_certs(ds.term_conf_certs, s_.log, s.commit_index, s_.commit_index,
+                    LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+            } else {
+                ds.term_conf_certs
+            }),
+            commit_log: (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
+                s_.log.take(s_.commit_index)
+            } else {
+                ds.commit_log
+            }),
+            vote_log: (match granted_vote_term(sent_packets) {
+                Option::Some(vt) => if ds.vote_log.dom().contains((server_id, vt)) {
+                    ds.vote_log
+                } else {
+                    ds.vote_log.insert((server_id, vt), s.log)
+                },
+                Option::None => if became_leader(s, s_) && !ds.vote_log.dom().contains((server_id, t)) {
+                    ds.vote_log.insert((server_id, t), s.log)
+                } else {
+                    ds.vote_log
+                },
+            }),
+            pre_election_votes: (match granted_vote_term(sent_packets) {
+                Option::Some(vt) => if ds.term_log.dom().contains(vt) {
+                    ds.pre_election_votes
+                } else {
+                    ds.pre_election_votes.insert((server_id, vt))
+                },
+                Option::None => if became_leader(s, s_) {
+                    ds.pre_election_votes.insert((server_id, t))
+                } else {
+                    ds.pre_election_votes
+                },
+            }),
+            read_snaps: (match queued_read(s, s_) {
+                Option::Some(ctx) => ds.read_snaps.insert((server_id, ctx), ds.commit_log.len() as int),
+                Option::None => ds.read_snaps,
+            }),
+            read_blocker: (match queued_read(s, s_) {
+                Option::Some(ctx) => ds.read_blocker.insert((server_id, ctx), blocker_of(ds, s)),
+                Option::None => ds.read_blocker,
+            }),
+            ready_reads: ds.ready_reads.union(ready_of(ds, server_id, s, s_)),
+        }
     }
 
-    pub open spec fn lifted_chain(b: RaftBehavior) -> bool {
-        &&& b.len() > 0
-        &&& RaftDistributedInit(b[0])
-        &&& forall |i: int| #![trigger b[i]] 0 <= i < b.len() - 1 ==> lifted_step(b[i], b[i + 1])
+    pub open spec fn raw_step_witness(rs: RaftRawState, rs_: RaftRawState) -> (int, Seq<LRaftMessage>, Option<int>, Option<int>) {
+        choose |w: (int, Seq<LRaftMessage>, Option<int>, Option<int>)| raw_step_by(rs, rs_, w)
     }
 
-    proof fn lemma_lifted_chain_is_valid(b: RaftBehavior)
-        requires
-            lifted_chain(b),
-        ensures
-            IsValidRaftBehavior(b),
+    /// The lifted state at position `i` of a raw behavior.
+    pub open spec fn lift_state(rb: RaftRawBehavior, i: int) -> RaftDistributedState
+        decreases i,
     {
-        assert forall |i: int| #![trigger b[i]] 0 <= i < b.len() - 1
-            implies RaftDistributedNext(b[i], b[i + 1]) by {
-            assert(lifted_step(b[i], b[i + 1]));
-            reveal(lifted_step);
+        if i <= 0 {
+            embed_init(rb[0])
+        } else {
+            let w = raw_step_witness(rb[i - 1], rb[i]);
+            ghost_next(lift_state(rb, i - 1), w.0, w.1, rb[i])
         }
     }
 
-    proof fn lemma_lift_prefix(rb: RaftRawBehavior, n: int) -> (b: RaftBehavior)
+    /// The copied action relation is the model's, with the network as a parameter.
+    pub proof fn lemma_action_raw_equiv(
+        ds: RaftDistributedState, server_id: int,
+        s: LState, s_: LState, c: LConstants,
+        sent_packets: Seq<LRaftMessage>, received_from: Option<int>, target: Option<int>,
+    )
+        ensures
+            RawActionProducesT(ds.network, server_id, s, s_, c, sent_packets, received_from, target)
+            == RaftActionProducesT(ds, server_id, s, s_, c, sent_packets, received_from, target),
+    {
+    }
+
+    /// `ghost_next` takes exactly the history update `ghost_step` prescribes.
+    pub proof fn lemma_ghost_next_step(
+        ds: RaftDistributedState, server_id: int, sent_packets: Seq<LRaftMessage>, rs_: RaftRawState,
+    )
+        ensures
+            ghost_step(ds, ghost_next(ds, server_id, sent_packets, rs_), server_id,
+                ds.server_states[server_id], rs_.server_states[server_id],
+                ds.server_constants[server_id], sent_packets),
+    {
+    }
+
+    /// One raw step lifts: from any proof-model state whose protocol part is
+    /// `rs`, the history update of `ghost_next` gives a proof-model step.
+    pub proof fn lemma_raw_step_lifts(
+        prev: RaftDistributedState, rs: RaftRawState, rs_: RaftRawState,
+        w: (int, Seq<LRaftMessage>, Option<int>, Option<int>),
+    )
+        requires
+            project(prev) == rs,
+            RawWellFormed(rs),
+            RawWellFormed(rs_),
+            rs_.num_servers == rs.num_servers,
+            rs_.server_constants == rs.server_constants,
+            raw_step_by(rs, rs_, w),
+        ensures
+            project(ghost_next(prev, w.0, w.1, rs_)) == rs_,
+            RaftDistributedNext(prev, ghost_next(prev, w.0, w.1, rs_)),
+    {
+        let cur = ghost_next(prev, w.0, w.1, rs_);
+        let sid = w.0;
+        let s = prev.server_states[sid];
+        let s_ = cur.server_states[sid];
+        let c = prev.server_constants[sid];
+        assert(prev.network == rs.network);
+        assert(prev.server_states == rs.server_states);
+        assert(prev.server_constants == rs.server_constants);
+        assert(prev.num_servers == rs.num_servers);
+        lemma_action_raw_equiv(prev, sid, s, s_, c, w.1, w.2, w.3);
+        lemma_ghost_next_step(prev, sid, w.1, rs_);
+        assert(RaftActionProducesT(prev, sid, s, s_, c, w.1, w.2, w.3));
+        assert(WellFormedRaftDistributed(prev));
+        assert(WellFormedRaftDistributed(cur));
+        assert(RaftServerStepWithNetwork(prev, cur, sid));
+    }
+
+    pub proof fn lemma_lift_state(rb: RaftRawBehavior, i: int)
         requires
             IsValidRawBehavior(rb),
-            1 <= n <= rb.len(),
+            0 <= i < rb.len(),
         ensures
-            b.len() == n,
-            lifted_chain(b),
-            forall |i: int| #![trigger b[i]] 0 <= i < n ==> project(b[i]) == rb[i],
-            DynamicInvariant(b[n - 1]),
-            ElectionRecordsNotCandidate(b[n - 1]),
-        decreases n,
+            project(lift_state(rb, i)) == rb[i],
+            i == 0 ==> RaftDistributedInit(lift_state(rb, i)),
+            0 < i ==> RaftDistributedNext(lift_state(rb, i - 1), lift_state(rb, i)),
+        decreases i,
     {
-        if n == 1 {
-            let ds0 = lifted_init(rb[0]);
-            assert(RaftDistributedInit(ds0));
-            lemma_dynamic_invariant_init(ds0);
-            assert(project(ds0) =~= rb[0]);
-            let b = seq![ds0];
-            assert(b[0] == ds0);
-            b
+        if i == 0 {
+            let d = lift_state(rb, 0);
+            assert(d == embed_init(rb[0]));
+            assert(RawInit(rb[0]));
+            assert(project(d) == rb[0]);
+            assert(RaftDistributedInit(d));
         } else {
-            let b0 = lemma_lift_prefix(rb, n - 1);
-            let last = b0[n - 2];
-            assert(project(last) == rb[n - 2]);
-            assert(RawNext(rb[n - 2], rb[n - 1]));
-            let ds_ = lemma_lift_step(last, rb[n - 1]);
-            lemma_dynamic_invariant_inductive(last, ds_);
-            lemma_election_records_not_candidate_inductive(last, ds_);
-            assert(lifted_step(last, ds_)) by { reveal(lifted_step); }
-            let b = b0.push(ds_);
-            assert forall |i: int| #![trigger b[i]] 0 <= i < n implies project(b[i]) == rb[i] by {
-                if i < n - 1 { assert(b[i] == b0[i]); }
-            }
-            assert forall |i: int| #![trigger b[i]] 0 <= i < b.len() - 1
-                implies lifted_step(b[i], b[i + 1]) by {
-                if i < n - 2 {
-                    assert(b[i] == b0[i] && b[i + 1] == b0[i + 1]);
-                    assert(lifted_step(b0[i], b0[i + 1]));
-                } else {
-                    assert(b[i] == last && b[i + 1] == ds_);
-                }
-            }
-            assert(b[0] == b0[0]);
-            b
+            lemma_lift_state(rb, i - 1);
+            let rs = rb[i - 1];
+            let rs_ = rb[i];
+            assert(RawNext(rs, rs_));
+            let w = raw_step_witness(rs, rs_);
+            assert(raw_step_by(rs, rs_, w));
+            assert(lift_state(rb, i) == ghost_next(lift_state(rb, i - 1), w.0, w.1, rs_));
+            lemma_raw_step_lifts(lift_state(rb, i - 1), rs, rs_, w);
         }
     }
 
-    /// Lift theorem: every execution of the raw protocol is an execution of
-    /// the proof model, with the same protocol state at every step.
+    /// Every raw behavior is the protocol part of a proof-model behavior.
     pub proof fn lemma_lift_behavior(rb: RaftRawBehavior) -> (b: RaftBehavior)
         requires
             IsValidRawBehavior(rb),
@@ -593,121 +497,63 @@ verus! {
             b.len() == rb.len(),
             forall |i: int| #![trigger b[i]] 0 <= i < rb.len() ==> project(b[i]) == rb[i],
     {
-        let b = lemma_lift_prefix(rb, rb.len() as int);
-        lemma_lifted_chain_is_valid(b);
+        let b = Seq::new(rb.len(), |i: int| lift_state(rb, i));
+        assert forall |i: int| #![trigger b[i]] 0 <= i < rb.len() implies project(b[i]) == rb[i] by {
+            lemma_lift_state(rb, i);
+        }
+        lemma_lift_state(rb, 0);
+        assert forall |i: int| #![trigger b[i]] 0 <= i < b.len() - 1 implies RaftDistributedNext(b[i], b[i + 1]) by {
+            lemma_lift_state(rb, i + 1);
+        }
         b
     }
 
+    pub proof fn lemma_raw_safety_transfer(ds: RaftDistributedState)
+        ensures
+            ElectionSafety(ds) ==> RawElectionSafety(project(ds)),
+            LogMatching(ds) ==> RawLogMatching(project(ds)),
+            StateMachineSafety(ds) ==> RawStateMachineSafety(project(ds)),
+    {
+    }
+
+    pub proof fn lemma_raw_max_commit(ds: RaftDistributedState)
+        ensures RawMaxCommitIndex(project(ds)) == MaxCommitIndex(ds),
+        decreases ds.num_servers,
+    {
+        if ds.num_servers > 0 {
+            lemma_raw_max_commit(drop_last_server(ds));
+            assert(project(drop_last_server(ds)) == raw_drop_last(project(ds)));
+        }
+    }
+
+    pub proof fn lemma_raw_committed_log(ds: RaftDistributedState)
+        ensures RawGetCommittedLog(project(ds)) == GetCommittedLog(ds),
+    {
+        lemma_raw_max_commit(ds);
+    }
+
     // =========================================================================
-    // Safety of the raw protocol
+    // The final theorems, over raw behaviors
     // =========================================================================
 
-    /// In every reachable state of the raw protocol, servers agree on every
-    /// index both have committed, and no term has two leaders.
+    /// Election safety, log matching and state machine safety hold at every
+    /// point of every raw behavior.
     pub proof fn lemma_raw_behaviors_are_safe(rb: RaftRawBehavior, idx: int)
         requires
             IsValidRawBehavior(rb),
             0 <= idx < rb.len(),
-        ensures ({
-            let rs = rb[idx];
-            &&& forall |i: int, j: int, k: int|
-                #![trigger rs.server_states[i], rs.server_states[j].log[k]]
-                0 <= i < rs.num_servers && 0 <= j < rs.num_servers
-                && 0 <= k < rs.server_states[i].commit_index
-                && 0 <= k < rs.server_states[j].commit_index
-                && k < rs.server_states[i].log.len()
-                && k < rs.server_states[j].log.len()
-                ==> rs.server_states[i].log[k] == rs.server_states[j].log[k]
-            &&& forall |i: int, j: int| #![trigger rs.server_states[i], rs.server_states[j]]
-                0 <= i < rs.num_servers && 0 <= j < rs.num_servers
-                && rs.server_states[i].role is Leader
-                && rs.server_states[j].role is Leader
-                && rs.server_states[i].current_term == rs.server_states[j].current_term
-                ==> i == j
-        }),
+        ensures
+            RawElectionSafety(rb[idx]),
+            RawLogMatching(rb[idx]),
+            RawStateMachineSafety(rb[idx]),
     {
         let b = lemma_lift_behavior(rb);
         lemma_invariant_holds_throughout_behavior(b, idx);
+        lemma_raw_safety_transfer(b[idx]);
         assert(project(b[idx]) == rb[idx]);
-        assert(StateMachineSafety(b[idx]));
-        assert(ElectionSafety(b[idx]));
     }
 
-    /// `h` is a sequential committed log that only ever grows and contains
-    /// every server's committed prefix at every step of `rb`.
-    pub open spec fn RawRefinementCorrect(rb: RaftRawBehavior, h: Seq<RaftSystemState>) -> bool {
-        &&& h.len() == rb.len()
-        &&& h.len() > 0
-        &&& RaftSystemInit(h[0], Set::<int>::range(0, rb[0].num_servers))
-        &&& (forall |i: int| #![trigger h[i]] 0 <= i < h.len() - 1 ==> RaftSystemNext(h[i], h[i + 1]))
-        &&& (forall |i: int, sid: int| #![trigger h[i], rb[i].server_states[sid]]
-            0 <= i < rb.len() && 0 <= sid < rb[i].num_servers
-            ==> committed_prefix_in_log(rb[i].server_states[sid], h[i].committed_log))
-    }
-
-    /// A server's committed prefix is a prefix of `log`.
-    pub open spec fn committed_prefix_in_log(s: LState, log: Seq<int>) -> bool {
-        &&& s.commit_index <= log.len()
-        &&& s.commit_index <= s.log.len()
-        &&& forall |k: int| #![trigger log[k]]
-            0 <= k < s.commit_index ==> log[k] == s.log[k].value
-    }
-
-    /// `b` is a valid proof-model behavior, kept folded so that indexing
-    /// into `b` does not unfold its transition relation.
-    #[verifier::opaque]
-    pub open spec fn lifted_valid(b: RaftBehavior) -> bool {
-        IsValidRaftBehavior(b)
-    }
-
-    proof fn lemma_raw_commit_in_abstract_log(
-        rb: RaftRawBehavior, b: RaftBehavior, h: Seq<RaftSystemState>, i: int, sid: int,
-    )
-        requires
-            lifted_valid(b),
-            b.len() == rb.len(),
-            forall |x: int| #![trigger b[x]] 0 <= x < rb.len() ==> project(b[x]) == rb[x],
-            RaftSystemBehaviorRefinementCorrect(b, h),
-            0 <= i < rb.len(),
-            0 <= sid < rb[i].num_servers,
-        ensures
-            committed_prefix_in_log(rb[i].server_states[sid], h[i].committed_log),
-    {
-        assert(project(b[i]) == rb[i]);
-        reveal(lifted_valid);
-        lemma_invariant_holds_throughout_behavior(b, i);
-        assert(RaftSystemRefinement(b[i], h[i]));
-        let s = b[i].server_states[sid];
-        assert(CommitIndexBounded(b[i]));
-        assert(CommitHistoryValid(b[i]));
-        assert(s.commit_index <= s.log.len());
-        assert(s.commit_index <= b[i].committed_history.len());
-        assert forall |k: int| #![trigger h[i].committed_log[k]]
-            0 <= k < s.commit_index implies h[i].committed_log[k] == s.log[k].value by {
-            lemma_local_commit_matches_history(b[i], sid, k);
-        }
-    }
-
-    proof fn lemma_raw_refinement_from_lifted(rb: RaftRawBehavior, b: RaftBehavior, h: Seq<RaftSystemState>)
-        requires
-            lifted_valid(b),
-            b.len() == rb.len(),
-            forall |x: int| #![trigger b[x]] 0 <= x < rb.len() ==> project(b[x]) == rb[x],
-            RaftSystemBehaviorRefinementCorrect(b, h),
-        ensures
-            RawRefinementCorrect(rb, h),
-    {
-        assert(project(b[0]) == rb[0]);
-        assert forall |i: int, sid: int| #![trigger h[i], rb[i].server_states[sid]]
-            0 <= i < rb.len() && 0 <= sid < rb[i].num_servers
-            implies committed_prefix_in_log(rb[i].server_states[sid], h[i].committed_log) by {
-            lemma_raw_commit_in_abstract_log(rb, b, h, i, sid);
-        }
-    }
-
-    /// The raw protocol refines a sequential log: for every raw behavior there
-    /// is an abstract behavior that only ever extends one committed log, and
-    /// every server's committed prefix is a prefix of it at every step.
+    /// Every raw behavior refines the abstract sequential log.
     pub proof fn lemma_raw_refinement_correct(rb: RaftRawBehavior)
         requires
             IsValidRawBehavior(rb),
@@ -717,8 +563,15 @@ verus! {
         let b = lemma_lift_behavior(rb);
         lemma_refinement_correct(b);
         let h = choose |h: Seq<RaftSystemState>| RaftSystemBehaviorRefinementCorrect(b, h);
-        reveal(lifted_valid);
-        lemma_raw_refinement_from_lifted(rb, b, h);
+        assert(project(b[0]) == rb[0]);
+        assert forall |i: int| #![trigger rb[i]] 0 <= i < rb.len() implies {
+            &&& h[i].server_ids =~= Set::<int>::range(0, rb[i].num_servers)
+            &&& h[i].committed_log == RawGetCommittedLog(rb[i])
+        } by {
+            assert(project(b[i]) == rb[i]);
+            assert(RaftSystemRefinement(b[i], h[i]));
+            lemma_raw_committed_log(b[i]);
+        }
+        assert(RawRefinementCorrect(rb, h));
     }
-
-} // verus!
+}

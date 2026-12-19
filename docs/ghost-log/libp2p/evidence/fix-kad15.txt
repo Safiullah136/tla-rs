@@ -1,0 +1,29 @@
+# Fix KAD-15 (KG26), branch libp2p-kad-fixes, 2026-10-08 (on top of KAD-10, -06, -08, -03, -05, -16, -18)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list): stop_providing's requires and the invariant providing_ok deleted
+verification results:: 748 verified, 0 errors (partial verification with `--verify-*`)
+(- providing_ok's lemmas lemma_providing_pool / lemma_providing_store, lemma_provided_of -> lemma_provides, + provides_k3)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::stopped_provider_is_not_announced ... ok   (and 5 of 5 repeated runs)
+test result: ok. 81 passed; 0 failed (lib: upstream's 73 + 8 regression tests: KAD-10, -06, -08, -03, -05, -16, -18, -15)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test behaviour::test::stopped_provider_is_not_announced ... FAILED
+panicked at protocols/kad/src/behaviour/test.rs:1959:5: X, which stopped providing the key, was not announced to Y
+(a first version that stopped watching when X's publication ended passed on upstream: the ADD_PROVIDER goes out in
+ the poll that ends the publication, before Y reads it. The test now runs both swarms for 2 s.)
+## the finding's witness (k3_witnesses/run.sh, kad15), upstream vs the fork of the fixed port
+upstream: KAD15 stop_providing=true: x_still_provides=false add_provider_reached_y=true y_stores_x_as_provider=true
+fork:     KAD15 stop_providing=true: x_still_provides=false add_provider_reached_y=false y_stores_x_as_provider=false
+(the control, stop_providing=false, is the same on both: the announcement reaches Y; KAD14 held, KAD16 fixed earlier)
+## the first cut's witnesses: the same lines differ as after KAD-05 (7, 15, 17, 23, 28, 32). The first cut's
+## `PROVIDER_JOB stopped_after_snapshot: emitted=true` (KAD-04 B) is unchanged: it observes the maintenance job's
+## emission, not an announcement, and is KAD-04's to fix
+## lifecycle differential (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-18)

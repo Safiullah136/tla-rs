@@ -8,121 +8,86 @@ verus! {
         Leader,
     }
 
-    /// Executable representation of a Raft server configuration.
-    ///
-    /// The sequence can be converted to a mathematical set for
-    /// quorum reasoning in refinement proofs.
-    pub struct LMembershipConfig {
-        pub servers: Seq<int>,
+    /// [A9] The membership change a log entry carries: none (an ordinary
+    /// command), or one voter added / removed (raft-rs `ConfChangeSingle`
+    /// AddNode / RemoveNode applied by `Changer::simple`; learners and joint
+    /// changes are outside the gate).
+    pub enum LConfChange {
+        NoChange,
+        AddVoter { node: int },
+        RemoveVoter { node: int },
+        /// [A9-2] Enter a joint configuration (raft-rs `Changer::enter_joint`, a
+        /// ConfChangeV2 with several changes or an explicit transition): the
+        /// voters become `(config minus removes) union adds`, and the current voters stay
+        /// on as the outgoing half until `LeaveJoint`. `adds` and `removes` are
+        /// disjoint (a node's last change decides); a learner change is a removal
+        /// from the voters (learners take no part in any quorum).
+        EnterJoint { adds: Set<int>, removes: Set<int> },
+        /// [A9-2] Leave the joint configuration (raft-rs `Changer::leave_joint`,
+        /// an empty ConfChangeV2): the outgoing half is dropped.
+        LeaveJoint,
     }
 
-    /// Executable representation of a membership phase.
-    ///
-    /// Stable uses one configuration. Joint temporarily carries
-    /// both the old and new configurations.
-    pub enum LMembershipPhase {
-        Stable {
-            config: LMembershipConfig,
-        },
-        Joint {
-            old_config: LMembershipConfig,
-            new_config: LMembershipConfig,
-        },
-    }
-
-    /// Mathematical membership phase used by quorum and provenance
-    /// proofs. It lives with the dependency-neutral Raft datatypes so
-    /// protocol state can remember the phase used for an election.
-    pub enum MembershipPhase {
-        Stable {
-            config: Set<int>,
-        },
-        Joint {
-            old_config: Set<int>,
-            new_config: Set<int>,
-        },
-    }
-
-    /// Mathematical set view of the executable membership sequence.
-    pub open spec fn membership_config_view(
-        config: LMembershipConfig,
-    ) -> Set<int> {
-        config.servers.to_set()
-    }
-
-    /// Interpret an executable configuration as a stable proof phase.
-    pub open spec fn stable_phase_from_config(
-        config: LMembershipConfig,
-    ) -> MembershipPhase {
-        MembershipPhase::Stable {
-            config: membership_config_view(config),
-        }
-    }
-
-    /// Convert an executable membership phase into the mathematical
-    /// phase used by quorum and provenance proofs.
-    pub open spec fn membership_phase_view(
-        phase: LMembershipPhase,
-    ) -> MembershipPhase {
-        match phase {
-            LMembershipPhase::Stable {
-                config,
-            } => {
-                MembershipPhase::Stable {
-                    config: membership_config_view(config),
-                }
-            },
-            LMembershipPhase::Joint {
-                old_config,
-                new_config,
-            } => {
-                MembershipPhase::Joint {
-                    old_config: membership_config_view(old_config),
-                    new_config: membership_config_view(new_config),
-                }
-            },
-        }
-    }
-
-    /// A value that can be replicated through the Raft log.
-    ///
-    /// Ordinary data commands retain their integer value, while
-    /// configuration entries carry a membership phase.
-    pub enum LLogValue {
-        Data {
-            value: int,
-        },
-        Configuration {
-            phase: LMembershipPhase,
-        },
-    }
-
-    /// A replicated Raft log entry.
-    ///
-    /// `value` preserves the existing application-level refinement,
-    /// while `payload` distinguishes ordinary data from membership
-    /// configurations as the protocol is extended.
+    /// A log entry: term in which the entry was created, and the command value
     pub struct LLogEntry {
         pub term: int,
         pub value: int,
-        pub payload: LLogValue,
+        pub change: LConfChange,        // [A9] the membership change it carries (NoChange for a command)
     }
 
     /// Raft protocol messages
     pub enum LRaftMessage {
         RequestVote { term: int, candidate: int, last_log_index: int, last_log_term: int },
-        VoteResponse { term: int, granted: bool, voter: int, voter_last_log_index: int, voter_last_log_term: int },
-        AppendEntries {
-            term: int,
-            leader: int,
-            prev_index: int,
-            prev_term: int,
-            value: int,
-            payload: LLogValue,
-            has_entry: bool,
-            leader_commit: int,
-        },
-        AppendResponse { term: int, success: bool, match_index: int, follower: int },
+        VoteResponse { term: int, granted: bool, voter: int },
+        /// A server's word on what is committed: its current term, a position
+        /// at or below its commit index and that entry's term (0/0 for
+        /// "nothing"). Sent by LShareCommit, consumed by LLearnCommit. raft-rs
+        /// attaches such a position to vote requests and refusals and to
+        /// pre-vote messages; the pre-vote round itself changes nothing the
+        /// model sees, so a pre-vote message reads as this alone.
+        CommitInfo { term: int, commit: int, commit_term: int },
+        /// `entry_term` is the carried entry's own term (raft-rs Entry.term);
+        /// `term` is the leader's. They differ when a new leader replicates
+        /// an entry created in an earlier term (round-3 hardening, H7).
+        /// `read_ctx` (2026-09-25, spec simplification): the context of a
+        /// pending read the leader probes its peers with, riding the append or
+        /// heartbeat (raft-rs: the heartbeat's `context`); 0 when none. The
+        /// leader confirms it still leads before answering a read: once a
+        /// quorum has echoed the context it answers. A context is the read's
+        /// identifier (raft-rs: the request's bytes, injectively viewed; never 0).
+        AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int, read_ctx: int },
+        /// `read_ctx`: the echo of the append's context (raft-rs: the heartbeat
+        /// response carries the heartbeat's `context`); 0 when none.
+        AppendResponse { term: int, success: bool, match_index: int, follower: int, read_ctx: int },
+        /// [A8] The leader's answer to a forwarded read (raft-rs
+        /// MsgReadIndexResp): `index` is the read index, an entry of `term`
+        /// that the leader had committed when the read was requested;
+        /// `origin` is the follower that forwarded the read (where the answer
+        /// goes: the network routes it there, ghost_log's `dst_ok`).
+        ReadIndexResp { term: int, ctx: int, index: int, origin: int },
+        // [A10] A snapshot: the sender's term, the snapshot's position and that
+        // entry's term, and the full content of the first `index` entries (a
+        // spec message is abstract and may carry a stretch of log; the wire
+        // message carries the state-machine image the prefix produced, and the
+        // receiver's proof takes the prefix as a ghost argument).
+        Snapshot { term: int, index: int, snap_term: int, prefix: Seq<LLogEntry> },
+    }
+
+    /// [A8] A read waiting at the leader for its quorum of acknowledgements:
+    /// its context, the leader's commit index when it was requested (the
+    /// read index it will be answered with), where the answer goes (a
+    /// forwarding follower, or nowhere for a local read: `has_origin`), and
+    /// the servers that have echoed its probe (the leader counts itself).
+    /// [fix F9] The context names the read at its leader (what probes and
+    /// echoes carry); the tag is what the requester gave and gets back with the
+    /// answer, opaque to the protocol and free to repeat.
+    pub struct LReadReq {
+        pub ctx: int,
+        pub tag: int,
+        pub read_index: int,
+        pub has_origin: bool,
+        pub origin: int,
+        pub acks: Set<int>,
     }
 
     /// Raft protocol state (single-server perspective)
@@ -130,9 +95,9 @@ verus! {
     /// Per-server state variables from the TLA+ spec are represented as
     /// properties of a single server interacting with abstract vote/append responses.
     pub struct LState {
-        // Protocol state on all servers. Term, vote and log are persistent.
+        // Persistent state (on all servers)
         pub current_term: int,          // Latest term this server has seen
-        pub role: LServerRole,          // Volatile role: Follower, Candidate, or Leader
+        pub role: LServerRole,          // Current role: Follower, Candidate, or Leader
         pub has_voted: bool,            // Whether this server has voted in current term
         pub voted_for: int,             // CandidateId that received vote (valid if has_voted)
         pub log: Seq<LLogEntry>,        // Log entries
@@ -143,13 +108,25 @@ verus! {
         // Candidate state
         pub votes_granted: Set<int>,    // Set of servers that granted vote to this candidate
 
-        // Configuration whose quorum elected the current leader.
-        // None before this server has completed an election.
-        pub election_membership_phase: Option<MembershipPhase>,
-
         // Leader state (u64 keys/values match HashMap<u64, u64> View)
         pub match_index: Map<u64, u64>, // For each server, index of highest known replicated entry
         pub next_index: Map<u64, u64>,  // For each server, index of next log entry to send
+
+        // [A9] Membership: the APPLIED voter set (raft-rs `ProgressTracker.conf.voters`,
+        // switched when the host applies a configuration entry) and the index of the
+        // configuration entry it came from (0: the initial configuration).
+        pub config: Set<int>,
+        // [A9-2] The outgoing half of a joint configuration (raft-rs
+        // `conf.voters.outgoing`): empty in a stable configuration. A quorum
+        // must hold a majority of `config` and, when this is non-empty, of it too.
+        pub outgoing: Set<int>,
+        pub conf_index: int,
+
+        // [A8] Leader read state (raft-rs `ReadOnly`), in request order; the
+        // contexts already answered at this term (a context identifies one
+        // read per leader term: raft-rs's documented contract, port row B31).
+        pub pending_reads: Seq<LReadReq>,
+        pub served_ctxs: Set<int>,
     }
 
     /// A routed Raft message with sender and receiver information.
@@ -163,8 +140,8 @@ verus! {
 
     /// Protocol constants
     pub struct LConstants {
-        pub servers: Set<int>,          // The set of all server IDs
-        pub quorum_size: int,           // Majority threshold: |servers|/2 + 1
+        pub servers: Set<int>,          // [A9] The universe of server IDs (static; the composition's index space)
+        pub init_config: Set<int>,      // [A9] The initial voter set (non-empty, a subset of `servers`; the same at every server)
         pub my_id: int,                 // This server's own ID
     }
 }

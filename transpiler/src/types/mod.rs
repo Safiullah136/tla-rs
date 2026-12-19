@@ -904,8 +904,10 @@ impl<'a> TypeParser<'a> {
     }
 
     fn skip_until_pattern(&mut self, pattern: &str) {
-        while self.pos + pattern.len() <= self.content.len() {
-            if &self.content[self.pos..self.pos + pattern.len()] == pattern {
+        // byte-wise: a non-ASCII character in a comment must not panic the slice
+        let bytes = self.content.as_bytes();
+        while self.pos + pattern.len() <= bytes.len() {
+            if &bytes[self.pos..self.pos + pattern.len()] == pattern.as_bytes() {
                 return;
             }
             self.advance();

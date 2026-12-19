@@ -1,0 +1,16 @@
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -1628,6 +1628,13 @@
+             return;
+         }
+ 
++        // A node with no progress of its own (one that applied its own removal) cannot be elected
++        // without aborting in `become_leader`. A learner keeps its progress and may still be asked.
++        if self.prs().get(self.id).is_none() {
++            warn!(self.logger, "is not in the configuration and can not campaign");
++            return;
++        }
++
+         // Scan all unapplied committed entries to find a config change.
+         // Paginate the scan, to avoid a potentially unlimited memory spike.
+         //

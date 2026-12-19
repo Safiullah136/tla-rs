@@ -3,6 +3,14 @@
 use verus_transpiler::ast::Pattern;
 use verus_transpiler::*;
 
+/// A temporary directory of this test process's own. The tests write fixed file names under it; under the shared
+/// system temporary directory two test runs at once (two gates) overwrote and removed each other's files.
+fn test_tmp() -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("tla_rs_test_{}", std::process::id()));
+    std::fs::create_dir_all(&d).expect("temp dir must be creatable");
+    d
+}
+
 #[test]
 fn test_transpiler_pipeline() {
     // Create a transpiler with default config
@@ -635,8 +643,13 @@ fn test_raft_type_generation() {
 
 #[test]
 fn test_raft_function_transpilation() {
+    // The Raft spec is split (2026-09): atomic actions in raft.rs, the
+    // composite handlers and LNext in raft_composite.rs.
     let spec_source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-        .expect("Failed to read Raft raft.rs");
+        .expect("Failed to read Raft raft.rs")
+        + "\n"
+        + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+            .expect("Failed to read Raft raft_composite.rs");
     // After the Phase 55 migration the modes live inline in raft.rs; the
     // sidecar read is kept for the pre-migration state.
     let annotation_source =
@@ -651,9 +664,9 @@ fn test_raft_function_transpilation() {
         skip_functions: vec![
             "LNext".to_string(),
             "LBecomeLeader".to_string(),
-            "LFollowerAppendEntries".to_string(),
+            "LFollowerAppendEntriesStrict".to_string(),
             "LHandleAppendResponse".to_string(),
-            "LHandleAppendReject".to_string(),
+            "LHandleAppendRejectStrict".to_string(),
             "LHandleVoteResponseMsg".to_string(),
             "LHandleAppendResponseMsg".to_string(),
             "LHandleMessage".to_string(),
@@ -695,8 +708,8 @@ fn test_raft_function_transpilation() {
         "Should generate CClientRequest"
     );
     assert!(
-        output.contains("pub exec fn CSendAppendEntries"),
-        "Should generate CSendAppendEntries"
+        output.contains("pub exec fn CSendAppendEntriesStrict"),
+        "Should generate CSendAppendEntriesStrict"
     );
     // CAdvanceCommitIndex/CTryAdvanceCommitIndex skipped (complex exists quantifier)
     assert!(
@@ -718,8 +731,8 @@ fn test_raft_function_transpilation() {
         "Should NOT generate CHandleAppendResponse"
     );
     assert!(
-        !output.contains("pub exec fn CHandleAppendReject"),
-        "Should NOT generate CHandleAppendReject"
+        !output.contains("pub exec fn CHandleAppendRejectStrict"),
+        "Should NOT generate CHandleAppendRejectStrict"
     );
 
     // Check that ensures clauses reference spec functions
@@ -744,7 +757,10 @@ fn test_raft_annotation_parsing() {
     // Phase 55 moved the modes inline; this asserts the migrated directives
     // carry the same annotations the sidecar used to.
     let spec_source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-        .expect("Failed to read Raft raft.rs");
+        .expect("Failed to read Raft raft.rs")
+        + "\n"
+        + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+            .expect("Failed to read Raft raft_composite.rs");
     let parsed = verus_transpiler::VerusParser::new(spec_source)
         .parse_spec_functions_annotated()
         .unwrap();
@@ -789,12 +805,12 @@ fn test_raft_annotation_parsing() {
     );
 
     let send_ae = funcs
-        .get("LSendAppendEntries")
-        .expect("Should have LSendAppendEntries");
+        .get("LSendAppendEntriesStrict")
+        .expect("Should have LSendAppendEntriesStrict");
     assert_eq!(
         send_ae.param_modes.len(),
         10,
-        "LSendAppendEntries should have 10 params, including entry_payload"
+        "LSendAppendEntriesStrict should have 10 params (s, s_, c, follower, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, sent_packets)"
     );
 }
 
@@ -1137,8 +1153,8 @@ fn test_rsl_skip_function_classification_matches_configs() {
     // apart unnoticed: the configs grew 30 -> 36 while the pinned text still said 30,
     // so the guard was enforcing a number it could itself prove wrong. The README now
     // links here instead, leaving exactly one place where the counts live.
-    let note = std::fs::read_to_string(repo_root.join("docs/rsl-skip-functions.md"))
-        .expect("read docs/rsl-skip-functions.md");
+    let note = std::fs::read_to_string(repo_root.join("docs/dev/rsl-skip-functions.md"))
+        .expect("read docs/dev/rsl-skip-functions.md");
     for fragment in [
         "The 36 RSL",
         "21 of the 36 are in both",
@@ -1146,7 +1162,7 @@ fn test_rsl_skip_function_classification_matches_configs() {
     ] {
         assert!(
             note.contains(fragment),
-            "docs/rsl-skip-functions.md no longer states `{fragment}` -- \
+            "docs/dev/rsl-skip-functions.md no longer states `{fragment}` -- \
              update it to match the configs"
         );
     }
@@ -1318,18 +1334,19 @@ fn assert_regen_matches_checked_in(
 
     // Annotations live inline in the spec after the Phase 55 migration; pass
     // the sidecar only while one still exists.
-    let mut args: Vec<String> = vec![
-        "--input".into(),
-        repo_root
-            .join(format!("src/protocol/{}/{}", protocol_dir, spec_file))
-            .display()
-            .to_string(),
+    let spec_path = repo_root.join(format!("src/protocol/{}/{}", protocol_dir, spec_file));
+    let mut args: Vec<String> = vec!["--input".into(), spec_path.display().to_string()];
+    for sibling in split_spec_siblings(spec_path.to_str().unwrap()) {
+        args.push("--extra-input".into());
+        args.push(sibling);
+    }
+    args.extend([
         "--config".into(),
         repo_root
             .join(format!("src/protocol/{}/{}", protocol_dir, toml_file))
             .display()
             .to_string(),
-    ];
+    ]);
     let automan_path = repo_root.join(format!("src/protocol/{}/{}", protocol_dir, automan_file));
     if automan_path.exists() {
         args.push("--annotations".into());
@@ -1354,7 +1371,8 @@ fn assert_regen_matches_checked_in(
         String::from_utf8(output.stdout).expect("Transpiler output is not valid UTF-8");
     let checked_in = std::fs::read_to_string(&checked_in_path)
         .unwrap_or_else(|e| panic!("Failed to read checked-in {}: {}", gen_file, e));
-    let fresh_output = if protocol_dir == "Raft" {
+    // The preserved-body merge belongs to tla-rs's Raft, kept as RaftTla by the reflex merge (2026-12-12).
+    let fresh_output = if protocol_dir == "RaftTla" {
         merge_fresh_with_preserved_bodies(
             &repo_root,
             &fresh_output,
@@ -1506,10 +1524,21 @@ fn test_raft_regen_matches_checked_in() {
 }
 
 #[test]
-fn test_raft_message_regen_matches_checked_in() {
+fn test_rafttla_regen_matches_checked_in() {
+    assert_regen_matches_checked_in(
+        "RaftTla",
+        "raft.rs",
+        "raft_transpile.toml",
+        "raft.automan",
+        "raft_gen.rs",
+    );
+}
+
+#[test]
+fn test_rafttla_message_regen_matches_checked_in() {
     let repo_root = resolve_repo_root_for_integration();
-    let checked_in_path = repo_root.join("src/implementation/Raft/message.rs");
-    let fresh_output = load_and_generate_messages("../src/protocol/Raft/raft_transpile.toml");
+    let checked_in_path = repo_root.join("src/implementation/RaftTla/message.rs");
+    let fresh_output = load_and_generate_messages("../src/protocol/RaftTla/raft_transpile.toml");
     let merged = merge_fresh_with_preserved_bodies(
         &repo_root,
         &fresh_output,
@@ -2951,9 +2980,9 @@ fn test_election_recursive_functions_generate_loop_code() {
     );
 
     // Run the transpiler with the updated config
-    let tmp_toml = std::env::temp_dir().join("test_election_recursive.toml");
+    let tmp_toml = test_tmp().join("test_election_recursive.toml");
     std::fs::write(&tmp_toml, &base_toml).expect("Failed to write temp TOML");
-    let tmp_out = std::env::temp_dir().join("test_election_recursive_out.rs");
+    let tmp_out = test_tmp().join("test_election_recursive_out.rs");
 
     let output = std::process::Command::new(transpiler_binary())
         .args([
@@ -4035,7 +4064,7 @@ fn test_tla_to_exec_pipeline_with_string_literals() {
     }
 
     // Step 1: TLA+ → Verus spec
-    let spec_output = std::env::temp_dir().join("test_twophase_spec.rs");
+    let spec_output = test_tmp().join("test_twophase_spec.rs");
     let result = Command::new(transpiler)
         .args([
             "translate-tla",
@@ -4062,7 +4091,7 @@ fn test_tla_to_exec_pipeline_with_string_literals() {
 
     // Step 2: Verus spec → Verus exec
     let automan_path = spec_output.with_extension("automan");
-    let exec_output = std::env::temp_dir().join("test_twophase_exec.rs");
+    let exec_output = test_tmp().join("test_twophase_exec.rs");
     let result = Command::new(transpiler)
         .args([
             "--input",
@@ -4111,7 +4140,7 @@ fn test_ewd840_initiate_probe_annotation() {
         return;
     }
 
-    let spec_output = std::env::temp_dir().join("test_ewd840_spec.rs");
+    let spec_output = test_tmp().join("test_ewd840_spec.rs");
     let result = Command::new(transpiler)
         .args([
             "translate-tla",
@@ -4144,7 +4173,7 @@ fn test_ewd840_initiate_probe_annotation() {
     );
 
     // Verify spec→exec succeeds
-    let exec_output = std::env::temp_dir().join("test_ewd840_exec.rs");
+    let exec_output = test_tmp().join("test_ewd840_exec.rs");
     let result = Command::new(transpiler)
         .args([
             "--input",
@@ -4194,7 +4223,7 @@ fn test_paxos_tla_to_exec_pipeline_with_record_literals() {
         return;
     }
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let spec_output = tmp_dir.join("paxos_record_test.rs");
     let automan_path = tmp_dir.join("paxos_record_test.automan");
     let exec_output = tmp_dir.join("paxos_record_test_exec.rs");
@@ -4268,7 +4297,7 @@ fn test_pbft_tla_to_exec_pipeline_with_record_literals() {
         return;
     }
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let spec_output = tmp_dir.join("pbft_record_test.rs");
     let automan_path = tmp_dir.join("pbft_record_test.automan");
     let exec_output = tmp_dir.join("pbft_record_test_exec.rs");
@@ -4344,7 +4373,7 @@ fn test_verus2tla_all_tla_generated_specs() {
         "PBFT",
     ];
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
 
     for name in &protocols {
         let tla_file = tla_dir.join(format!("{}.tla", name));
@@ -5658,7 +5687,7 @@ fn main() {{
     );
 
     // Write to temp file, compile, and run
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let src_path = tmp_dir.join(format!("roundtrip_test_{}.rs", enum_name.to_lowercase()));
     let bin_path = tmp_dir.join(format!("roundtrip_test_{}", enum_name.to_lowercase()));
 
@@ -5749,10 +5778,33 @@ fn test_roundtrip_epaxos() {
 
 /// Helper: parse spec file and analyze LNext
 fn analyze_lnext(spec_path: &str) -> verus_transpiler::SchedulerConfig {
-    let spec_fns = verus_transpiler::parse_file(std::path::Path::new(spec_path))
+    let mut spec_fns = verus_transpiler::parse_file(std::path::Path::new(spec_path))
         .unwrap_or_else(|e| panic!("Failed to parse {}: {}", spec_path, e));
+    // A split spec (Raft since 2026-09: raft.rs + raft_composite.rs) keeps
+    // LNext in the sibling file the transpiler takes as --extra-input.
+    for sibling in split_spec_siblings(spec_path) {
+        spec_fns.extend(
+            verus_transpiler::parse_file(std::path::Path::new(&sibling))
+                .unwrap_or_else(|e| panic!("Failed to parse {}: {}", sibling, e)),
+        );
+    }
     verus_transpiler::find_and_analyze_lnext(&spec_fns, "LNext", "L", "C")
         .unwrap_or_else(|| panic!("LNext not found or not a disjunction in {}", spec_path))
+}
+
+/// The extra spec files a split protocol spec is transpiled with
+/// (`--extra-input`): `<module>_composite.rs` next to `<module>.rs` when it exists.
+fn split_spec_siblings(spec_path: &str) -> Vec<String> {
+    let path = std::path::Path::new(spec_path);
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    let sibling = path.with_file_name(format!("{}_composite.rs", stem));
+    if sibling.exists() {
+        vec![sibling.display().to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 #[test]
@@ -5809,6 +5861,24 @@ fn test_analyze_lnext_leader_election() {
 #[test]
 fn test_analyze_lnext_raft() {
     let config = analyze_lnext("../src/protocol/Raft/raft.rs");
+    // Phase 27.4: LNext now uses 5 composite branches
+    assert_eq!(config.actions.len(), 5, "Raft has 5 composite actions");
+    let names: Vec<&str> = config
+        .actions
+        .iter()
+        .map(|a| a.spec_name.as_str())
+        .collect();
+    assert!(names.contains(&"LTimeout"));
+    assert!(names.contains(&"LClientRequest"));
+    assert!(names.contains(&"LSendAppendEntriesStrict"));
+    assert!(names.contains(&"LHandleMessage"));
+    assert!(names.contains(&"LTryAdvanceCommitIndex"));
+}
+
+#[test]
+fn test_analyze_lnext_rafttla() {
+    let config = analyze_lnext("../src/protocol/RaftTla/raft.rs");
+    // tla-rs's Raft (src/protocol/RaftTla since the reflex merge).
     // Membership change (PR #2) added LAppendConfigurationEntry as a sixth
     // spec-level branch; the executable scheduler still covers five (the
     // TOML pins action_count = 5 until native Configuration serialization
@@ -6591,7 +6661,7 @@ fn test_exact_action_counts_per_protocol() {
             protocol: "Raft",
             total: 5,        // Phase 27.4: composite LNext
             msg_driven: 1,   // LHandleMessage
-            timer_driven: 4, // LTimeout, LClientRequest, LSendAppendEntries, LTryAdvanceCommitIndex
+            timer_driven: 4, // LTimeout, LClientRequest, LSendAppendEntriesStrict, LTryAdvanceCommitIndex
         },
         Expected {
             toml_path: "../src/protocol/ChainReplication/chain_transpile.toml",
@@ -7041,7 +7111,7 @@ pub mod crate_stub {{
     let program = format!("{}\n{}\nfn main() {{}}\n", stubs, adapted);
 
     // Write to temp file and compile
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let src_path = tmp_dir.join(format!("test_scaffold_{}.rs", protocol.to_lowercase()));
     let out_path = tmp_dir.join(format!("test_scaffold_{}", protocol.to_lowercase()));
     std::fs::write(&src_path, &program).expect("write temp source");
@@ -7174,7 +7244,7 @@ fn run_host_init_test(
 
     let test_program = verus_transpiler::generate_host_init_test_program(&params);
 
-    let tmp_dir = std::env::temp_dir();
+    let tmp_dir = test_tmp();
     let src_path = tmp_dir.join(format!("host_test_{}.rs", protocol.to_lowercase()));
     let bin_path = tmp_dir.join(format!("host_test_{}", protocol.to_lowercase()));
 
@@ -7926,7 +7996,7 @@ fn test_marshalable_cli_pipeline_produces_all_impls() {
         return;
     }
 
-    let output_file = std::env::temp_dir().join("test_marshalable_cli_output.rs");
+    let output_file = test_tmp().join("test_marshalable_cli_output.rs");
 
     let result = std::process::Command::new(&transpiler_bin)
         .args([
@@ -8012,8 +8082,7 @@ fn test_marshalable_cli_deterministic_output() {
 
     // Run twice
     let run = |label: &str| -> String {
-        let output_file =
-            std::env::temp_dir().join(format!("test_marshalable_deterministic_{}.rs", label));
+        let output_file = test_tmp().join(format!("test_marshalable_deterministic_{}.rs", label));
         let result = std::process::Command::new(&transpiler_bin)
             .args([
                 "generate-marshalable",
@@ -8545,7 +8614,7 @@ fn collect_test_function_names(source: &str) -> std::collections::BTreeSet<Strin
 #[test]
 fn test_model_check_supported_protocol_rows_require_automated_evidence() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -8687,7 +8756,7 @@ fn test_model_check_exact_mode_baseline_snapshot_matches_checked_in_artifacts() 
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -8775,7 +8844,7 @@ fn test_model_check_exact_mode_baseline_snapshot_matches_checked_in_artifacts() 
             .find(|line| line.contains(case.artifact_path) && line.contains(&protocol_token))
             .unwrap_or_else(|| {
                 panic!(
-                    "baseline table row missing for protocol `{}` artifact `{}` in docs/model_checker_status.md",
+                    "baseline table row missing for protocol `{}` artifact `{}` in docs/dev/model_checker_status.md",
                     case.protocol, case.artifact_path
                 )
             });
@@ -8851,7 +8920,7 @@ fn test_model_check_exact_mode_optimization_delta_snapshot_matches_checked_in_ar
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -8944,7 +9013,7 @@ fn test_model_check_exact_mode_optimization_delta_snapshot_matches_checked_in_ar
             .find(|line| line.contains(case.artifact_path) && line.contains(case.metric))
             .unwrap_or_else(|| {
                 panic!(
-                    "optimization delta table row missing for `{}` metric `{}` in docs/model_checker_status.md",
+                    "optimization delta table row missing for `{}` metric `{}` in docs/dev/model_checker_status.md",
                     case.artifact_path, case.metric
                 )
             });
@@ -9046,8 +9115,8 @@ fn test_model_check_telemetry_comparison_script_reports_expected_deltas() {
         );
     }
 
-    let status_doc = std::fs::read_to_string(repo_root.join("docs/model_checker_status.md"))
-        .expect("failed to read docs/model_checker_status.md");
+    let status_doc = std::fs::read_to_string(repo_root.join("docs/dev/model_checker_status.md"))
+        .expect("failed to read docs/dev/model_checker_status.md");
     assert!(
         status_doc.contains("### 4.3 Exact-mode reachable-state change policy (Phase 33.4)")
             && status_doc.contains("correctness bug fix"),
@@ -9058,7 +9127,7 @@ fn test_model_check_telemetry_comparison_script_reports_expected_deltas() {
 #[test]
 fn test_model_check_unsupported_protocol_rows_require_blocker_regressions() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -9164,7 +9233,7 @@ fn test_model_check_unsupported_protocol_rows_require_blocker_regressions() {
 #[test]
 fn test_model_check_unsupported_protocol_rows_prioritize_real_protocol_blockers() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -9247,7 +9316,7 @@ fn test_model_check_unsupported_protocol_rows_prioritize_real_protocol_blockers(
 
     assert_eq!(
         unsupported_protocols, expected_order,
-        "unsupported protocol rows must remain ordered by real-protocol triage priority in docs/model_checker_status.md"
+        "unsupported protocol rows must remain ordered by real-protocol triage priority in docs/dev/model_checker_status.md"
     );
 }
 
@@ -9338,7 +9407,7 @@ fn test_model_check_phase33_5_priority_order_is_canonical_across_todo_and_status
         "Phase 33.5 priority list in TODO.md drifted; update intentionally if protocol priority changes"
     );
 
-    let status_path = repo_root.join("docs/model_checker_status.md");
+    let status_path = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_path).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -9490,8 +9559,8 @@ fn test_model_checker_architecture_phase_35_8_2_treats_status_docs_as_inputs_not
         readme_path.display()
     );
     for required_input in [
-        "`docs/model_checker_status.md`",
-        "`docs/model-checking-source-first.md`",
+        "`docs/dev/model_checker_status.md`",
+        "`docs/dev/model-checking-source-first.md`",
     ] {
         assert!(
             readme_src.contains(required_input),
@@ -9751,7 +9820,7 @@ fn test_model_checker_architecture_phase_35_8_5_separates_optimization_feature_l
         "`tlars-only-optimizations.md`",
         "`comparison.md`",
         "`tlars-source-first-model-checking.md`",
-        "`docs/model_checker_status.md`",
+        "`docs/dev/model_checker_status.md`",
         "`walkthrough.md`",
     ] {
         assert!(
@@ -10279,8 +10348,8 @@ fn test_model_checker_architecture_phase_35_9_source_first_tutorial_is_locally_a
         "transpiler/src/modelcheck/solver.rs",
         "transpiler/src/modelcheck/evaluator.rs",
         "transpiler/src/modelcheck/explorer.rs",
-        "docs/model_checker_status.md",
-        "docs/model-checking-source-first.md",
+        "docs/dev/model_checker_status.md",
+        "docs/dev/model-checking-source-first.md",
         "reports/model_check/twophase_small.json",
     ] {
         assert!(
@@ -11141,8 +11210,8 @@ fn test_model_checker_architecture_phase_35_10_3_source_first_tutorial_uses_actu
         "transpiler/src/modelcheck/invariant.rs",
         "transpiler/src/modelcheck/graph.rs",
         "transpiler/src/modelcheck/liveness.rs",
-        "docs/model-checking-source-first.md",
-        "docs/model_checker_status.md",
+        "docs/dev/model-checking-source-first.md",
+        "docs/dev/model_checker_status.md",
         "reports/model_check/twophase_small.json",
     ];
     for required_path in required_local_anchor_paths {
@@ -14104,8 +14173,8 @@ fn test_model_checker_architecture_tlars_source_first_tutorial_explains_main_kno
     }
 
     for required_anchor in [
-        "docs/model_checker_status.md",
-        "docs/model-checking-source-first.md",
+        "docs/dev/model_checker_status.md",
+        "docs/dev/model-checking-source-first.md",
         "transpiler/src/modelcheck/evaluator.rs",
         "transpiler/src/modelcheck/domain.rs",
         "transpiler/src/modelcheck/solver.rs",
@@ -14608,7 +14677,7 @@ fn test_model_check_unsupported_protocol_rows_record_exact_smallest_blockers() {
             protocol: "Raft",
             model_path:
                 "transpiler/tests/model_check_fixtures/raft_existential_expansion_limit.model.toml",
-            blocker_fragment: "existential domain expansion exceeded limit (200 assignments)",
+            blocker_fragment: "Tuple/domain Cartesian expansion exceeded limit 200",
         },
         ExpectedUnsupportedRow {
             protocol: "VerticalPaxos",
@@ -14628,7 +14697,7 @@ fn test_model_check_unsupported_protocol_rows_record_exact_smallest_blockers() {
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -14797,7 +14866,7 @@ fn test_model_check_status_doc_tracks_implementation_unsupported_surface() {
     ];
 
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -14837,7 +14906,7 @@ fn test_model_check_status_doc_tracks_implementation_unsupported_surface() {
 #[test]
 fn test_model_check_semantic_closure_features_require_unit_integration_and_status_doc_evidence() {
     let repo_root = resolve_repo_root_for_integration();
-    let status_doc = repo_root.join("docs/model_checker_status.md");
+    let status_doc = repo_root.join("docs/dev/model_checker_status.md");
     let status_src = std::fs::read_to_string(&status_doc).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -14911,7 +14980,7 @@ fn test_model_check_semantic_closure_features_require_unit_integration_and_statu
         for fragment in fragments {
             assert!(
                 status_src.contains(fragment),
-                "feature `{}` is missing status-doc evidence fragment `{}` in docs/model_checker_status.md",
+                "feature `{}` is missing status-doc evidence fragment `{}` in docs/dev/model_checker_status.md",
                 feature,
                 fragment
             );
@@ -17122,21 +17191,15 @@ fn test_model_check_raft_blocker_existential_expansion_limit_is_reproducible() {
 
     assert!(
         !output.status.success(),
-        "Raft model-check should fail until existential-domain expansion is further pruned/bounded."
+        "Raft model-check should fail until message-domain and existential-domain expansion are further pruned/bounded."
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // The membership-change fields (PR #2) enlarged LState's candidate space,
-    // so struct-candidate expansion now trips the limit before the
-    // existential-domain expansion that used to be the recorded blocker.
+    // Round-3 spec hardening: the 8-field AppendEntries variant makes the
+    // LRaftMessage domain product the first blocker (256 > 200 tuples); the
+    // branch existential-domain expansion blocker lies behind it.
     assert!(
-        stderr.contains("candidate expansion for struct `LState`")
-            && stderr.contains("exceeded limit (200)"),
-        "expected LState candidate-expansion blocker in stderr, got: {}",
-        stderr
-    );
-    assert!(
-        stderr.contains("Narrow domains or increase"),
-        "expected expansion-limit guidance in stderr, got: {}",
+        stderr.contains("Tuple/domain Cartesian expansion exceeded limit 200"),
+        "expected message-domain expansion blocker in stderr, got: {}",
         stderr
     );
 }
@@ -17332,7 +17395,7 @@ fn test_model_check_differential_vs_tlc_wrapper_outcomes_shared_small_models() {
     let transpiler_bin = resolve_transpiler_binary_for_integration();
 
     let repo_root = resolve_repo_root_for_integration();
-    let tlc_outcomes_doc = std::fs::read_to_string("../docs/conversion-testing-guide.md")
+    let tlc_outcomes_doc = std::fs::read_to_string("../docs/dev/conversion-testing-guide.md")
         .expect("Failed to read TLC outcomes doc");
     let wrapper_fixture_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -17653,7 +17716,7 @@ fn test_phase22_mvp_scope_doc_is_source_first_safety_only() {
 
 #[test]
 fn test_phase22_source_first_model_checking_guide_has_core_steps() {
-    let source = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
 
     for marker in [
@@ -17680,7 +17743,7 @@ fn test_phase22_source_first_model_checking_guide_has_core_steps() {
 
 #[test]
 fn test_phase22_source_first_model_checking_guide_has_supported_subset_and_limitations() {
-    let source = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
 
     for marker in [
@@ -17708,7 +17771,7 @@ fn test_phase22_source_first_model_checking_guide_has_supported_subset_and_limit
 
 #[test]
 fn test_phase22_source_first_model_checking_guide_has_troubleshooting() {
-    let source = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
 
     for marker in [
@@ -17732,7 +17795,7 @@ fn test_phase22_source_first_model_checking_guide_has_troubleshooting() {
 
 #[test]
 fn test_phase22_migration_guide_has_tlc_to_source_first_mapping() {
-    let source = std::fs::read_to_string("../docs/model-checking-migration.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-migration.md")
         .expect("Failed to read model-checking migration guide");
 
     for marker in [
@@ -17756,7 +17819,7 @@ fn test_phase22_migration_guide_has_tlc_to_source_first_mapping() {
 
 #[test]
 fn test_phase22_wrapper_generation_guide_has_workflow_and_selection_guidance() {
-    let source = std::fs::read_to_string("../docs/model-checking-wrapper-workflow.md")
+    let source = std::fs::read_to_string("../docs/dev/model-checking-wrapper-workflow.md")
         .expect("Failed to read wrapper generation guide");
 
     for marker in [
@@ -17780,17 +17843,17 @@ fn test_phase22_wrapper_generation_guide_has_workflow_and_selection_guidance() {
         );
     }
 
-    let source_first = std::fs::read_to_string("../docs/model-checking-source-first.md")
+    let source_first = std::fs::read_to_string("../docs/dev/model-checking-source-first.md")
         .expect("Failed to read source-first model-checking guide");
     assert!(
-        source_first.contains("docs/model-checking-wrapper-workflow.md"),
+        source_first.contains("docs/dev/model-checking-wrapper-workflow.md"),
         "source-first model-checking guide should link to wrapper-generation guide"
     );
 
-    let migration = std::fs::read_to_string("../docs/model-checking-migration.md")
+    let migration = std::fs::read_to_string("../docs/dev/model-checking-migration.md")
         .expect("Failed to read model-checking migration guide");
     assert!(
-        migration.contains("docs/model-checking-wrapper-workflow.md"),
+        migration.contains("docs/dev/model-checking-wrapper-workflow.md"),
         "migration guide should link to wrapper-generation guide"
     );
 }
@@ -19838,7 +19901,7 @@ fn test_phase_33_7_completion_gate_is_closed_with_specific_evidence() {
         );
     }
 
-    let status_doc_path = repo_root.join("docs/model_checker_status.md");
+    let status_doc_path = repo_root.join("docs/dev/model_checker_status.md");
     let status_doc_src = std::fs::read_to_string(&status_doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read model checker status doc {}: {}",
@@ -21028,7 +21091,7 @@ fn test_phase_31_9_4_7_c_3_c_1_branch_isolation_probe_is_tracked_and_decomposed(
         );
     }
 
-    let doc_path = repo_root.join("docs/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
+    let doc_path = repo_root.join("docs/dev/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
     let doc_src = std::fs::read_to_string(&doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read Phase 31 decomposition note {}: {}",
@@ -21102,7 +21165,7 @@ fn test_phase_31_9_4_7_c_3_c_2_shared_obligation_helpers_are_tracked_and_checked
         );
     }
 
-    let doc_path = repo_root.join("docs/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
+    let doc_path = repo_root.join("docs/dev/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
     let doc_src = std::fs::read_to_string(&doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read Phase 31 decomposition note {}: {}",
@@ -21188,7 +21251,7 @@ fn test_phase_31_9_4_7_c_3_c_3_external_removed_and_focused_checks_pass() {
         );
     }
 
-    let doc_path = repo_root.join("docs/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
+    let doc_path = repo_root.join("docs/dev/phase31-31.9.4.7c-decomposition-and-c1-analysis.md");
     let doc_src = std::fs::read_to_string(&doc_path).unwrap_or_else(|err| {
         panic!(
             "failed to read Phase 31 decomposition note {}: {}",
@@ -21646,7 +21709,7 @@ fn test_phase_38_10_3_b_mainline_fix_justification_guard_behavior() {
     let mainline_without_reason = run_guard(
         &[
             "transpiler/src/modelcheck/por.rs",
-            "docs/model_checker_status.md",
+            "docs/dev/model_checker_status.md",
         ],
         &[],
     );
@@ -21667,7 +21730,7 @@ fn test_phase_38_10_3_b_mainline_fix_justification_guard_behavior() {
     let mainline_with_reason = run_guard(
         &[
             "transpiler/src/modelcheck/por.rs",
-            "docs/model_checker_status.md",
+            "docs/dev/model_checker_status.md",
         ],
         &[(
             "PHASE38_MAINLINE_FIX_JUSTIFICATION",
@@ -24422,7 +24485,7 @@ fn test_vec_element_ensures_emits_explicit_trigger() {
         .parent()
         .expect("repo root")
         .to_path_buf();
-    let out = std::env::temp_dir().join("phase54_7_broadcast_gen.rs");
+    let out = test_tmp().join("phase54_7_broadcast_gen.rs");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_verus-transpile"))
         .args([
             "--input",
@@ -24493,7 +24556,7 @@ fn test_types_gen_regeneration_is_byte_identical() {
         .parent()
         .expect("repo root")
         .to_path_buf();
-    let tmp = std::env::temp_dir().join("phase42_6_types_gen.rs");
+    let tmp = test_tmp().join("phase42_6_types_gen.rs");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_verus-transpile"))
         .args([
             "generate-types",
@@ -24572,7 +24635,7 @@ fn test_mut_self_method_drops_functional_output() {
         .parent()
         .expect("repo root")
         .to_path_buf();
-    let out = std::env::temp_dir().join("phase42_8_learner_gen.rs");
+    let out = test_tmp().join("phase42_8_learner_gen.rs");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_verus-transpile"))
         .args([
             "--input",

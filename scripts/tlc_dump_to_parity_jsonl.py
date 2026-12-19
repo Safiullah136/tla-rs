@@ -3,7 +3,7 @@
 
 Parses TLC's state dump format, extracts the `state` variable from each
 state block, normalizes it to canonical JSON matching the schema in
-docs/cross-engine-state-normalization.md, deduplicates, and writes
+docs/dev/cross-engine-state-normalization.md, deduplicates, and writes
 sorted JSONL to stdout or a file.
 
 Usage:

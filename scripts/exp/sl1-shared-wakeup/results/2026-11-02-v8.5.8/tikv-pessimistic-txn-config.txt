@@ -1,0 +1,8 @@
+{
+ "wait-for-lock-timeout": "1s",
+ "wake-up-delay-duration": "20ms",
+ "pipelined": true,
+ "in-memory": true,
+ "in-memory-peer-size-limit": "512KiB",
+ "in-memory-instance-size-limit": "100MiB"
+}

@@ -1,0 +1,185 @@
+{
+  "protocol": "RaftOR",
+  "state": "LState",
+  "protocol_out": "src/protocol/RaftOR/ghost_log_fields.rs",
+  "uses": [
+    "crate::protocol::RaftOR::types::*",
+    "crate::protocol::RaftOR::read_index::*"
+  ],
+  "values": [
+    {
+      "name": "VInt",
+      "type": "int"
+    },
+    {
+      "name": "VBool",
+      "type": "bool"
+    },
+    {
+      "name": "VRole",
+      "type": "LServerRole"
+    },
+    {
+      "name": "VLog",
+      "type": "Seq<LLogEntry>"
+    },
+    {
+      "name": "VIntSet",
+      "type": "Set<int>"
+    },
+    {
+      "name": "VU64Map",
+      "type": "Map<u64, u64>"
+    },
+    {
+      "name": "VReads",
+      "type": "Seq<LReadReq>",
+      "doc": "[A8] a read queue"
+    }
+  ],
+  "fields": [
+    {
+      "name": "current_term",
+      "variant": "CurrentTerm",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int"
+    },
+    {
+      "name": "role",
+      "variant": "Role",
+      "type": "LServerRole",
+      "value": "VRole",
+      "init": "LServerRole::Follower"
+    },
+    {
+      "name": "has_voted",
+      "variant": "HasVoted",
+      "type": "bool",
+      "value": "VBool",
+      "init": "false"
+    },
+    {
+      "name": "voted_for",
+      "variant": "VotedFor",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int"
+    },
+    {
+      "name": "log",
+      "variant": "RaftLog",
+      "type": "Seq<LLogEntry>",
+      "value": "VLog",
+      "init": "Seq::<LLogEntry>::empty()"
+    },
+    {
+      "name": "commit_index",
+      "variant": "CommitIndex",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int"
+    },
+    {
+      "name": "votes_granted",
+      "variant": "VotesGranted",
+      "type": "Set<int>",
+      "value": "VIntSet",
+      "init": "Set::<int>::empty()",
+      "accessor": "votes_g",
+      "doc": "V1: the spec's `votes_granted`, frozen outside Candidate."
+    },
+    {
+      "name": "match_index",
+      "variant": "MatchIndex",
+      "type": "Map<u64, u64>",
+      "value": "VU64Map",
+      "init": "Map::<u64, u64>::empty()",
+      "accessor": "match_g",
+      "doc": "V2: the spec's `match_index`, frozen outside Leader."
+    },
+    {
+      "name": "next_index",
+      "variant": "NextIndex",
+      "type": "Map<u64, u64>",
+      "value": "VU64Map",
+      "init": "Map::<u64, u64>::empty()",
+      "accessor": "next_g",
+      "doc": "V3: the spec's `next_index`."
+    },
+    {
+      "name": "pending_reads",
+      "variant": "PendingReads",
+      "type": "Seq<LReadReq>",
+      "value": "VReads",
+      "init": "Seq::<LReadReq>::empty()",
+      "doc": "[A8] the leader's read queue"
+    },
+    {
+      "name": "served_ctxs",
+      "variant": "ServedCtxs",
+      "type": "Set<int>",
+      "value": "VIntSet",
+      "init": "Set::<int>::empty()",
+      "accessor": "served_g",
+      "doc": "[A8] V4: the spec's `served_ctxs`: the read contexts answered at this leader term (raft-rs forgets them)."
+    },
+    {
+      "name": "config",
+      "variant": "Config",
+      "type": "Set<int>",
+      "value": "VIntSet",
+      "init": "Set::<int>::empty()",
+      "doc": "[A9] the applied configuration"
+    },
+    {
+      "name": "outgoing",
+      "variant": "Outgoing",
+      "type": "Set<int>",
+      "value": "VIntSet",
+      "init": "Set::<int>::empty()",
+      "doc": "[A9-2] the outgoing half of a joint configuration"
+    },
+    {
+      "name": "conf_index",
+      "variant": "ConfIndex",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int",
+      "accessor": "conf_g",
+      "doc": "[A9] V5: the spec's `conf_index`: the log index of the applied configuration (0 until the first change is applied; raft-rs keeps `pending_conf_index`, the leader's guard, not the applied one)."
+    },
+    {
+      "name": "conf_committed",
+      "variant": "ConfCommitted",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int",
+      "doc": "[S9 §4f, RaftOR] the configuration entry known committed by the leader discipline"
+    },
+    {
+      "name": "accepted",
+      "variant": "Accepted",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int",
+      "doc": "[S6, RaftOR] the accepted prefix"
+    },
+    {
+      "name": "durable_len",
+      "variant": "DurableLen",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int",
+      "doc": "[S8, RaftOR] the durable prefix"
+    },
+    {
+      "name": "sent_len",
+      "variant": "SentLen",
+      "type": "int",
+      "value": "VInt",
+      "init": "0int",
+      "doc": "[S8, RaftOR] the sent prefix under the current leader id"
+    }
+  ]
+}

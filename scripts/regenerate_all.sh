@@ -2,7 +2,7 @@
 # Regenerate ALL protocol implementations from specs
 #
 # This script regenerates both types and functions for all protocols:
-#   - TwoPhase, Paxos, LeaderElection, Raft, ChainReplication, PrimaryBackup, PBFT, VerticalPaxos, EPaxos (simple protocols)
+#   - TwoPhase, Paxos, LeaderElection, Raft, RaftTla, ChainReplication, PrimaryBackup, PBFT, VerticalPaxos, EPaxos (simple protocols)
 #   - RSL (multi-module protocol with per-module configs)
 #
 # Usage:
@@ -45,10 +45,14 @@ regenerate_simple() {
     echo "  Generating ${module}_gen.rs..."
     annot_args=()
     [ -f "$spec_dir/${module}.automan" ] && annot_args=(--annotations "$spec_dir/${module}.automan")
+    # A spec split across sibling files (Raft: raft.rs + raft_composite.rs,
+    # 2026-09) lists the rest as extra inputs.
+    extra_args=()
+    [ -f "$spec_dir/${module}_composite.rs" ] && extra_args=(--extra-input "$spec_dir/${module}_composite.rs")
     action_output="$out_dir/${module}_gen.rs"
     fresh_output=""
     preserve_flags=()
-    if [ "$name" = "Raft" ]; then
+    if [ "$name" = "RaftTla" ]; then  # tla-rs's Raft (reflex merge, 2026-12-12): preserved bodies
         preserve_list="$PROJECT_ROOT/scripts/raft_merge_preserve.txt"
         [ -f "$preserve_list" ] || { echo "Missing $preserve_list"; return 1; }
         fresh_output=$(mktemp /tmp/raft_gen_fresh_XXXXXX.rs)
@@ -64,6 +68,7 @@ regenerate_simple() {
     fi
     $TRANSPILER \
         --input "$spec_dir/${module}.rs" \
+        "${extra_args[@]}" \
         "${annot_args[@]}" \
         --config "$spec_dir/${module}_transpile.toml" \
         --output "$action_output"
@@ -77,7 +82,7 @@ regenerate_simple() {
 
     # Messages
     echo "  Generating message.rs..."
-    if [ "$name" = "Raft" ]; then
+    if [ "$name" = "RaftTla" ]; then  # tla-rs's Raft (reflex merge, 2026-12-12): preserved bodies
         message_fresh=$(mktemp /tmp/raft_message_fresh_XXXXXX.rs)
         $TRANSPILER generate-messages \
             -c "$spec_dir/${module}_transpile.toml" \
@@ -161,6 +166,9 @@ case "$TARGET" in
     Raft)
         regenerate_simple Raft raft
         ;;
+    RaftTla)
+        regenerate_simple RaftTla raft
+        ;;
     ChainReplication)
         regenerate_simple ChainReplication chain
         ;;
@@ -184,6 +192,7 @@ case "$TARGET" in
         regenerate_simple Paxos paxos
         regenerate_simple LeaderElection election
         regenerate_simple Raft raft
+        regenerate_simple RaftTla raft
         regenerate_simple ChainReplication chain
         regenerate_simple PrimaryBackup primarybackup
         regenerate_simple PBFT pbft
@@ -193,7 +202,7 @@ case "$TARGET" in
         ;;
     *)
         echo "Unknown protocol: $TARGET"
-        echo "Usage: $0 [TwoPhase|Paxos|LeaderElection|Raft|ChainReplication|PrimaryBackup|PBFT|VerticalPaxos|EPaxos|RSL|all]"
+        echo "Usage: $0 [TwoPhase|Paxos|LeaderElection|Raft|RaftTla|ChainReplication|PrimaryBackup|PBFT|VerticalPaxos|EPaxos|RSL|all]"
         exit 1
         ;;
 esac

@@ -1,7 +1,7 @@
 --------------------------- MODULE JetpackClean ---------------------------
 (***************************************************************************)
 (* Jetpack's recovery layer, rewritten into the clean subset (C1-C5) of    *)
-(* docs/clean_tla_subset.md. See rewrite.md; this header states only the   *)
+(* docs/dev/clean_tla_subset.md. See rewrite.md; this header states only the   *)
 (* slice, because a reader has to know what is NOT here before reading     *)
 (* what is.                                                                *)
 (*                                                                         *)

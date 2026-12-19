@@ -1,0 +1,26 @@
+# quinn Q5, finding Q1 as a refinement failure (2026-11-06). Diagnostic tree copies (not committed) of the port at
+# d6739780: Recv::stop's body reverted to 0.11.19's (read_credits = end - bytes_read in every state), its contract
+# stating that honestly. Q1a: as is. Q1b: plus assume(!(state is ResetRecvd)) at RecvStream::stop's lookup.
+# Run: verus-1018 --verify-module ports::quinn::connection::streams --verify-module ...::streams::recv
+
+== Q1a
+error: precondition not satisfied
+   --> src/ports/quinn/connection/streams/mod.rs:366:17
+    |
+366 |                   couple::lemma_rel_rx_update(s0, s2, self.id, s0.g@, s0.gc@, rf);
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+   ::: src/ports/quinn/connection/streams/couple.rs:762:9
+    |
+762 | /         s1.local_max_data <= s1.receive_window + qe::consumed_total(qe::with_rx(g, sid(id), r))
+763 | |             + s1.receive_window_shrink_debt,
+    | |___________________________________________- failed precondition
+
+verification results:: 190 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 344 warnings emitted
+
+Q1a-EXIT-1
+verification results:: 190 verified, 1 errors (partial verification with `--verify-*`)
+
+== Q1b
+verification results:: 191 verified, 0 errors (partial verification with `--verify-*`)

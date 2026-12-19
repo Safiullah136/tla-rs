@@ -1,6 +1,6 @@
 //! Projection pass (Phase 52.M1): clean-subset TLA+ → single-process spec.
 //!
-//! The clean subset (`docs/clean_tla_subset.md`) is a *global* model: state is
+//! The clean subset (`docs/dev/clean_tla_subset.md`) is a *global* model: state is
 //! `[Node -> T]` and actions are taken by a quantified node. A tla-rs spec is
 //! about **one** node. Projection is what removes the node dimension, and this
 //! module is the analysis half of it — it decides what the projected spec's

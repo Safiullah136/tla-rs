@@ -40,7 +40,7 @@ cannot silently regrow.
 **All 74 sit in hand-written bodies.** Verified against fresh transpiler output on
 2026-08-05 (54.10.b), not inferred: `classify_trigger_notes.py --fresh-dir` reports
 **0 emitted**. There is no codegen work left in this phase.
-Recorded in `docs/rsl-skip-functions.md`.
+Recorded in `docs/dev/rsl-skip-functions.md`.
 
 **✅ Phase 54 is at ZERO auto-chosen trigger notes (2026-08-05).** 534 → 0, `1048 verified,
 0 errors`, ceiling set to 0 so any new unannotated quantifier fails the build. The last 74
@@ -132,7 +132,7 @@ Phases 52/53 were sequenced behind this and are no longer waiting: both are
 **COMPLETE (2026-08-04)** — eight `clean.tla` specs translate, all eight goldens pass
 `verus` under a guard, five cases are `green`. See
 [Phase 52](#phase-52-clean-subset-tla--verus-translator--complete-2026-08-04) and
-`docs/clean_tla_translator_evidence.md`.
+`docs/dev/clean_tla_translator_evidence.md`.
 
 
 **Phase 38 DPOR honest score: 20 real / 0 vacuous (2026-04-16).** After Phase 38.17 (direct-assignment solver optimization + DPOR reduction activation), the main `verus-transpile model-check` path is 5.7-19x faster on protocol cases (Paxos 511s → 77s, PBFT 87s → 4.6s, Raft 1115s → 195s). Sleep-set DPOR reduction now actively prunes transitions on all multi-process cases (5/5 reduction-gate hits: Paxos 82.9%, Raft 49.4%, PBFT 43.2%, Peterson 43.8%, counter 33.3%). With DPOR reduction enabled (`dpor-checker shadow-compare`), Paxos runs in 2.6s — a 29x end-to-end speedup from the pre-38.17 baseline with exact state parity preserved. See `transpiler/DPOR_based_model_tla_rs_checker/tests/reports/{latest.md,dpor_vs_tlc.md,sleep_set_reduction_table.md}` for full evidence. Remaining DPOR work is tracked in Phase 38.18 (explorer parallelism, helper-call inlining at IR, main-path DPOR reduction, Raft/PBFT internal-explorer parity).
@@ -155,7 +155,7 @@ Phases 52/53 were sequenced behind this and are no longer waiting: both are
 PoC (`cb42869`) on a single field lifted RSL from 16,341 → 29,745 ops/s (+82%). **Phase 41.1.b (5 Arc-wrapped fields) + 41.2.g (transpiler proof lemma support) measured (2026-05-24): 32,663 ops/s avg (33,503 / 31,823), 1.12 ms latency, 5% decay.** Exceeds wasiq reference (28,449) by 14.8%. 2× improvement over pre-Arc baseline.
 
 Most transpiler/proof phases are now in good shape. Phase 35 (beginner model-checker architecture survey/tutorial) is complete. Phase 39 (RSL TCP→UDP migration) complete. After **Phase 40** the next priorities are Phase 38 (DPOR prototype, active model-checker track), Phase 36 (exact-state parity follow-up), and Phase 37 (CI/CD recovery).
-The native tla-rs model checker is no longer missing its tutorial/evidence discipline, but it is still product-incomplete: the repo now has checked-in benchmark/TLC-comparison artifacts, matched-cutoff progress tables, release-vs-debug measurements, and beginner architecture docs under `docs/model-checker-architecture/`, yet the benchmark report still shows suspect state-count mismatches, severe performance gaps, and non-finishing exact-mode runs where TLC completes. Current model-check status is tracked in `docs/model_checker_status.md`. Phase 38 is a greenfield prototype under `transpiler/DPOR_based_model_tla_rs_checker/`; that work must stay isolated, build its own 20-case TLA+→tla-rs corpus first, and earn integration only after it has a serious regression story.
+The native tla-rs model checker is no longer missing its tutorial/evidence discipline, but it is still product-incomplete: the repo now has checked-in benchmark/TLC-comparison artifacts, matched-cutoff progress tables, release-vs-debug measurements, and beginner architecture docs under `docs/model-checker-architecture/`, yet the benchmark report still shows suspect state-count mismatches, severe performance gaps, and non-finishing exact-mode runs where TLC completes. Current model-check status is tracked in `docs/dev/model_checker_status.md`. Phase 38 is a greenfield prototype under `transpiler/DPOR_based_model_tla_rs_checker/`; that work must stay isolated, build its own 20-case TLA+→tla-rs corpus first, and earn integration only after it has a serious regression story.
 
 **What works:**
 - TLA+ → Verus spec transpilation (Phase 9): ✅ Complete
@@ -192,7 +192,7 @@ The native tla-rs model checker is no longer missing its tutorial/evidence disci
 - **Generated code structural inefficiency RESOLVED (Phases 47-49)** — `&mut self` calling convention eliminates whole-state rebuild; field mutations are in-place. RSL: 48-51K ops/s (was 16K). All 10 protocols use `&mut self` via `mut_self_types` TOML config. Remaining ~20% gap to Sushant's hand-tuned 60K is from HashSet hashing overhead and C# IO layer.
 - **Phase 31 (RSL refinement proof) — COMPLETE (external_body milestone).** All 22 `external_body` lemmas eliminated (0 remaining). 104 proof functions verify across 17 RSL modules. Phase 31.9.4 fully closed as of 2026-05-24.
 - **Phase 34 (Raft refinement proof) — DEPRECATED.** 12 assumes remain (7 LC `assume(false)` on the `d_rli ≤ k` wall + 4 sound Z3 workarounds + 1 SMS); not pursued further.
-- **Native model checker is still partial** — the remaining blockers are now concentrated in exact-mode candidate/state-expansion scalability, finite-domain configuration limits, and protocol-specific unsupported rows tracked in `docs/model_checker_status.md`.
+- **Native model checker is still partial** — the remaining blockers are now concentrated in exact-mode candidate/state-expansion scalability, finite-domain configuration limits, and protocol-specific unsupported rows tracked in `docs/dev/model_checker_status.md`.
 - **Exact-state parity between TLC and source-first is not yet demonstrated** — the benchmark report currently shows mismatched reachable-state counts on shared models. Before trusting any performance comparison, the repo needs deterministic state-set export, normalized state/edge diffing, and root-cause fixes until the exact reachable distinct-state sets agree on the shared small-model cases.
 - **Consensus protocol source-first coverage is still not fully green** — all target protocols now have checked-in status/evidence rows, but only TwoPhase, LeaderElection, PrimaryBackup, Paxos, and PBFT currently have checked-in bounded `result = ok` runs. RSL, Raft, VerticalPaxos, EPaxos, and ChainReplication still bottom out at checked-in blocker models.
 - **The depth-1 "green" smoke evidence is still too small to be convincing on its own** — the tiny fixtures remain useful for fast regression coverage, but the meaningful story comes from the benchmark/TLC-comparison artifacts and the architecture/tutorial docs that now explain how to interpret them.
@@ -2851,7 +2851,7 @@ These are the remaining issues preventing fully automated TLA+ → runnable Rust
   - Categorize: filter, map, fold, or complex recursion
   - Document each function's pattern type
   - Reference: manual implementations in `ElectionImpl.rs`, `ExecutorImpl.rs`
-  - **Completed**: See `docs/recursive-pattern-analysis.md` for detailed analysis
+  - **Completed**: See `docs/dev/recursive-pattern-analysis.md` for detailed analysis
   - Pattern summary: 2 Filter, 2 Map, 2 Fold
 
 - [x] **R1.2: Implement filter pattern recognition**
@@ -2932,7 +2932,7 @@ use crate::implementation::RSL::cconfiguration::*; // CConfiguration
 
 **Solution Tasks**:
 - [x] **I2.1: Audit infrastructure type usage** (DONE)
-  - Created comprehensive audit: `docs/infrastructure-type-audit.md`
+  - Created comprehensive audit: `docs/dev/infrastructure-type-audit.md`
   - Identified 12 pure data types (can be generated): CBallot, CRequest, CReply, CVote, etc.
   - Identified 5 types with marshalling (need manual impl): CMessage, CPacket, CAppMessage
   - Identified 8 component state types with exec methods: CAcceptor, CProposer, etc.
@@ -5099,9 +5099,9 @@ After all spec enhancements are complete:
 
 ### Phase 16: End-to-End Compile & Run Testing — ✅ COMPLETE
 
-**Goal**: Every example must not only transpile successfully, but also **compile** and **run** correctly. Track status in `docs/conversion-testing-guide.md` and fix transpiler bugs iteratively until all examples pass.
+**Goal**: Every example must not only transpile successfully, but also **compile** and **run** correctly. Track status in `docs/dev/conversion-testing-guide.md` and fix transpiler bugs iteratively until all examples pass.
 
-**Status tracking**: `docs/conversion-testing-guide.md` contains the "Compile & Run Status Matrix" with per-example, per-direction results.
+**Status tracking**: `docs/dev/conversion-testing-guide.md` contains the "Compile & Run Status Matrix" with per-example, per-direction results.
 
 ### Conversion Directions
 
@@ -5311,14 +5311,14 @@ Workflow for each failure:
 4. Fix the transpiler code (in `transpiler/src/`)
 5. Regenerate
 6. Repeat until passes
-7. Update status matrix in `docs/conversion-testing-guide.md`
+7. Update status matrix in `docs/dev/conversion-testing-guide.md`
 8. Add regression test to prevent recurrence
 
 #### 16.7: Continuous Tracking
-- [x] Update `docs/conversion-testing-guide.md` status matrix after each fix ✅
+- [x] Update `docs/dev/conversion-testing-guide.md` status matrix after each fix ✅
 - [x] CI runs `cargo test --all-features` which includes integration tests for all 4 directions (45 tests including verus2tla roundtrip)
 - [x] All examples pass **compile and verify** in all applicable directions ✅
-- [x] `docs/conversion-testing-guide.md` has complete status matrix with all ✅
+- [x] `docs/dev/conversion-testing-guide.md` has complete status matrix with all ✅
 
 ### Success Criteria
 
@@ -5326,7 +5326,7 @@ Workflow for each failure:
 2. [x] **All D2 examples**: 10/10 Verus Spec → Verus Exec compile and verify ✅ (581+ verified, 0 errors)
 3. [x] **All D3 examples**: 10/10 Verus Spec → TLA+ syntax valid ✅ (33/33 SANY validated)
 4. [x] **All D4 examples**: 7/7 TLA+ → Verus Exec full pipeline compile and verify ✅ (69 total verified, 0 errors)
-5. [x] `docs/conversion-testing-guide.md` has complete status matrix with all ✅
+5. [x] `docs/dev/conversion-testing-guide.md` has complete status matrix with all ✅
 6. [x] Regression tests added for each fix ✅ (7 D1 + 10 D4 regression tests in tla_examples_test.rs)
 7. [x] `cd transpiler && cargo test`: all tests pass ✅ (907 tests)
 
@@ -5383,7 +5383,7 @@ transpiler/tla_test_workspace/
 - [x] For each applicable protocol, run `verus2-tla` using inputs from `src/protocol/<Protocol>/`
 - [x] Write outputs to `transpiler/tla_test_workspace/transpiler_generated_tla/`
 - [x] Ensure each generated `.tla` passes TLA+ syntax/semantic compile (SANY)
-- [x] Record per-file pass/fail in `docs/conversion-testing-guide.md` extension table
+- [x] Record per-file pass/fail in `docs/dev/conversion-testing-guide.md` extension table
 
 #### 16.8.2: Property injection + TLC model checking for D3 output ✅ COMPLETE
 
@@ -5910,7 +5910,7 @@ transpiler/tla_test_workspace/
           - Refreshed baseline enforcement in `transpiler/tests/integration.rs`:
             - kept class-count assertions at the new baseline,
             - added explicit residual-file assertions for `E0308`/`E0599` to pin blocker location.
-          - Refreshed docs in `docs/conversion-testing-guide.md` with the current D1 baseline table and blocker summary.
+          - Refreshed docs in `docs/dev/conversion-testing-guide.md` with the current D1 baseline table and blocker summary.
           - Promotion decision: keep `16.8.3d-3` open; criteria are not met yet (`31/33` vs required `33/33`).
         - [x] **16.8.3d-3d-6** Eliminate the remaining two D1 first-error blockers (`RSL/Executor.rs` `E0308`, `RSL/Replica.rs` `E0599`) and re-measure for potential `16.8.3d-3` promotion.
           - Scope/LOC check: implemented as focused generated-D1 parameter/quantifier normalization + targeted regressions + two-module regeneration + baseline assertion refresh; stayed under the <500 LOC leaf target.
@@ -5956,11 +5956,11 @@ transpiler/tla_test_workspace/
   - [x] **16.8.4b** Regenerate `transpiler_generated_verus_spec/` from `transpiler_generated_tla/` using the updated translator and snapshot before/after signature diffs.
     - Executed in a clean detached worktree at commit `588fef1` to avoid mixing unrelated local modifications into generated artifacts.
     - Scope check: regeneration touched 30 files with `197` insertions and `197` deletions (`394` total changed LOC), within the <500 LOC target for this leaf.
-    - Signature snapshot captured in `docs/phase16-8-4b-signature-diff.md` (pre/post signature line dump + representative protocol signature diffs).
-  - [x] **16.8.4c** Re-run D2 on regenerated specs and refresh category counts in `docs/conversion-testing-guide.md` + TODO status matrix.
+    - Signature snapshot captured in `docs/dev/phase16-8-4b-signature-diff.md` (pre/post signature line dump + representative protocol signature diffs).
+  - [x] **16.8.4c** Re-run D2 on regenerated specs and refresh category counts in `docs/dev/conversion-testing-guide.md` + TODO status matrix.
     - Re-ran `cargo test --test integration test_d2_spec_to_exec_on_generated_workspace -- --nocapture` after `16.8.4b` regeneration.
     - Current measured totals remain unchanged: `2/33` pass, `21` Cat-A, `10` Cat-B, `0` uncategorized.
-    - Refreshed the D2 status notes in `docs/conversion-testing-guide.md` to record this post-regeneration revalidation.
+    - Refreshed the D2 status notes in `docs/dev/conversion-testing-guide.md` to record this post-regeneration revalidation.
   - [x] **16.8.4d** Address remaining parser blockers (anonymous record return types and malformed call-shape emission) until the D2 compile gate can be promoted from blocked to required.
     - [x] **16.8.4d-1** Fix D1 `OpApply` emission to avoid malformed double-call shapes (`LFoo(...)(...)`) while preserving implicit `s/s_/c` injection when missing.
       - Implemented in `transpiler/src/tla/translator.rs::translate_op_apply` with module-operator-aware call assembly.
@@ -6027,11 +6027,11 @@ transpiler/tla_test_workspace/
   - `transpiler/tla_test_workspace/community_to_verus_exec/` — BLOCKED: no `.automan` annotations for D1 specs (README documents status)
 - [x] After D2 external exec generation is runnable, run normal-case executions for `30s` with `3 clients / 3 replicas` for both `llm_to_verus_exec` and `community_to_verus_exec`, and record results (pass/fail/unsupported) [2026-03-08]
   - **Status: NOT APPLICABLE** — D2 external exec generation remains blocked (no `.automan` annotations for external D1 specs). Both `llm_to_verus_exec/` and `community_to_verus_exec/` contain BLOCKED READMEs. Runtime validation cannot proceed until D2 annotation generation supports external D1 outputs. Marking as done/N/A since the blocking condition is documented and no code changes can resolve it within this phase.
-- [x] Per-protocol status matrix maintained in `docs/conversion-testing-guide.md`
+- [x] Per-protocol status matrix maintained in `docs/dev/conversion-testing-guide.md`
 
 #### 16.8.7: Compatibility report for unsupported inputs
 
-- [x] Report published: `docs/tla-input-compatibility-report.md`
+- [x] Report published: `docs/dev/tla-input-compatibility-report.md`
 - [x] Includes:
   - [x] Supported input patterns (flat variables, simple set ops, priming, conjunction/disjunction)
   - [x] Forbidden/high-risk patterns: range `..`, temporal subscript, record set constructors, named ASSUME
@@ -6046,8 +6046,8 @@ transpiler/tla_test_workspace/
 3. [x] Property-augmented TLA+ modules exist for each applicable protocol and TLC results are recorded — MC wrappers for all 9 non-RSL protocols (RSL excluded, see `RSL_SCOPE.md`); TLC results: 6/9 exhaustive pass (TwoPhase, LeaderElection, PrimaryBackup, ChainReplication, Raft, VerticalPaxos), 3/9 timeout with 0 violations (Paxos ~109M states, PBFT ~303M states, EPaxos ~190M states); all logs checked in under `tlc_results/`
 4. [x] D1 and D2 succeed (or fail with categorized reasons) on real-spec generated TLA+ and the D2 output artifacts are materialized in `transpiler_generated_verus_exec/` — 33/33 D2 files materialized (with `--proof-fallback` for recursive codegen gaps)
 5. [x] D1 and D2 are executed on both external corpora (LLM/community) with compile status tracked and outputs stored in the promised `*_to_verus_spec/` + `*_to_verus_exec/` folders — D1 outputs materialized; D2 BLOCKED (no annotations for external D1 specs, documented in READMEs)
-6. [x] `docs/tla-input-compatibility-report.md` published with supported/forbidden input patterns
-7. [x] `docs/conversion-testing-guide.md` expanded with this phase's status matrix and reproduction commands
+6. [x] `docs/dev/tla-input-compatibility-report.md` published with supported/forbidden input patterns
+7. [x] `docs/dev/conversion-testing-guide.md` expanded with this phase's status matrix and reproduction commands
 8. [x] For every property-augmented protocol, run TLC to completion or a documented time-bound (target: up to 24h for large models) and record timeout/no-violation metrics — 6/9 exhaustive, 3/9 5-min timeout with 0 violations; full results in `tlc_results/SUMMARY.md`
 9. [x] For generated exec outputs (`transpiler_generated_verus_exec`, `llm_to_verus_exec`, `community_to_verus_exec`), run normal-case executions for `30s` with `3 clients / 3 replicas` once D2 runtime support is available, and record outcomes — Production D2-generated code: 10/10 protocols pass 30s runtime with 3-node clusters (all stable, RSL end-to-end verified). External corpus D2: N/A (blocked on `.automan` annotation generation for external D1 specs)
 10. [x] External LLM corpus contains full/standard protocol specs for the intended protocols (simple variants may remain only as auxiliary parser-smoke inputs) — 9 full specs + 7 Simple* variants = 16 total; 3/16 pass D1 (parser gaps: `..`, `EXCEPT`, `CHOOSE`, `\o`)
@@ -7450,14 +7450,14 @@ Status update (2026-03-03): the Phase 22 baseline shipped. Do not treat this sec
 ### 22.9 Documentation and Rollout
 
 - [x] Document “how to model check tla-rs specs directly” in `docs/`.
-  - Added `docs/model-checking-source-first.md` with a source-first workflow (`model-check` command, minimal `model.toml`, key overrides, JSON report interpretation, and `model-config` validation step).
+  - Added `docs/dev/model-checking-source-first.md` with a source-first workflow (`model-check` command, minimal `model.toml`, key overrides, JSON report interpretation, and `model-config` validation step).
 - [x] Provide migration guidance from TLC wrapper workflow to source-first workflow.
-  - Added `docs/model-checking-migration.md` with artifact mapping (`*_MC.tla`/`.cfg` to `model.toml` + source inputs), property mapping, migration checklist, and rollout pattern.
+  - Added `docs/dev/model-checking-migration.md` with artifact mapping (`*_MC.tla`/`.cfg` to `model.toml` + source inputs), property mapping, migration checklist, and rollout pattern.
 - [x] Document current limitations and supported expression/type subset.
-  - Added section 9 in `docs/model-checking-source-first.md` to document the current executable expression subset, type/domain subset, and MVP limitations (safety-only scope, unsupported constructs, and constants/domain constraints), with integration coverage.
+  - Added section 9 in `docs/dev/model-checking-source-first.md` to document the current executable expression subset, type/domain subset, and MVP limitations (safety-only scope, unsupported constructs, and constants/domain constraints), with integration coverage.
   - Scope check: completed as a small leaf task (`<500` LOC including docs + focused test changes).
 - [x] Add troubleshooting section for common modeling errors (domain too large, unsupported constructs).
-  - Added section 10 in `docs/model-checking-source-first.md` with troubleshooting playbooks for state explosion/domain expansion, unsupported evaluator constructs, constants valuation resolution, and entrypoint/signature mismatches.
+  - Added section 10 in `docs/dev/model-checking-source-first.md` with troubleshooting playbooks for state explosion/domain expansion, unsupported evaluator constructs, constants valuation resolution, and entrypoint/signature mismatches.
   - Added integration coverage in `transpiler/tests/integration.rs` for troubleshooting markers.
   - Scope check: completed as a small leaf task (`<500` LOC including docs + focused test changes).
 
@@ -7474,19 +7474,19 @@ Status update (2026-03-03): the Phase 22 baseline shipped. Do not treat this sec
     - Added `transpiler/tests/mc_wrapper_fixtures/*.golden.{tla,cfg}` for TwoPhase, LeaderElection, Paxos, and PrimaryBackup, generated via `verus-transpile generate-mc-wrapper` from checked-in relational specs.
     - Added integration test `test_generate_mc_wrapper_matches_golden_fixtures_for_shared_small_protocols` to run wrapper generation per protocol and exact-compare generated `.tla/.cfg` against committed golden fixtures.
   - [x] Leaf 22.10.4 (<500 LOC): document wrapper-generation workflow and selection guidance vs source-first `model-check`.
-    - Added `docs/model-checking-wrapper-workflow.md` with `generate-mc-wrapper` command workflow, packet projection options, and explicit wrapper-vs-source-first selection guidance.
-    - Linked wrapper guidance from `docs/model-checking-source-first.md` and `docs/model-checking-migration.md`.
+    - Added `docs/dev/model-checking-wrapper-workflow.md` with `generate-mc-wrapper` command workflow, packet projection options, and explicit wrapper-vs-source-first selection guidance.
+    - Linked wrapper guidance from `docs/dev/model-checking-source-first.md` and `docs/dev/model-checking-migration.md`.
     - Added integration coverage in `transpiler/tests/integration.rs` to lock required guide markers and cross-doc links.
 - [x] Add stronger reduction techniques (symmetry, POR-like heuristics, hash compaction).
   - [x] Leaf 22.10.5 (<500 LOC): add configurable hash-compaction state dedup mode for source-first exploration.
     - Added `[search].state_dedup` with `canonical` (default, exact) and `hash_compaction64` (lossy) in `model.toml` parsing (`transpiler/src/modelcheck/config.rs`).
     - Wired dedup mode into trace-capable exploration (`explore_state_space_with_traces_and_dedup`) and added `hash_compaction_collisions` diagnostics in exploration stats (`transpiler/src/modelcheck/explorer.rs`).
-    - Surfaced dedup mode and collision metric in `model-check` human/JSON output (`transpiler/src/main.rs`) and documented usage/caveats in `docs/model-checking-source-first.md`.
+    - Surfaced dedup mode and collision metric in `model-check` human/JSON output (`transpiler/src/main.rs`) and documented usage/caveats in `docs/dev/model-checking-source-first.md`.
     - Added focused unit tests for dedup-mode parsing/validation, hash-compaction helper behavior, and execution wiring.
   - [x] Leaf 22.10.6 (<500 LOC): introduce optional symmetry canonicalization hook for selected enum/set fields before visited-key generation.
     - Added `[search].symmetry_fields` (optional top-level `LState` field list) in model config parsing/validation, with duplicate/empty-name rejection (`transpiler/src/modelcheck/config.rs`).
     - Added symmetry-aware dedup canonicalization in trace exploration: selected fields are identity-anonymized before visited-key generation, and then fed through configured dedup mode (`canonical` or `hash_compaction64`) (`transpiler/src/modelcheck/explorer.rs`).
-    - Wired symmetry fields through `model-check` execution and search reporting (`transpiler/src/main.rs`), and documented behavior/caveats in `docs/model-checking-source-first.md`.
+    - Wired symmetry fields through `model-check` execution and search reporting (`transpiler/src/main.rs`), and documented behavior/caveats in `docs/dev/model-checking-source-first.md`.
     - Added focused tests for config parsing/validation, symmetry dedup behavior in explorer, and execution-level symmetry wiring.
   - [x] Leaf 22.10.7 (<500 LOC): add POR-like branch pruning heuristic for clearly independent next-branches (soundness-preserving when predicate is proven syntactic independence).
     - Added `modelcheck::por` (`transpiler/src/modelcheck/por.rs`) with conservative syntactic footprint analysis over `LNext` branch constraints and selected invariants, inferring `invisible_branch` prunable labels only when writes are top-level-field independent and no whole-state accesses block proof.
@@ -7497,13 +7497,13 @@ Status update (2026-03-03): the Phase 22 baseline shipped. Do not treat this sec
     - Added `symmetry_collapses` to exploration telemetry (`transpiler/src/modelcheck/explorer.rs`) by tracking distinct raw states merged under configured symmetry-normalized dedup keys.
     - Surfaced reduction telemetry in model-check reports (`transpiler/src/main.rs`): JSON/human summary now includes `pruned_by_por`, `symmetry_collapses`, and `hash_compaction_collisions`.
     - Added focused assertions for symmetry-collapse/POR telemetry in explorer and model-check execution tests.
-    - Updated `docs/model-checking-source-first.md` with reduction telemetry fields and explicit “safe to use” guidance for canonical/hash/symmetry/POR modes.
+    - Updated `docs/dev/model-checking-source-first.md` with reduction telemetry fields and explicit “safe to use” guidance for canonical/hash/symmetry/POR modes.
 - [x] Phase 22.x liveness/fairness extension (`WF/SF`, leads-to) with SCC/cycle algorithms.
   - [x] Leaf 22.x.1 (<500 LOC): extend `model.toml` schema for temporal obligations and fail fast when configured liveness is not yet executable.
     - Added `properties.leads_to` and `properties.fairness.{weak,strong}` parsing/validation in `transpiler/src/modelcheck/config.rs` (non-empty checks and duplicate rejection).
     - Added `PropertyConfig::has_temporal_requirements()` and an explicit `model-check` guard in `transpiler/src/main.rs` so temporal properties are never silently ignored before the SCC-based engine lands.
     - Added focused unit coverage for temporal config parsing/validation and a command-level rejection test for temporal properties.
-    - Updated `docs/model-checking-source-first.md` limitations to document current temporal-config behavior.
+    - Updated `docs/dev/model-checking-source-first.md` limitations to document current temporal-config behavior.
   - [x] Leaf 22.x.2 (<500 LOC): add reusable graph index builder for explored state graphs (successor + predecessor adjacency + per-state metadata) to support cycle analyses.
     - Added `transpiler/src/modelcheck/graph.rs` with `build_explored_graph_index(...)` to build reusable adjacency over explored states:
       - per-node metadata (`state`, `depth`)
@@ -7540,7 +7540,7 @@ Status update (2026-03-03): the Phase 22 baseline shipped. Do not treat this sec
       - violation flag and skip reason (`no_leads_to_obligations` / `incomplete_exploration`)
     - Extended JSON output with `liveness` section and fairness labels, and human output with a `liveness:` summary line.
     - Added execution-level assertions for liveness summary fields (violated/satisfied/fairness-filtered cases) plus an incomplete-exploration skip test (`max_states_reached`).
-    - Updated `docs/model-checking-source-first.md` result/limitations sections to document current leads-to/fairness behavior and caveats.
+    - Updated `docs/dev/model-checking-source-first.md` result/limitations sections to document current leads-to/fairness behavior and caveats.
   - [x] Leaf 22.x.7 (<500 LOC): add integration fixtures/tests for small protocols covering satisfied and violated `leads_to` obligations under fairness and non-fairness settings.
     - Added dedicated model-check fixtures under `transpiler/tests/model_check_fixtures/` for two tiny source-first protocols:
       - an avoidable-cycle protocol that violates `leads_to` without fairness but is filtered by strong fairness.
@@ -9701,7 +9701,7 @@ These 5 `external_body` proof axioms are irreducible type-system trust:
           ⇒ `1 verified, 0 errors`.
         - [2026-03-11] Attempt log (temporary local edits, reverted): removing `external_body` exposes final-return postcondition failure; adding only target assertions isolates one missing fact (`assert(b[i].environment.sentPackets.contains(p))` fails at line 292); adding stronger provenance/index scaffolding then hits `rlimit` at 40 (`function body check: Resource limit exceeded`), and `--rlimit 80` times out under 360s. Legacy blocker fragment retained for audit/test compatibility: ``--rlimit 80` timed out at 240s`. Exact focused command used:
           `timeout 300s /home/shuai/tools/verus-x86-linux/verus --crate-type=lib src/lib.rs --verify-only-module protocol::RSL::common_proof::learner_state --verify-function '*lemma_GetSent2bMessageFromLearnerState*' --rlimit 40`
-          (see `docs/phase31-31.9.4.2-getsent2b-analysis.md`).
+          (see `docs/dev/phase31-31.9.4.2-getsent2b-analysis.md`).
       - [x] **31.9.4.3**: `common_proof/message2b.rs` — remove `external_body` from `lemma_VoteWithOpnImplies2aSent` and re-prove the `recv.msg is RslMessage2a` / Process2a case split with focused verification. [2026-03-12] Scope check: <500 LOC touched, no extra decomposition required. Initial direct in-lemma proof hit `rlimit` at 40; final implementation removes `external_body` and uses the canonical vote-causality lemma (`lemma_Find2aThatCausedVote`) as the message2b-side wrapper to avoid duplicated solver-heavy reasoning while preserving exact ensures. Focused verification passes:
         `timeout 300s /home/shuai/tools/verus-x86-linux/verus --crate-type=lib src/lib.rs --verify-only-module protocol::RSL::common_proof::message2b --verify-function '*lemma_VoteWithOpnImplies2aSent*' --rlimit 40`
         ⇒ `1 verified, 0 errors`.
@@ -9862,7 +9862,7 @@ These 5 `external_body` proof axioms are irreducible type-system trust:
 
 ### 31.1 Triage and dependency analysis ✅
 - [x] Map the call graph of all 28 external_body proof fns: which lemma calls which. Identify leaf lemmas (no external_body dependencies) as starting points. Result: 9-tier dependency graph; 8 leaf lemmas (#1,#2,#5,#16,#17,#18,#25,#27); 2 mutual-recursion pairs (#10/#11, #13/#14); critical chokepoint at #22 `lemma_DecidedOperationWasChosen`
-- [x] For each lemma, annotate estimated difficulty (simple induction / complex case split / requires new invariants) and document in `docs/refinement_proof_plan.md`
+- [x] For each lemma, annotate estimated difficulty (simple induction / complex case split / requires new invariants) and document in `docs/dev/refinement_proof_plan.md`
 - [x] Classify lemmas as: (A) straightforward induction, (B) needs auxiliary invariants to be stated first, (C) likely irreducible in current Verus. Result: 15 category A (straightforward), 11 category B (needs careful engineering), 2 category C (may hit Verus limits: #21 Paxos safety core, #24 WLOG reasoning with assume(false))
 
 ### 31.2 common_proof leaf lemmas (8 lemmas) — 7/8 VERIFIED
@@ -10038,14 +10038,14 @@ Rules for this phase (do not cut corners):
 - Do not mark a protocol as "supported" unless there is a checked-in finite model, a checked-in automated test or JSON report, and a clear pass/limit/failure classification.
 - Do not claim an optimization helps without before/after numbers on the same model and in the same search mode.
 - Do not resolve unsupported constructs only in docs. Add a failing regression test first, then land code, then update docs.
-- Update `docs/model_checker_status.md` in every leaf that changes capability, coverage, blockers, or performance.
+- Update `docs/dev/model_checker_status.md` in every leaf that changes capability, coverage, blockers, or performance.
 - Keep exact-mode evidence separate from lossy bug-finding modes such as hash compaction.
 - Minimal blocker/smoke fixtures with `max_depth = 1` and `max_states = 200` are allowed only as reproducible tiny regressions. They do **not** count as convincing support/performance evidence for `TwoPhase`, `LeaderElection`, `PrimaryBackup`, or `Paxos`.
 - Do not compare TLC vs source-first on different finite domains, different invariant sets, or different time budgets and call it "performance comparison". The comparison must be apples-to-apples or explicitly labeled otherwise.
 
 ### 33.1 Canonical status and evidence discipline
 
-- [x] Maintain `docs/model_checker_status.md` as the canonical status page for the source-first model checker.
+- [x] Maintain `docs/dev/model_checker_status.md` as the canonical status page for the source-first model checker.
 - [x] Keep a protocol matrix covering at least: `RSL`, `Raft`, `Paxos`, `VerticalPaxos`, `EPaxos`, `PBFT`, `ChainReplication`, `PrimaryBackup`, `TwoPhase`, and `LeaderElection`.
 - [x] For each protocol entry, record:
   - exact source files used
@@ -10061,14 +10061,14 @@ Rules for this phase (do not cut corners):
   - [x] EPaxos blocker model: add `transpiler/tests/model_check_fixtures/epaxos_state_expansion_limit.model.toml` and regression `test_model_check_epaxos_blocker_constants_expansion_limit_is_reproducible` to lock the current finite-domain expansion blocker (`LConstants` exceeds `search.max_states` during candidate construction).
   - [x] PBFT small model: keep `transpiler/tests/model_check_fixtures/pbft_state_expansion_limit.model.toml` as the checked-in bounded source-first fixture and guard it with `test_model_check_pbft_bounded_run` + `reports/model_check/pbft_small.json`.
   - [x] ChainReplication blocker model: add `transpiler/tests/model_check_fixtures/chainreplication_state_expansion_limit.model.toml` and regression `test_model_check_chainreplication_blocker_existential_expansion_limit_is_reproducible` to lock the current branch existential-domain expansion blocker (`Existential domain expansion exceeded limit (200 assignments)`).
-- [x] Add/update automated integration coverage when a protocol moves from "unsupported/untracked" to "supported". Added regression `test_model_check_supported_protocol_rows_require_automated_evidence` so every `Result = ok` protocol row in `docs/model_checker_status.md` must reference existing integration test(s) and checked-in `reports/model_check/*.json` artifact(s).
+- [x] Add/update automated integration coverage when a protocol moves from "unsupported/untracked" to "supported". Added regression `test_model_check_supported_protocol_rows_require_automated_evidence` so every `Result = ok` protocol row in `docs/dev/model_checker_status.md` must reference existing integration test(s) and checked-in `reports/model_check/*.json` artifact(s).
 
 ### 33.2 Unsupported-feature audit and regression-first workflow
 
-- [x] Audit the current unsupported surface directly from the implementation and keep it synchronized in `docs/model_checker_status.md`. Minimum files audited: `transpiler/src/modelcheck/evaluator.rs`, `transpiler/src/modelcheck/domain.rs`, `transpiler/src/modelcheck/solver.rs`, and `transpiler/src/main.rs`. Added regression `test_model_check_status_doc_tracks_implementation_unsupported_surface` to keep the doc aligned with implementation-backed unsupported/guardrail anchors.
+- [x] Audit the current unsupported surface directly from the implementation and keep it synchronized in `docs/dev/model_checker_status.md`. Minimum files audited: `transpiler/src/modelcheck/evaluator.rs`, `transpiler/src/modelcheck/domain.rs`, `transpiler/src/modelcheck/solver.rs`, and `transpiler/src/main.rs`. Added regression `test_model_check_status_doc_tracks_implementation_unsupported_surface` to keep the doc aligned with implementation-backed unsupported/guardrail anchors.
 - [x] Add focused regression tests for each known blocker before fixing it, so progress is measurable and cannot be hand-waved. Added `test_model_check_unsupported_protocol_rows_require_blocker_regressions` to enforce that every `Result = unsupported` protocol row has a checked-in model, a non-empty blocker description, and referenced blocker regression test(s).
 - [x] Prioritize blockers that appear in real protocol specs over theoretical completeness work. Added `test_model_check_unsupported_protocol_rows_prioritize_real_protocol_blockers` to enforce unsupported coverage-matrix rows are real protocol source-first (`src/protocol/...`) and remain ordered by the Phase 33.5 protocol triage priority.
-- [x] Whenever a protocol still fails, reduce it to the smallest failing construct and record that exact blocker in the status doc instead of skipping the protocol. Added `test_model_check_unsupported_protocol_rows_record_exact_smallest_blockers` to lock per-protocol exact blocker signatures and minimal blocker fixtures (`max_depth = 1`, `max_states = 200`) in `docs/model_checker_status.md`.
+- [x] Whenever a protocol still fails, reduce it to the smallest failing construct and record that exact blocker in the status doc instead of skipping the protocol. Added `test_model_check_unsupported_protocol_rows_record_exact_smallest_blockers` to lock per-protocol exact blocker signatures and minimal blocker fixtures (`max_depth = 1`, `max_states = 200`) in `docs/dev/model_checker_status.md`.
 
 ### 33.3 Semantic capability closure
 
@@ -10098,12 +10098,12 @@ Rules for this phase (do not cut corners):
 - [x] For every new language feature above. [26:03:05, 22:20]
   - Added explicit evaluator unit tests for `map.dom()` success/error paths (`test_eval_map_dom_method_returns_key_set`, `test_eval_map_dom_method_rejects_non_map_receiver`) so every Phase 33.3 feature has concrete unit-level anchors.
   - Added integration guard `test_model_check_semantic_closure_features_require_unit_integration_and_status_doc_evidence` to enforce each semantic-closure feature keeps: unit regressions, integration regression(s), and status-doc evidence references.
-  - Updated `docs/model_checker_status.md` with section `3.14 Semantic-closure evidence discipline guard` and replay command coverage for the new guard test.
+  - Updated `docs/dev/model_checker_status.md` with section `3.14 Semantic-closure evidence discipline guard` and replay command coverage for the new guard test.
 
 ### 33.4 Modern performance work
 
 - [x] Establish exact-mode baseline numbers for checked-in protocol models before changing performance code. [26:03:05, 23:05]
-  - Added an explicit Phase 33.4 baseline snapshot table in `docs/model_checker_status.md` section `4.1`, populated from checked-in exact-mode protocol artifacts (`reports/model_check/{paxos,primarybackup,twophase,leaderelection}_small.json`).
+  - Added an explicit Phase 33.4 baseline snapshot table in `docs/dev/model_checker_status.md` section `4.1`, populated from checked-in exact-mode protocol artifacts (`reports/model_check/{paxos,primarybackup,twophase,leaderelection}_small.json`).
   - Recorded required metrics per model: `states`, `transitions`, `depth`, `elapsed_ms`, and reduction telemetry (`pruned_by_por`, `symmetry_collapses`, `hash_compaction_collisions`).
   - Added regression `test_model_check_exact_mode_baseline_snapshot_matches_checked_in_artifacts` to keep the baseline table synchronized with checked-in JSON artifacts and exact (`state_dedup=canonical`) mode.
 - [x] Land at least two sound exact-mode optimizations beyond the current baseline, chosen because they unblock real workloads. [26:03:06, 00:25] Examples:
@@ -10122,7 +10122,7 @@ Rules for this phase (do not cut corners):
     - Added telemetry field `guard_pruned_candidate_evaluations` in solver/main summaries (CLI + JSON) so pruning impact is auditable without changing exact-mode state counts.
     - Added correctness-first coverage in `transpiler/src/modelcheck/solver.rs` (`test_solve_branch_successors_with_candidates_prunes_static_guard`) and command-level coverage in `transpiler/src/main.rs` (`test_execute_model_check_reports_guard_pruned_enumeration_telemetry`).
   - [x] **33.4.2.c** Document and lock before/after exact-mode telemetry deltas for both optimizations on the checked-in baseline models. [26:03:06, 00:25]
-    - Added `docs/model_checker_status.md` section `4.2` with explicit before/after/delta rows for:
+    - Added `docs/dev/model_checker_status.md` section `4.2` with explicit before/after/delta rows for:
       - successor-cache telemetry (`successor_cache_hits`, `successor_cache_misses`) on `reports/model_check/liveness_avoidable_cycle_violated.json`
       - guard-pruned fallback telemetry (`enumeration_candidate_evaluations`, `guard_pruned_candidate_evaluations`) on `reports/model_check/guard_pruned_enumeration.json`
     - Added integration guard `test_model_check_exact_mode_optimization_delta_snapshot_matches_checked_in_artifacts` so delta rows stay synchronized with checked-in JSON artifacts and reachable-state guards.
@@ -10132,21 +10132,21 @@ Rules for this phase (do not cut corners):
   - Added regression coverage:
     - unit: `test_classify_search_evidence_mode_marks_canonical_as_exact_proof_strength`, `test_classify_search_evidence_mode_marks_hash_compaction_as_lossy_bug_finding`, `test_classify_search_evidence_mode_marks_symmetry_merging_as_lossy_bug_finding`
     - integration: `test_model_check_report_classifies_exact_vs_lossy_search_evidence_mode` with checked-in hash-compaction fixture `quantifier_forall_exists_hash_compaction.model.toml`.
-  - Updated `docs/model_checker_status.md` and `docs/model-checking-source-first.md` to document the report contract and evidence anchors.
+  - Updated `docs/dev/model_checker_status.md` and `docs/dev/model-checking-source-first.md` to document the report contract and evidence anchors.
 - [x] Add benchmark or regression automation that compares before/after telemetry on the same checked-in models. [26:03:06, 03:05]
   - Added `scripts/compare_model_check_telemetry.sh` to compute Phase 33.4.2 before/after/delta telemetry rows directly from checked-in JSON artifacts and fail on reachable-state guard drift.
   - Wired `scripts/run_model_check_matrix.sh` to regenerate `reports/model_check/OPTIMIZATION_DELTAS.md` on every matrix replay.
   - Added integration regression `test_model_check_telemetry_comparison_script_reports_expected_deltas` to lock script output/delta rows and matrix wiring.
-  - Updated `docs/model_checker_status.md` with automation evidence + replay command (`§5.13`).
+  - Updated `docs/dev/model_checker_status.md` with automation evidence + replay command (`§5.13`).
 - [x] Reject any optimization that changes exact-mode reachable-state counts unless the change is explained by a correctness bug fix and documented. [26:03:06, 03:35]
   - Extended `scripts/compare_model_check_telemetry.sh` with an exact-mode reachable-state policy guard over fixed baseline artifacts (`paxos_small`, `primarybackup_small`, `twophase_small`, `leaderelection_small`, `liveness_avoidable_cycle_violated`, `guard_pruned_enumeration`).
-  - Policy behavior: drift is rejected unless `docs/model_checker_status.md` contains an exception row with artifact path, guard token `` `old -> new` ``, and rationale containing `correctness bug fix`.
+  - Policy behavior: drift is rejected unless `docs/dev/model_checker_status.md` contains an exception row with artifact path, guard token `` `old -> new` ``, and rationale containing `correctness bug fix`.
   - Added/updated regression `test_model_check_telemetry_comparison_script_reports_expected_deltas` to enforce:
     - telemetry delta table output,
     - exact-mode policy table output,
     - matrix-script wiring,
     - status-doc policy section presence.
-  - Updated `docs/model_checker_status.md` with `§4.3 Exact-mode reachable-state change policy` and exception-row contract.
+  - Updated `docs/dev/model_checker_status.md` with `§4.3 Exact-mode reachable-state change policy` and exception-row contract.
 - [x] **33.4.3 Replace toy shared-protocol evidence with matched TLC vs source-first benchmarks** [2026-03-08]
   - [x] **33.4.3.a** Create new checked-in benchmark configs for `TwoPhase`, `LeaderElection`, `PrimaryBackup`, and `Paxos` that are explicitly for long-run evidence rather than minimal smoke coverage. [26:03:08]
     - Keep source-first configs under a dedicated checked-in path (preferred: `transpiler/tests/model_check_fixtures/benchmarks_1h/` with one `*.model.toml` per protocol).
@@ -10156,7 +10156,7 @@ Rules for this phase (do not cut corners):
       - not `max_states = 200`
       - not a 1-second or 2-second toy model chosen only because it is easy to check in
     - Tuning target: choose per-protocol finite models that land around 1 hour on the benchmark machine; acceptable band is roughly `30-90 minutes` on the slower of the two engines, with `45-75 minutes` preferred.
-    - Treat the historical TLC model sizes in `docs/conversion-testing-guide.md` / `transpiler/tla_test_workspace/transpiler_generated_tla_with_properties/tlc_results/SUMMARY.md` as a floor, not a ceiling:
+    - Treat the historical TLC model sizes in `docs/dev/conversion-testing-guide.md` / `transpiler/tla_test_workspace/transpiler_generated_tla_with_properties/tlc_results/SUMMARY.md` as a floor, not a ceiling:
       - `TwoPhase`: at least the prior `3 RMs` model
       - `LeaderElection`: at least the prior `3 nodes` model
       - `PrimaryBackup`: at least the prior `3 values`, `max_log = 3`, `max_view = 2` model
@@ -10480,8 +10480,8 @@ Rules for this phase (do not cut corners):
   8. `PrimaryBackup`
   9. `TwoPhase`
   10. `LeaderElection` (secondary control protocol; keep it green)
-  - Added regression `test_model_check_phase33_5_priority_order_is_canonical_across_todo_and_status_matrix` to enforce the exact canonical order across both `TODO.md` and `docs/model_checker_status.md` protocol matrix rows.
-  - Extended `docs/model_checker_status.md` section `2.5` to record both enforcement guards (`unsupported`-row priority and full canonical order alignment).
+  - Added regression `test_model_check_phase33_5_priority_order_is_canonical_across_todo_and_status_matrix` to enforce the exact canonical order across both `TODO.md` and `docs/dev/model_checker_status.md` protocol matrix rows.
+  - Extended `docs/dev/model_checker_status.md` section `2.5` to record both enforcement guards (`unsupported`-row priority and full canonical order alignment).
 - [x] For each protocol in that list: [26-03-12, 05:22] (scope check: close parent after all priority leaves completed + add TODO regression guard, <500 LOC hand edits; no decomposition required)
   - [x] **33.5.2.a RSL (priority #1)** [26:03:06, 05:10]
     - [x] **33.5.2.a.1** Relaxed source-first entrypoint validation/binding so protocol-local signatures are accepted (`RslInit(con, ps)` order and `RslNext(ps, ps_)` without explicit constants param).
@@ -10524,7 +10524,7 @@ Rules for this phase (do not cut corners):
       - Implemented a state-candidate fallback in `transpiler/src/main.rs`: when pre-`LInit` `LState` cartesian expansion overflows, derive a singleton state candidate from fully pinned `LInit` field equalities (including typed `Seq/Set/Map::empty()` call forms) and continue with normal `LInit` filtering.
       - Added regression `test_execute_model_check_uses_fully_pinned_linit_state_fallback_on_expansion_limit` to lock the fallback behavior under bounded `search.max_states`.
       - Re-ran source-first VerticalPaxos with checked-in fixture `verticalpaxos_state_expansion_limit.model.toml`; first blocker moved to `Configuration error: Existential domain expansion exceeded limit (200 assignments)`.
-      - Updated blocker regression to `test_model_check_verticalpaxos_blocker_existential_expansion_limit_is_reproducible` and synchronized `docs/model_checker_status.md` blocker matrix/evidence references.
+      - Updated blocker regression to `test_model_check_verticalpaxos_blocker_existential_expansion_limit_is_reproducible` and synchronized `docs/dev/model_checker_status.md` blocker matrix/evidence references.
   - [x] **33.5.2.e EPaxos (priority #5)** [26:03:04, 23:34]
     - [x] **33.5.2.e.1** Keep checked-in minimal blocker model and exact blocker classification current. [26:03:06, 10:40]
       - Revalidated with checked-in fixture `transpiler/tests/model_check_fixtures/epaxos_state_expansion_limit.model.toml` and command-level replay; first blocker remains `Model-check candidate expansion for struct \`LState\` exceeded limit (200)`.
@@ -10533,7 +10533,7 @@ Rules for this phase (do not cut corners):
       - Extended the `LInit`-derived state-candidate fallback in `transpiler/src/main.rs` to treat enum variant constraints (`s.field is Variant`) as pinned field assignments, enabling fallback derivation on protocols whose initial state uses `is` predicates.
       - Added regression `test_execute_model_check_linit_fallback_supports_enum_variant_is_constraints` to lock enum-`is` support in overflow fallback behavior.
       - Re-ran source-first EPaxos with checked-in fixture `epaxos_state_expansion_limit.model.toml`; first blocker moved to `Model-check candidate expansion for struct \`LConstants\` exceeded limit (200)`.
-      - Updated blocker regression to `test_model_check_epaxos_blocker_constants_expansion_limit_is_reproducible` and synchronized `docs/model_checker_status.md` blocker matrix/evidence references.
+      - Updated blocker regression to `test_model_check_epaxos_blocker_constants_expansion_limit_is_reproducible` and synchronized `docs/dev/model_checker_status.md` blocker matrix/evidence references.
   - [x] **33.5.2.f PBFT (priority #6)** [26:03:04, 23:35]
     - [x] **33.5.2.f.1** Keep checked-in minimal blocker model and exact blocker classification current. [26:03:05, 23:50]
       - Revalidated with checked-in fixture `transpiler/tests/model_check_fixtures/pbft_state_expansion_limit.model.toml` and command-level replay; first blocker remains `Model-check candidate expansion for struct \`LState\` exceeded limit (200)`.
@@ -10542,7 +10542,7 @@ Rules for this phase (do not cut corners):
       - Extended `LInit` pinned-state fallback in `transpiler/src/main.rs` to support `s.field == c.field` assignments by resolving constants-field references against each concrete `LConstants` valuation.
       - Added regression `test_execute_model_check_linit_fallback_supports_constants_field_equalities` to lock constants-field fallback behavior under bounded `search.max_states`.
       - Re-ran source-first PBFT with checked-in fixture `pbft_state_expansion_limit.model.toml`; run is now supported (`result = ok`, `states = 1`, `transitions = 0`, `depth = 0`).
-      - Re-classified PBFT in `docs/model_checker_status.md` from unsupported blocker to exact bounded run with checked-in artifact `reports/model_check/pbft_small.json` and regression `test_model_check_pbft_bounded_run`.
+      - Re-classified PBFT in `docs/dev/model_checker_status.md` from unsupported blocker to exact bounded run with checked-in artifact `reports/model_check/pbft_small.json` and regression `test_model_check_pbft_bounded_run`.
   - [x] **33.5.2.g ChainReplication (priority #7)** [26:03:04, 23:39]
     - [x] **33.5.2.g.1** Keep checked-in minimal blocker model and exact blocker classification current. [26:03:06, 12:40]
       - Revalidated with checked-in fixture `transpiler/tests/model_check_fixtures/chainreplication_state_expansion_limit.model.toml` and command-level replay; first blocker remains `Model-check candidate expansion for struct \`LState\` exceeded limit (200)`.
@@ -10551,7 +10551,7 @@ Rules for this phase (do not cut corners):
       - Extended `LInit` pinned-state fallback in `transpiler/src/main.rs` to handle implication-gated assignments (`==>`) and constants-dependent RHS expressions (including `if ... { ... } else { ... }`), so fallback derivation can consume real protocol init constraints instead of only direct literal / `c.field` equalities.
       - Added regression `test_execute_model_check_linit_fallback_supports_implication_and_if_constants_expressions` to lock implication + constants-expression fallback behavior under bounded `search.max_states`.
       - Re-ran source-first ChainReplication with checked-in fixture `chainreplication_state_expansion_limit.model.toml`; first blocker re-classified to `Configuration error: Existential domain expansion exceeded limit (200 assignments)`.
-      - Updated blocker regression to `test_model_check_chainreplication_blocker_existential_expansion_limit_is_reproducible` and synchronized `docs/model_checker_status.md` blocker matrix/evidence references.
+      - Updated blocker regression to `test_model_check_chainreplication_blocker_existential_expansion_limit_is_reproducible` and synchronized `docs/dev/model_checker_status.md` blocker matrix/evidence references.
   - [x] **33.5.2.h PrimaryBackup (priority #8)** [26:03:04, 23:40]
     - [x] **33.5.2.h.1** Keep exact-mode source-first run green with checked-in model + artifact + regression evidence. [26:03:06, 15:05]
       - Re-ran source-first exact-mode PrimaryBackup with checked-in fixture `transpiler/tests/model_check_fixtures/primarybackup_small.model.toml`; run remains green (`result = ok`, `states = 2`, `transitions = 2`, `depth = 1`).
@@ -10569,13 +10569,13 @@ Rules for this phase (do not cut corners):
     - try exact-mode source-first model checking first
     - classify first blocker as: unsupported construct / missing domain-config support / state explosion-performance gap / real counterexample
     - land the highest-leverage fix instead of skipping to easier protocols
-    - if still infeasible, record exact blocker + next code task in `docs/model_checker_status.md`
+    - if still infeasible, record exact blocker + next code task in `docs/dev/model_checker_status.md`
   - **Done**:
     - All canonical priority leaves `33.5.2.a` through `33.5.2.j` are complete with checked-in model fixtures, artifact evidence, and protocol-specific regression coverage.
     - Added/updated integration guard `test_model_check_phase33_5_priority_order_is_canonical_across_todo_and_status_matrix` so parent-state drift and priority/leaf completion drift cannot silently regress.
 - [x] Where TLC wrappers already exist, add differential comparison on shared small models so source-first and wrapper outcomes agree qualitatively. [26:03:06, 16:20]
   - Strengthened `test_model_check_differential_vs_tlc_wrapper_outcomes_shared_small_models` to require all shared evidence anchors per protocol case:
-    - qualitative TLC outcome row in `docs/conversion-testing-guide.md`
+    - qualitative TLC outcome row in `docs/dev/conversion-testing-guide.md`
     - checked-in wrapper fixtures (`transpiler/tests/mc_wrapper_fixtures/*.golden.{tla,cfg}`) with module/source-module shape checks
     - checked-in source-first artifact parity (`reports/model_check/{twophase,leaderelection,primarybackup,paxos}_small.json`) for stable fields (`result`, `search.state_dedup`, `summary.states/transitions/depth`)
 - [x] Prefer real protocol safety invariants/properties over toy fixtures once the engine can execute them. [26:03:06, 18:00]
@@ -10613,11 +10613,11 @@ Rules for this phase (do not cut corners):
     - Because Paxos already showed large TLC state spaces in historical runs, do not take the easy path of shrinking it back to a trivial model just to make the benchmark finish quickly. Tune it to the target band instead.
     - **Completed** via Phase 33.4.3: benchmark config `benchmarks_1h/paxos_benchmark.model.toml` (3 nodes, quorum=2, 4 ballots, 3 values). SF: BLOCKED (enumeration). TLC: 3M distinct/375s (exhausted, depth 37). Non-trivial model as required.
   - [x] **33.5.4.e Benchmark result publication / status-doc update** [2026-03-08]
-    - Update `docs/model_checker_status.md` so each of the four shared protocols lists both:
+    - Update `docs/dev/model_checker_status.md` so each of the four shared protocols lists both:
       - the minimal smoke fixture kept for fast regression, and
       - the new long-run benchmark fixture kept for convincing evidence / TLC comparison
-    - Update `docs/conversion-testing-guide.md` (or a dedicated benchmark report under `reports/model_check/`) with the side-by-side tla-rs vs TLC numbers and exact replay commands.
-    - **Completed**: Added §4.4 to `docs/model_checker_status.md` with dual evidence table (smoke + benchmark fixture per protocol, TLC comparison data). Added benchmark comparison summary to `docs/conversion-testing-guide.md` D3 TLC section.
+    - Update `docs/dev/conversion-testing-guide.md` (or a dedicated benchmark report under `reports/model_check/`) with the side-by-side tla-rs vs TLC numbers and exact replay commands.
+    - **Completed**: Added §4.4 to `docs/dev/model_checker_status.md` with dual evidence table (smoke + benchmark fixture per protocol, TLC comparison data). Added benchmark comparison summary to `docs/dev/conversion-testing-guide.md` D3 TLC section.
 
 ### 33.6 Code-review findings converted to no-corners tasks (2026-03-04)
 
@@ -10630,7 +10630,7 @@ Rules for this phase (do not cut corners):
   - [x] Add tests before/with implementation:
     - unit tests in `transpiler/src/modelcheck/explorer.rs` covering timeout preemption in BFS and DFS
     - command-level test in `transpiler/src/main.rs` verifying `--timeout/--timeout-ms` changes behavior, not just parsed config
-  - [x] Update docs after code/test pass: `docs/model_checker_status.md` and `docs/model-checking-source-first.md`.
+  - [x] Update docs after code/test pass: `docs/dev/model_checker_status.md` and `docs/dev/model-checking-source-first.md`.
 
 - [x] **33.6.2 Validate fairness labels against actual `LNext` branch labels**
   - [x] Add preflight validation in model-check execution to reject unknown fairness labels (typos must fail fast instead of silently weakening assumptions).
@@ -10657,7 +10657,7 @@ Rules for this phase (do not cut corners):
 
 - [x] **33.6.4 Strengthen evidence reproducibility discipline** [26:03:06, 18:20]
   - [x] Add a checked-in script target (or test helper) to run the full currently-supported source-first matrix and save JSON artifacts under `reports/model_check/`.
-  - [x] Require `docs/model_checker_status.md` entries to point to:
+  - [x] Require `docs/dev/model_checker_status.md` entries to point to:
     - source file path
     - model config path
     - automated test name and/or generated JSON artifact path
@@ -10668,7 +10668,7 @@ Rules for this phase (do not cut corners):
 ### 33.7 Completion gate
 
 - [x] Do not mark Phase 33 complete until all of the following are true: [REOPENED 2026-03-10; closed 26-03-12, 05:45] (scope check: completion-gate closure + explicit evidence mapping + integration drift guard, <500 LOC hand edits; no decomposition required)
-  - `docs/model_checker_status.md` is current and specific
+  - `docs/dev/model_checker_status.md` is current and specific
   - the unsupported-feature list is shorter and backed by tests
   - at least one previously-uncovered consensus protocol has a checked-in automated source-first run
   - optimization claims include before/after measurements
@@ -10688,10 +10688,10 @@ Rules for this phase (do not cut corners):
     - non-zero exact-mode progress on the matched benchmark model, or
     - an exact remaining blocker description with a concrete next implementation task
   - **Done**:
-    - `docs/model_checker_status.md` now contains protocol-specific matrix rows (source path + model path + blocker/outcome + automated evidence) with no "not looked at" placeholders.
+    - `docs/dev/model_checker_status.md` now contains protocol-specific matrix rows (source path + model path + blocker/outcome + automated evidence) with no "not looked at" placeholders.
     - Unsupported protocols are tracked with exact blocker signatures and enforced by integration guards (`test_model_check_unsupported_protocol_rows_prioritize_real_protocol_blockers`, `test_model_check_unsupported_protocol_rows_require_blocker_regressions`, `test_model_check_unsupported_protocol_rows_record_exact_smallest_blockers`).
     - Previously uncovered consensus protocol(s) now have checked-in automated source-first evidence (`PBFT` supported bounded run plus artifact/test evidence in matrix + integration suite).
-    - Exact-mode optimization claims are quantified with before/after/delta telemetry in `docs/model_checker_status.md` section `4.2` and checked artifacts (`reports/model_check/*.json`).
+    - Exact-mode optimization claims are quantified with before/after/delta telemetry in `docs/dev/model_checker_status.md` section `4.2` and checked artifacts (`reports/model_check/*.json`).
     - Timeout behavior, fairness label rejection, and enumeration-fallback telemetry are implemented and covered by unit/integration tests; JSON report surface exposes the required telemetry fields.
     - Shared non-toy benchmark fixtures/artifacts for `TwoPhase`/`LeaderElection`/`PrimaryBackup`/`Paxos` are checked in separately from tiny smoke fixtures, with full-run and matched-cutoff comparisons in `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md`.
     - The comparison report explicitly includes generated-base-TLA+ provenance (`verus2-tla` output paths) plus wrapper/property glue paths, release-vs-debug comparison, phase-attributed timing, branch-level blocker telemetry, and explicit root-cause answers.
@@ -10832,7 +10832,7 @@ This is the hardest step. Estimated ~300-500 LOC.
 
 - [ ] **34.7.1**: Prove `LeaderCompleteness(ds_)` inductive.  
   Decomposed into smaller leaves (the full proof is larger than a clean <500 LOC single-step change once all witness/bridge lemmas are included):
-  - [x] **34.7.1.a**: Write a precise proof-obligation map for the `LReceiveVoteAndBecomeLeader` case, including exactly which existing invariants/lemmas already cover each step and which bridges are still missing. See `docs/phase34-leader-completeness-breakdown.md`.
+  - [x] **34.7.1.a**: Write a precise proof-obligation map for the `LReceiveVoteAndBecomeLeader` case, including exactly which existing invariants/lemmas already cover each step and which bridges are still missing. See `docs/dev/phase34-leader-completeness-breakdown.md`.
   - [x] **34.7.1.b**: Added `lemma_vote_witness_from_votes_granted` in `src/protocol/Raft/refinement_proof/invariants.rs` to turn `VotersVotedForCandidate` + `VoteResponseIntegrity` into an explicit vote packet witness (`src == voter`, `dst == candidate`, `term == candidate.current_term`) plus aligned voter-state fact (`current_term > candidate_term` or `current_term == candidate_term && voted_for == candidate`). Focused check command: `verus --crate-type=lib src/lib.rs --verify-only-module protocol::Raft::refinement_proof::invariants --verify-function '*vote_witness_from_votes_granted*' --rlimit 40`; currently blocked by existing module-level trigger inference issue at `EntryTermLeaderWitness` (`invariants.rs:207`).
   - [x] **34.7.1.c**: Added `lemma_committed_vote_quorum_overlap_witness` in `src/protocol/Raft/refinement_proof/invariants.rs` to combine `EntryCommittedAt` and vote quorum (`votes_granted`) via `lemma_quorum_intersection`, producing overlap witness `w` with both committed-entry facts and vote-side facts (for `w != candidate`, packet witness + voted_for/term alignment via `lemma_vote_witness_from_votes_granted`). Focused check command: `verus --crate-type=lib src/lib.rs --verify-only-module protocol::Raft::refinement_proof::invariants --verify-function '*committed_vote_quorum_overlap_witness*' --rlimit 40`; currently blocked by existing module-level trigger inference issue at `EntryTermLeaderWitness` (`invariants.rs:207`).
   - [x] **34.7.1.d**: Added log-up-to-date bridge helpers in `src/protocol/Raft/refinement_proof/invariants.rs`: `log_not_older_than`, `lemma_granted_request_vote_implies_log_up_to_date`, and `lemma_vote_grant_context_implies_log_relation`. These connect granted `LHandleRequestVoteMsg` context to a direct candidate-vs-voter log relation when RequestVote parameters match the candidate's last-log summary. Focused check command: `verus --crate-type=lib src/lib.rs --verify-only-module protocol::Raft::refinement_proof::invariants --verify-function '*vote_grant_context_implies_log_relation*' --rlimit 40`; currently blocked by existing module-level trigger inference issue at `EntryTermLeaderWitness` (`invariants.rs:207`).
@@ -10854,7 +10854,7 @@ This is the hardest step. Estimated ~300-500 LOC.
           - [ ] **34.7.1.e.4.b.2.b.2**: In the remaining `!commit_quorum.contains(leader_id)` path, connect overlap voter pre-state entry to unchanged leader log using RequestVote provenance and log-relation bridges, then derive the concrete `leader.log[k] == entry` obligation.
             - [x] **34.7.1.e.4.b.2.b.2.a**: In the unchanged-leader fresh-step subcase, wired overlap voter to explicit RequestVote provenance (`lemma_request_vote_witness_from_votes_granted`) and instantiated `lemma_vote_grant_bridge_template_for_overlap_voter` with extracted request parameters. This establishes the reusable log-up-to-date implication template at the concrete overlap voter for this branch.
             - [ ] **34.7.1.e.4.b.2.b.2.b**: Use the instantiated overlap-voter bridge together with pre-state overlap entry facts / log relation transfer to derive `ds_.server_states[leader_id].log[k] == entry` without local `assume`.
-              - [x] **34.7.1.e.4.b.2.b.2.b.1**: Documented the concrete proof blocker and obligations in `docs/phase34-leader-completeness-breakdown.md`: with current modeling, `RequestVote` provenance gives packet `(last_log_index,last_log_term)` but does not yet provide a proved relation strong enough to transfer overlap-voter `entry` at `k` into the unchanged leader's concrete log at `k` in this branch.
+              - [x] **34.7.1.e.4.b.2.b.2.b.1**: Documented the concrete proof blocker and obligations in `docs/dev/phase34-leader-completeness-breakdown.md`: with current modeling, `RequestVote` provenance gives packet `(last_log_index,last_log_term)` but does not yet provide a proved relation strong enough to transfer overlap-voter `entry` at `k` into the unchanged leader's concrete log at `k` in this branch.
               - [x] **34.7.1.e.4.b.2.b.2.b.2**: Strengthened `RequestVote` send semantics to carry sender log summary (`last_log_index = s.log.len()`, `last_log_term = last term or 0 when empty`) in `LTimeout`/`CTimeout`, replacing the prior fixed `(0,0)` fields and aligning packet parameters with the sender's concrete log state at send time.
               - [x] **34.7.1.e.4.b.2.b.2.b.3**: Added and integrated the packet-history bridge invariant `RequestVoteSummaryStillValidAtSameTerm` into `RaftSafetyInvariant` with an inductive proof path in `invariants.rs` (`lemma_request_vote_summary_still_valid_inductive`) that composes `lemma_request_vote_summary_old_packet_preserved` + `lemma_request_vote_summary_new_packet_established` by old/new packet split under `RaftServerStepWithNetwork`.
                 - [x] **34.7.1.e.4.b.2.b.2.b.3.a**: Added invariant definition `RequestVoteSummaryStillValidAtSameTerm` in `message_invariants.rs` to capture same-term sender-log containment of request summary fields (`last_idx`/`last_term`).
@@ -10870,7 +10870,7 @@ This is the hardest step. Estimated ~300-500 LOC.
                   - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c**: All 3 sub-leaves complete: packaged stale context (c.c.a), added ghost state infrastructure + vote-time provenance (c.c.b), derived concrete vote-time log_up_to_date index relation (c.c.c). The stale branch now has the full `req_last_log_term > voter_vtl || (req_last_log_term == voter_vtl && req_last_log_index >= L)` disjunction with `req_last_log_index <= leader.log.len()`. Remaining: use this to close the assume in c.d.
                     - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c.a**: Added helper `lemma_overlap_voter_stale_vote_packet_context` and used it in the stale branch of `lemma_leader_completeness_inductive` to package the stale subcase into explicit witnesses/facts: granted `VoteResponse` and matching `RequestVote` at `req_term == leader.current_term`, plus strict stale relation `overlap_voter.current_term > req_term`.
                     - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c.b**: All 4 sub-leaves complete: captured stale-provenance contract (b.a), introduced `vote_log_len` ghost state (b.b), proved inductive preservation (b.c), and wired recovery lemma into stale branch (b.d).
-                      - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c.b.a**: Captured a concrete stale-provenance contract in `docs/phase34-leader-completeness-breakdown.md` (non-vacuous requirements for vote-time witness recovery) and documented why current state-only packet invariants cannot derive it.
+                      - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c.b.a**: Captured a concrete stale-provenance contract in `docs/dev/phase34-leader-completeness-breakdown.md` (non-vacuous requirements for vote-time witness recovery) and documented why current state-only packet invariants cannot derive it.
                       - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c.b.b**: Introduce a model-level provenance carrier (ghost history or packet-attached witness data) that ties a granted `VoteResponse` at term `t` to a concrete vote-time voter log witness constrained by current-log prefix preservation. — Added `vote_log_len: Map<(int, int), int>` ghost field to `RaftDistributedState`, maintained by `RaftServerStepWithNetwork` ghost state clause; defined `VoteLogLenCoversNetwork` and `VoteLogLenBounded` invariants in `message_invariants.rs`.
                       - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c.b.c**: Prove inductive preservation for the new stale-provenance invariant (old/new packet split under `RaftServerStepWithNetwork`) and integrate it into `RaftSafetyInvariant`. — Added `lemma_vote_log_len_covers_network_inductive` and `lemma_vote_log_len_bounded_inductive` proof functions; integrated both into `RaftSafetyInvariant` and `lemma_safety_invariant_inductive`. Init proof updated. All previously-passing verification functions still pass at rlimit 60.
                       - [x] **34.7.1.e.4.b.2.b.2.b.4.c.c.b.d**: Added `lemma_stale_vote_log_len_recovery` helper that extracts vote-time log length from `vote_log_len` ghost state via `VoteLogLenCoversNetwork` + `VoteLogLenBounded`, then wired it into the stale branch of `lemma_leader_completeness_inductive` to recover `vote_time_log_len <= overlap_voter.log.len()`. Verified at rlimit 60.
@@ -10883,11 +10883,11 @@ This is the hardest step. Estimated ~300-500 LOC.
                       - [ ] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c**: Handle **strict-term** sub-case (`req_last_log_term > voter_last_log_term`): voter's last log term at vote time was strictly less than request's last log term. Need to show leader has entry at index k.
                         - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.1**: Performed strict-term branch feasibility audit and isolated the immediate compile-hygiene preconditions introduced by widened `VoteResponse` payload matching (`voter_last_log_index`, `voter_last_log_term`) across stale-vote proof helpers (`state_machine.rs`, `message_invariants.rs`, `invariants.rs`). This establishes the exact follow-up touchpoints before constructive strict-term transfer work (`...b.c.2` / `...b.c.3`). [26:03:04, 23:53]
                         - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.2**: Isolate the strict-term-only obligations in `lemma_overlap_entry_transfer_equal_term_equal_len` (separate from `L == 0` / `req_last_log_index > L`), proving all shared branch facts (`L >= 0`, `k < L`, packet summary alignment, `req_last_log_term > voter_vtl`) without fallback assumptions.
-                          - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.2.a**: Wrote an explicit branch-partition obligation map for `lemma_overlap_entry_transfer_equal_term_equal_len` covering the residual `else` split into three disjoint subcases (strict-term, equal-term+`L==0`, equal-term+`req_last_log_index > L`), and identified the exact shared facts required by strict-term before constructive transfer. See `docs/phase34-leader-completeness-breakdown.md` (update section for `...b.c.2`). [26:03:04, 23:59]
+                          - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.2.a**: Wrote an explicit branch-partition obligation map for `lemma_overlap_entry_transfer_equal_term_equal_len` covering the residual `else` split into three disjoint subcases (strict-term, equal-term+`L==0`, equal-term+`req_last_log_index > L`), and identified the exact shared facts required by strict-term before constructive transfer. See `docs/dev/phase34-leader-completeness-breakdown.md` (update section for `...b.c.2`). [26:03:04, 23:59]
                           - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.2.b**: Refactored `lemma_overlap_entry_transfer_equal_term_equal_len` control flow into explicit residual branches (strict-term, equal-term+`L==0`, equal-term+`req_last_log_index>L`) while preserving the existing equal-term/equal-length proof path. Also patched all currently-reachable `VoteResponse` pattern/initializer compile-shape sites in stale-vote helpers so focused verification can execute again. Focused check passes: `--verify-function '*overlap_entry_transfer_equal_term_equal_len*' --rlimit 80`. [26:03:05, 00:05]
                           - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.2.c**: In the strict-term residual branch, derived and asserted all shared facts without fallback `assume`: strict-term predicate (`req_last_log_term > voter_vtl`), `L >= 0` (from `VoteLogLenBounded`), `k < L` (by `VoteLogLenEntryTermBound` contradiction — same pattern as equal-term/equal-length branch), packet alignment (from preconditions), `L > 0` (from `k >= 0` + `k < L`), and `req_last_log_index` bounds. Only the constructive leader-entry transfer `assume` remains for `...b.c.3`. Note: focused verification cannot run due to pre-existing compile errors from `c.1`'s widened `VoteResponse` fields (`voter_last_log_index`, `voter_last_log_term`) not yet added to `LRaftMessage` type.
                         - [ ] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.3**: Close the strict-term branch with a constructive leader-entry transfer (no local `assume`) and keep focused check `*overlap_entry_transfer_equal_term_equal_len*` stable at target rlimit.
-                          - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.3.a**: Document and formalize the strict-term proof strategy in `docs/phase34-leader-completeness-breakdown.md`. Analysis shows this case requires connecting the leader's log to the voter's via an intermediary using `EntryTermHasVoteQuorum` + cross-term quorum overlap. Key issue: `req_last_log_index >= L` (leader election-time log covers voter vote-time log) is NOT guaranteed by strict-term alone — `rlt > voter_vtl` compares terms, not lengths. Recommended approach: add `LogTermsMonotonic` invariant, then use `EntryTermHasVoteQuorum` + quorum overlap chain. See `docs/phase34-leader-completeness-breakdown.md` update section for `...b.c.3`.
+                          - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.3.a**: Document and formalize the strict-term proof strategy in `docs/dev/phase34-leader-completeness-breakdown.md`. Analysis shows this case requires connecting the leader's log to the voter's via an intermediary using `EntryTermHasVoteQuorum` + cross-term quorum overlap. Key issue: `req_last_log_index >= L` (leader election-time log covers voter vote-time log) is NOT guaranteed by strict-term alone — `rlt > voter_vtl` compares terms, not lengths. Recommended approach: add `LogTermsMonotonic` invariant, then use `EntryTermHasVoteQuorum` + quorum overlap chain. See `docs/dev/phase34-leader-completeness-breakdown.md` update section for `...b.c.3`.
                           - [ ] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.3.b**: Implement the chosen proof strategy and remove the `assume` in the strict-term branch. Estimated >500 LOC; decompose further.
                             - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.3.b.1**: Define the `LogTermsMonotonic(ds)` invariant in `message_invariants.rs`: for all servers `i`, for all indices `j <= k < log.len()`, `log[j].term <= log[k].term`. Definition uses dual trigger on `ds.server_states[i].log[j]` and `ds.server_states[i].log[k]`. No new compile errors introduced (pre-existing VoteResponse field errors remain).
                             - [x] **34.7.1.e.4.b.2.b.2.b.4.c.d.b.c.3.b.2**: Prove `LogTermsMonotonic` inductive. Added auxiliary `CurrentTermGeLogTerms(ds)` invariant (all log entry terms <= server's current_term) with `lemma_current_term_ge_log_terms_inductive`. Then `lemma_log_terms_monotonic_inductive` uses it: old entries transfer by IH, new entry has term >= current_term >= old entries' terms. Also fixed pre-existing compile errors by adding `voter_last_log_index`/`voter_last_log_term` fields to `LRaftMessage::VoteResponse` in types.rs, `CRaftMessage::VoteResponse` in types_gen.rs, wire `RaftMessage::VoteResponse` in message.rs, and updated raft.rs `LGrantVote` + all conversion/pattern sites. Focused verification passes: `--verify-function '*current_term_ge_log_terms_inductive*' --rlimit 40` and `--verify-function '*log_terms_monotonic_inductive*' --rlimit 40`.
@@ -11045,9 +11045,9 @@ docs/model-checker-architecture/
   - `source-first`, `finite-domain expansion`, `successor generation`, `state deduplication`,
   - `symmetry reduction`, `partial-order reduction`, `hash compaction`, `telemetry`.
 - [x] **35.1.4** `artifacts/code-anchor-map.md` must map every major tla-rs architecture claim to concrete local repo anchors, at minimum: [26-03-10, 14:43] (`docs/model-checker-architecture/artifacts/code-anchor-map.md` now contains concrete claim IDs C1-C19 with file/function anchors and an explicit required-anchor coverage matrix for all mandated docs/code/scripts)
-  - `docs/model_checker_status.md`
-  - `docs/model-checking-source-first.md`
-  - `docs/conversion-testing-guide.md`
+  - `docs/dev/model_checker_status.md`
+  - `docs/dev/model-checking-source-first.md`
+  - `docs/dev/conversion-testing-guide.md`
   - `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md`
   - `transpiler/src/main.rs`
   - `transpiler/src/modelcheck/config.rs`
@@ -11233,7 +11233,7 @@ docs/model-checker-architecture/
 ### 35.8 Anti-Corner-Cutting Rules (Important)
 
 - [x] **35.8.1** Do not submit a single shallow markdown file. The required folder/file structure above exists to force separation of tutorial, comparison, optimization audit, and evidence. [26-03-10, 16:38] (`docs/model-checker-architecture/README.md` now includes an explicit `Anti-Corner-Cutting Structure (Phase 35.8.1)` section that states the deliverable must not collapse into a single shallow markdown file and maps required files to distinct responsibilities; added integration guard `test_model_checker_architecture_phase_35_8_1_enforces_multi_file_structure_not_single_shallow_doc` to enforce required split files/artifact presence plus anti-single-file wording)
-- [x] **35.8.2** Do not merely paraphrase `docs/model_checker_status.md` or `docs/model-checking-source-first.md`. Those are source inputs, not the finished tutorial. [26-03-10, 16:41] (`docs/model-checker-architecture/README.md` now includes explicit `Source Inputs vs Finished Tutorial (Phase 35.8.2)` policy text that names both source-input docs and states they are not the finished deliverable; it also lists required added-value outputs beyond paraphrase. Added integration guard `test_model_checker_architecture_phase_35_8_2_treats_status_docs_as_inputs_not_finished_tutorial`.)
+- [x] **35.8.2** Do not merely paraphrase `docs/dev/model_checker_status.md` or `docs/dev/model-checking-source-first.md`. Those are source inputs, not the finished tutorial. [26-03-10, 16:41] (`docs/model-checker-architecture/README.md` now includes explicit `Source Inputs vs Finished Tutorial (Phase 35.8.2)` policy text that names both source-input docs and states they are not the finished deliverable; it also lists required added-value outputs beyond paraphrase. Added integration guard `test_model_checker_architecture_phase_35_8_2_treats_status_docs_as_inputs_not_finished_tutorial`.)
 - [x] **35.8.3** Define jargon on first use and keep the prose readable for a newcomer. [26-03-10, 16:46] (`docs/model-checker-architecture/README.md` now includes explicit `Jargon First-Use + Readability Rule (Phase 35.8.3)` guidance requiring first-use acronym expansion, glossary-forward explanations, and newcomer-readable prose guardrails. `docs/model-checker-architecture/tlars-source-first-model-checking.md` now expands key shorthand on first use (`IR`, `BFS`/`DFS`, `POR`, `SCC`, `AST`). Added integration guard `test_model_checker_architecture_phase_35_8_3_defines_jargon_on_first_use_and_readability_rules`.)
 - [x] **35.8.4** Include at least:
   - `2` architecture diagrams,
@@ -11331,22 +11331,22 @@ docs/model-checker-architecture/
 
 ### 36.1 Metric mapping and exact-state parity harness
 
-- [x] **36.1.1**: Add an explicit metric-mapping note to `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md` and `docs/model_checker_status.md` clarifying which pairs are actually comparable:
+- [x] **36.1.1**: Add an explicit metric-mapping note to `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md` and `docs/dev/model_checker_status.md` clarifying which pairs are actually comparable:
   - `TLC distinct states` ↔ source-first normalized reachable distinct-state count,
   - `TLC states found` ↔ **not automatically equal** to source-first `summary.transitions`,
   - any non-equivalent fields must be labeled as such before further analysis.
-- [x] **36.1.2**: Define one canonical cross-engine state normalization schema for parity work. See `docs/cross-engine-state-normalization.md`. Key decisions: project to protocol state only (TLC `state` variable / source-first `LState`); exclude `constants` and `msgs`; normalize to canonical JSON (alphabetically sorted record fields, canonically sorted set elements, `_variant` tags for enums); state identity = SHA-256 of minified JSON; export as sorted JSON Lines (`.jsonl`). References added to `docs/model_checker_status.md` (§3.6) and benchmark comparison report.
+- [x] **36.1.2**: Define one canonical cross-engine state normalization schema for parity work. See `docs/dev/cross-engine-state-normalization.md`. Key decisions: project to protocol state only (TLC `state` variable / source-first `LState`); exclude `constants` and `msgs`; normalize to canonical JSON (alphabetically sorted record fields, canonically sorted set elements, `_variant` tags for enums); state identity = SHA-256 of minified JSON; export as sorted JSON Lines (`.jsonl`). References added to `docs/dev/model_checker_status.md` (§3.6) and benchmark comparison report.
 - [x] **36.1.3**: Added `--export-parity <dir>` flag to `verus-transpile model-check` CLI. Exports canonical JSONL (`states.jsonl`) with `{id, state, initial, depth}` per line, sorted by canonical key. Added `to_canonical_json()` to `RuntimeValue` (JSON with `_variant` tags, sorted fields/sets). Added `modelcheck::parity` module with export helpers + tests. Generated exports: TwoPhase (8 states, exhausted), PrimaryBackup (60 states, exhausted), LeaderElection (2 states, partial/timeout), Paxos (not generated, initial-state timeout). Checked in under `reports/model_check/parity/source_first/`. Edge export deferred (requires threading successor fn through execution pipeline).
 - [x] **36.1.4**: Added TLC-side parity export pipeline. `scripts/run_tlc_parity_export.sh` runs TLC with `-dump` flag, `scripts/tlc_dump_to_parity_jsonl.py` parses TLC dump format (records, sets, TLC functions with `:>`/`@@`), extracts `state` variable, normalizes enum tags via per-protocol tag maps, deduplicates, and writes canonical JSONL. Generated: TwoPhase (56 projected states), PrimaryBackup (54), LeaderElection (913). Paxos skipped (3M+ states, too large). Checked in under `reports/model_check/parity/tlc/`.
 - [x] **36.1.5**: Added `scripts/diff_parity_states.py` (state-set diff with witness reporting, JSON output mode) and `scripts/diff_tlc_vs_source_first_states.sh` (convenience wrapper). Compares normalized distinct-state sets, initial-state sets, reports shared/left-only/right-only counts with first witness states. Initial findings: TwoPhase 8 shared + 48 TLC-only (SF missing prepare/commit paths); PrimaryBackup 0 shared (representation mismatch, not semantic); LeaderElection 2 shared + 911 TLC-only (SF timeout).
 - [x] **36.1.6**: Added `transpiler/tests/parity_regression_test.rs` with 10 regression tests covering TwoPhase (state counts, overlap, initial states), PrimaryBackup (state counts, overlap baseline), and LeaderElection (partial counts, overlap). Tests validate checked-in JSONL exports. Baselines: TwoPhase 8/56/8-shared, PrimaryBackup 60/54/0-shared (repr mismatch), LeaderElection 2/913/2-shared.
 - [x] **36.1.7**: Added `--export-parity-debug <dir>` CLI flag that streams JSONL debug exports during exploration. Writes three files: `generated_states.jsonl` (every candidate before dedup, with `classification: accepted_distinct|duplicate`), `distinct_states.jsonl` (first-seen accepted states), `edges.jsonl` (predecessor→successor with `branch_label` and `depth`). Each record includes `state_id`, canonical `state`, `depth`, `initial`, `branch_label`, `predecessor_state_id`. Implemented via `ParityDebugExporter` struct in `parity.rs`, hooked into the main exploration loop in `explorer.rs` with zero overhead when disabled. Added 2 unit tests (exporter I/O, exploration integration). No in-memory graph copy required — writes are streaming via `BufWriter`.
-- [x] **36.1.8**: Added pre-dedup counters to JSON report: `generated_states` (initial + successors before dedup), `distinct_states` (post-dedup, same as `states`), `duplicate_states`, `initial_states`, `explored_states`. Updated metric mapping in `docs/model_checker_status.md`: `TLC Distinct states` ↔ `summary.distinct_states`, `TLC States found` ↔ `summary.generated_states`.
+- [x] **36.1.8**: Added pre-dedup counters to JSON report: `generated_states` (initial + successors before dedup), `distinct_states` (post-dedup, same as `states`), `duplicate_states`, `initial_states`, `explored_states`. Updated metric mapping in `docs/dev/model_checker_status.md`: `TLC Distinct states` ↔ `summary.distinct_states`, `TLC States found` ↔ `summary.generated_states`.
 - [x] **36.1.9**: Added `scripts/diff_parity_by_depth.py` — witness-first depth diff tool. Groups states by depth, finds the first depth where frontiers diverge, reports per-side witness states with predecessor/branch provenance (from `--export-parity-debug`). Supports `--json` output. Handles TLC exports with no depth info (depth=-1). Tested with 13 unit tests (`scripts/test_diff_parity_by_depth.py`) including smoke test on real TwoPhase exports. Validated: TwoPhase SF(37) vs TLC(56), 23 shared, first divergence at depth -1 (TLC has no depth).
 
 ### 36.2 Root-cause debugging on the shared small models
 
-- [x] **36.2.1**: Ran parity harness and classified all mismatches. See `docs/phase36-parity-mismatch-analysis.md`. Summary: (1) TwoPhase: successor-generation bug — `LRMReceivePrepare` branch solver produces 0 successors despite 8 invocations, likely failing on `PreparedVote{rm}` enum construction or set-membership existential. HIGH priority. (2) PrimaryBackup: wrapper/projection mismatch — hand-written TLC wrapper adds `phase` field absent from Verus spec. MEDIUM priority. (3) LeaderElection: solver performance timeout. MEDIUM. (4) Paxos: state space too large for current engine. LOW.
+- [x] **36.2.1**: Ran parity harness and classified all mismatches. See `docs/dev/phase36-parity-mismatch-analysis.md`. Summary: (1) TwoPhase: successor-generation bug — `LRMReceivePrepare` branch solver produces 0 successors despite 8 invocations, likely failing on `PreparedVote{rm}` enum construction or set-membership existential. HIGH priority. (2) PrimaryBackup: wrapper/projection mismatch — hand-written TLC wrapper adds `phase` field absent from Verus spec. MEDIUM priority. (3) LeaderElection: solver performance timeout. MEDIUM. (4) Paxos: state space too large for current engine. LOW.
 - [x] **36.2.2**: Added focused bug-repro test `test_twophase_prepare_branch_produces_successors` and minimal 1-RM config `twophase_parity_bug_repro.model.toml`. Test documents current buggy baseline: LRMReceivePrepare (branch_1) invoked but produces 0 successors. Assertions will flip when the solver bug (enum variant construction with fields) is fixed.
 - [x] **36.2.3**: Fixed TwoPhase parity. Root cause: `PreparedVote` was missing from `enum_subset` in model config, preventing `LRMReceivePrepare` successor generation. Fix: added `"PreparedVote"` to variant list in both benchmark and bug-repro configs. Post-fix: 37 SF / 56 TLC / 23 shared (initial states match). Remaining gap (14 SF-only + 33 TLC-only) is a modeling difference — source-first doesn't model message channels, TLC does. Not a solver bug.
 - [x] **36.2.4**: Fixed PrimaryBackup parity. Root cause: hand-written TLC wrapper adds `phase` field absent from Verus spec. Fix: added `phase` to `EXCLUDE_FIELDS` in `tlc_dump_to_parity_jsonl.py`, collapsing 54 → 42 TLC projected states. Post-fix: 60 SF / 42 TLC / 18 shared (initial states match, up from 0 shared). Remaining gap is message-channel modeling difference.
@@ -11356,20 +11356,20 @@ docs/model-checker-architecture/
   - [x] **36.2.5.a**: Re-ran LE parity export (debug, 120s timeout): 12 distinct states, all in TLC's 913 projected set (0 SF-only). Count varies by build mode and timeout (31 in release/120s, 12 in debug/120s) — this is a performance difference, not a correctness change. **Confirmed: strict subset holds.**
   - [x] **36.2.5.b**: Added `leaderelection_perf_repro.model.toml` (2-node config). Exhausts at 108 states/depth 5 in 6.5s release / 24s debug. Same branch structure as 3-node benchmark: branches 2,3,5 have 172 existential assignments (hot branches). All 7 branches produce successors. Does NOT replace benchmark fixture.
   - [x] **36.2.5.c**: Created `paxos_parity_small.model.toml` (2 acceptors, quorum=1, int 0..1). Source-first exhausts at 570 states/depth 9 in 5.8s (debug). Exercises same branch structure as 3-node benchmark. Parity export checked in at `reports/model_check/parity/source_first/paxos/states.jsonl` (393K). TLC wrapper for this 2-node config is not yet available — the existing 3-node TLC wrapper (`Paxos_Benchmark_MC.tla`) hardcodes `Nodes == {0, 1, 2}`. A matching 2-node TLC wrapper is needed for cross-engine diff (tracked separately).
-  - [x] **36.2.5.d**: Paxos parity diff assessment. The 2-node fixture (`paxos_parity_small.model.toml`) **exhausts** at 570 states/depth 9. The 3-node benchmark also **exhausts** at 17,370 states/81.2s (post guard-first optimization). Since both fixtures exhaust, there is no performance blocker to promote. The cross-engine diff itself cannot be run because no matching 2-node TLC wrapper exists (the existing `Paxos_Benchmark_MC.tla` hardcodes 3 nodes). Creating a 2-node TLC wrapper is tracked separately but is low priority since Paxos exhausts and the primary concern (correctness) would require it. The LE/Paxos parity summary in `docs/model_checker_status.md` §3.7 already documents that all source-first states are strict subsets of TLC for protocols where comparison is possible.
+  - [x] **36.2.5.d**: Paxos parity diff assessment. The 2-node fixture (`paxos_parity_small.model.toml`) **exhausts** at 570 states/depth 9. The 3-node benchmark also **exhausts** at 17,370 states/81.2s (post guard-first optimization). Since both fixtures exhaust, there is no performance blocker to promote. The cross-engine diff itself cannot be run because no matching 2-node TLC wrapper exists (the existing `Paxos_Benchmark_MC.tla` hardcodes 3 nodes). Creating a 2-node TLC wrapper is tracked separately but is low priority since Paxos exhausts and the primary concern (correctness) would require it. The LE/Paxos parity summary in `docs/dev/model_checker_status.md` §3.7 already documents that all source-first states are strict subsets of TLC for protocols where comparison is possible.
   - [x] **36.2.5.e**: Added 3 new parity regression tests: `test_parity_paxos_small_source_first_state_count` (locks in 570 states for 2-node exhausted fixture), `test_parity_paxos_small_initial_state` (1 initial), `test_parity_leaderelection_perf_repro_exists` (fixture existence guard). Total parity tests: 14. LE overlap test retains `>= 31` lower bound since engine still times out on benchmark config.
-  - [x] **36.2.5.f**: Updated both `docs/model_checker_status.md` (§4.4 specific blockers table) and `TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md` (§Remaining Blockers) with per-protocol blocker types (init construction / successor solving / benchmark-time exhaustion), exact hot branch labels (LE: branches 2,3,5 with 7,380 assignments), candidate counts, and parity fixture references.
-  - [x] **36.2.5.g**: Ran streaming debug export on LE 2-node reproducer (108 states exhausted, 793 edges, depths 0–5) and depth diff on 3-node parity exports (80 SF / 913 TLC, 80 shared, 0 SF-only). See `docs/phase36-witness-state-analysis.md`. **Classification**: LE has 833 TLC-only states — all are deeper reachable states that SF doesn't explore within 120s timeout. Same fields, same semantics, no normalization mismatch. Verdict: pure solver performance gap (not correctness or modeling bug). Paxos: no divergence to debug — both fixtures exhaust. TwoPhase/PB: already classified in Phase 36.2.1–36.2.4.
+  - [x] **36.2.5.f**: Updated both `docs/dev/model_checker_status.md` (§4.4 specific blockers table) and `TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md` (§Remaining Blockers) with per-protocol blocker types (init construction / successor solving / benchmark-time exhaustion), exact hot branch labels (LE: branches 2,3,5 with 7,380 assignments), candidate counts, and parity fixture references.
+  - [x] **36.2.5.g**: Ran streaming debug export on LE 2-node reproducer (108 states exhausted, 793 edges, depths 0–5) and depth diff on 3-node parity exports (80 SF / 913 TLC, 80 shared, 0 SF-only). See `docs/dev/phase36-witness-state-analysis.md`. **Classification**: LE has 833 TLC-only states — all are deeper reachable states that SF doesn't explore within 120s timeout. Same fields, same semantics, no normalization mismatch. Verdict: pure solver performance gap (not correctness or modeling bug). Paxos: no divergence to debug — both fixtures exhaust. TwoPhase/PB: already classified in Phase 36.2.1–36.2.4.
 - [x] **36.2.6**: Updated `TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md` with post-fix counts: TwoPhase 37 SF / 56 TLC / 23 shared, PrimaryBackup 60 SF / 42 TLC / 18 shared. Added "Normalized Parity Comparison" table with projected counts, interpretation, and link to analysis doc.
 - [x] **36.2.7**: Benchmark report now contains both the corrected metric-mapping explanation (Phase 36.1.1) AND the normalized projected state-set comparison table (Phase 36.2.6) with actual post-fix numbers. Unlike metrics are clearly labeled.
 
 ### 36.3 Performance bug hunt on matched benchmarks
 
-- [x] **36.3.1**: Profiled all 4 protocols in release mode. See `docs/phase36-performance-profile.md` and raw JSON in `reports/benchmarks/source_first_release_profile/`. Key findings: TwoPhase (1.6s, good), PrimaryBackup (2.3s, good), LeaderElection (60s timeout, 105 states — 2,460–7,380 existential assignments × 13,824 candidates per branch), Paxos (93s timeout, 5 states — **1,679,616 candidates per branch**, cartesian explosion). Both slow protocols are dominated by solver time (>99%). Critical optimization: replace cartesian candidate construction with constraint-driven field assignment.
+- [x] **36.3.1**: Profiled all 4 protocols in release mode. See `docs/dev/phase36-performance-profile.md` and raw JSON in `reports/benchmarks/source_first_release_profile/`. Key findings: TwoPhase (1.6s, good), PrimaryBackup (2.3s, good), LeaderElection (60s timeout, 105 states — 2,460–7,380 existential assignments × 13,824 candidates per branch), Paxos (93s timeout, 5 states — **1,679,616 candidates per branch**, cartesian explosion). Both slow protocols are dominated by solver time (>99%). Critical optimization: replace cartesian candidate construction with constraint-driven field assignment.
 - [x] **36.3.2**: Added finer-grained solver telemetry: `direct_assigned_fields` (count of `s_.field == expr` equalities), `deferred_constraint_evaluations` (non-next-state constraints), `evaluator_calls` (total evaluation count per branch). Added `count_branch_constraint_telemetry()` helper in solver.rs. Exposed in JSON report. Note: predicate-only solver path returns zeros for structural fields since sub-solver telemetry isn't aggregated yet. Existing telemetry already covers: existential_assignment_count, candidate_state_count, cumulative_solve_elapsed_ms.
-- [x] **36.3.3**: Audit complete. YES, the engine materializes full cartesian candidate spaces: Paxos builds 1,679,616 candidates (full product of all field domains) in `expand_type_domain_candidates_internal()` (main.rs:2345). These are passed to the solver which computes `canonical_key()` for ALL candidates to build a `BTreeSet<String>` filter (solver.rs:139). This key-set construction is the dominant cost (~40s for Paxos). Applied lazy-key optimization (deferred to first use), but predicate-only solver path still triggers it. **Remaining fix needed**: replace candidate-key filtering with lightweight domain-bounded validation of the few successors (0-3) produced by the predicate-only solver, avoiding the 1.7M key set entirely. See `docs/phase36-performance-profile.md`.
+- [x] **36.3.3**: Audit complete. YES, the engine materializes full cartesian candidate spaces: Paxos builds 1,679,616 candidates (full product of all field domains) in `expand_type_domain_candidates_internal()` (main.rs:2345). These are passed to the solver which computes `canonical_key()` for ALL candidates to build a `BTreeSet<String>` filter (solver.rs:139). This key-set construction is the dominant cost (~40s for Paxos). Applied lazy-key optimization (deferred to first use), but predicate-only solver path still triggers it. **Remaining fix needed**: replace candidate-key filtering with lightweight domain-bounded validation of the few successors (0-3) produced by the predicate-only solver, avoiding the 1.7M key set entirely. See `docs/dev/phase36-performance-profile.md`.
 - [x] **36.3.4**: Skip candidate-key filtering for predicate-only solver results (correctness bug fix + performance optimization). The candidate-key filter was incorrectly filtering valid successor states AND was the dominant solver cost (~40s for Paxos). Fix: predicate-only solver results are returned without candidate-key filtering since they already produce domain-bounded successors. **Impact**: Paxos 5→9,510 states in 60s timeout (1,900x more states explored), solver time 44s→24s. PrimaryBackup 2→3 states (correctness improvement). PBFT 1→4 states (correctness improvement). Updated: artifacts, baseline snapshots, telemetry guards.
-- [x] **36.3.5**: Inspected TLC and SPIN implementations. See `docs/model-checker-implementation-lessons.md`. Key lessons: (1) TLC uses guard→assign→verify pipeline (check preconditions before constructing successors), (2) 64-bit fingerprint dedup instead of full string canonical keys, (3) copy-on-write state construction avoids deep cloning, (4) frame conditions (`s_.f == s.f`) are tautological and should be skipped. Recommended next optimization: frame-condition skip (~70% evaluator call reduction for typical branches).
+- [x] **36.3.5**: Inspected TLC and SPIN implementations. See `docs/dev/model-checker-implementation-lessons.md`. Key lessons: (1) TLC uses guard→assign→verify pipeline (check preconditions before constructing successors), (2) 64-bit fingerprint dedup instead of full string canonical keys, (3) copy-on-write state construction avoids deep cloning, (4) frame conditions (`s_.f == s.f`) are tautological and should be skipped. Recommended next optimization: frame-condition skip (~70% evaluator call reduction for typical branches).
 - [x] **36.3.6**: Re-ran benchmarks after Phase 36.3.4 optimization (release mode, 120s timeout). Results: TwoPhase 37 states/1s (unchanged), PrimaryBackup 37,213 states/120s (up from 60), LeaderElection 186 states/120s (up from 105), Paxos 16,655 states/147s (up from 5). Parity: LE 31/913/31 shared (all SF states in TLC, strict subset). PB 37,213/42/27 shared. Updated: benchmark report, parity exports (LE+TP checked in, PB+Paxos too large), regression test baselines. Raw JSON in `reports/benchmarks/source_first_release_profile_post_36_3_4/`.
 - [x] **36.3.7**: Drive `LeaderElection` and `Paxos` from "still slow" to a concrete, code-level blocker ledger.
   - The preferred outcome is still completion of the current matched benchmark configs in exact mode.
@@ -11389,9 +11389,9 @@ docs/model-checker-architecture/
 
 ### 36.4 Documentation and status updates
 
-- [x] **36.4.1**: Added §3.7 "Cross-engine parity status" to `docs/model_checker_status.md` with: normalized parity table (TP 23 shared, PB 27 shared, LE 31 shared — all SF strict subset of TLC), interpretation of remaining gaps (message-channel modeling), performance improvement table (Paxos 5→16K states), export locations, and tooling references.
+- [x] **36.4.1**: Added §3.7 "Cross-engine parity status" to `docs/dev/model_checker_status.md` with: normalized parity table (TP 23 shared, PB 27 shared, LE 31 shared — all SF strict subset of TLC), interpretation of remaining gaps (message-channel modeling), performance improvement table (Paxos 5→16K states), export locations, and tooling references.
 - [x] **36.4.2**: Updated benchmark report to cleanly separate: metric-mapping (§Cross-Engine Metric Mapping), raw counts (§Side-by-side Results), normalized parity (§Normalized Parity Comparison), and remaining blockers (new §Remaining Blockers). Removed stale "not yet semantically comparable" note — replaced with current parity harness references.
-- [x] **36.4.3**: Updated stale benchmark counts in `docs/conversion-testing-guide.md` (TwoPhase 8→37, PB 60→37K, LE BLOCKED→186, Paxos BLOCKED→16K) and `docs/model_checker_status.md` §4.4 (same number updates).
+- [x] **36.4.3**: Updated stale benchmark counts in `docs/dev/conversion-testing-guide.md` (TwoPhase 8→37, PB 60→37K, LE BLOCKED→186, Paxos BLOCKED→16K) and `docs/dev/model_checker_status.md` §4.4 (same number updates).
 
 ### 36.5 Completion gate
 
@@ -11399,7 +11399,7 @@ Phase 36 completion status (reframed 2026-03-19 so the remaining work stays acti
   - [x] the benchmark report explicitly defines which `TLC` and source-first metrics are semantically comparable (Phase 36.1.1)
   - [x] checked-in normalized state exports exist for the shared small-model cases on both engines (Phase 36.1.3/36.1.4: TP+LE source-first, TP+PB+LE TLC)
   - [x] source-first has a checked-in debug-capable state export surface that can explain parity mismatches with concrete witness states and predecessor/branch provenance rather than only final counts (Phase 36.1.7-36.1.9)
-  - [x] every remaining normalized mismatch on the shared protocols is forced into exactly one bucket with checked-in evidence (see `docs/phase36-parity-mismatch-analysis.md`):
+  - [x] every remaining normalized mismatch on the shared protocols is forced into exactly one bucket with checked-in evidence (see `docs/dev/phase36-parity-mismatch-analysis.md`):
     - TwoPhase: corrected config bug (Phase 36.2.3),
     - PrimaryBackup: corrected wrapper/projection mismatch (Phase 36.2.4),
     - LeaderElection: intentional modeling mismatch (message channels) + solver performance blocker with checked-in reproducer and ledger (Phase 36.3.7.e),
@@ -11483,7 +11483,7 @@ Reported current state: the latest commit only has one of these five checks pass
   **Root cause of the rot, found while regenerating**:
   `test_model_check_exact_mode_baseline_snapshot_matches_checked_in_artifacts` asserted that
   every metric in the artifact — **including `elapsed_ms`** — appears verbatim in the baseline
-  table in `docs/model_checker_status.md`. That pins one host's wall-clock into a checked-in
+  table in `docs/dev/model_checker_status.md`. That pins one host's wall-clock into a checked-in
   document, so regenerating on any other machine fails the test (here: artifact `8` ms vs
   table `1` ms). Refreshing the evidence honestly was therefore *guaranteed* to look like a
   regression, which is why nobody did it for months. Fixed by dropping `elapsed_ms` from the
@@ -11561,7 +11561,7 @@ Reported current state: the latest commit only has one of these five checks pass
   - **Remaining**: Verus still has at least 1 rlimit error in Raft proofs (seen in CI log at `invariants.rs:4378`). This is a proof issue, not an infrastructure issue — tracked in 37.2.1.g.
   - NOTE: All 5 CI jobs currently fail due to GitHub billing block (not a code issue). Once billing is restored, 4/5 jobs should pass and only Verus may still have proof failures.
 - [x] **37.2.1.e**: `CI / Model-Check Evidence Drift Guard (push)` already passes — `run_model_check_matrix.sh` + `verify_model_check_evidence_paths.sh` both succeed. Timing-only artifact drift doesn't affect the job (no git-diff check in CI).
-- [x] **37.2.1.f**: Evidence artifact rewrite policy decided: **current policy is acceptable**. The CI evidence job (`Model-Check Evidence Drift Guard`) validates (1) all matrix artifacts can be regenerated without error, and (2) all JSON paths referenced in `docs/model_checker_status.md` exist. It does NOT enforce git-diff cleanliness, which is correct because:
+- [x] **37.2.1.f**: Evidence artifact rewrite policy decided: **current policy is acceptable**. The CI evidence job (`Model-Check Evidence Drift Guard`) validates (1) all matrix artifacts can be regenerated without error, and (2) all JSON paths referenced in `docs/dev/model_checker_status.md` exist. It does NOT enforce git-diff cleanliness, which is correct because:
   - `elapsed_ms` and other timing fields vary between CI runners and local machines — a git-diff guard would create flaky CI.
   - Structural correctness (state counts, stop reasons, telemetry schema) is validated by the 14 parity regression tests in `cargo test`, which ARE deterministic.
   - The separation is: **CI evidence job** guards artifact existence + regeneration capability; **cargo test** guards semantic correctness.
@@ -11584,7 +11584,7 @@ Reported current state: the latest commit only has one of these five checks pass
   - **Investigation of `lemma_entry_term_leader_witness_inductive` rlimit**: Attempted extraction into two helpers (`_old_entry` and `_new_entry`). The `_new_entry` helper passes. The `_old_entry` helper fails even at rlimit 600 — the `choose` pattern on `EntryTermLeaderWitness(ds)` creates a combinatorial SMT explosion that can't be solved by simple extraction or rlimit increase. Requires deeper proof restructuring (e.g., explicit witness construction instead of `choose`).
   - **Impact on CI**: The scons build now gets past `lemma_election_safety_inductive` (was the first error) and will hit the next rlimit in `lemma_entry_term_leader_witness_inductive`. CI Verus job will remain red until all 8 rlimit errors + other proof gaps are resolved. These are Phase 34 proof engineering issues, not CI infrastructure issues.
 - [x] **37.2.2**: Parity artifacts verified CI-safe: TP (13K) and LE (13K) checked in under `reports/model_check/parity/`; PB (17MB) and Paxos (8.7MB) NOT checked in. Matrix scripts don't include parity exports, so no CI bloat. Parity regression tests (`transpiler/tests/parity_regression_test.rs`, 11 tests) run in standard `cargo test` — serves as the deterministic CI-safe guard for semantic drift.
-- [x] **37.2.3**: Model-check evidence job verified green after Phase 36 changes: `run_model_check_matrix.sh` regenerates all 14 artifacts successfully, `verify_model_check_evidence_paths.sh` passes. Timing-only drift in artifacts doesn't cause CI failure (no git-diff guard in workflow). All evidence paths in `docs/model_checker_status.md` remain valid.
+- [x] **37.2.3**: Model-check evidence job verified green after Phase 36 changes: `run_model_check_matrix.sh` regenerates all 14 artifacts successfully, `verify_model_check_evidence_paths.sh` passes. Timing-only drift in artifacts doesn't cause CI failure (no git-diff guard in workflow). All evidence paths in `docs/dev/model_checker_status.md` remain valid.
 
 ### 37.3 Completion gate
 
@@ -12870,7 +12870,7 @@ after closing 38.14.10 (real reduction) and 38.14.11
         (`conservative ⊆ sleep`), positive distinct-state reduction vs
         conservative is mathematically impossible.
         **Done 2026-04-10**: Added rationale doc
-        `docs/dpor_sleep_set_reduction_gate_rationale.md`, added
+        `docs/dev/dpor_sleep_set_reduction_gate_rationale.md`, added
         `percent_reduction()` helper plus regression
         `test_percent_reduction_is_non_positive_for_superset_sizes`, and
         updated the reduction harness output with an explicit contradiction note
@@ -15194,7 +15194,7 @@ The Phase 41 PoC `cb42869` hand-edited `src/generated/RSL/proposer_gen.rs`. Once
             **Taken instead**: the six go in `skip_functions` + `no_stub_functions`, so fresh
             never emits them and the merge carries the proven bodies through. 13 of the 18
             actions migrate to `&mut self` methods, 5 stay hand-written free functions.
-            26 notes delivered, nothing assumed. Written up in `docs/rsl-skip-functions.md`.
+            26 notes delivered, nothing assumed. Written up in `docs/dev/rsl-skip-functions.md`.
             Two real defects surfaced while landing it, both fixed and tested:
             `merge_generated.py` dropped `// TRANSLATE-TODO` provenance markers, because
             `ATTR_RE` matched `///` and `#[` but not a plain `//` — so the marker saying
@@ -15591,7 +15591,7 @@ The Phase 41 PoC `cb42869` hand-edited `src/generated/RSL/proposer_gen.rs`. Once
         `merge_generated.py --preserve`, which already solves the "don't silently replace
         verified code" problem without adding to a mechanism the project is removing.
         The real end state for learner's two actions is the capability gap in
-        `docs/rsl-skip-functions.md` — teach the transpiler to generate them.
+        `docs/dev/rsl-skip-functions.md` — teach the transpiler to generate them.
         Attempt reverted; nothing left half-applied.
 
         Not yet attributed: `CLearnerForgetDecision` (18 lines) and `CLearnerInit` (3) differ
@@ -16359,7 +16359,7 @@ Hit **≥55K ops/s @ 32 clients** in `optimized_rsl/RSL/` (within 10% of Sushant
 - [x] **47.1.b**: Verify Verus accepts `&mut self` on a struct containing `Arc<T>` fields. If `&mut Arc<T>` blocks us at exec level (not just `Arc::make_mut`), this is a fundamental blocker — decide between: drop Arc on hot fields entirely (matches Sushant), or keep functional.
   - **ANSWERED by 47.1.a**: YES, Verus accepts `&mut self` on CProposer (which has `Arc<Vec<CRequest>>`, `Arc<HashSet<CPacket>>`, `Arc<HashMap<EndPoint, u64>>`). Field assignment (`self.field = new_value`) works. `Arc::make_mut` must be called through external helpers (outside `verus!` block) since Verus doesn't model it. NOT a blocker.
 - [x] **47.1.c**: Inventory the call graph: which exec functions live in the hot loop (`ReplicaHost::next()` per request)? Estimate count (likely 10–15 in RSL).
-  - **DONE (2026-05-27)**: ~35-40 exec functions in the hot loop across 6 components. Proposer: 9 hot (1 already `&mut self`), Acceptor: 4 hot, Learner: 3 hot, Executor: 4 hot, Election: 6 hot, Replica wrappers: ~15 hot. Two dispatch layers: (1) Sushant's `ReplicaImpl.rs` already uses `&mut self` on `CReplica`; (2) generated `replica_gen.rs` functional wrappers rebuild `CReplica` per call. Converting all sub-component functions to `&mut self` eliminates layer 2 struct rebuilds entirely. Full inventory documented in `docs/phase47_hot_loop_inventory.md`.
+  - **DONE (2026-05-27)**: ~35-40 exec functions in the hot loop across 6 components. Proposer: 9 hot (1 already `&mut self`), Acceptor: 4 hot, Learner: 3 hot, Executor: 4 hot, Election: 6 hot, Replica wrappers: ~15 hot. Two dispatch layers: (1) Sushant's `ReplicaImpl.rs` already uses `&mut self` on `CReplica`; (2) generated `replica_gen.rs` functional wrappers rebuild `CReplica` per call. Converting all sub-component functions to `&mut self` eliminates layer 2 struct rebuilds entirely. Full inventory documented in `docs/dev/phase47_hot_loop_inventory.md`.
 
 #### 47.2 Pilot: convert one function end-to-end
 
@@ -16372,7 +16372,7 @@ Hit **≥55K ops/s @ 32 clients** in `optimized_rsl/RSL/` (within 10% of Sushant
 
 #### 47.3 Full convert: all hot-path exec functions
 
-- [x] **47.3.a**: Convert all hot-path exec functions to `&mut self`. Broken down by component (see `docs/phase47_hot_loop_inventory.md`). ALL 6 SUB-TASKS COMPLETE:
+- [x] **47.3.a**: Convert all hot-path exec functions to `&mut self`. Broken down by component (see `docs/dev/phase47_hot_loop_inventory.md`). ALL 6 SUB-TASKS COMPLETE:
   - [x] **47.3.a.1**: Acceptor (4 functions, ~386 LOC): `CAcceptorProcess1a`, `CAcceptorProcess2a`, `CAcceptorProcessHeartbeat`, `CAcceptorTruncateLog`. Convert to `impl CAcceptor { &mut self }`, update callers in replica_gen.rs.
     - **DONE (2026-05-27)**: All 4 acceptor functions converted. Key improvements: `CAcceptorProcessHeartbeat` now mutates `last_checkpointed_operation` in-place via `Vec::set()` (0 clones); `CAcceptorProcess2a` mutates `self.votes` directly via existing `CAddVoteAndRemoveOldOnes_mut`; `CAcceptorTruncateLog` mutates in-place; `CAcceptorProcess1a` only mutates `self.max_bal`. CAcceptor has no Arc fields — all mutations are direct. 39 verified, 0 errors.
   - [x] **47.3.a.2**: Learner (3 functions, ~350 LOC): `CLearnerProcess2b`, `CLearnerForgetDecision`, `CLearnerForgetOperationsBefore`. Convert to `impl CLearner { &mut self }`, update callers.
@@ -16810,7 +16810,7 @@ transpiler unit tests ran; no whole-crate `verus --compile`):
 
 Jetpack ("Consensus Made Generally Fast", OSDI '26, stonysystems/jetpack) is a plugin
 recovery protocol. Goal: a code-level (deductive, Verus) proof via tla-rs. Feasibility
-analysis (`docs/jetpack_verus_feasibility.md`) showed `jetpack.tla` CANNOT be fed through
+analysis (`docs/dev/jetpack_verus_feasibility.md`) showed `jetpack.tla` CANNOT be fed through
 tla-rs's `tla+2tlars` frontend: it is a global-multi-server model (per-server arrays,
 `INSTANCE` composition, 3-D log, message bag), while the frontend only accepts single-process
 `s/s_` specs. A paradigm survey confirmed mainstream Raft/EPaxos TLA+ are ALSO global-multi-
@@ -16828,7 +16828,7 @@ epoch; our fixed-membership slice must keep it or cross-recovery agreement break
 
 ### Done
 
-- [x] **51.1** Feasibility report — `docs/jetpack_verus_feasibility.md` (paradigm mismatch + gap table).
+- [x] **51.1** Feasibility report — `docs/dev/jetpack_verus_feasibility.md` (paradigm mismatch + gap table).
 - [x] **51.2** Paradigm survey — Raft (ongardie 517★, Vanlightly 91★) + EPaxos (efficient/epaxos 628★) all global-multi-server; global→single-process needs human; PGo/MPCal is the semi-auto path.
 - [x] **51.3** `src/protocol/Jetpack/types.rs` — `LState` (11 fields) + `LJState` (5) + `LConstants` + `Command`.
 - [x] **51.4** `jetpack.rs` — `LInit`.
@@ -16934,9 +16934,9 @@ at `docs/jetpack_reference/`.
 > enforced by `corpus_v1_guard.rs` rather than asserted; five cases are `green`
 > (V1 + V2 + V3) and three are `golden` for reasons each records.
 >
-> Evidence: [`docs/clean_tla_translator_evidence.md`](docs/clean_tla_translator_evidence.md).
-> Contract: [`docs/clean_tla_subset.md`](docs/clean_tla_subset.md).
-> Playbook: [`docs/clean_tla_rewrite_playbook.md`](docs/clean_tla_rewrite_playbook.md).
+> Evidence: [`docs/dev/clean_tla_translator_evidence.md`](docs/dev/clean_tla_translator_evidence.md).
+> Contract: [`docs/dev/clean_tla_subset.md`](docs/dev/clean_tla_subset.md).
+> Playbook: [`docs/dev/clean_tla_rewrite_playbook.md`](docs/dev/clean_tla_rewrite_playbook.md).
 >
 > **What the corpus bought.** Twenty-eight translator defects, and the ones that
 > mattered were the *silent* ones — three would have produced a plausible,
@@ -16956,7 +16956,7 @@ at `docs/jetpack_reference/`.
 
 ### Background (2026-08)
 
-Full plan: `docs/clean_tla_to_verus_translator_plan.md`. An **AST-level deterministic translator**
+Full plan: `docs/dev/clean_tla_to_verus_translator_plan.md`. An **AST-level deterministic translator**
 from a **"clean subset" of global-multi-server TLA+** (no instantaneous cross-node reads, no history
 vars, `messages` designated as the network, per-node arrays) → single-process Verus spec (tla-rs).
 Rationale: global→single-process is generally NOT automatable (message-ification is human design),
@@ -16993,20 +16993,20 @@ independent golden — its translation is validated only by TLC fidelity + verus
     - Operator counts recovered per tier-0 case: Simple 13, Bakery 27, DiningPhilosophers 20, ReadersWriters 21, LamportMutex 22 — all previously truncated except LamportMutex.
 
   **Evidence**: `test_d1_on_llm_tla_specs` (16 LLM-authored specs) **3/16 → 16/16**; `test_d1_on_community_tla_specs` (EPaxos / Paxos / Raft / TwoPhase from the wild) **3/4 → 4/4**, and its 3/4 was itself inflated by the truncation bug. All three tests previously *asserted the gaps existed*; those assertions are inverted to lock in the fixes. 1958 lib + 346 integration tests pass, fmt and clippy clean.
-- [x] **52.M0** Clean-subset spec (C1–C5) + linter — **COMPLETE 2026-08-04**. Contract in `docs/clean_tla_subset.md`, linter in `transpiler/src/tla/clean_subset.rs`, CLI `verus-transpile tla-lint [--json]`, corpus guards in `transpiler/tests/corpus_{parse,lint}_guard.rs`. Acceptance ("linter correctly accepts/rejects the corpus's clean/dirty samples") is met for the reject direction on all 5 tier-0 cases with exact pinned counts; the accept direction is guarded but has nothing to accept until 53.2 writes the first `clean.tla`.
-  - [x] **52.M0.a** Subset contract written: `docs/clean_tla_subset.md` (2026-08-04). C1–C5 stated precisely, each with an accept and a reject drawn from the tier-0 corpus, plus *why* the rule is a hard boundary rather than a tool limitation. Key findings while writing it against real specs: (i) `LamportMutex.beats(p,q)` reads only `req[p][...]` — p's own accumulated table — so it is C2-clean, confirming it as the tier-0 accept specimen; (ii) its `crit \in SUBSET Proc` is a C1 violation (global mutable set) needing `[Proc -> BOOLEAN]`; (iii) its `network \in [Proc -> [Proc -> Seq(Message)]]` is a network but not a message *set*, so flattening it drops pairwise FIFO — a real semantic change that V2 must catch; (iv) `ReadersWriters` has **no** per-node variables at all, so it has no projection and should be reported as such rather than as three C1 violations; (v) `Simple.b(self)` reads `x[(self-1) % N]` — the neighbour — so even the smallest tier-0 case needs message-ification. Also fixes the linter contract: a spec that fails to parse is *unmeasured*, not *dirty*, so a parser gap can never masquerade as a subset violation.
+- [x] **52.M0** Clean-subset spec (C1–C5) + linter — **COMPLETE 2026-08-04**. Contract in `docs/dev/clean_tla_subset.md`, linter in `transpiler/src/tla/clean_subset.rs`, CLI `verus-transpile tla-lint [--json]`, corpus guards in `transpiler/tests/corpus_{parse,lint}_guard.rs`. Acceptance ("linter correctly accepts/rejects the corpus's clean/dirty samples") is met for the reject direction on all 5 tier-0 cases with exact pinned counts; the accept direction is guarded but has nothing to accept until 53.2 writes the first `clean.tla`.
+  - [x] **52.M0.a** Subset contract written: `docs/dev/clean_tla_subset.md` (2026-08-04). C1–C5 stated precisely, each with an accept and a reject drawn from the tier-0 corpus, plus *why* the rule is a hard boundary rather than a tool limitation. Key findings while writing it against real specs: (i) `LamportMutex.beats(p,q)` reads only `req[p][...]` — p's own accumulated table — so it is C2-clean, confirming it as the tier-0 accept specimen; (ii) its `crit \in SUBSET Proc` is a C1 violation (global mutable set) needing `[Proc -> BOOLEAN]`; (iii) its `network \in [Proc -> [Proc -> Seq(Message)]]` is a network but not a message *set*, so flattening it drops pairwise FIFO — a real semantic change that V2 must catch; (iv) `ReadersWriters` has **no** per-node variables at all, so it has no projection and should be reported as such rather than as three C1 violations; (v) `Simple.b(self)` reads `x[(self-1) % N]` — the neighbour — so even the smallest tier-0 case needs message-ification. Also fixes the linter contract: a spec that fails to parse is *unmeasured*, not *dirty*, so a parser gap can never masquerade as a subset violation.
   - [x] **52.M0.b** Linter core + `tla-lint` CLI (2026-08-04). `transpiler/src/tla/clean_subset.rs` + `verus-transpile tla-lint [--json] <file>`. C5 runs first because the node set it recovers from `\E self \in Node : ...` is what every other rule is stated against; C1 then classifies each variable as per-node or global by reading the spec's own declarations (a type invariant `x \in [Node -> T]` or an `Init` conjunct `x = [n \in Node |-> ...]`). Exit codes: 0 clean, 1 violations, **2 unparseable** — an unparseable spec is unmeasured, not dirty.
     A verdict of "clean" is qualified with the rules that were actually evaluated (`clean with respect to C1, C5 (C2, C3, C4 not yet implemented)`, and `rules_checked` / `rules_not_implemented` in the JSON). Without that, Bakery — the corpus's designated *reject* specimen, whose violation is C2 — would report clean and the corpus would look further along than it is.
     Corpus results: Simple / Bakery / DiningPhilosophers are C1+C5-clean (their state really is per-node; their violations are C2); **LamportMutex** correctly flags `crit` as global mutable state; **ReadersWriters** correctly reports that *nothing* is per-node, i.e. it has no projection at all. 9 unit tests.
     Known gap for 52.M0.c: set expressions are compared by their printed form, so an alias (`ProcSet == 0..N-1` used where `Next` quantifies over `0..N-1`) would not be recognised as the same set. Not currently triggered by the corpus.
   - [x] **52.M0.c.1** **C2 — instantaneous cross-node reads** (2026-08-04), the rule the whole subset exists for. The node parameter is followed transitively through calls (`Next` → `proc(self)` → `b(self)`), so a foreign read at any depth is caught and attributed to the action that performs it. Only the **outermost** index selects a node: `req[p][q]` is p's own accumulated table about q, not q's live state, so LamportMutex's `beats(p,q)` is correctly clean. Findings are deduplicated — the same read across two branches is one decision, not two. Each message quotes the read and names the decision it forces (which message carries the value, who sends it, what to do with a stale copy) rather than saying "unsupported".
-    Corpus results, all matching the hand analysis in `docs/clean_tla_subset.md`: Simple → `x[(self - 1) % N]`; Bakery → 3 (`num[i]`, `flag[nxt'[self]]`, `num[nxt[self]]`); DiningPhilosophers → `forks[LeftFork(p)]` / `forks[RightFork(p)]`; LamportMutex → `network[q]`, which is the *network* variable and will stop being a C2 finding once C4 designates it. 4 new tests; 1962 lib tests pass.
+    Corpus results, all matching the hand analysis in `docs/dev/clean_tla_subset.md`: Simple → `x[(self - 1) % N]`; Bakery → 3 (`num[i]`, `flag[nxt'[self]]`, `num[nxt[self]]`); DiningPhilosophers → `forks[LeftFork(p)]` / `forks[RightFork(p)]`; LamportMutex → `network[q]`, which is the *network* variable and will stop being a C2 finding once C4 designates it. 4 new tests; 1962 lib tests pass.
   - [x] **52.M0.c.2** **C4 (network) + C3 (history variables), and a C5 redesign that real specs forced** (2026-08-04).
     - **C5 no longer assumes the node set is "whatever `Next` quantifies over".** Real consensus specs quantify over value domains in the same breath: Paxos's `Next` binds `Ballot` *and* `Acceptor`, and the old rule reported "more than one node set" on a perfectly ordinary spec. The node set is now inferred from the **variable declarations** — the set that per-node state is indexed by — and only then confirmed against `Next`. On the community Paxos this yields `node_set = Acceptor`, `network = msgs`, `per_node = maxBal/maxVBal/maxVal`, and one true finding: `\E b \in Ballot : Phase1a(b)` never binds a node, i.e. the spec models the proposer as an anonymous role and the human must say who sends Phase1a.
     - **C4** designates the network from two pieces of evidence: every update is `net \cup ...` / `net \ ...`, **and** something receives from it (`\E m \in net`). The receive requirement is load-bearing — LamportMutex's `crit` is updated with exactly the network idiom, and designating it would have suppressed the C1 finding that is the real problem with it. When no variable is in the required shape but one is conventionally named, C4 reports the *near-miss* ("carries the messages but is not a message set... flattening drops per-connection ordering, which belongs in the rewrite notes") and C1/C2 stay quiet about it — one decision, not one finding per read.
     - **C3** recognises a history variable by what its update does: gathering per-node state over the whole node set (`allLogs' = allLogs \cup {log[j] : j \in Server}`).
     - Rule order is now C5 → C4 → C1 → C2 → C3, and the module documents why: the network is deliberately not per-node state and is deliberately read across nodes, so C4 must run before C1/C2.
-    - Tier-0 verdicts, each distinct and matching `docs/clean_tla_subset.md`: Simple 1×C2; Bakery 3×C2; DiningPhilosophers 6×C2; ReadersWriters 1×C5 (**no node set can be identified** — the honest root cause, where the old C1 message only described the symptom); LamportMutex C1 (`crit`) + C4 (`network` shape). 18 linter tests; 1962 lib + all integration tests pass.
+    - Tier-0 verdicts, each distinct and matching `docs/dev/clean_tla_subset.md`: Simple 1×C2; Bakery 3×C2; DiningPhilosophers 6×C2; ReadersWriters 1×C5 (**no node set can be identified** — the honest root cause, where the old C1 message only described the symptom); LamportMutex C1 (`crit`) + C4 (`network` shape). 18 linter tests; 1962 lib + all integration tests pass.
   - [x] **52.M0.d** Accept/reject guard + measured clean-distance (2026-08-04). `intake_case.sh`'s clean-distance hook now works end to end (verified on a fresh intake). Every tier-0 case carries a measured `clean_distance` and an `expected_rules` list, pinned by `transpiler/tests/corpus_lint_guard.rs`. The guard asserts the **exact** violation count, not "at least one": a linter that over-reports is as broken as one that under-reports, and the count is what publishes rewrite effort. A second test refuses to let the corpus consist only of specs the linter rejects — accepting clean input is half of the M0 criterion, and it fails loudly once rewritten `clean.tla` files exist but none of them pass.
     Measured tier-0 distances: Simple 1 (C2), Bakery 3 (C2), DiningPhilosophers 6 (C2), ReadersWriters 1 (C5), LamportMutex 2 (C1+C4).
 - [x] **52.M1** Projection pass (P1 state projection, P2 de-index actions, P5 auto frame-condition). Acceptance: Tier-0 micro end-to-end, verus passes. **COMPLETE 2026-08-04**: all three tier-0 translation cases (`t0_01_simple`, `t0_03_dining_philosophers`, `t0_05_lamport_mutex`) go `clean.tla` → projection → emission → `verus` with 0 errors, and all three are `green`. The other two tier-0 cases are `reject-only` by design.
@@ -17082,7 +17082,7 @@ independent golden — its translation is validated only by TLC fidelity + verus
   - [x] **Raft translates and its golden verifies** (2026-08-04). Two of the three acceptance legs are met; TLC fidelity is **bounded evidence only** and the case is `golden`, not `green` — Raft's state space does not close even at 2 servers. See 53.4.c for the six type-shaped defects the case exposed and the fidelity defect it found in the already-frozen Paxos golden.
 - [x] **52.M4b** Tier-3 (hardest, LAST): Jetpack — heavy rewrite (strip 3-D log / INSTANCE / cross-node reads). **Done 2026-08-04.** Translated first try, verus-passed first try, TLC closes the state space at 2 and 3 servers (19.5M distinct at three, `TypeOK` + `Consistency` hold). The golden is **more complete than Phase 51's hand-written attempt**, which stopped at 51.9. See 53.5.b/c.
 - [x] **52.M5** Docs (subset spec, rewrite playbook, evidence) + integrate into tla-rs pipeline — **COMPLETE 2026-08-04**.
-  - [x] **Docs complete** (2026-08-04). `docs/clean_tla_subset.md` (the C1–C5 contract), `docs/clean_tla_rewrite_playbook.md` (how to get a spec into the subset), `docs/clean_tla_translator_evidence.md` (what has been shown, on which specs, checked how) — all three cross-linked, and linked from the corpus README.
+  - [x] **Docs complete** (2026-08-04). `docs/dev/clean_tla_subset.md` (the C1–C5 contract), `docs/dev/clean_tla_rewrite_playbook.md` (how to get a spec into the subset), `docs/dev/clean_tla_translator_evidence.md` (what has been shown, on which specs, checked how) — all three cross-linked, and linked from the corpus README.
     The evidence doc is a **scorecard, not a summary**: it states which claims the repository's tests re-check and says plainly where a claim is not mechanically re-checked. It also records the two patterns the corpus produced — that **defects cluster by data shape rather than by protocol** (Raft and EPaxos, the two cases with structured data, account for 15 of 28; Jetpack, the hardest *protocol*, exposed none because Raft had paid for it), and that **three defects were silently wrong** rather than loud: the `----` truncation, the missing parentheses, and the `..` precedence bug.
   - [x] **V1 is now enforced, not asserted** (2026-08-04). `transpiler/tests/corpus_v1_guard.rs` runs `verus` over every `golden.rs`. Until now the manifest *claimed* this for each `golden`/`green` case and nothing checked it — the runs were done by hand and written into `rewrite.md`. **A claim nobody re-checks decays**, and this one especially: a translator change can break a golden's typecheck while V3 stays green, because V3 compares the golden against fresh output and both sides move together. The guard skips loudly when no Verus is on the machine and never passes having checked nothing; confirmed non-vacuous by injecting an unknown type into a golden. All 8 goldens pass.
   - [x] **Pipeline integration** (2026-08-04). `verus-transpile pipeline --clean-subset` produces the spec stage with the Phase 52 projection instead of the global-model translator, and **the two entry points are guarded against drift**: `corpus_v3_guard.rs::the_pipeline_mode_agrees_with_clean_tla` byte-compares the pipeline's output against a frozen golden, so the pipeline mode cannot become a second implementation. A spec outside the subset is refused with the **linter's own findings** rather than a debug dump — the message tells the reader to run `tla-lint`, so it had better show what `tla-lint` would have said.
@@ -17091,7 +17091,7 @@ independent golden — its translation is validated only by TLC fidelity + verus
 
   - [x] **A second, independent 52.M0 landed on `main` in parallel** (`b6245c76`), and its facts are recorded here because the code did not survive the merge. It shipped `verus-transpile clean-lint` with **16 diagnostic codes** across C1–C5 (each carrying operator, source line, and the rewrite the human must perform), **26 unit + 5 fixture tests**, three reference specs under `transpiler/tests/fixtures/clean_subset/`, and a contract document `docs/clean_tla_subset_spec.md`.
     **Why ours was kept instead**, verified rather than asserted: (i) its API is incompatible with the projection stack built on top of ours — `cargo check` fails on five imports (`CleanSubsetReport`, `Finding`, `CleanRule`, `report_to_json`, `node_parameterized_operators`), and `projection.rs` needs a `per_node_variables` field its `CleanReport` does not have; (ii) its front-end **cannot parse any of the eight `clean.tla` rewrites** in `tests/corpus/` — 8/8 parse errors — because it predates the 52.M0.0 frontend work.
-    **What survived**: its three fixtures, kept as a live regression suite, and `transpiler/tests/clean_subset_lint_test.rs` ported to our API. They paid for themselves immediately — `CleanVoting.tla` exposed a real defect in **our** C5, which rejected `\E m \in messages : DropMessage(m)`: message loss is an environment action our own contract has always permitted, and our corpus has no lossy network so nothing had ever exercised the shape. Fixed. Its `docs/clean_tla_subset_spec.md` is folded into `docs/clean_tla_subset.md` rather than kept as a second contract.
+    **What survived**: its three fixtures, kept as a live regression suite, and `transpiler/tests/clean_subset_lint_test.rs` ported to our API. They paid for themselves immediately — `CleanVoting.tla` exposed a real defect in **our** C5, which rejected `\E m \in messages : DropMessage(m)`: message loss is an environment action our own contract has always permitted, and our corpus has no lossy network so nothing had ever exercised the shape. Fixed. Its `docs/clean_tla_subset_spec.md` is folded into `docs/dev/clean_tla_subset.md` rather than kept as a second contract.
 
 ### MVP
 
@@ -17102,7 +17102,7 @@ Verus spec". Then Raft; Jetpack (M4b) last.
 
 ### Files
 
-Plan: `docs/clean_tla_to_verus_translator_plan.md`. Extends `transpiler/src/tla/`.
+Plan: `docs/dev/clean_tla_to_verus_translator_plan.md`. Extends `transpiler/src/tla/`.
 
 ---
 
@@ -17335,7 +17335,7 @@ Each case is a directory `transpiler/tests/corpus/<tier>/<case>/` with a four-tu
       - it must **group** actions (its body is a disjunction or an existential), not *be* one. Inlining a leaf like `Terminating == pc' = pc` replaces a recognisable environment action with a bare state formula, which C5 then rejects — a name is exactly how a spec says "this disjunct is deliberate". A pre-existing test caught this immediately.
       This is the same class of error as Jetpack's clean-distance of 2: **a linter that cannot identify the node set reports a small number, and a small number reads as "nearly clean"**. Two of the three tier-2/3 cases have now been mismeasured this way.
     - [x] **Two CLI defects found while measuring** (2026-08-04). Both were silent, and both would have made a script lie:
-      1. **`tla-lint --json` exited 0 on a dirty spec** while the human form exited 1. `docs/clean_tla_subset.md` states the contract as "exit 0 when the module is in the subset, non-zero otherwise", and `--json` changes the output *format*, not the verdict. Any CI using the machine-readable form would have treated every dirty spec as clean.
+      1. **`tla-lint --json` exited 0 on a dirty spec** while the human form exited 1. `docs/dev/clean_tla_subset.md` states the contract as "exit 0 when the module is in the subset, non-zero otherwise", and `--json` changes the output *format*, not the verdict. Any CI using the machine-readable form would have treated every dirty spec as clean.
       2. **`intake_case.sh` treated a non-zero linter exit as "not measurable"**, so with (1) fixed it would have reported every dirty spec as `unmeasured` — precisely inverting the distinction the corpus rests on, that *a spec which fails to parse is unmeasured, not dirty*. Now only exit 2 (unparseable) means unmeasured, and the message says so.
       Also: intake no longer writes a **placeholder `clean.tla`**. A two-line "not yet written" file is indistinguishable from an abandoned rewrite — which is exactly the confusion that had to be cleaned up in `t0_02_bakery`/`t0_04_readers_writers` an hour earlier. Absence is the honest signal.
     - [x] **EPaxos clean-rewrite, translated, verified** (2026-08-04). Slice: the **phase-1 commit path** (propose → pre-accept → commit, fast when the replies agree, slow via an explicit Accept round when they do not); recovery and execution are out, and ballots go with recovery since that is what non-zero ballots are for. Linter accepted it first try. **TLC closes the state space**: 3,214,576 distinct states, depth 47, `TypeOK` + `Consistency` hold. `golden.rs` passes `verus`.
@@ -17378,7 +17378,7 @@ Each case is a directory `transpiler/tests/corpus/<tier>/<case>/` with a four-tu
     - [x] **`t0_01_simple` is EQUAL** (2026-08-04): 18 distinct `<<x, y>>` states on both sides at `N = 3` (293 vs 51 raw). This **generalises the hand-written anti-vacuity check** the case already had — "does the rewrite still allow reading a 0?" becomes "which `<<x, y>>` pairs are reachable?", and the answer is exactly the original's. `pc` is deliberately excluded: the clean spec adds a `"w"` state for waiting on the neighbour's reply, which the original has no counterpart for *because* its read is instantaneous, so comparing it would report the rewrite working as intended as a failure.
     - [x] **`t0_05_lamport_mutex` is EQUAL** (2026-08-04): **8,562 distinct `<<clock, req, ack>>` states on both sides**. This case's rewrite.md had said outright that "the state counts are not comparable and are not expected to match" (1,064,028 vs 724,274) and deferred a real comparison to 53.6. That is now done: the *raw* counts are still incomparable, and *projected onto what the two specs share*, the sets are identical. `crit` is excluded because the original's is a global set and the rewrite's a per-node boolean — the C1 decision the case exists to make.
     - [x] **The comparator's worst trap, found here** (2026-08-04). The first LamportMutex run reported **4,214 states only in the original** — a correct rewrite looking like it had lost behaviour. Cause: the clean side ran with `ClockConstraint /\ SeqConstraint` and the original with `ClockConstraint` alone, and **a state constraint applied to one side truncates that side**. Held equal, the specs are equal. The script now warns when the two sides declare different numbers of `CONSTRAINT`/`SPECIFICATION` lines, its header states the matched-model rule, and the case's `observables.toml` says why both use exactly one. An unequal result must be *diagnosed* before it is reported — this one would have been a false accusation against a correct rewrite.
-    - [x] **The rewrite playbook** (2026-08-04): `docs/clean_tla_rewrite_playbook.md`, linked from both the subset contract and the corpus README. Nine steps and a checklist, and **every step is one that went wrong at least once** — that is what makes it worth having rather than a restatement of C1–C5. The parts that only exist because a case taught them: read the clean-distance sceptically (a `null` node set means the number is a failure to measure, not a distance); *choose* the message-ification and know that the right choice differs by property (Simple's local cache breaks `PCorrect` while LamportMutex's "cache what you were told" is exactly right); read receipt semantics off the source rather than assuming; flattening channels drops ordering and TLC refutes it in 13 states; hold the model equal on both sides of V2 or a correct rewrite reads as a defect; and the test for **when not to rewrite at all** — would this be a rewrite of *this algorithm*, or a different algorithm solving the same problem? Bakery fails that test; DiningPhilosophers, which looks similar, passes it.
+    - [x] **The rewrite playbook** (2026-08-04): `docs/dev/clean_tla_rewrite_playbook.md`, linked from both the subset contract and the corpus README. Nine steps and a checklist, and **every step is one that went wrong at least once** — that is what makes it worth having rather than a restatement of C1–C5. The parts that only exist because a case taught them: read the clean-distance sceptically (a `null` node set means the number is a failure to measure, not a distance); *choose* the message-ification and know that the right choice differs by property (Simple's local cache breaks `PCorrect` while LamportMutex's "cache what you were told" is exactly right); read receipt semantics off the source rather than assuming; flattening channels drops ordering and TLC refutes it in 13 states; hold the model equal on both sides of V2 or a correct rewrite reads as a defect; and the test for **when not to rewrite at all** — would this be a rewrite of *this algorithm*, or a different algorithm solving the same problem? Bakery fails that test; DiningPhilosophers, which looks similar, passes it.
 
   **V2 scoreboard so far** — every case with a shared observable is EQUAL: `t0_01_simple`, `t0_05_lamport_mutex`, `t1_01_paxos`, `t1_02_twophase`. Not applicable: `t0_02_bakery`/`t0_04_readers_writers` (reject-only), `t3_01_jetpack` (the slice shares nothing with the composition module). Outstanding: `t2_01_raft`, whose state space does not close.
 
@@ -17462,7 +17462,7 @@ So each annotation needs re-verification, and a batch that verifies is not yet k
       is unmeasurable and regressions are invisible. Output checked in under `reports/`.
       **DONE (2026-08-04).** `scripts/trigger_inventory.py` (parse/report/diff) +
       `scripts/collect_trigger_inventory.sh` (one-command capture) + 27 tests over two
-      checked-in real Verus logs. Manual + rationale: `docs/phase54-trigger-workflow.md`;
+      checked-in real Verus logs. Manual + rationale: `docs/dev/phase54-trigger-workflow.md`;
       artifacts land in `reports/triggers/`. The diff splits changes into **removed**
       (progress), **added** (regression) and **changed** — same expression, different
       auto-chosen terms. That third category is the one this phase exists for: it moves no
@@ -18106,7 +18106,7 @@ value per hour, not by phase number:
       That is gaming the metric this phase exists to move.
 
 - [x] **54.15** Classify the 30 RSL `skip_functions`. **DONE (2026-08-05)**, written up in
-      `docs/rsl-skip-functions.md`.
+      `docs/dev/rsl-skip-functions.md`.
       **The primary split was already recorded in the configs, and it is not the one the item
       predicted.** Each `*_transpile.toml` has two overlapping lists: `skip_functions` (body
       not translated) and `no_stub_functions` (not even stubbed, because something else
@@ -18429,7 +18429,7 @@ analyzer and every generator stay untouched.
   the hand-written bodies of its 36 `skip_functions` entries and are produced through
   `scripts/regenerate_rsl.sh` + the merge preserve list, not `regenerate_all.sh`. Verify RSL
   through the merge path and `scripts/check_merge_body_drift.py`; do not add it to the parity
-  tests. See `docs/rsl-skip-functions.md` and Ch.19 of the book.
+  tests. See `docs/dev/rsl-skip-functions.md` and Ch.19 of the book.
 
 #### 55.3 CLI and build discovery
 

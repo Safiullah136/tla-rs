@@ -1,0 +1,27 @@
+# quinn Q2: Verus on the port with the pin's code unchanged (2026-11-04, branch quinn, before fixes Q4/Q5).
+# verus 0.2026.10.18.7d82994, default rlimit; --verify-module connection::streams::{state,recv}, support_specs, varint.
+# The three failures are the only ones: recv.rs credit check (finding Q5; quinn recv.rs:224 at the pin, the line W5
+# panics on) and received_reset's two differences (finding Q4, second consequence; quinn state.rs:354, where W4
+# panics). Line numbers are the port's.
+
+error: possible arithmetic underflow/overflow
+   --> src/ports/quinn/connection/streams/recv.rs:364:50
+    |
+364 |         if offset > self.sent_max_stream_data || received + new_bytes > max_data {
+    |                                                  ^^^^^^^^^^^^^^^^^^^^
+
+error: possible arithmetic underflow/overflow
+   --> src/ports/quinn/connection/streams/state.rs:426:33
+    |
+426 |                 .saturating_add(u64::from(final_offset) - end);
+    |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: possible arithmetic underflow/overflow
+   --> src/ports/quinn/connection/streams/state.rs:427:35
+    |
+427 |             self.add_read_credits(u64::from(final_offset) - credited)
+    |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+verification results:: 32 verified, 2 errors (partial verification with `--verify-*`)
+
+DONE-1

@@ -1,0 +1,11 @@
+# failure-log #32 (KAD-04 case A): lemma_job_expires, the Expire segment of a record job's removal, without a gate
+# 2026-10-07, on 2f177c01 + the K3-7 part 1 edits, pinned Verus 0.2026.08.02.b677dd5
+# --verify-only-module ports::kad::behaviour --verify-function lemma_job_expires --triggers-mode selective
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:1313:20
+1313 |             assert(!spec::live(v1.store[k].expires, now));
+     |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 156 warnings emitted
+

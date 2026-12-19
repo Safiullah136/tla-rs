@@ -1,0 +1,50 @@
+{
+  "form": "events",
+  "out": "src/ports/mako/core/src/surface/scope_gen.rs",
+  "doc_out": "docs/ghost-log/mako/gate.md",
+  "title": "The gate of Mako's theorem: the premise of each event",
+  "doc": [
+    "[A16 2026-10-17] The per-event premises of `step` and `step_checked` beyond `admits` (the handlers'",
+    "preconditions, `event.rs`): the gate `gated_` for the protocol's events, Setup's order on a fresh core,",
+    "a proposal while leading with a value (bugs-found B16), a reply's role read under `mtx_` and F9's",
+    "admission for messages, a round end while leading (bugs-found B17). Generated from `gate_schema.json`;",
+    "read as the table `docs/ghost-log/mako/gate.md`."
+  ],
+  "md_intro": [
+    "Which calls the refinement theorem covers: for each event the shell may hand `step` (or `step_checked`",
+    "for a network message), the premise under which the call keeps `ginv` and records what it sends",
+    "(`src/ports/mako/core/src/surface/scope_gen.rs`, generated from the same schema). A **feature** premise",
+    "leaves something outside (the gate `gated_`, the round-end premise of Finding 1); a **state** premise is a",
+    "fact of the shell's own protocol (Setup's order, the role the shell read under its lock). `admits`, the",
+    "handlers' preconditions (`event.rs`), comes first; the premises below are what the coupling needs beyond it",
+    "([host-contract.md](host-contract.md) §2 says who guarantees each)."
+  ],
+  "uses": [
+    "#[allow(unused_imports)]", "use crate::*;", "use vstd::prelude::*;",
+    "#[allow(unused_imports)]", "use super::scope::settle_inputs_ok;"
+  ],
+  "impl": "impl<C> RaftCore<C>",
+  "predicates": [
+    {"name": "coupled", "sig": "<W: InboundBatch<C>>(&self, ev: &Event<'_, C, W>) -> bool", "on": "ev", "default": "true",
+     "doc": ["Beyond `admits`: what each event needs of the host for the coupling (`step`'s premise)."],
+     "clauses": [
+       {"event": "Event::SetIdentity { .. }", "kind": "state", "expr": "self.g_log_@.len() == 0", "says": "Setup's order: the identity is set on a fresh core (an empty ghost log)"},
+       {"event": "Event::Configure { members }", "kind": "state", "expr": "&&& self.g_log_@.len() == 0\n&&& !members@.contains(RAFT_SERVER_INVALID_SITE_ID)", "says": "the membership is loaded once, on a fresh core; no member is the \"no vote\" sentinel"},
+       {"event": "Event::Propose { has_value, .. }", "kind": "state", "expr": "self.is_leader_ && has_value", "says": "a proposal while leading, with a value (the follower's conflict scan reads a slot without one as absent)", "ref": "B16"},
+       {"event": "Event::StartElection { .. }", "kind": "feature", "expr": "self.gated_", "says": "inside the gate (snapshots off, failover on: `EnterGates`)"},
+       {"event": "Event::SettleElection { term, voters, granted, reply_terms, n_total, failover, .. }", "kind": "feature", "expr": "&&& self.gated_\n&&& failover\n&&& settle_inputs_ok(self, voters@, granted@, reply_terms@, term, n_total)", "says": "inside the gate, with failover; the tally the shell settles names configured voters other than this server, each once, for this campaign's term (`settle_inputs_ok`)", "ref": "host-contract §2"},
+       {"event": "Event::RecvRequestVote { can_id, .. }", "kind": "feature", "expr": "&&& self.gated_\n&&& self.config_members_@.contains(can_id)\n&&& can_id != self.site_id_", "says": "inside the gate; the candidate is a configured site other than this one (F9's admission supplies it on `step_checked`)", "ref": "F9"},
+       {"event": "Event::RecvAppendEntries { leader_site_id, .. }", "kind": "feature", "expr": "self.gated_ && leader_site_id != self.site_id_", "says": "inside the gate; the leader is another site", "ref": "F9"},
+       {"event": "Event::TickHeartbeat { .. }", "kind": "feature", "expr": "self.gated_", "says": "inside the gate"},
+       {"event": "Event::RecvAppendReply { status, last_log_index, is_leader, .. }", "kind": "state", "expr": "&&& self.gated_\n&&& is_leader == self.is_leader_\n&&& (status ==> last_log_index as int <= self.raft_log_.spec_last_index())", "says": "inside the gate; the role the shell read under `mtx_` is the core's; a success reports a position of the leader's log (F9's admission on `step_checked`)", "ref": "F9"},
+       {"event": "Event::RoundEnd { is_leader }", "kind": "feature", "expr": "self.gated_ && is_leader == self.is_leader_ && is_leader", "says": "a round end while leading: the premise Finding 1 turned into (the core advances the commit index there)", "ref": "B17, findings.md 1"}
+     ]},
+    {"name": "coupled_checked", "sig": "<W: InboundBatch<C>>(&self, ev: &Event<'_, C, W>) -> bool", "on": "ev", "default": "self.coupled(ev)",
+     "doc": ["`step_checked`'s premise: its admission (F9) supplies the messages' sender facts and a reply's bound on the leader's log."],
+     "clauses": [
+       {"event": "Event::RecvRequestVote { .. }", "kind": "feature", "expr": "self.gated_", "says": "the sender facts are checked, not assumed"},
+       {"event": "Event::RecvAppendEntries { .. }", "kind": "feature", "expr": "self.gated_", "says": "likewise"},
+       {"event": "Event::RecvAppendReply { is_leader, .. }", "kind": "state", "expr": "self.gated_ && is_leader == self.is_leader_", "says": "the log bound is checked; the role read under the lock is still the shell's"}
+     ]}
+  ]
+}

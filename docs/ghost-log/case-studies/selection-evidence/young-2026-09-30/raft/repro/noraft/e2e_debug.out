@@ -1,0 +1,7 @@
+1. term-1 leader n0; all logs last = [3, 3, 3, 3, 3]
+2. F=n1 durable log last index 5 (term 1)
+3. n2 role=Leader term=Term(2) last=LogPosition { term: Term(2), index: LogIndex(4) }
+
+thread 'main' (883398) panicked at <scratchpad>/cat3/repos/sile_noraft/src/log.rs:616:9:
+assertion failed: self.contains(entries.prev_position)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

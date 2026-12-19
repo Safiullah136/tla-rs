@@ -1,0 +1,33 @@
+[2026/11/01 14:46:41.879 +00:00] [INFO] [pd_service_discovery.go:970] ["[pd] switch leader"] [new-leader=http://127.0.0.1:2379] [old-leader=]
+[2026/11/01 14:46:41.879 +00:00] [INFO] [pd_service_discovery.go:487] ["[pd] init cluster id"] [cluster-id=7703213154118027573]
+[2026/11/01 14:46:41.880 +00:00] [INFO] [client.go:456] ["[pd] changing service mode"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/11/01 14:46:41.881 +00:00] [INFO] [client.go:208] ["[tso] switch the tso leader serving url"] [new-url=http://127.0.0.1:2379]
+[2026/11/01 14:46:41.882 +00:00] [INFO] [watcher.go:56] ["[pd] start the deadline watcher"] [source=tso]
+[2026/11/01 14:46:41.882 +00:00] [INFO] [dispatcher.go:145] ["[tso] tso dispatcher created"]
+[2026/11/01 14:46:41.882 +00:00] [INFO] [client.go:245] ["[tso] start tso connection contexts updater"]
+[2026/11/01 14:46:41.883 +00:00] [INFO] [client.go:462] ["[pd] service mode changed"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/11/01 14:46:41.883 +00:00] [INFO] [dispatcher.go:592] ["[tso] switching tso rpc concurrency"] [old=0] [new=1]
+[2026/11/01 14:46:41.884 +00:00] [INFO] [client.go:765] ["[pd] start router client initializer"]
+key "p1c-1793544401886784052"  T.start_ts=470166903682236418  U.start_ts=470166903682236419  mode=collapse
+[2026/11/01 14:46:41.889 +00:00] [INFO] [store_cache.go:567] ["change store resolve state"] [store=1] [addr=127.0.0.1:20160] [from=unresolved] [to=resolved] [liveness-state=reachable]
+1 BatchRollback(T, k): error=<nil> region_error=<nil>
+1 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470166903682236418 commit_ts:470166903682236418 ]
+2 BatchRollback(U, k): error=<nil> region_error=<nil>
+2 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470166903682236419 commit_ts:470166903682236419 ]
+3 PessimisticLock(T, k, for_update_ts 470166903682236420): errors=[] region_error=<nil>
+3 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470166903682236418 primary:"p1c-1793544401886784052" versions_to_last_change:1 
+  writes=[type:Rollback start_ts:470166903682236419 commit_ts:470166903682236419 ]
+4 Commit(T, k, 470166903682236421): error=retryable:"Error(Txn(Error(Mvcc(Error(TxnLockNotFound { start_ts: TimeStamp(470166903682236418), commit_ts: TimeStamp(470166903682236421), key: [112, 49, 99, 45, 49, 55, 57, 51, 53, 52, 52, 52, 48, 49, 56, 56, 54, 55, 56, 52, 48, 53, 50] })))))"  region_error=<nil> commit_version=0
+4 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470166903682236418 primary:"p1c-1793544401886784052" versions_to_last_change:1 
+  writes=[type:Rollback start_ts:470166903682236419 commit_ts:470166903682236419 ]
+5 CheckTxnStatus(T at k): error=<nil> action=MinCommitTSPushed lock_ttl=3000 commit_version=0
+5 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470166903682236418 primary:"p1c-1793544401886784052" versions_to_last_change:1 
+  writes=[type:Rollback start_ts:470166903682236419 commit_ts:470166903682236419 ]
+6 Get(k): not_found=true value="" error=<nil>

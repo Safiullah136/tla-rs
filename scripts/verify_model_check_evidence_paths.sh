@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Verify that all model-check JSON artifact paths referenced by
-# docs/model_checker_status.md exist on disk.
+# docs/dev/model_checker_status.md exist on disk.
 #
 # Usage:
 #   ./scripts/verify_model_check_evidence_paths.sh
-#   STATUS_DOC=docs/model_checker_status.md ./scripts/verify_model_check_evidence_paths.sh
+#   STATUS_DOC=docs/dev/model_checker_status.md ./scripts/verify_model_check_evidence_paths.sh
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/model_checker_status.md}"
+STATUS_DOC="${STATUS_DOC:-$PROJECT_ROOT/docs/dev/model_checker_status.md}"
 
 if [[ ! -f "$STATUS_DOC" ]]; then
     echo "Error: status doc not found: $STATUS_DOC" >&2

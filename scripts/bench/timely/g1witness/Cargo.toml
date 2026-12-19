@@ -1,0 +1,10 @@
+[package]
+name = "g1witness"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+timely = { path = "../../../../third_party/timely/timely" }
+
+[profile.release]
+opt-level = 3

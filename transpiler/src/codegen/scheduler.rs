@@ -7,7 +7,7 @@
 //! Phase 17.4.2 adds action classification (message_driven vs timer_driven)
 //! using name-based heuristics and optional message variant mapping.
 
-use crate::ast::{Binding, Expr, Path, SpecFunction, Type};
+use crate::ast::{BinOp, Binding, Expr, Path, SpecFunction, Type};
 #[cfg(test)]
 use crate::config::RoleConfig;
 use crate::config::{MessageVariant, RoleDispatchConfig, SchedulerActionConfig};
@@ -109,6 +109,17 @@ pub fn extract_lnext_actions(
     })
 }
 
+/// The action call of a branch body: the body itself, or the first operand of
+/// `call && guard` / `&&& call &&& guard`.
+fn leading_call(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Call { .. } => Some(expr),
+        Expr::Binary(lhs, BinOp::And, _) => leading_call(lhs),
+        Expr::Conjunction(parts) => parts.first().and_then(leading_call),
+        _ => None,
+    }
+}
+
 /// Extract a single action from a disjunction branch.
 /// The kind and message_variant are set to defaults here;
 /// classification happens in a separate pass via `classify_actions`.
@@ -133,10 +144,12 @@ fn extract_action_from_branch(
             })
         }
         // Quantified: exists |param: Type| LAction(s, s_, c, param)
+        // (optionally `&& guard(..)` after the call: a disjunct-level guard such
+        // as Raft's `timeout_ok`; the action is the call, the guard is not an action)
         Expr::Exists { vars, body } => {
             let existential_params = extract_bindings(vars);
-            match body.as_ref() {
-                Expr::Call { func, args } => {
+            match leading_call(body.as_ref()) {
+                Some(Expr::Call { func, args }) => {
                     let spec_name = func_name(func);
                     let exec_name = spec_to_exec_name(&spec_name, spec_prefix, exec_prefix);
                     let fixed_args = args.iter().filter_map(expr_to_ident).collect();
@@ -1504,15 +1517,24 @@ mod tests {
 
     #[test]
     fn test_raft_lnext() {
+        // The Raft spec is split (2026-09): LNext and the composite handlers
+        // live in raft_composite.rs, the atomic actions in raft.rs.
         let source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-            .expect("Failed to read Raft spec");
+            .expect("Failed to read Raft spec")
+            + "\n"
+            + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+                .expect("Failed to read Raft composite spec");
         let fns = parse_spec_fns(&source);
         let config = find_and_analyze_lnext(&fns, "LNext", "L", "C").unwrap();
-        // LNext uses six branches, including the spec-level membership change.
-        // - LTimeout, LClientRequest, LAppendConfigurationEntry, LSendAppendEntries
+        // Phase 27.4: LNext now uses composite actions (5 branches)
+        // - LTimeout, LClientRequest, LSendAppendEntriesStrict (timer-driven)
         // - LHandleMessage (composite message dispatch)
         // - LTryAdvanceCommitIndex (composite commit advancement)
-        assert_eq!(config.actions.len(), 6, "Raft LNext has 6 branches");
+        assert_eq!(
+            config.actions.len(),
+            5,
+            "Raft LNext has 5 composite branches"
+        );
 
         let names: Vec<&str> = config
             .actions
@@ -1521,8 +1543,7 @@ mod tests {
             .collect();
         assert!(names.contains(&"LTimeout"));
         assert!(names.contains(&"LClientRequest"));
-        assert!(names.contains(&"LSendAppendEntries"));
-        assert!(names.contains(&"LAppendConfigurationEntry"));
+        assert!(names.contains(&"LSendAppendEntriesStrict"));
         assert!(names.contains(&"LHandleMessage"));
         assert!(names.contains(&"LTryAdvanceCommitIndex"));
     }
@@ -1852,8 +1873,13 @@ mod tests {
 
     #[test]
     fn test_classify_raft_full() {
+        // The Raft spec is split (2026-09): LNext and the composite handlers
+        // live in raft_composite.rs, the atomic actions in raft.rs.
         let source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-            .expect("Failed to read Raft spec");
+            .expect("Failed to read Raft spec")
+            + "\n"
+            + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+                .expect("Failed to read Raft composite spec");
         let fns = parse_spec_fns(&source);
         let mut config = find_and_analyze_lnext(&fns, "LNext", "L", "C").unwrap();
         // Phase 27.4: LNext now uses composite actions (5 branches)
@@ -1870,7 +1896,10 @@ mod tests {
 
         // Timer-driven actions
         assert_eq!(find("LTimeout").kind, ActionKind::TimerDriven);
-        assert_eq!(find("LSendAppendEntries").kind, ActionKind::TimerDriven);
+        assert_eq!(
+            find("LSendAppendEntriesStrict").kind,
+            ActionKind::TimerDriven
+        );
         assert_eq!(find("LClientRequest").kind, ActionKind::TimerDriven);
         assert_eq!(find("LTryAdvanceCommitIndex").kind, ActionKind::TimerDriven);
 

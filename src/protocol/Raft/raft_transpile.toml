@@ -5,27 +5,16 @@
 # call atomic functions with requires preconditions that need runtime guard checks.
 skip_functions = [
     "LNext",
-    # Environment actions belong only to the model and its recovery proof.
-    "LReboot",
-    "LNextWithReboot",
 ]
 
-# MembershipPhase is the proof-only set representation. Its executable
-# sequence-backed counterpart is LMembershipPhase; generating both would map
-# both names to CMembershipPhase.
-skip_types = ["MembershipPhase"]
-
-# CState has a custom validity predicate for its optional executable phase.
-skip_validity_types = ["CState"]
-
 # Spec-only functions (no C-prefix in requires clauses)
-spec_only_functions = ["replicator_count", "ae_entry_count"]
+spec_only_functions = ["replicator_count", "ae_entry_count", "commit_quorum_ok", "majority", "election_quorum_ok", "election_quorum_after", "apply_change", "conf_entry_at", "committed_at_current_term_of"]
 
 # Message type for sent_packets Vec proof helpers (generates lemma_empty_msg_map)
 msg_vec_type = ["CRaftMessage", "LRaftMessage"]
 
 # HashSet fields for cardinality bridge proof injection
-set_fields = ["votes_granted", "servers"]
+set_fields = ["votes_granted", "servers", "config", "init_config"]
 
 # Arc-wrap non-scalar fields of CState for O(1) clone.
 # NOTE (Phase 50): Raft does NOT use the &mut self calling convention.
@@ -39,11 +28,14 @@ set_fields = ["votes_granted", "servers"]
 arc_wrap_types = ["CState"]
 
 [arc_wrap_fields]
-CState = ["log", "votes_granted", "match_index", "next_index"]
+CState = ["log", "votes_granted", "match_index", "next_index", "pending_reads", "served_ctxs", "config", "outgoing"]
 
 # Extra requires clauses per exec function (transpiler can't derive these from spec)
 [extra_requires]
 "CClientRequest" = ["s.role is Leader"]
+# Round-3 hardening (H3): the RequestVote carries the commit position, so the
+# candidate indexes its log at commit_index - 1.
+"CTimeout" = ["s.commit_index as int <= s.log@.len()"]
 "CGrantVote" = [
     "*candidate_term >= s.current_term",
     "!s.has_voted || s.voted_for == *candidate_id",
@@ -54,7 +46,7 @@ CState = ["log", "votes_granted", "match_index", "next_index"]
                 && *candidate_last_log_index as int >= s.log@.len())
     })""",
 ]
-"CFollowerAppendEntries" = [
+"CFollowerAppendEntriesStrict" = [
     "*ae_term >= s.current_term",
     "s.log@.len() < u64::MAX as int",
 ]
@@ -69,11 +61,17 @@ CState = ["log", "votes_granted", "match_index", "next_index"]
 ]
 "CHandleAppendResponse" = [
     "*new_match_index < u64::MAX",
+    # [A7] redundant with the caller's bound, but naming `s.log` here makes the
+    # transpiler inject `s_mid@.log == s@.log` at the call site; without it the
+    # `new_match_index < u64::MAX` obligation in CHandleAppendResponseMsg is not
+    # found by Z3 once LRaftMessage carries the pre-vote variants.
+    "s.log@.len() < u64::MAX as int",
 ]
 "CTryAdvanceCommitIndex" = [
     """(!(s.role is Leader) || *new_commit_index <= s.commit_index) || (
         *new_commit_index as int <= s@.log.len()
         && s.log@[*new_commit_index as int - 1].term == s.current_term
+        && commit_quorum_ok(s@, c@, *new_commit_index as int)
     )""",
 ]
 "CAdvanceCommitIndex" = [
@@ -88,27 +86,17 @@ CState = ["log", "votes_granted", "match_index", "next_index"]
 # CConstants only has HashSet<u64> and can use verified clone.
 [clone_strategy]
 "CState" = "external_body"
-"CMembershipConfig" = "manual"
-"CMembershipPhase" = "manual"
-"CLogValue" = "manual"
-"CLogEntry" = "manual"
-"CRaftMessage" = "manual"
-"CRaftPacket" = "manual"
+# [A9-2] enums with HashSet payloads are no longer Copy: their clone is generated and verified
+"CConfChange" = "verified"
+"CRaftMessage" = "verified"
+"CLogEntry" = "verified"
+"CRaftPacket" = "verified"
 
 [naming]
 spec_prefix = "L"
 exec_prefix = "C"
 int_type = "u64"
 nat_type = "u64"
-
-[remapping]
-"Option" = "Option"
-
-[view_overrides]
-"LState.election_membership_phase" = """match self.election_membership_phase {
-    Some(phase) => Some(membership_phase_view(phase@)),
-    None => None,
-}"""
 
 [output]
 generate_abstraction_fns = true
@@ -119,7 +107,6 @@ include_debug_comments = false
 generate_loops_for_verification = true
 generate_proofs = true
 generate_inline_types = false
-types_manual_code = "raft_types_manual.rs"
 custom_imports = [
     "use vstd::prelude::*;",
     "use vstd::set::*;",
@@ -128,6 +115,7 @@ custom_imports = [
     "use std::collections::HashMap;",
     "use crate::protocol::Raft::types::*;",
     "use crate::protocol::Raft::raft::*;",
+    "use crate::protocol::Raft::raft_composite::*;",
     "use crate::protocol::Raft::membership::*;",
     "use crate::generated::Raft::types_gen::*;",
     "use crate::implementation::Raft::helpers::*;",
@@ -136,7 +124,6 @@ custom_imports = [
 
 [messages]
 enum_name = "RaftMessage"
-extra_imports = ["crate::generated::Raft::types_gen::CLogValue"]
 doc_comment = "Raft Consensus protocol network messages."
 
 [[messages.variants]]
@@ -147,12 +134,12 @@ fields = [["term", "u64"], ["candidate_id", "u64"], ["last_log_index", "u64"], [
 [[messages.variants]]
 name = "VoteResponse"
 doc = "Follower responds to a vote request."
-fields = [["term", "u64"], ["granted", "bool"], ["voter", "u64"], ["voter_last_log_index", "u64"], ["voter_last_log_term", "u64"]]
+fields = [["term", "u64"], ["granted", "bool"], ["voter", "u64"]]
 
 [[messages.variants]]
 name = "AppendEntries"
 doc = "Leader sends log entries (or heartbeats) to followers."
-fields = [["term", "u64"], ["leader_id", "u64"], ["prev_log_index", "u64"], ["prev_log_term", "u64"], ["value", "u64"], ["payload", "CLogValue"], ["has_entry", "bool"], ["leader_commit", "u64"]]
+fields = [["term", "u64"], ["leader_id", "u64"], ["prev_log_index", "u64"], ["prev_log_term", "u64"], ["entry_term", "u64"], ["value", "u64"], ["has_entry", "bool"], ["leader_commit", "u64"]]
 
 [[messages.variants]]
 name = "AppendResponse"
@@ -168,8 +155,7 @@ fields = [["client_id", "u64"], ["seq_no", "u64"], ["value", "u64"]]
 name = "ClientResponse"
 doc = "Server responds to a client request."
 fields = [["client_id", "u64"], ["seq_no", "u64"], ["success", "bool"]]
-# The executable scheduler covers five branches. LAppendConfigurationEntry
-# remains a spec-level action until native Configuration serialization exists.
+# Phase 27.4: LNext uses 5 composite branches
 [scheduler]
 next_fn = "LNext"
 params = ["s", "s_", "c"]
@@ -188,10 +174,10 @@ kind = "timer_driven"
 existential_params = [["value", "int"], ["sent_packets", "Seq<LRaftMessage>"]]
 
 [[scheduler.actions]]
-spec_name = "LSendAppendEntries"
-exec_name = "CSendAppendEntries"
+spec_name = "LSendAppendEntriesStrict"
+exec_name = "CSendAppendEntriesStrict"
 kind = "timer_driven"
-existential_params = [["follower", "int"], ["entry_value", "int"], ["entry_payload", "LLogValue"], ["prev_log_index", "int"], ["prev_log_term", "int"], ["has_entry", "bool"], ["sent_packets", "Seq<LRaftMessage>"]]
+existential_params = [["follower", "int"], ["entry_value", "int"], ["prev_log_index", "int"], ["prev_log_term", "int"], ["has_entry", "bool"], ["sent_packets", "Seq<LRaftMessage>"]]
 
 [[scheduler.actions]]
 spec_name = "LHandleMessage"

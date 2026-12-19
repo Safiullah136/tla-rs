@@ -1,196 +1,129 @@
-# tla-rs: TLA-Style Specifications for Verified Rust
+<h1 align="center"><img src="https://github.com/reflex-prover/reflex-prover.github.io/raw/main/assets/icon/favicon.ico" width="50" align="center"> ReFlex <br> Verify real-world distributed systems, fast and cheap.</h1>
 
-**Stop looking for bugs. Start proving your code.**
+<p align="center">
+  <a href="https://reflex-prover.github.io/">
+    <img src="https://img.shields.io/badge/website-reflex--prover.github.io-2ea44f.svg" alt="Website">
+  </a>
+  <a href="https://arxiv.org/pdf/2612.17672">
+    <img src="https://img.shields.io/badge/arXiv-2612.17672-blue.svg" alt="arXiv 2612.17672">
+  </a>
+  <a href="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml">
+    <img src="https://github.com/reflex-prover/reflex/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
+  </a>
+  <a href="https://github.com/reflex-prover/reflex/actions/workflows/verus.yml">
+    <img src="https://github.com/reflex-prover/reflex/actions/workflows/verus.yml/badge.svg?branch=main" alt="Verus">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
+  </a>
+</p>
 
-`tla-rs` lets you write **TLA-style specifications in Rust with
-[Verus](https://github.com/verus-lang/verus)** and prove that your Rust code implements
-the behavior you specified.
-Describe your system's state, initial conditions, and allowed transitions as logical
-relations—not just a collection of test cases.
+<p align="center">
+  <a href="https://reflex-prover.github.io/#demo">Demo</a> ·
+  <a href="docs/quickstart.md">Quick start</a> ·
+  <a href="docs/verified-systems.md">Verified systems</a> ·
+  <a href="docs/overview.md">Documentation</a>
+</p>
 
-## Specify and prove
+ReFlex defines a flexible refinement structure that connects real-world distributed systems code
+to a formal spec. With it, AI agents can formally prove that the systems you already run
+are correct, without rewriting them.
+* ReFlex makes formal proofs **auditable**. Only 2.2% of the proof needs a human to review (thanks to the refinement structure). 
+* ReFlex is **efficient**. Verifying real-world systems takes a few hours with one Claude subscription.
 
-1. **Specify the behavior.** Write TLA-style state machines and invariants directly in
-   Verus's Rust syntax. You do not need to start with a separate TLA+ file.
-2. **Prove your code.** State the contracts your Rust implementation must satisfy
-   and use Verus to check them. Supply invariants and lemmas to establish
-   system-level safety and refinement properties.
+The original nine projects in [Verified Systems](#verified-systems) had these results.
+* Bugs found: 72 (53 were unknown)
+* Token cost: one person with one Claude subscription, 8 to 42 hours per system
+* Human effort: Review 2.2% of the proof
 
-Verification covers the stated properties under explicit preconditions and trusted
-boundaries. Testing and model checking still help find specification mistakes and
-exercise runtime code outside those boundaries.
+We keep a [list of verified systems](docs/verified-systems.md), together
+with the bugs ReFlex found.
 
-For specification and proof techniques, see Chapters 4 and 20 of
-[*The tla-rs Book*](docs/tla-rs-book.md).
+If you use ReFlex to verify your systems, let us know, or send a pull request that
+[adds your system to the list](docs/verified-systems.md#add-your-system)!
+We would love to help and hear your experience!
 
-## Feeling lucky with your agents?
+## Demo
 
-Try this prompt with your coding agent:
+We recorded a Claude Code session that uses ReFlex to verify OpenRaft's
+replication stream. Verus rejects the proof because of a race in OpenRaft
+([#2245](https://github.com/databendlabs/openraft/issues/2245)), in which a follower could apply an
+entry that the cluster had already overwritten. The agent fixed the code and proved the fixed
+version.
 
-- "Verify my code with the approach in tla-rs: <https://github.com/stonysystems/tla-rs>"
+[![A Claude Code session in which ReFlex verifies OpenRaft's replication stream and finds a bug](docs/assets/openraft-demo.gif)](https://reflex-prover.github.io/#demo)
 
-## A small example: ping-pong
+## Verified Systems
 
-Two players take turns: Ping starts, then each step passes the turn to the other player.
-First, write the specification: `LInit` describes the initial state, and `LNext`
-describes the allowed transitions.
+| System | Component | Spec and properties |
+|---|---|---|
+| [raft-rs](https://github.com/tikv/raft-rs) | Raft core: elections, replication, membership, snapshots, restart | Raft; safety and read output |
+| [OpenRaft](https://github.com/databendlabs/openraft) | Engine and RaftCore | Raft (OpenRaft variant); safety and read output |
+| [TiKV](https://github.com/tikv/tikv) | Transaction layer: MVCC, commands, latches, scheduler | Percolator; atomicity and snapshot isolation |
+| [smoltcp](https://github.com/smoltcp-rs/smoltcp) | TCP socket | RFC 9293 endpoint; robustness to any peer, byte-stream safety |
+| [rust-libp2p](https://github.com/libp2p/rust-libp2p) | Kademlia: routing, lookups, records, providers | Kademlia; lookup and record properties |
+| [Timely Dataflow](https://github.com/TimelyDataflow/timely-dataflow) | Progress tracking | Combined progress model; frontier safety |
+| [quinn](https://github.com/quinn-rs/quinn) | quinn-proto stream layer and flow control | RFC 9000 streams |
+| [delta-rs](https://github.com/delta-io/delta-rs) | Commit loop and conflict checker | Delta Lake commit protocol |
+| [Qdrant](https://github.com/qdrant/qdrant) | ConsensusStateMachine (cluster metadata) | Metadata operations and the crash rule |
+| [PQSee](https://github.com/ncsa/pqsee) | [Corrected pqsee-rs capture port](docs/ghost-log/pqsee/verification-summary.md) | Passive TCP delivery, TLS framing and errors, QUIC CRYPTO overlap and first-handshake output |
 
-```rust
-use vstd::prelude::*;
+This [document](docs/verified-systems.md) provides detailed information of the verification results.
 
-verus! {
-    pub enum Turn { Ping, Pong }
 
-    pub open spec fn LInit(turn: Turn) -> bool {
-        turn == Turn::Ping
-    }
+## Try It Out!
 
-    pub open spec fn LNext(turn: Turn, turn_: Turn) -> bool {
-        (turn == Turn::Ping && turn_ == Turn::Pong)
-        || (turn == Turn::Pong && turn_ == Turn::Ping)
-    }
-}
+### Feeling lucky?
+
+Give this prompt to a coding agent (Claude Code, Codex or similar):
+
+```text
+Clone https://github.com/reflex-prover/reflex and install Verus as its docs/quickstart.md says.
+Then read docs/ghost-log/agent-playbook.md and follow it phase by phase to verify <component>
+of <my system's repository URL> with ReFlex.
 ```
 
-Now we can write properties of the model and prove them: every valid step changes
-the turn, and any two valid steps return to the starting turn.
+The [quick start](docs/quickstart.md#verify-your-own-system-with-an-ai-agent) has a longer prompt
+that also gives the property, the specification and the upstream revision, and it explains which
+parts you need to review yourself.
 
-```rust
-verus! {
-    pub proof fn lemma_alternates(turn: Turn, turn_: Turn)
-        requires LNext(turn, turn_),
-        ensures turn_ != turn,
-    {}
+### Check a proof
 
-    pub proof fn lemma_round_trip(a: Turn, b: Turn, c: Turn)
-        requires LNext(a, b), LNext(b, c),
-        ensures c == a,
-    {}
-}
+Use [Verus](https://github.com/verus-lang/verus/releases) ([Quick Start](docs/quickstart.md) gives the version we use). 
+The following command checks the top theorem of the OpenRaft demo.
+
+```bash
+git clone https://github.com/reflex-prover/reflex.git && cd reflex
+verus --cfg vstd_hash_wf --crate-type=dylib src/lib.rs --verify-module ports::openraft_exec_bridge
+# verification results:: 39 verified, 0 errors
 ```
 
-The proof bodies are empty because Verus can discharge these small logical
-obligations automatically.
+## Learn More
 
-Finally, write the implementation and prove that it refines the specification.
-The `ensures` contracts establish that `init` satisfies `LInit` and `step` satisfies
-`LNext`. For this deterministic model, the implementation's turn transitions
-exactly match the specification.
+- [Our paper](https://arxiv.org/pdf/2612.17672) documents the approach.
+- [Overview](docs/overview.md) explains how ReFlex works, what you need to review, and what
+  the proofs do not cover.
+- [Verification Guide](docs/ghost-log/verification-guide.md) and
+  [Agent Playbook](docs/ghost-log/agent-playbook.md) walk through the process of verifying a new system.
+- [CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute.
+<!-- - This repository used to be tla-rs. Its specifications, examples and spec-to-code tools are
+  described in the [tla-rs overview](docs/tla-rs-overview.md).
+-->
 
-```rust
-verus! {
-    pub fn init() -> (turn: Turn)
-        ensures LInit(turn),
-    {
-        Turn::Ping
-    }
+<!--
+## Citation
 
-    pub fn step(turn: Turn) -> (turn_: Turn)
-        ensures LNext(turn, turn_),
-    {
-        match turn {
-            Turn::Ping => Turn::Pong,
-            Turn::Pong => Turn::Ping,
-        }
-    }
-}
-
-// A finite demo driver; printing is outside the verified model.
-fn main() {
-    let mut turn = init();
-    for _ in 0..6 {
-        match turn {
-            Turn::Ping => println!("Ping"),
-            Turn::Pong => println!("Pong"),
-        }
-        turn = step(turn);
-    }
+```bibtex
+@misc{zhang2026reflex,
+  title         = {{ReFlex}: Verifying Real-World Distributed Systems in {Rust} through Refinement},
+  author        = {Zhang, Zihao and Yang, Zeyu and Chowdhury, Omar and Xu, Tianyin and Mu, Shuai},
+  year          = {2026},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.DC}
 }
 ```
+-->
 
-The driver prints alternating `Ping` and `Pong` lines, three times each.
-This example proves turn-taking properties, not network delivery or eventual
-progress; the printing driver is not verified.
+## License
 
-Copy the three snippets, in order, into `ping_pong.rs`. Install Verus using
-Chapter 2 of [*The tla-rs Book*](docs/tla-rs-book.md), then verify and compile with
-`"$VERUS_PATH" --compile ping_pong.rs -o ping_pong` and run `./ping_pong`.
-
-## More Examples
-
-| Example folder | Proof coverage |
-|---|---|
-| [RSL / Multi-Paxos](src/protocol/RSL/) | Protocol-behavior refinement to an abstract replicated state machine. |
-| [Raft](src/protocol/Raft/) | Committed-log refinement, agreement, and leader uniqueness, including reboots and joint consensus. |
-| [EPaxos*](src/protocol/EPaxos/star/) | Model safety, recovery, and abstract-history refinement; executable refinement remains open. |
-| [CausalMesh](src/protocol/CausalMesh/) | Two-round model: causal and session guarantees over arbitrary finite executions. |
-| [Mako-v1](src/protocol/Mako/) | Watermark safety and OCC serializability; composition is conditional and C++ refinement remains open. |
-| [Consensus studies](docs/non-bft-consensus/) | Chain Replication, Mencius, Jetpack, Om, Gaios, CORFU, Replicated Commit, and SpecPaxos: scoped safety/refinement proofs, with remaining obligations documented. |
-| [Other protocols](src/protocol/) | Paxos, PBFT, Primary-Backup, Vertical Paxos, Two-Phase Commit, and Bully election: action-level implementation contracts; proof depth varies. |
-| [TLAPS-Bench](src/protocol/TLAPSBench/) | Nine models: 38/47 invariants and 9/9 liveness goals proved; 6 goals refuted and 3 unresolved. |
-
-Coverage is relative to each model's assumptions, not an end-to-end service guarantee.
-
-## More tools
-
-- [**Code generation**](transpiler/) — generate executable Rust and refinement
-  contracts from supported, annotated Verus specifications; the output still needs
-  verification.
-- [**Lion runtime**](runtime/) — native Rust networking and protocol-server
-  integration.
-- [**TLA+ → tla-rs translator**](transpiler/src/tla/) — import supported TLA+
-  specifications as Verus models; translation alone is not a proof.
-
-## Documentation
-
-[*The tla-rs Book*](docs/tla-rs-book.md) is the primary documentation:
-
-- Part I is the user guide: specifications, generation, verification, model checking,
-  TLA+ interchange, and running services.
-- Part II is the developer guide: architecture, trust boundaries, transpiler internals,
-  generated-code maintenance, testing, and releases.
-- The appendices contain the CLI, annotation, configuration, support, evidence, and
-  proof-pattern references.
-
-Capability claims tied directly to tests remain in
-[`docs/model_checker_status.md`](docs/model_checker_status.md), while
-[`docs/clean_tla_subset.md`](docs/clean_tla_subset.md) defines the normative clean-TLA
-projection contract. RSL's trusted, proved hand-written, and unsupported generated paths
-are classified in [`docs/rsl-skip-functions.md`](docs/rsl-skip-functions.md).
-
-## Contributing
-
-Do not hand-edit transpiler-emitted code: change the protocol source, its
-`// @automan` annotations, the configuration, or the transpiler, and
-regenerate. Files under `src/generated/` can also carry hand-written bodies
-that regeneration deliberately preserves (RSL's `skip_functions`, classified
-in [`docs/rsl-skip-functions.md`](docs/rsl-skip-functions.md)) — those are
-edited in place. When unsure which kind a function is, diff against fresh
-transpiler output rather than guessing. See
-[`AGENTS.md`](AGENTS.md) for project rules, the book's developer guide for the normal
-workflow, and [`TODO.md`](TODO.md) for current work and known gaps.
-
-## Foundations
-
-`tla-rs` brings the methodology of two verified-systems projects to Rust and Verus:
-
-- [**IronFleet: Proving Practical Distributed Systems Correct**](https://doi.org/10.1145/2815400.2815428)
-  ([code](https://github.com/microsoft/Ironclad/tree/main/ironfleet)) — the verified
-  distributed-systems framework, refinement methodology, and Multi-Paxos replicated state
-  machine on which this project is based.
-- [**AutoMan: Facilitating Verified Distributed Systems Development Through Automatic Code
-  Generation and Manual Optimizations**](https://doi.org/10.1145/3731569.3764822)
-  ([code](https://github.com/stonysystems/automan)) — the workflow for generating executable
-  implementations and their verification obligations from protocol specifications.
-
-Both original systems use Dafny. This project re-expresses their core ideas in verified Rust:
-IronFleet's specifications, proofs, and runtime structure are ported to Verus, while AutoMan's
-specification-to-implementation workflow is reimplemented as a Rust/Verus transpiler.
-
-## Attribution and license
-
-Parts of the native I/O, Verus utilities, marshalling, FFI, and C# runtime were adapted
-from [IronKV](https://github.com/verus-lang/verified-ironkv). The transpiler reimplements
-the [AutoMan](https://github.com/stonysystems/automan) workflow for Rust and Verus.
-
-Licensed under the [MIT License](LICENSE).
+[MIT](LICENSE). Imported source files keep their own notices.

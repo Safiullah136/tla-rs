@@ -1,0 +1,297 @@
+diff -ru a/src/ports/smoltcp/socket/tcp.rs b/src/ports/smoltcp/socket/tcp.rs
+--- a/src/ports/smoltcp/socket/tcp.rs	2026-10-31 22:44:43.726420828 +0000
++++ b/src/ports/smoltcp/socket/tcp.rs	2026-10-31 23:44:39.952625341 +0000
+@@ -552,6 +552,7 @@
+     fn set_keep_alive(&mut self)
+         requires old(self).inv(), // [N2]
+         ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
++            *old(self) is Close ==> *self == *old(self), // [fix P4]
+     {
+         if let Timer::Idle { keep_alive_at } = self { // [port, T3] let chain (edition 2021): `if a && let p = e` as nested `if`
+             if keep_alive_at.is_none() {
+@@ -562,6 +563,7 @@
+     fn rewind_keep_alive(&mut self, timestamp: Instant, interval: Option<Duration>)
+         requires old(self).inv(), now_ok(timestamp), opt_duration_ok(interval), // [N2]
+         ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
++            *old(self) is Close ==> *self == *old(self), // [fix P4]
+     {
+         if let Timer::Idle { keep_alive_at } = self {
+             *keep_alive_at = interval.map(|interval: Duration| -> (r: Instant)
+@@ -574,6 +576,7 @@
+     fn set_for_retransmit(&mut self, timestamp: Instant, delay: Duration)
+         requires old(self).inv(), now_ok(timestamp), duration_ok(delay), // [N2]
+         ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
++            *old(self) is Close ==> *self == *old(self), // [fix P4]
+     {
+         match *self {
+             Timer::Idle { .. }
+@@ -597,6 +600,7 @@
+     fn set_for_close(&mut self, timestamp: Instant)
+         requires now_ok(timestamp), // [N2]
+         ensures self.inv(), *self is Close, // [N3]
++            *self matches Timer::Close { expires_at } && expires_at.micros == timestamp.micros + 10_000_000, // [fix P4] `CLOSE_DELAY`
+     {
+         *self = Timer::Close {
+             expires_at: timestamp + CLOSE_DELAY,
+@@ -616,6 +620,7 @@
+     fn rewind_zero_window_probe(&mut self, timestamp: Instant)
+         requires old(self).inv(), now_ok(timestamp), // [N2]
+         ensures self.inv(), (*self is Close) == (*old(self) is Close), // [N3]
++            *old(self) is Close ==> *self == *old(self), // [fix P4]
+     {
+         if let Timer::ZeroWindowProbe { mut delay, .. } = *self {
+             delay = (delay * 2).min(Duration::from_millis(RTTE_MAX_RTO as _));
+@@ -994,6 +999,12 @@
+         &&& e.passive == (self.state == State::CloseWait || self.state == State::LastAck)
+         // TIME-WAIT follows both FINs; the peer's FIN is in from CLOSE-WAIT, CLOSING on
+         &&& self.state == State::TimeWait ==> e.both_done_at.is_some()
++        // [fix P4] both FINs are done only once the peer's FIN is in and this endpoint's is acknowledged
++        // (with the clauses below, only in TIME-WAIT)
++        &&& e.both_done_at.is_some() ==> e.peer_fin.is_some() && crate::protocol::Tcp::endpoint::fin_acked(e)
++        // [fix P4] TIME-WAIT's timer runs out no earlier than 2·MSL after both FINs and the last segment sent
++        &&& self.state == State::TimeWait ==> (self.timer matches Timer::Close { expires_at } ==>
++                e.both_done_at.unwrap() + 2 * crate::protocol::Tcp::view::msl() <= expires_at.micros)
+         &&& (self.state == State::CloseWait || self.state == State::LastAck || self.state == State::Closing
+                 || self.state == State::TimeWait) ==> e.peer_fin is Some
+         // SND.UNA is past the SYN once the SYN is acknowledged (ESTABLISHED and every later state but
+@@ -1057,7 +1068,7 @@
+         Ghost(reply): Ghost<Option<(IpRepr, TcpRepr<'static>)>>, Ghost(t): Ghost<nat>)
+         requires s0.wf(), s0.coupled(), old(self).wf(), s0.log_now() <= t, s0.state != State::Closed,
+             sb == (Socket { local_rx_last_seq: sb.local_rx_last_seq, ..s0 }),
+-            old(self).drop_frame(sb, reply) || old(self).reset_frame(sb, repr, reply),
++            old(self).drop_frame(sb, reply, t as int) || old(self).reset_frame(sb, repr, reply),
+         ensures self.wf(), self.coupled(),
+             // [N10-3] the records consume the segment received, and their one `Send`, if any, is the reply
+             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(repr))
+@@ -1310,13 +1321,7 @@
+             post: Endpoint { consumed: e.consumed + n, app_in: e.app_in + bytes, ..e } }
+     }
+ 
+-    /// [N3, failure-log #9, P4, NG-tw] TIME-WAIT ends `CLOSE_DELAY` (10 s) after the timer starts (at
+-    /// the peer's FIN); the spec's `Finish` waits 2·MSL after the last emission. Premise: when the
+-    /// close timer has expired, 2·MSL have passed since both FINs were done (and the last emission).
+-    pub closed spec fn ng_tw(&self, now: int) -> bool {
+-        (self.state == State::TimeWait && (self.timer matches Timer::Close { expires_at } && expires_at.micros <= now))
+-            ==> (self.ep().both_done_at matches Some(t) && now >= t + 2 * crate::protocol::Tcp::view::msl())
+-    }
++    // [fix P4] `ng_tw` (failure-log #9, NG-tw) is gone: TIME-WAIT restarts its timer at every segment sent.
+ 
+     /// [N3] The spec's `Finish` at time `now` (the end of TIME-WAIT or of LAST-ACK).
+     pub closed spec fn finish_rec(&self, now: nat) -> Rec {
+@@ -1560,7 +1565,10 @@
+             s2.assembler == self.assembler, s2.remote_seq_no == self.remote_seq_no,
+             s2.remote_win_len == self.remote_win_len, s2.rx_fin_received == self.rx_fin_received,
+             s2.close_pending == self.close_pending, // [fix TCP-10]
+-            (s2.timer is Close) == (self.timer is Close),
++            s2.state != State::TimeWait ==> (s2.timer is Close) == (self.timer is Close),
++            // [fix P4] in TIME-WAIT the close timer restarts at the segment's time
++            s2.state == State::TimeWait ==> (s2.timer matches Timer::Close { expires_at }
++                && t + 2 * crate::protocol::Tcp::view::msl() <= expires_at.micros),
+             // [fix TCP-13] SND.MAX moved past a segment that occupies sequence space
+             ({ let n = seg_len(self.out_seg(repr)); let m = TcpSeqNumber(wrap32(repr.seq_number.0 + n));
+                s2.remote_max_seq == (if n == 0 || wrap32(self.remote_max_seq.0 - m.0) > 0 { self.remote_max_seq } else { m }) }),
+@@ -1641,10 +1649,15 @@
+ 
+     /// [N3] `self` is `o` after a dropped segment: no field the coupling reads changed but the timer
+     /// in TIME-WAIT (restarted); the reply, if any, is an RST or an ACK of RCV.NXT.
+-    pub closed spec fn drop_frame(&self, o: Socket<'a>, reply: Option<(IpRepr, TcpRepr)>) -> bool {
++    pub closed spec fn drop_frame(&self, o: Socket<'a>, reply: Option<(IpRepr, TcpRepr)>, now: int) -> bool {
+         &&& *self == (Socket { remote_last_ack: self.remote_last_ack, remote_last_win: self.remote_last_win,
+                 challenge_ack_timer: self.challenge_ack_timer, timer: self.timer, local_rx_last_seq: self.local_rx_last_seq, ..o })
+-        &&& self.timer == o.timer || (self.state == State::TimeWait && self.timer is Close)
++        // [fix P4] in TIME-WAIT the timer restarts at `now` exactly when a reply goes out
++        &&& if self.state == State::TimeWait && reply is Some {
++                self.timer matches Timer::Close { expires_at } && expires_at.micros == now + 10_000_000
++            } else {
++                self.timer == o.timer
++            }
+         &&& reply matches Some(p) ==> self.ok_reply(p.1)
+     }
+ 
+@@ -1797,6 +1810,7 @@
+         &&& self.remote_max_seq == o.remote_max_seq // [fix TCP-13]
+         &&& self.close_pending == o.close_pending // [fix TCP-10]
+         &&& (self.timer is Close) == (o.timer is Close)
++        &&& o.timer is Close ==> self.timer == o.timer // [fix P4]
+         &&& self.gh == o.gh
+     }
+ 
+@@ -1907,6 +1921,8 @@
+         &&& (s_us.us_post(s_cw, repr, sent_syn, sent_fin, ws, ss, ack_len))
+         &&& (s_ur.ur_post(s_us, repr, ack_len))
+         &&& (s_ur.state == s_us.state)
++        &&& (s_us.state == State::TimeWait ==> (s_us.timer matches Timer::Close { expires_at } && expires_at.micros == t + 10_000_000)) // [fix P4]
++        &&& (self.state != State::TimeWait) // [fix P4] TIME-WAIT drops every segment
+     }
+ 
+     /// [N3] The ensures of `lemma_ack_phase`, bundled.
+@@ -2283,6 +2299,8 @@
+         &&& (sent_fin == (self.state == State::FinWait1 || self.state == State::LastAck || self.state == State::Closing))
+         &&& (s_cw == (Socket { local_rx_last_seq: s_cw.local_rx_last_seq, ..*self }))
+         &&& (s_us.us_post(s_cw, repr, sent_syn, sent_fin, ws, ss, ack_len))
++        &&& (s_us.state == State::TimeWait ==> (s_us.timer matches Timer::Close { expires_at } && expires_at.micros == t + 10_000_000)) // [fix P4]
++        &&& (self.state != State::TimeWait) // [fix P4] TIME-WAIT drops every segment
+         &&& (s_ur.ur_post(s_us, repr, ack_len))
+         &&& (s_ur.state == s_us.state)
+         &&& (s_ur.rx_buffer == s_us.rx_buffer)
+@@ -2682,7 +2700,7 @@
+     proof fn lemma_early(&self, sb: Socket<'a>, s1: Socket<'a>, repr: TcpRepr, reply: Option<(IpRepr, TcpRepr)>, t: nat)
+         requires self.wf(), self.coupled(), s1.wf(), self.log_now() <= t, self.state != State::Closed,
+             sb == (Socket { local_rx_last_seq: sb.local_rx_last_seq, ..*self }),
+-            s1.drop_frame(sb, reply) || s1.reset_frame(sb, repr, reply),
++            s1.drop_frame(sb, reply, t as int) || s1.reset_frame(sb, repr, reply),
+         ensures ({ let rs = self.early_recs(s1, repr, reply, t);
+             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
+             &&& (Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + entries_of(rs)), ..s1.gh }, ..s1 }).rel()
+@@ -2694,8 +2712,11 @@
+         reveal_with_fuel(chain_ok, 4);
+         assert(s1.ep() == e);
+         if let Some(p) = reply {
+-            assert(s1.coupled());
+-            s1.lemma_reply_ok(p.1);
++            // [fix P4] the reply restarts TIME-WAIT's timer: the coupling is that of the socket before it
++            let s1o = Socket { timer: sb.timer, ..s1 };
++            assert(s1o.coupled());
++            s1o.lemma_reply_ok(p.1);
++            assert(s1o.out_seg(p.1) == s1.out_seg(p.1) && s1o.ep() == s1.ep());
+         }
+         assert(rs.len() > 0);
+         assert(s2.ep() == rs.last().post) by { lemma_replay_concat(s1.gh.log@, rs); }
+@@ -4594,7 +4615,13 @@
+         ensures self.wf(), *cx == *old(cx),
+             // [N3]
+             *self == (Socket { remote_last_ack: self.remote_last_ack, remote_last_win: self.remote_last_win,
+-                challenge_ack_timer: self.challenge_ack_timer, ..*old(self) }),
++                challenge_ack_timer: self.challenge_ack_timer, timer: self.timer, ..*old(self) }),
++            // [fix P4] in TIME-WAIT an ACK sent restarts the timer
++            if old(self).state == State::TimeWait && r is Some {
++                self.timer matches Timer::Close { expires_at } && expires_at.micros == cx.now.micros + 10_000_000
++            } else {
++                self.timer == old(self).timer
++            },
+             r matches Some(p) ==> p.1.control == TcpControl::None && p.1.payload@.len() == 0
+                 && p.1.ack_number == Some(TcpSeqNumber(wrap32(self.remote_seq_no.0 + self.rx_buffer.spec_len()))),
+     {
+@@ -4605,6 +4632,11 @@
+         // Rate-limit to 1 per second max.
+         self.challenge_ack_timer = cx.now() + Duration::from_secs(1);
+ 
++        // [fix P4] TIME-WAIT lasts 2·MSL from the last segment sent (RFC 9293 §3.10.7.4)
++        if self.state == State::TimeWait {
++            self.timer.set_for_close(cx.now());
++        }
++
+         Some(self.ack_reply(ip_repr, repr))
+     }
+ 
+@@ -4763,7 +4795,7 @@
+                         ==> (repr.ack_number matches Some(a) ==> a.0 == wrap32(self.local_seq_no.0 + 1))
+                 &&& self.state == State::Listen ==> repr.ack_number is None
+             },
+-            r matches Err(reply) ==> self.drop_frame(*old(self), reply), // [N3]
++            r matches Err(reply) ==> self.drop_frame(*old(self), reply, old(cx).now.micros as int), // [N3]
+     {
+         hide(wrap32); // [N2] the sequence arithmetic goes through the lemmas
+         proof { lemma_wrap32_id(0); }
+@@ -4948,7 +4980,7 @@
+                             wrap32(os.0 - segment_start.0) + payload@.len())
+                 }
+             },
+-            r matches Err(reply) ==> self.drop_frame(*old(self), reply), // [N3] (TIME-WAIT restarts its timer)
++            r matches Err(reply) ==> self.drop_frame(*old(self), reply, old(cx).now.micros as int), // [N3] (TIME-WAIT restarts its timer)
+     {
+         hide(wrap32); // [N2]
+         proof { lemma_wrap32_id(0); }
+@@ -5072,9 +5104,8 @@
+ 
+                     // If we're in the TIME-WAIT state, restart the TIME-WAIT timeout, since
+                     // the remote end may not have realized we've closed the connection.
+-                    if self.state == State::TimeWait {
+-                        self.timer.set_for_close(cx.now());
+-                    }
++                    // [fix P4] where the ACK is sent: below, and in `challenge_ack_reply` when it is not
++                    // rate-limited (TIME-WAIT lasts 2·MSL from the last segment sent)
+ 
+                     // Segments carrying data are exempt from challenge ACK rate
+                     // limiting: an out-of-window data segment is a retransmission
+@@ -5102,6 +5133,9 @@
+                             TcpControl::None | TcpControl::Psh | TcpControl::Fin
+                         )
+                     {
++                        if self.state == State::TimeWait {
++                            self.timer.set_for_close(cx.now()); // [fix P4] (moved from above)
++                        }
+                         return Err(Some(self.ack_reply(ip_repr, repr))); // [port, NT7]
+                     }
+ 
+@@ -5148,11 +5182,15 @@
+                 }
+             },
+             // [N3] a dropped segment changes no field the coupling reads; an RST resets
+-            r matches Err(reply) ==> self.drop_frame(*old(self), reply) || self.reset_frame(*old(self), *repr, reply),
++            r matches Err(reply) ==> self.drop_frame(*old(self), reply, old(cx).now.micros as int) || self.reset_frame(*old(self), *repr, reply),
+             r matches Ok((ack_len, ack_all)) ==> self.us_post(*old(self), *repr, sent_syn, sent_fin, window_start, segment_start, ack_len),
+             // [fix TCP-05 to TCP-07] (for `process_payload`) a synchronized state stays synchronized
+             r is Ok && old(self).state != State::Listen && old(self).state != State::SynSent
+                 ==> self.state != State::Listen && self.state != State::SynSent,
++            // [fix P4] TIME-WAIT drops every segment, so this path only enters it, with its timer started now
++            r is Ok ==> old(self).state != State::TimeWait,
++            r is Ok && self.state == State::TimeWait ==> old(self).state != State::TimeWait
++                && (self.timer matches Timer::Close { expires_at } && expires_at.micros == old(cx).now.micros + 10_000_000),
+     {
+         hide(wrap32); // [N2]
+         proof { lemma_wrap32_id(0); }
+@@ -5874,7 +5912,6 @@
+         F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
+         requires old(self).wf(), ctx_ok(old(cx)), // [N2]
+             old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+-            old(self).ng_tw(old(cx).now.micros as int), // [N3] failure-log #9
+             // [N2, NG-host] the interface's `emit` takes any packet and keeps its context in range
+             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
+             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
+@@ -5920,7 +5957,6 @@
+     fn dispatch_decide<E>(&mut self, cx: &mut Context) -> (r: Result<Tuple, Result<(), E>>)
+         requires old(self).wf(), ctx_ok(old(cx)), // [N2]; [fix TCP-05] (was `ng_synack_window`)
+             old(self).coupled(), old(self).log_now() <= old(cx).now.micros, // [N3], NG-clock
+-            old(self).ng_tw(old(cx).now.micros as int), // [N3] failure-log #9
+         ensures self.wf(), ctx_ok(cx),
+             r matches Ok(tuple) ==> self.tuple == Some(tuple),
+             self.coupled(), self.log_now() <= cx.now.micros, // [N3]
+@@ -6377,6 +6413,7 @@
+         // [N3, A18-2b] ⇒ Emit, recorded before the packet leaves, so that no point of the run has the packet
+         // out without its closed segment (the segment still borrows the transmit buffer)
+         log_push(&mut self.gh, Ghost(r));
++        let now = cx.now(); // [fix P4] the time the segment is sent
+         match emit(cx, packet_meta, (ip_repr, repr)) { // [port, T3] `?` spelled out: the Err arm takes the record back
+             Ok(()) => {}
+             Err(e) => {
+@@ -6392,6 +6429,12 @@
+             self.remote_max_seq = self.remote_max_seq.max(repr.seq_number + repr.segment_len());
+         }
+ 
++        // [fix P4] TIME-WAIT lasts 2·MSL from the last segment sent (RFC 9293 §3.10.7.4), not from the
++        // peer's FIN: every segment sent in TIME-WAIT restarts the close timer
++        if self.state == State::TimeWait {
++            self.timer.set_for_close(now);
++        }
++
+         // We've sent something, whether useful data or a keep-alive packet, so rewind
+         // the keep-alive timer.
+         self.timer.rewind_keep_alive(cx.now(), self.keep_alive);
+diff -ru a/src/protocol/Tcp/view.rs b/src/protocol/Tcp/view.rs
+--- a/src/protocol/Tcp/view.rs	2026-10-31 19:51:41.096262039 +0000
++++ b/src/protocol/Tcp/view.rs	2026-10-31 23:44:39.938624595 +0000
+@@ -13,9 +13,10 @@
+     if m >= 0x8000_0000 { m - 0x1_0000_0000 } else { m }
+ }
+ 
+-/// The maximum segment lifetime the proofs assume (RFC 9293 §3.4.2). Left open here: TIME-WAIT's
+-/// obligation is stated against it (coupling.md §5, P4).
+-pub uninterp spec fn msl() -> nat;
++/// The maximum segment lifetime the proofs assume (RFC 9293 §3.4.2: an engineering constant), in
++/// microseconds, the clock's unit. [fix P4] smoltcp's: TIME-WAIT lasts `CLOSE_DELAY`, 10 s, which is
++/// 2·MSL for an MSL of 5 s. (It was left open, with TIME-WAIT's obligation a premise: coupling.md §5, P4.)
++pub open spec fn msl() -> nat { 5_000_000 }
+ 
+ pub open spec fn tcp_cfg() -> Config {
+     Config { msl: msl() }

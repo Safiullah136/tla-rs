@@ -29,6 +29,6 @@ Recording it requires running the pinned verifier
 (`release/0.2026.08.02.b677dd5`) over the whole crate, which the CI `verify`
 job now does on every push: it publishes a `trigger-inventory-<version>`
 artifact containing both inventories. Committing that artifact here is task
-54.2.b. See `docs/phase54-trigger-workflow.md` for the capture design, the
+54.2.b. See `docs/dev/phase54-trigger-workflow.md` for the capture design, the
 20%-regression gate the timing half exists to support, and the toolchain
 constraint that keeps this off a 2.35-glibc development box.

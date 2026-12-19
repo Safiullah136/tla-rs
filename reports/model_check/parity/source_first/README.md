@@ -1,7 +1,7 @@
 # Source-First Parity Exports (Phase 36.1.3, updated 36.3.6)
 
 Canonical state exports from the source-first model checker for
-cross-engine parity comparison. See `docs/cross-engine-state-normalization.md`
+cross-engine parity comparison. See `docs/dev/cross-engine-state-normalization.md`
 for the normalization schema.
 
 ## Export status (post Phase 36.3.4 optimization)

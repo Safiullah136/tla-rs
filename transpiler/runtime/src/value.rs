@@ -537,7 +537,7 @@ impl RuntimeValue {
     }
 
     /// Convert to the canonical JSON representation defined in
-    /// `docs/cross-engine-state-normalization.md`.
+    /// `docs/dev/cross-engine-state-normalization.md`.
     ///
     /// Records/structs become JSON objects with alphabetically sorted fields
     /// (type name is dropped). Enums become objects with a `_variant` key.

@@ -1,12 +1,20 @@
-# Minimal checked-in model to reproduce the current first Raft blocker:
-# bounded branch existential-domain expansion still exceeds max_states.
+# Minimal checked-in model to reproduce the current first Raft blocker.
+# Since the round-3 spec hardening (docs/ghost-log/spec/raft-spec.md §3) the
+# AppendEntries message carries 8 fields, so expanding the LRaftMessage domain
+# itself (a Cartesian product over the variant's fields) exceeds max_states
+# before the bounded branch existential-domain expansion -- the previous first
+# blocker, which still lies behind this one -- is reached.
 # Primitive named integer types (for example `u64`) now infer domains from
 # `[quantifiers.nat]`, so no explicit `[quantifiers.types.u64]` override is used here.
 [constants.assignments]
-quorum_size = 1
 my_id = 0
 
 [constants.domains.servers]
+kind = "values"
+values = ["set:{int:0}"]
+
+# [A9] the initial configuration replaced the fixed quorum size (majority of the applied config)
+[constants.domains.init_config]
 kind = "values"
 values = ["set:{int:0}"]
 

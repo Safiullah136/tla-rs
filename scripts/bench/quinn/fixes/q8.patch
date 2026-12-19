@@ -1,0 +1,19 @@
+diff --git a/quinn-proto/src/connection/streams/recv.rs b/quinn-proto/src/connection/streams/recv.rs
+index 625d840f..107a6d9b 100644
+--- a/quinn-proto/src/connection/streams/recv.rs
++++ b/quinn-proto/src/connection/streams/recv.rs
+@@ -187,11 +187,12 @@ impl Recv {
+                 "lower than high water mark",
+             ));
+         }
+-        self.credit_consumed_by(final_offset.into(), received, max_data)?;
+-
++        // A repeated RESET_STREAM (e.g. a retransmission) must not be checked for credit again: the first one already
++        // counted the bytes up to the final size, and `end` is not raised to it
+         if matches!(self.state, RecvState::ResetRecvd { .. }) {
+             return Ok(false);
+         }
++        self.credit_consumed_by(final_offset.into(), received, max_data)?;
+         self.state = RecvState::ResetRecvd {
+             size: final_offset.into(),
+             error_code,

@@ -1,7 +1,7 @@
 ------------------------------ MODULE PaxosClean ------------------------------
 (***************************************************************************)
 (* Paxos, rewritten into the clean subset (C1-C5) of                       *)
-(* docs/clean_tla_subset.md. See rewrite.md for the reasoning; the two     *)
+(* docs/dev/clean_tla_subset.md. See rewrite.md for the reasoning; the two     *)
 (* decisions that matter are:                                              *)
 (*                                                                         *)
 (*   1. the original's leader is anonymous -- `Phase1a(b)` is taken by no  *)

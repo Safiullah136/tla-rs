@@ -1,0 +1,29 @@
+# failure-log #18 (K3-6, 2026-10-06): get_record's local hit (the code reports a locally stored, live record as the
+# query's first result, PeerRecord { peer: None }). The probe below VERIFIES: no step of the spec (as of ee1a0320)
+# adds a Found output without consuming a response, so the local hit has no spec step.
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour
+#   --verify-function probe_no_local_found --triggers-mode selective --multiple-errors 20 (unrelated warnings removed)
+#   | /// [K3-6, failure-log #18 probe] No spec step reports a record without a response: a local hit has no step.
+#   | pub(crate) proof fn probe_no_local_found(c: spec::Config, now: nat, s: snode::Node, q: spec::QueryId, from: spec::PeerId,
+#   |     seq: nat, r: spec::Record, step: snode::Step)
+#   |     ensures !snode::node_step(c, now, s, snode::Node { outputs: s.outputs.push(spec::Output::Found { query: q, from, seq, record: r }), ..s },
+#   |         None, Set::<spec::Packet>::empty(), step),
+#   | {
+#   |     let o = spec::Output::Found { query: q, from, seq, record: r };
+#   |     let s2 = snode::Node { outputs: s.outputs.push(o), ..s };
+#   |     assert(s2.outputs.len() == s.outputs.len() + 1 && s2.outputs.last() == o);
+#   |     if snode::node_step(c, now, s, s2, None, Set::<spec::Packet>::empty(), step) {
+#   |         match step {
+#   |             snode::Step::ReportPut { query, success } => {
+#   |                 assert(s2.outputs.last() != o);
+#   |             },
+#   |             snode::Step::StartProviding { .. } => { assert(s2.outputs.last() != o); },
+#   |             snode::Step::RejectProviding { .. } => { assert(s2.outputs.last() != o); },
+#   |             snode::Step::ReportClosest { .. } => { assert(s2.outputs.last() != o); },
+#   |             _ => { assert(s2.outputs != s.outputs); },
+#   |         }
+#   |     }
+#   | }
+#   | 
+#   | /// [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof.
+verification results:: 1 verified, 0 errors (partial verification with `--verify-*`)

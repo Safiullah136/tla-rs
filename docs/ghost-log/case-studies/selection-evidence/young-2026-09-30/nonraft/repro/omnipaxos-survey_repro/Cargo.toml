@@ -1,0 +1,13 @@
+[package]
+name = "survey_repro"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# standalone: not a member of the omnipaxos workspace (avoids the rocksdb/kompact dev-deps)
+[workspace]
+
+[dependencies]
+omnipaxos = { path = "../omnipaxos", default-features = false }
+omnipaxos_storage = { path = "../omnipaxos_storage", default-features = false }
+serde = { version = "1.0", features = ["derive"] }

@@ -5,6 +5,19 @@ use vstd::view::*;
 
 verus! {
 
+    /// [A10] Clone a Vec whose elements' own `Clone` keeps their view, keeping the
+    /// Vec's view (ledger: trusted, like the generated `clone_log`; vstd relates the
+    /// clones element-wise through `cloned`, which the verified element clones do
+    /// not connect to their views). Used by the transpiler's verified enum clones
+    /// for a sequence payload.
+    #[verifier(external_body)]
+    pub fn clone_vec_view<T: Clone>(v: &Vec<T>) -> (res: Vec<T>)
+    ensures
+        res@ == v@,
+    {
+        v.clone()
+    }
+
     #[verifier(external_body)]
     pub fn contains<T>(v: &Vec<T>, item:&T) -> (found: bool)
         // The body compares with `==`; the result means structural (and view)

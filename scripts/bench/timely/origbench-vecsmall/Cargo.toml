@@ -1,0 +1,15 @@
+# The original timely with smallvec replaced by the port's Vec-backed SmallVec
+# (../smallvec-vec): isolates the T10 substitution's performance effect.
+[package]
+name = "origbench-vecsmall"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+timely = { path = "../../../../third_party/timely/timely" }
+
+[patch.crates-io]
+smallvec = { path = "../smallvec-vec" }
+
+[profile.release]
+opt-level = 3

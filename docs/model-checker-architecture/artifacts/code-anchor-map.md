@@ -19,9 +19,9 @@ Map major tla-rs model-checker architecture claims to concrete local repository 
 | C11 | Invariant selection and first-violation detection are explicit pipeline stages. | `transpiler/src/modelcheck/invariant.rs` (`resolve_selected_invariants`, `first_invariant_violation`) | code | Anchor for invariant-check semantics. |
 | C12 | POR support is implemented as an invisible-branch heuristic with static footprint inference. | `transpiler/src/modelcheck/por.rs` (`infer_invisible_branch_pruning`, `branch_footprint`) | code | Supports reduction discussion without overclaiming completeness. |
 | C13 | Exact-vs-lossy evidence labeling is surfaced from search settings into reports. | `transpiler/src/main.rs` (`classify_search_evidence_mode`) | code | Anchor for "proof-strength vs bug-finding mode" claims. |
-| C14 | Canonical status of supported features, blockers, and evidence contracts is maintained in one repo doc. | `docs/model_checker_status.md` (sections 1-4) | repo doc | Canonical status source synchronized with tests/TODO. |
-| C15 | User-facing source-first run workflow and limits are documented separately from implementation status. | `docs/model-checking-source-first.md` (sections 1-10) | repo doc | Tutorial-facing operational guidance. |
-| C16 | Cross-direction conversion and testing workflow context is documented for reproducibility. | `docs/conversion-testing-guide.md` (overview, quick validation, direction sections) | repo doc | Supports "where source-first fits in broader toolchain" claims. |
+| C14 | Canonical status of supported features, blockers, and evidence contracts is maintained in one repo doc. | `docs/dev/model_checker_status.md` (sections 1-4) | repo doc | Canonical status source synchronized with tests/TODO. |
+| C15 | User-facing source-first run workflow and limits are documented separately from implementation status. | `docs/dev/model-checking-source-first.md` (sections 1-10) | repo doc | Tutorial-facing operational guidance. |
+| C16 | Cross-direction conversion and testing workflow context is documented for reproducibility. | `docs/dev/conversion-testing-guide.md` (overview, quick validation, direction sections) | repo doc | Supports "where source-first fits in broader toolchain" claims. |
 | C17 | Checked-in TLC vs source-first benchmark evidence exists with explicit result/bottleneck framing. | `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md` | benchmark artifact | Anchor for comparison claims and performance caveats. |
 | C18 | Source-first matrix replay and artifact generation are automated in one script. | `scripts/run_model_check_matrix.sh` (`MATRIX_CASES`, artifact generation loop) | script | Evidence-regeneration anchor. |
 | C19 | Telemetry delta comparison and exact-mode guard policy checks are automated in one script. | `scripts/compare_model_check_telemetry.sh` (`DELTA_CASES`, exact guard checks) | script | Anchor for performance evidence discipline claims. |
@@ -29,9 +29,9 @@ Map major tla-rs model-checker architecture claims to concrete local repository 
 ## Required-Anchor Coverage Matrix
 | Required Anchor | Referenced By Claim ID(s) |
 | --- | --- |
-| `docs/model_checker_status.md` | C14 |
-| `docs/model-checking-source-first.md` | C15 |
-| `docs/conversion-testing-guide.md` | C16 |
+| `docs/dev/model_checker_status.md` | C14 |
+| `docs/dev/model-checking-source-first.md` | C15 |
+| `docs/dev/conversion-testing-guide.md` | C16 |
 | `reports/benchmarks/TLC_VS_SOURCE_FIRST_BENCHMARK_COMPARISON.md` | C17 |
 | `transpiler/src/main.rs` | C1, C13 |
 | `transpiler/src/modelcheck/config.rs` | C2 |

@@ -1,0 +1,72 @@
+{
+  "protocol": "Raft",
+  "state": "LState",
+  "protocol_out": "src/protocol/Raft/ghost_log_fields.rs",
+  "uses": [
+    "crate::protocol::Raft::types::*",
+    "crate::protocol::Raft::read_index::*"
+  ],
+  "values": [
+    {"name": "VInt", "type": "int"},
+    {"name": "VBool", "type": "bool"},
+    {"name": "VRole", "type": "LServerRole"},
+    {"name": "VLog", "type": "Seq<LLogEntry>"},
+    {"name": "VIntSet", "type": "Set<int>"},
+    {"name": "VU64Map", "type": "Map<u64, u64>"},
+    {"name": "VReads", "type": "Seq<LReadReq>", "doc": "[A8] a read queue"}
+  ],
+  "fields": [
+    {"name": "current_term", "variant": "CurrentTerm", "type": "int", "value": "VInt", "init": "0int"},
+    {"name": "role", "variant": "Role", "type": "LServerRole", "value": "VRole", "init": "LServerRole::Follower"},
+    {"name": "has_voted", "variant": "HasVoted", "type": "bool", "value": "VBool", "init": "false"},
+    {"name": "voted_for", "variant": "VotedFor", "type": "int", "value": "VInt", "init": "0int"},
+    {"name": "log", "variant": "RaftLog", "type": "Seq<LLogEntry>", "value": "VLog", "init": "Seq::<LLogEntry>::empty()"},
+    {"name": "commit_index", "variant": "CommitIndex", "type": "int", "value": "VInt", "init": "0int"},
+    {"name": "votes_granted", "variant": "VotesGranted", "type": "Set<int>", "value": "VIntSet", "init": "Set::<int>::empty()",
+     "accessor": "votes_g", "doc": "V1: the spec's `votes_granted`, frozen outside Candidate."},
+    {"name": "match_index", "variant": "MatchIndex", "type": "Map<u64, u64>", "value": "VU64Map", "init": "Map::<u64, u64>::empty()",
+     "accessor": "match_g", "doc": "V2: the spec's `match_index`, frozen outside Leader."},
+    {"name": "next_index", "variant": "NextIndex", "type": "Map<u64, u64>", "value": "VU64Map", "init": "Map::<u64, u64>::empty()",
+     "accessor": "next_g", "doc": "V3: the spec's `next_index`."},
+    {"name": "pending_reads", "variant": "PendingReads", "type": "Seq<LReadReq>", "value": "VReads", "init": "Seq::<LReadReq>::empty()",
+     "doc": "[A8] the leader's read queue"},
+    {"name": "served_ctxs", "variant": "ServedCtxs", "type": "Set<int>", "value": "VIntSet", "init": "Set::<int>::empty()",
+     "accessor": "served_g", "doc": "[A8] V4: the spec's `served_ctxs`: the read contexts answered at this leader term (raft-rs forgets them)."},
+    {"name": "config", "variant": "Config", "type": "Set<int>", "value": "VIntSet", "init": "Set::<int>::empty()",
+     "doc": "[A9] the applied configuration"},
+    {"name": "outgoing", "variant": "Outgoing", "type": "Set<int>", "value": "VIntSet", "init": "Set::<int>::empty()",
+     "doc": "[A9-2] the outgoing half of a joint configuration"},
+    {"name": "conf_index", "variant": "ConfIndex", "type": "int", "value": "VInt", "init": "0int",
+     "accessor": "conf_g", "doc": "[A9] V5: the spec's `conf_index`: the log index of the applied configuration (0 until the first change is applied; raft-rs keeps `pending_conf_index`, the leader's guard, not the applied one)."}
+  ],
+  "port": {
+    "name": "raft-rs",
+    "out": "src/ports/raftrs/ghost_fields_gen.rs",
+    "uses": [
+      "crate::protocol::Raft::types::*",
+      "crate::protocol::Raft::read_index::*",
+      "crate::protocol::Raft::ghost_log::{Entry as GEntry, LogField, LogValue, replay, log_inv, wf as log_wf, routed, seg_state, seg_sends, seg_trigger}",
+      "crate::ports::raftrs::coupling::{ghost_frame, seg_sends_to}",
+      "crate::ports::raftrs::raft::Raft",
+      "crate::ports::raftrs::storage::Storage"
+    ],
+    "impl_generics": "<T: Storage>",
+    "self_type": "Raft<T>",
+    "log": "self.log@@",
+    "log_field": "log@@",
+    "consts": "c@",
+    "log_inv_pre": "old(self).hlog_inv()",
+    "set_pre": "crate::ports::raftrs::coupling::can(old(self).log@.held(), true, LogField::{variant}, LogValue::{value}(v))",
+    "ghost_set_ensures": [
+      "self.hlog_inv()",
+      "log_wf(self.log@@)",
+      "seg_state(self.log@@) == seg_state(old(self).log@@)",
+      "seg_sends(self.log@@) == seg_sends(old(self).log@@)",
+      "seg_trigger(self.log@@) == seg_trigger(old(self).log@@)",
+      "old(self).wire_ok() ==> self.wire_ok()",
+      "routed(old(self).log@@) ==> routed(self.log@@)",
+      "forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d)",
+      "ghost_frame(old(self), self)"
+    ]
+  }
+}

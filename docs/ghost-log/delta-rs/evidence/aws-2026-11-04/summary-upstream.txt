@@ -1,0 +1,38 @@
+| Bench | Case | pin (ms) | fix (ms) | fork (ms) | fix / pin | fork / fix | n |
+|---|---|---:|---:|---:|---:|---:|---:|
+| merge | delete_only_filesMatchedFraction_0.05_rowsMatchedFraction_0.05 | 124.6 | 124.3 | 126.9 | 0.998 | 1.021 | 3 |
+| merge | multiple_insert_only_filesMatchedFraction_0.05_rowsNotMatchedFraction_0.05 | 85.5 | 85.5 | 85.5 | 1.000 | 1.000 | 3 |
+| merge | multiple_insert_only_filesMatchedFraction_0.05_rowsNotMatchedFraction_0.5 | 131.2 | 133.5 | 132.6 | 1.018 | 0.993 | 3 |
+| merge | multiple_insert_only_filesMatchedFraction_0.05_rowsNotMatchedFraction_1.0 | 165.9 | 168.4 | 164.9 | 1.015 | 0.979 | 3 |
+| merge | noop_heavy_upsert_filesMatchedFraction_1.0_rowsMatchedNoopFraction_1.0_rowsNotMatchedFraction_0.05 | 126.1 | 126.2 | 125.9 | 1.001 | 0.998 | 3 |
+| merge | single_insert_only_filesMatchedFraction_0.05_rowsNotMatchedFraction_0.05 | 79.2 | 80.0 | 78.3 | 1.011 | 0.978 | 3 |
+| merge | single_insert_only_filesMatchedFraction_0.05_rowsNotMatchedFraction_0.5 | 105.8 | 106.6 | 105.4 | 1.008 | 0.989 | 3 |
+| merge | single_insert_only_filesMatchedFraction_0.05_rowsNotMatchedFraction_1.0 | 118.8 | 122.1 | 119.3 | 1.028 | 0.977 | 3 |
+| merge | upsert_filesMatchedFraction_0.05_rowsMatchedFraction_0.01_rowsNotMatchedFraction_0.1 | 136.3 | 137.4 | 135.6 | 1.008 | 0.987 | 3 |
+| merge | upsert_filesMatchedFraction_0.05_rowsMatchedFraction_0.0_rowsNotMatchedFraction_0.1 | 87.7 | 87.3 | 87.2 | 0.996 | 0.999 | 3 |
+| merge | upsert_filesMatchedFraction_0.05_rowsMatchedFraction_0.1_rowsNotMatchedFraction_0.0 | 134.9 | 134.0 | 134.7 | 0.993 | 1.005 | 3 |
+| merge | upsert_filesMatchedFraction_0.05_rowsMatchedFraction_0.1_rowsNotMatchedFraction_0.1 | 137.7 | 139.4 | 137.6 | 1.012 | 0.987 | 3 |
+| merge | upsert_filesMatchedFraction_0.05_rowsMatchedFraction_0.5_rowsNotMatchedFraction_0.001 | 149.7 | 148.1 | 146.8 | 0.989 | 0.991 | 3 |
+| merge | upsert_filesMatchedFraction_0.05_rowsMatchedFraction_0.99_rowsNotMatchedFraction_0.001 | 149.6 | 148.4 | 149.2 | 0.992 | 1.005 | 3 |
+| merge | upsert_filesMatchedFraction_0.05_rowsMatchedFraction_1.0_rowsNotMatchedFraction_0.001 | 145.4 | 142.9 | 142.5 | 0.983 | 0.997 | 3 |
+| merge | upsert_filesMatchedFraction_0.5_rowsMatchedFraction_0.01_rowsNotMatchedFraction_0.001 | 134.1 | 132.1 | 131.1 | 0.985 | 0.992 | 3 |
+| merge | upsert_filesMatchedFraction_1.0_rowsMatchedFraction_0.01_rowsNotMatchedFraction_0.001 | 133.3 | 132.7 | 131.3 | 0.995 | 0.989 | 3 |
+| write | rbw/10M/part32/few-large | 427.7 | 413.5 | 412.7 | 0.967 | 0.998 | 3 |
+| write | rbw/10M/part32/many-small | 626.7 | 624.2 | 600.9 | 0.996 | 0.963 | 3 |
+| write | rbw/10M/unpart/few-large | 290.9 | 288.9 | 281.1 | 0.993 | 0.973 | 3 |
+| write | rbw/10M/unpart/many-small | 314.6 | 321.8 | 320.5 | 1.023 | 0.996 | 3 |
+| write | rbw/1M/part32/few-large | 38.7 | 39.8 | 39.0 | 1.030 | 0.979 | 3 |
+| write | rbw/1M/part32/many-small | 64.4 | 63.9 | 63.2 | 0.992 | 0.990 | 3 |
+| write | rbw/1M/unpart/few-large | 32.8 | 31.6 | 31.8 | 0.966 | 1.004 | 3 |
+| write | rbw/1M/unpart/many-small | 34.1 | 32.4 | 33.6 | 0.949 | 1.037 | 3 |
+| write | write/10M/part32/few-large | 152.6 | 162.5 | 150.7 | 1.065 | 0.927 | 3 |
+| write | write/10M/part32/many-small | 158.9 | 157.8 | 157.0 | 0.993 | 0.995 | 3 |
+| write | write/10M/unpart/few-large | 341.3 | 355.6 | 336.5 | 1.042 | 0.946 | 3 |
+| write | write/10M/unpart/many-small | 344.5 | 338.0 | 344.9 | 0.981 | 1.020 | 3 |
+| write | write/1M/part32/few-large | 20.0 | 21.3 | 19.8 | 1.064 | 0.932 | 3 |
+| write | write/1M/part32/many-small | 21.1 | 22.0 | 20.7 | 1.043 | 0.943 | 3 |
+| write | write/1M/unpart/few-large | 38.2 | 40.6 | 39.6 | 1.061 | 0.975 | 3 |
+| write | write/1M/unpart/many-small | 38.6 | 38.6 | 39.0 | 1.001 | 1.009 | 3 |
+
+merge: 17 cases; geometric mean fix/pin 1.002, fork/fix 0.993; fork/fix range 0.977-1.021
+write: 16 cases; geometric mean fix/pin 1.010, fork/fix 0.980; fork/fix range 0.927-1.037

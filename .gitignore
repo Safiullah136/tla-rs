@@ -34,6 +34,55 @@ docs/osdi26_poster_briefing.md
 __pycache__/
 *.pyc
 
+# raft-rs reference checkout (pinned by third_party/raft-rs.lock; fetch with scripts/fetch_raftrs.sh)
+third_party/raft-rs/
+scripts/bench/raftrs/out/
+scripts/bench/raftrs/origbench/target/
+scripts/bench/raftrs/origbench/Cargo.lock
+ci-local/
+
+# Timely reference checkout (pinned by third_party/timely.lock; fetch with scripts/fetch_timely.sh)
+third_party/timely/
+
+# openraft reference checkout and the quorum-set crate source (pinned by third_party/openraft.lock;
+# fetch with scripts/fetch_openraft.sh)
+third_party/openraft/
+third_party/quorum-set/
+third_party/validit/
+third_party/display-more/
+
+# Overleaf repo of the REFLEX paper (its own git; never tracked here)
+Reflex/
+scripts/bench/timely/out/
+scripts/bench/timely/origbench/target/
+scripts/bench/timely/origbench/Cargo.lock
+scripts/bench/timely/origbench-vecsmall/target/
+scripts/bench/timely/origbench-vecsmall/Cargo.lock
+scripts/bench/timely/origbench/target-1971/
+
+# smoltcp reference checkout (pinned by third_party/smoltcp.lock; fetch with scripts/fetch_smoltcp.sh)
+third_party/smoltcp/
+
+# quinn reference checkout (pinned by third_party/quinn.lock; fetch with scripts/fetch_quinn.sh)
+third_party/quinn/
+
+# Pinned libp2p source and DHT-proof executable artifacts.
+third_party/rust-libp2p/
+third_party/rust-libp2p-corrected/
+scripts/bench/libp2p-kad/out/
+!scripts/bench/libp2p-kad/integration/Cargo.lock
+
+# TiKV reference checkout (pinned by third_party/tikv.lock; fetch with scripts/fetch_tikv.sh)
+third_party/tikv/
+scripts/bench/tikv/out/
+# delta-rs reference checkout (pinned by third_party/delta-rs.lock; fetch with scripts/fetch_deltars.sh)
+third_party/delta-rs/
+
+# quinn witnesses and builds (trees, cargo home, targets)
+scripts/bench/quinn/out/
+# Qdrant reference checkout (pinned by third_party/qdrant.lock; fetch with scripts/fetch_qdrant.sh)
+third_party/qdrant/
+
 # Native benchmark identities and logs are generated; retain compact evidence only.
 *.private.txt
 reports/benchmarks/lion-runtime/**/*
@@ -42,3 +91,6 @@ reports/benchmarks/lion-runtime/**/*
 !reports/benchmarks/lion-runtime/**/evidence.json
 !reports/benchmarks/lion-runtime/**/metadata.json
 !reports/benchmarks/lion-runtime/native-identity-clone-confirm/profile-steady-leader.log
+
+# PQSee reference checkout (scripts/fetch_pqsee.sh)
+third_party/pqsee/

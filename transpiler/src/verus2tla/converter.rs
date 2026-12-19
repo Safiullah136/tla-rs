@@ -1153,6 +1153,13 @@ mod tests {
     use super::*;
     use crate::ast::{Generics, VariableMode};
 
+    /// This test process's own temporary directory (fixed file names under the shared one collide across runs).
+    fn test_tmp() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("tla_rs_unit_{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("temp dir must be creatable");
+        d
+    }
+
     fn make_simple_func(name: &str, body: VerusExpr) -> SpecFunction {
         SpecFunction {
             name: name.to_string(),
@@ -1443,7 +1450,7 @@ verus! {
 "#;
 
         // Write to temporary file
-        let temp_dir = std::env::temp_dir();
+        let temp_dir = test_tmp();
         let temp_file = temp_dir.join("test_verus_types.rs");
         let mut file = std::fs::File::create(&temp_file).unwrap();
         file.write_all(source.as_bytes()).unwrap();
@@ -1540,7 +1547,7 @@ verus! {
         use std::io::Write;
 
         // Create a temp file with a lowercase name
-        let temp_dir = std::env::temp_dir();
+        let temp_dir = test_tmp();
         let temp_file = temp_dir.join("my_protocol.rs");
         let source = r#"
 use vstd::prelude::*;
@@ -1575,7 +1582,7 @@ verus! {
         use std::io::Write;
 
         // Create a temp file with already-capitalized name
-        let temp_dir = std::env::temp_dir();
+        let temp_dir = test_tmp();
         let temp_file = temp_dir.join("Protocol.rs");
         let source = r#"
 use vstd::prelude::*;

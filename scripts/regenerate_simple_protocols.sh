@@ -76,8 +76,13 @@ for entry in "${PROTOCOLS[@]}"; do
     echo "  Generating ${MODULE}_gen.rs..."
     annot_args=()
     [ -f "$SPEC_DIR/${MODULE}.automan" ] && annot_args=(--annotations "$SPEC_DIR/${MODULE}.automan")
+    # A protocol whose spec is split across sibling files lists the rest as
+    # extra inputs (Raft: raft.rs + raft_composite.rs, since the 2026-09 split).
+    extra_args=()
+    [ -f "$SPEC_DIR/${MODULE}_composite.rs" ] && extra_args=(--extra-input "$SPEC_DIR/${MODULE}_composite.rs")
     $TRANSPILER \
         --input "$SPEC_DIR/${MODULE}.rs" \
+        "${extra_args[@]}" \
         "${annot_args[@]}" \
         --config "$SPEC_DIR/${MODULE}_transpile.toml" \
         --output "$OUT_DIR/${MODULE}_gen.rs" || {

@@ -22,7 +22,7 @@ Baseline: 2201 verified functions, 0 errors, with `--no-cheating`.
 | ZooKeeper_LowLevel | zookeeper | 2/9 | 0/0 | 4 |
 | MongoDB | mongodb | 1/1 | 0/0 | 0 |
 
-[Verification log](verification.log), [per-goal results and source hashes](results.json), [proof scope and correspondence](../../docs/tlaps-bench-manual.md).
+[Verification log](verification.log), [per-goal results and source hashes](results.json), [proof scope and correspondence](../../docs/dev/tlaps-bench-manual.md).
 
 The etcd `LeaderCompleteness` and `MoreUpToDate` counterexamples are checked in Verus and replayed against the unchanged pinned TLA+ source. [Leader completeness evidence](etcd_counterexample/results.json), [up-to-date log evidence](etcd_uptodate_counterexample/results.json).
 

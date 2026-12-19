@@ -1,0 +1,32 @@
+# failure-log #16 and #17 (K3-6, 2026-10-06): behaviour.rs Behaviour::put_record_to, the start (StartQuery(Put, Some(targets)))
+# guard asserted conjunct by conjunct after add_fixed. The required count 1 <= q holds. Line 2077, q <= |targets| (the
+# quorum over the distinct targets), fails; the same assertion repeated under ps.no_duplicates() (the destinations
+# distinct, with lemma_targets_len) closes (no error reported for it). Line 2082, query_record_source(v1, rv) (the
+# record is the stored one or one a query found), fails. The rest of the start (StartQuery's update, the query view)
+# verifies. Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour
+#   --verify-function Behaviour::put_record_to --triggers-mode selective --multiple-errors 20 (unrelated warnings removed)
+#   |             assert(acks_of(self.queries.pool()[id].spec_info()) =~= Set::<spec::PeerId>::empty());
+#   |             // the start's guard, conjunct by conjunct
+#   |             assert(quorum.get() >= 1);
+#   |             assert(quorum.get() <= if targets.len() >= 1 { targets.len() } else { 1 }); // quorum over distinct targets
+#   |             if ps.no_duplicates() {
+#   |                 lemma_targets_len(ps);
+#   |                 assert(quorum.get() <= if targets.len() >= 1 { targets.len() } else { 1 }); // the same, distinct peers given
+#   |             }
+#   |             assert(snode::query_record_source(v1, rv)); // the record's source
+#   |         }
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:2077:20
+     |
+2077 |             assert(quorum.get() <= if targets.len() >= 1 { targets.len() } else { 1 }); // quorum over distinct targets
+     |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:2082:20
+     |
+2082 |             assert(snode::query_record_source(v1, rv)); // the record's source
+     |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 151 warnings emitted
+

@@ -1259,6 +1259,8 @@ impl<'a> ExprTranslator<'a> {
                         || name == "drop_first"
                         || name == "drop_last"
                         || name == "SubSeq"
+                        || name == "\\o"
+                        || name == "\\circ"
             ),
             TlaExpr::IfThenElse {
                 then_expr,
@@ -1949,8 +1951,12 @@ impl<'a> ExprTranslator<'a> {
                 format!("{}.pow({})", left_str, right_str)
             }
             TlaBinOp::DotDot => {
-                // Range: a..b in TLA+ (inclusive) → Set::new(|x| a <= x <= b)
-                format!("Set::new(|x: int| {} <= x && x <= {})", left_str, right_str)
+                // Range: a..b in TLA+ (inclusive) → the finite set [a, b + 1).
+                // `Set::new(|x| ..)` no longer returns a `Set` in current vstd (#32).
+                format!(
+                    "vstd::set_lib::set_int_range({}, ({}) + 1)",
+                    left_str, right_str
+                )
             }
 
             // Comparison
@@ -2009,6 +2015,13 @@ impl<'a> ExprTranslator<'a> {
             TlaUnaryOp::Union => {
                 // UNION S = flatten/union of sets of sets
                 format!("{}.flatten()", operand_str)
+            }
+            TlaUnaryOp::Domain if self.expr_is_declared_seq(operand) => {
+                // DOMAIN s = 1..Len(s) for a sequence (#32)
+                format!(
+                    "vstd::set_lib::set_int_range(1, ({}.len() as int) + 1)",
+                    operand_str
+                )
             }
             TlaUnaryOp::Domain => {
                 // DOMAIN f = domain of function/map
@@ -2077,8 +2090,80 @@ impl<'a> ExprTranslator<'a> {
             }
         }
         let func_str = self.coerce_untyped_arbitrary_seq_int(&func_str);
+        if self.expr_is_declared_seq(func) {
+            // TLA+ sequences are 1-indexed and Verus `Seq` is 0-indexed (#32). The
+            // shift is decided from the indexed expression's type, never from its
+            // spelling: an index into a map is a key and must stay as written.
+            return format!("{}[{}]", func_str, self.translate_seq_index(arg));
+        }
         let arg_str = self.translate(arg);
         format!("{}[{}]", func_str, arg_str)
+    }
+
+    /// Whether `expr` is known, from an annotation or from inference, to be a
+    /// sequence. Unknown is `false`: nothing is shifted on a guess.
+    fn expr_is_declared_seq(&self, expr: &TlaExpr) -> bool {
+        self.expr_type_hint(expr)
+            .is_some_and(Self::type_hint_is_seq)
+    }
+
+    /// A TLA+ (1-based) sequence position as a Verus (0-based) one. A literal is
+    /// folded so the common case reads naturally (`s[1]` becomes `s[0]`).
+    fn translate_seq_index(&self, index: &TlaExpr) -> String {
+        if let TlaExpr::Number(TlaNumber::Decimal(n)) = index {
+            if let Ok(v) = n.parse::<i128>() {
+                return (v - 1).to_string();
+            }
+        }
+        format!("({} - 1)", self.translate(index))
+    }
+
+    /// `[i \in 1..n |-> e]` as a Verus `Seq` of length `n`, or `None` when the
+    /// expression is not a function over `1..n` (looking through `IF` branches,
+    /// where one sequence-building branch is enough to commit to a sequence).
+    ///
+    /// Used where the result is declared to be a sequence. The binder keeps its
+    /// 1-based meaning inside the body, so the body is translated unchanged.
+    pub(crate) fn translate_as_seq(&self, expr: &TlaExpr) -> Option<String> {
+        match expr {
+            TlaExpr::FnConstruct { var, domain, body } => {
+                let TlaExpr::BinOp {
+                    op: TlaBinOp::DotDot,
+                    left,
+                    right,
+                } = domain.as_ref()
+                else {
+                    return None;
+                };
+                if !matches!(left.as_ref(), TlaExpr::Number(TlaNumber::Decimal(n)) if n == "1") {
+                    return None;
+                }
+                let len = self.translate(right);
+                let body = self.translate(body);
+                Some(format!(
+                    "Seq::new(({}) as nat, |{}_0: int| {{ let {} = {}_0 + 1; {} }})",
+                    len, var, var, var, body
+                ))
+            }
+            TlaExpr::IfThenElse {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let then_seq = self.translate_as_seq(then_expr);
+                let else_seq = self.translate_as_seq(else_expr);
+                if then_seq.is_none() && else_seq.is_none() {
+                    return None;
+                }
+                Some(format!(
+                    "if {} {{ {} }} else {{ {} }}",
+                    self.translate(cond),
+                    then_seq.unwrap_or_else(|| self.translate(then_expr)),
+                    else_seq.unwrap_or_else(|| self.translate(else_expr))
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn translate_fn_except(
@@ -2105,8 +2190,18 @@ impl<'a> ExprTranslator<'a> {
             }
 
             // Build the path
-            for path_elem in &update.path {
+            for (depth, path_elem) in update.path.iter().enumerate() {
                 match path_elem {
+                    // `[s EXCEPT ![i] = v]` on a sequence replaces position `i`
+                    // (1-based), which is `update(i - 1, v)` on a Verus `Seq` (#32).
+                    TlaExceptPath::Index(idx) if depth == 0 && self.expr_is_declared_seq(func) => {
+                        result = format!(
+                            "{}.update({}, {})",
+                            result,
+                            self.translate_seq_index(idx),
+                            value_str
+                        );
+                    }
                     TlaExceptPath::Index(idx) => {
                         let idx_str = self.translate(idx);
                         result = format!("{}.insert({}, {})", result, idx_str, value_str);
@@ -2552,6 +2647,12 @@ impl<'a> ExprTranslator<'a> {
         // Check for standard library functions
         match op_str.as_str() {
             // Sequence operations (T5.3)
+            // `s \o t` (also written `s \circ t`) is sequence concatenation: `s + t` on
+            // Verus `Seq`. It does not depend on the index base, so it is the same for
+            // empty operands.
+            "\\o" | "\\circ" if args.len() == 2 => {
+                format!("({} + {})", arg_strs[0], arg_strs[1])
+            }
             "Append" if args.len() == 2 => {
                 let seq = self.coerce_untyped_arbitrary_seq_int(&arg_strs[0]);
                 let mut elem = arg_strs[1].clone();
@@ -3717,7 +3818,7 @@ impl ModuleTranslator {
             TlaExpr::OpApply { op, .. } => match op.as_ref() {
                 TlaExpr::Ident(name) => match name.as_str() {
                     "SubSeq" | "Append" | "Tail" | "drop_first" | "drop_last" | "skip"
-                    | "update" => Some(RecordFieldHint::SeqInt),
+                    | "update" | "\\o" | "\\circ" => Some(RecordFieldHint::SeqInt),
                     "DOMAIN" | "SetUnion" | "SetIntersect" | "SetMinus" => {
                         Some(RecordFieldHint::SetInt)
                     }
@@ -5369,7 +5470,29 @@ impl ModuleTranslator {
 
         // Determine return type
         let mut return_type = self.get_operator_return_type(&op.name);
-        if module.variables.is_empty() {
+        // A declared sequence whose body is a function over `1..n` is emitted as a
+        // `Seq` (#32); any other function body under a `Seq` declaration still falls
+        // back to a map below, and says so.
+        let declared_seq = ExprTranslator::type_hint_is_seq(&return_type);
+        let body_builds_seq = declared_seq && Self::expr_builds_seq_over_one_to_n(&op.body);
+        if declared_seq && !body_builds_seq && Self::expr_has_fn_construct_result(&op.body) {
+            eprintln!(
+                "warning: operator `{}` is declared to return a sequence, but its body is a \
+                 function over a domain that is not `1..n`; it is emitted as a map",
+                op.name
+            );
+        }
+        // `[s EXCEPT ![i] = v]` on a parameter that is a sequence is a sequence too.
+        let body_updates_seq = declared_seq
+            && matches!(
+                &op.body,
+                TlaExpr::FnExcept { func, .. }
+                    if matches!(func.as_ref(), TlaExpr::Ident(name)
+                        if identifier_type_hints
+                            .get(name)
+                            .is_some_and(|hint| ExprTranslator::type_hint_is_seq(hint)))
+            );
+        if module.variables.is_empty() && !body_builds_seq && !body_updates_seq {
             if let Some(inferred_return_ty) =
                 Self::infer_generated_d1_return_type_from_expr(&op.body, &identifier_type_hints)
             {
@@ -5414,12 +5537,52 @@ impl ModuleTranslator {
         // Apply operator-specific renames (e.g., c → c_consts for constants param aliasing)
         function_expr_config.rename_map.extend(operator_rename_map);
         let function_expr_translator = ExprTranslator::new(&function_expr_config);
-        let body = function_expr_translator.translate(&op.body);
+        let body = body_builds_seq
+            .then(|| function_expr_translator.translate_as_seq(&op.body))
+            .flatten()
+            .unwrap_or_else(|| function_expr_translator.translate(&op.body));
         output.push_str(&format!("    {}\n", body));
 
         output.push_str("}\n");
 
         output
+    }
+
+    /// The expression's result is `[i \in 1..n |-> e]`, possibly under `IF`.
+    /// Mirrors `ExprTranslator::translate_as_seq`.
+    fn expr_builds_seq_over_one_to_n(expr: &TlaExpr) -> bool {
+        match expr {
+            TlaExpr::FnConstruct { domain, .. } => matches!(
+                domain.as_ref(),
+                TlaExpr::BinOp { op: TlaBinOp::DotDot, left, .. }
+                    if matches!(left.as_ref(), TlaExpr::Number(TlaNumber::Decimal(n)) if n == "1")
+            ),
+            TlaExpr::IfThenElse {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                Self::expr_builds_seq_over_one_to_n(then_expr)
+                    || Self::expr_builds_seq_over_one_to_n(else_expr)
+            }
+            _ => false,
+        }
+    }
+
+    /// The expression's result is some function constructor, possibly under `IF`.
+    fn expr_has_fn_construct_result(expr: &TlaExpr) -> bool {
+        match expr {
+            TlaExpr::FnConstruct { .. } => true,
+            TlaExpr::IfThenElse {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                Self::expr_has_fn_construct_result(then_expr)
+                    || Self::expr_has_fn_construct_result(else_expr)
+            }
+            _ => false,
+        }
     }
 
     fn generated_d1_recursive_decreases_expr(
@@ -6470,6 +6633,11 @@ impl ModuleTranslator {
                         _ => {}
                     }
                 }
+                // Both operands of sequence concatenation are sequences.
+                if matches!(op_name, Some("\\o" | "\\circ")) && args.iter().any(is_target_ident) {
+                    evidence.seq_len = true;
+                    evidence.seq_index_like = true;
+                }
                 evidence
             }
             TlaExpr::FnApply { func, arg } => {
@@ -6708,7 +6876,7 @@ impl ModuleTranslator {
             TlaExpr::OpApply { op, .. } => match op.as_ref() {
                 TlaExpr::Ident(name) => match name.as_str() {
                     "SubSeq" | "Append" | "Tail" | "drop_first" | "drop_last" | "skip"
-                    | "update" => Some("Seq<int>".to_string()),
+                    | "update" | "\\o" | "\\circ" => Some("Seq<int>".to_string()),
                     "DOMAIN" | "SetUnion" | "SetIntersect" | "SetMinus" => {
                         Some("Set<int>".to_string())
                     }
@@ -7711,6 +7879,15 @@ mod tests {
             args: vec![TlaExpr::ident("s"), TlaExpr::ident("x")],
         };
         assert_eq!(translator.translate(&expr), "s.push(x)");
+
+        // s \o t → (s + t)  (issue #26)
+        for op in ["\\o", "\\circ"] {
+            let expr = TlaExpr::OpApply {
+                op: Box::new(TlaExpr::ident(op)),
+                args: vec![TlaExpr::ident("s"), TlaExpr::ident("t")],
+            };
+            assert_eq!(translator.translate(&expr), "(s + t)");
+        }
 
         // update(s, i, x) → s.update(i, x)
         let expr = TlaExpr::OpApply {
@@ -10070,6 +10247,124 @@ mod tests {
         assert!(
             output.contains("pub open spec fn LConcatSelf(s: int) -> Seq<int>"),
             "Expected Seq<int> return type for recursive sequence-concat expression, got:\n{}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_sequence_concat_operator_translates_to_seq_plus() {
+        // Issue #26: `\o` reached the generated Verus verbatim and the output did not parse.
+        let source = r"
+            ---- MODULE Test ----
+            EXTENDS Naturals, Sequences
+            Join(s, t) == s \o t
+            Three(a, b, c) == a \o b \circ c
+            ====
+        ";
+        let module = parse_module(source).unwrap();
+        let output = translate_module_with_types(&module);
+
+        assert!(
+            output.contains("pub open spec fn LJoin(s: Seq<int>, t: Seq<int>) -> Seq<int>"),
+            "Expected sequence operands and result for `\\o`, got:\n{}",
+            output
+        );
+        assert!(output.contains("(s + t)"), "got:\n{}", output);
+        assert!(output.contains("((a + b) + c)"), "got:\n{}", output);
+        assert!(
+            !output.contains("\\o"),
+            "`\\o` must not reach the output:\n{}",
+            output
+        );
+    }
+
+    /// Translate with a `.tla-types` annotation file, the way `translate-tla --types` does.
+    fn translate_with_annotations(source: &str, types: &str) -> String {
+        let module = parse_module(source).unwrap();
+        let annotations = crate::tla::types::TypeAnnotations::parse(types).unwrap();
+        let mut inference = TypeInference::new();
+        let mut env = inference.infer_types(&module);
+        for (name, ty) in &annotations.operators {
+            env.operators.insert(name.clone(), ty.clone());
+        }
+        let mut translator = ModuleTranslator::new().with_types(env);
+        translator.translate(&module)
+    }
+
+    const SEQ_INDEX_TYPES: &str = "[operators]
+Join: (Seq(Int), Seq(Int)) -> Seq(Int)
+First: (Seq(Int)) -> Int
+At: (Seq(Int), Int) -> Int
+Put: (Seq(Int), Int, Int) -> Seq(Int)
+Dom: (Seq(Int)) -> Set(Int)
+Look: (Map(Int, Int), Int) -> Int
+Sq: (Int) -> Seq(Int)
+Shifted: (Seq(Int)) -> Seq(Int)
+";
+
+    #[test]
+    fn test_sequence_index_is_shifted_to_zero_based() {
+        // Issue #32: TLA+ sequences are 1-indexed, Verus `Seq` is 0-indexed.
+        let source = r"
+            ---- MODULE Test ----
+            EXTENDS Naturals, Sequences
+            First(s) == s[1]
+            At(s, i) == s[i]
+            Put(s, i, v) == [s EXCEPT ![i] = v]
+            Dom(s) == DOMAIN s
+            Look(m, k) == m[k]
+            ====
+        ";
+        let output = translate_with_annotations(source, SEQ_INDEX_TYPES);
+
+        assert!(output.contains("s[0]"), "literal index folded:\n{}", output);
+        assert!(output.contains("s[(i - 1)]"), "got:\n{}", output);
+        assert!(
+            output.contains("pub open spec fn LPut(s: Seq<int>, i: int, v: int) -> Seq<int>"),
+            "EXCEPT on a sequence stays a sequence:\n{}",
+            output
+        );
+        assert!(output.contains("s.update((i - 1), v)"), "got:\n{}", output);
+        assert!(
+            output.contains("vstd::set_lib::set_int_range(1, (s.len() as int) + 1)"),
+            "DOMAIN of a sequence is 1..Len(s):\n{}",
+            output
+        );
+        // A map key is not an index and must not move.
+        assert!(output.contains("m[k]"), "got:\n{}", output);
+        assert!(!output.contains("m[(k - 1)]"), "got:\n{}", output);
+    }
+
+    #[test]
+    fn test_function_over_one_to_n_declared_seq_becomes_seq() {
+        // Issue #32: the declared `Seq` result used to be replaced by `Map<int, int>`.
+        let source = r"
+            ---- MODULE Test ----
+            EXTENDS Naturals, Sequences
+            Join(s, t) == [i \in 1..(Len(s) + Len(t)) |-> IF i <= Len(s) THEN s[i] ELSE t[i - Len(s)]]
+            Sq(n) == [i \in 1..n |-> i * i]
+            Shifted(s) == [i \in 0..Len(s) |-> i]
+            ====
+        ";
+        let output = translate_with_annotations(source, SEQ_INDEX_TYPES);
+
+        assert!(
+            output.contains("pub open spec fn LJoin(s: Seq<int>, t: Seq<int>) -> Seq<int>"),
+            "got:\n{}",
+            output
+        );
+        assert!(output.contains("Seq::new("), "got:\n{}", output);
+        assert!(output.contains("let i = i_0 + 1;"), "got:\n{}", output);
+        assert!(output.contains("s[(i - 1)]"), "got:\n{}", output);
+        assert!(
+            output.contains("pub open spec fn LSq(n: int) -> Seq<int>"),
+            "got:\n{}",
+            output
+        );
+        // A domain that does not start at 1 is not a sequence: it stays a map.
+        assert!(
+            output.contains("pub open spec fn LShifted(s: Seq<int>) -> Map<int, int>"),
+            "got:\n{}",
             output
         );
     }

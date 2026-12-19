@@ -188,13 +188,48 @@ impl Transpiler {
         self.transpile_file_inner(spec_path, annotation_path)
     }
 
+    /// Transpile several spec files as one module: the sources are concatenated
+    /// in order (a protocol whose spec is split across sibling files, e.g. Raft's
+    /// raft.rs + raft_composite.rs). The first path names the module for
+    /// diagnostics and inline-type parsing.
+    pub fn transpile_files_auto_with_report(
+        &self,
+        spec_paths: &[&Path],
+        annotation_path: Option<&Path>,
+    ) -> TranspileResult<(String, Vec<SkippedFunction>)> {
+        let first = spec_paths
+            .first()
+            .ok_or_else(|| TranspileError::Annotation {
+                message: "no spec files given".to_string(),
+                span: None,
+            })?;
+        let mut spec_source = String::new();
+        for path in spec_paths {
+            spec_source.push_str(&std::fs::read_to_string(path)?);
+            spec_source.push('\n');
+        }
+        self.transpile_source_auto_inner(first, spec_source, annotation_path)
+    }
+
     fn transpile_file_inner(
         &self,
         spec_path: &Path,
         annotation_path: Option<&Path>,
     ) -> TranspileResult<(String, Vec<SkippedFunction>)> {
-        // Parse spec file, capturing inline directives (Phase 55.1).
         let spec_source = std::fs::read_to_string(spec_path)?;
+        self.transpile_source_auto_inner(spec_path, spec_source, annotation_path)
+    }
+
+    /// The single-module pipeline over an already-read source (Phase 55.1
+    /// inline directives + optional sidecar). `spec_path` is used for
+    /// diagnostics and inline-type parsing only.
+    fn transpile_source_auto_inner(
+        &self,
+        spec_path: &Path,
+        spec_source: String,
+        annotation_path: Option<&Path>,
+    ) -> TranspileResult<(String, Vec<SkippedFunction>)> {
+        // Parse spec file, capturing inline directives (Phase 55.1).
         let spec_parser =
             VerusParser::new(spec_source).with_file_path(spec_path.display().to_string());
         let parsed = spec_parser.parse_spec_functions_annotated()?;
@@ -1890,7 +1925,16 @@ impl Transpiler {
             output.push_str("            COperationNumberIsValid(i) && m2@[i].valid()\n");
             output.push_str("        by {\n");
             output.push_str("            if i == k { assert(m2@[i] == v); }\n");
-            output.push_str("            else { assert(old_m@.contains_key(i)); assert(m2@[i] == old_m@[i]); }\n");
+            // Instantiate old_m's validity at i explicitly. The validity
+            // predicate's quantifier is triggered by `COperationNumberIsValid(i)`,
+            // so assert that on its own first: inside a conjunction rolling
+            // Verus 0.2026.12.03 never fires the quantifier.
+            output.push_str("            else {\n");
+            output.push_str("                assert(old_m@.contains_key(i));\n");
+            output.push_str("                assert(COperationNumberIsValid(i));\n");
+            output.push_str("                assert(old_m@[i].valid());\n");
+            output.push_str("                assert(m2@[i] == old_m@[i]);\n");
+            output.push_str("            }\n");
             output.push_str("        }\n");
             output.push_str(&format!("        assert({}_is_valid(m2));\n", prefix));
             output.push_str("    }\n");
@@ -1958,10 +2002,14 @@ impl Transpiler {
             output.push_str("        assert forall |i: COperationNumber| #![auto] m2@.contains_key(i) implies\n");
             output.push_str("            COperationNumberIsValid(i) && m2@[i].valid()\n");
             output.push_str("        by {\n");
-            output.push_str(
-                "            assert(old_m@.contains_key(i)); assert(m2@[i] == old_m@[i]);\n",
-            );
+            // As in the insert lemma: instantiate old_m's validity at i
+            // explicitly and state the postcondition outright.
+            output.push_str("            assert(old_m@.contains_key(i));\n");
+            output.push_str("            assert(COperationNumberIsValid(i));\n");
+            output.push_str("            assert(old_m@[i].valid());\n");
+            output.push_str("            assert(m2@[i] == old_m@[i]);\n");
             output.push_str("        }\n");
+            output.push_str(&format!("        assert({}_is_valid(m2));\n", prefix));
             output.push_str("    }\n");
             output.push_str("}\n\n");
 

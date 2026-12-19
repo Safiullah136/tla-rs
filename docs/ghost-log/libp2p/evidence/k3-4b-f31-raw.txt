@@ -1,0 +1,12 @@
+# failure-log #31: lemma_response with KG2's outcome clause restated (a lookup's request need not be pending) and the
+# outputs tied to the arm's events; the branch where the lookup no longer waits for the source
+# 2026-10-07, on 4f1b82cd + the part-3 edits, pinned Verus 0.2026.08.02.b677dd5
+# --verify-only-module ports::kad::behaviour --verify-function lemma_response --triggers-mode selective
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:6305:20
+6305 |             assert(!reports_output(p0, qid, body, record));
+     |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 156 warnings emitted
+

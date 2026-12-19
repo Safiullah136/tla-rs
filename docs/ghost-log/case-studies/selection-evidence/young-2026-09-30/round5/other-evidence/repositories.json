@@ -1,0 +1,145 @@
+{
+  "checked": "2026-09-30",
+  "repositories": {
+    "foca": {
+      "repository": "caio/foca",
+      "commit": "9b9963a28edbd412363b677d9958fe5846b82482",
+      "commit_date": "2026-08-02",
+      "crate": {
+        "downloads": 226880,
+        "recent_downloads": 63061,
+        "max_stable_version": "2.0.0"
+      },
+      "reverse_total": 8,
+      "reverse_names": [
+        "bayard",
+        "corro-types",
+        "eldegoss",
+        "klukai-types",
+        "klukai-agent",
+        "datum-cluster",
+        "murmer",
+        "zestors-distr"
+      ]
+    },
+    "iroh-gossip": {
+      "repository": "n0-computer/iroh-gossip",
+      "commit": "2885dd9f1120e46aca5acbcd7f212e4c64e278b9",
+      "commit_date": "2026-09-29",
+      "crate": {
+        "downloads": 746081,
+        "recent_downloads": 372930,
+        "max_stable_version": "0.101.0"
+      },
+      "reverse_total": 36,
+      "reverse_names": [
+        "iroh-cli",
+        "iroh-gossip-discovery",
+        "vendimint",
+        "iroh-lan",
+        "xaeroflux",
+        "caretta-framework",
+        "libmarathon",
+        "irohds-daemon",
+        "enlace",
+        "igc-net",
+        "iroh-gossip-rendezvous",
+        "donglora-bridge",
+        "agent-swarm",
+        "cantrip-vtt",
+        "ssp-client",
+        "triblespace-net",
+        "iroh-smol-kv",
+        "iroh-docs",
+        "iroh-auth",
+        "iroh-topic-tracker",
+        "distributed-topic-tracker",
+        "lait",
+        "tunnet-core",
+        "syncweb-core",
+        "guardian-db",
+        "chio-federation-transport-iroh",
+        "peersey",
+        "p2panda-net",
+        "mere-p2panda-net",
+        "mosaik",
+        "bevy_iroh",
+        "mcpmesh-node",
+        "irosh",
+        "asimov-protocol",
+        "gantz_collab",
+        "openrtc"
+      ]
+    },
+    "signaling": {
+      "repository": "webrtc-rs/signaling",
+      "commit": "cb04eac27b5cbf6fbe92b26de0915bcb6fed2f11",
+      "commit_date": "2026-09-04",
+      "crate": {
+        "downloads": 221,
+        "recent_downloads": 200,
+        "max_stable_version": "0.5.0"
+      },
+      "reverse_total": 1,
+      "reverse_names": [
+        "apprtc"
+      ]
+    },
+    "apprtc": {
+      "repository": "webrtc-rs/apprtc",
+      "commit": "f2ddece385e7e3944dd6ddf7d5017a7f9dc5a4e9",
+      "commit_date": "2026-09-19"
+    },
+    "chitchat": {
+      "repository": "quickwit-oss/chitchat",
+      "commit": "12b30deda0a1e447d21cd425f3dfa9cbd2b616fd",
+      "commit_date": "2026-08-14",
+      "crate": {
+        "downloads": 239609,
+        "recent_downloads": 104854,
+        "max_stable_version": "0.13.0"
+      },
+      "reverse_total": 16,
+      "reverse_names": [
+        "quickwit-cluster",
+        "quickwit-search",
+        "motel",
+        "pollen-membership",
+        "lvqr-cluster",
+        "lvqr-admin",
+        "zlayer-overlay",
+        "tael-server",
+        "exocortex-cluster",
+        "exocortex-server",
+        "hydracache-cluster-chitchat",
+        "hydracache-cluster-raft",
+        "laminar-core",
+        "sundog",
+        "engenho-revoada",
+        "tatara-engine"
+      ]
+    },
+    "pgdog": {
+      "repository": "pgdogdev/pgdog",
+      "commit": "57cf9d4caddb7c03e007382cad77aa06669e1220",
+      "commit_date": "2026-09-29"
+    },
+    "dlock": {
+      "repository": "kodebooth/dlock",
+      "commit": "f6f9c60ff516786f1b0b649740fe00fc5e109d2a",
+      "commit_date": "2025-12-29",
+      "crate": {
+        "downloads": 89,
+        "recent_downloads": 15,
+        "max_stable_version": "0.2.0"
+      },
+      "reverse_total": 0,
+      "reverse_names": []
+    },
+    "monorepo": {
+      "repository": "commonwarexyz/monorepo",
+      "commit": "4a7589497bf0efe697ddec479badb8d068e124db",
+      "commit_date": "2026-09-29"
+    }
+  }
+}

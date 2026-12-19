@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Figure 14 recovery counterexamples against the live Jetpack model.
-# See docs/jetpack-recovery-audit.md. A passing run proves the counterexamples;
+# See docs/dev/jetpack-recovery-audit.md. A passing run proves the counterexamples;
 # the model they extend is verified by scripts/verify_consensus_jetpack.sh.
 set -euo pipefail
 audit_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

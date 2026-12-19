@@ -1,0 +1,21 @@
+--- a/src/ports/timely/progress/subgraph.rs
++++ b/src/ports/timely/progress/subgraph.rs
+@@ -1045,7 +1045,6 @@
+         // into atomic actions that should be able to be safely executed in
+         // isolation, by a potentially clueless user (yours truly).
+ 
+-        self.accept_frontier();         // Accept supplied frontier changes.
+         self.harvest_inputs();          // Count records entering the scope.
+ 
+         // Receive post-exchange progress updates.
+@@ -1124,6 +1123,10 @@
+             }
+         }
+ 
++        let ghost s5 = *self;
++        self.accept_frontier();         // T-E3 (#360 re-injected): frontier accepted after the children ran.
++        proof { lemma_prefix_trans(s1.log@, s5.log@, self.log@); }
++
+         // Transmit produced progress updates.
+         let ghost s3 = *self;
+         self.send_progress();

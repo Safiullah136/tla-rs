@@ -6,6 +6,7 @@ use crate::implementation::Raft::helpers::*;
 use crate::implementation::Raft::membership_helpers::*;
 use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::types::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -16,35 +17,31 @@ use vstd::set_lib::*;
 
 verus! {
 
-pub struct CMembershipConfig {
-    pub servers: Vec<u64>,
+pub struct CLogEntry {
+    pub term: u64,
+    pub value: u64,
+    pub change: CConfChange,
 }
 
-impl CMembershipConfig {
-    pub open spec fn valid(&self) -> bool {
-        true
-    }
-}
-
-impl View for CMembershipConfig {
-    type V = LMembershipConfig;
-
-    open spec fn view(&self) -> LMembershipConfig {
-        LMembershipConfig {
-            servers: self.servers@.map(|i: int, x: u64| x as int),
+impl Clone for CLogEntry {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        self.valid() ==> res.valid(),
+        res.term == self.term,
+        res.value == self.value,
+    {
+        CLogEntry {
+            term: self.term,
+            value: self.value,
+            change: self.change.clone(),
         }
     }
 }
 
-pub struct CLogEntry {
-    pub term: u64,
-    pub value: u64,
-    pub payload: CLogValue,
-}
-
 impl CLogEntry {
     pub open spec fn valid(&self) -> bool {
-        &&& self.payload.valid()
+        &&& self.change.valid()
     }
 }
 
@@ -55,7 +52,59 @@ impl View for CLogEntry {
         LLogEntry {
             term: self.term as int,
             value: self.value as int,
-            payload: self.payload@,
+            change: self.change@,
+        }
+    }
+}
+
+pub struct CReadReq {
+    pub ctx: u64,
+    pub tag: u64,
+    pub read_index: u64,
+    pub has_origin: bool,
+    pub origin: u64,
+    pub acks: HashSet<u64>,
+}
+
+impl Clone for CReadReq {
+    fn clone(&self) -> (res: Self)
+    ensures
+        crate::common::collections::hash_wf::hash_set_ok(&self.acks) ==> res@ == self@,
+        self.valid() ==> res.valid(),
+        res.ctx == self.ctx,
+        res.tag == self.tag,
+        res.read_index == self.read_index,
+        res.has_origin == self.has_origin,
+        res.origin == self.origin,
+    {
+        CReadReq {
+            ctx: self.ctx,
+            tag: self.tag,
+            read_index: self.read_index,
+            has_origin: self.has_origin,
+            origin: self.origin,
+            acks: clone_hashset_u64(&self.acks),
+        }
+    }
+}
+
+impl CReadReq {
+    pub open spec fn valid(&self) -> bool {
+        &&& crate::common::collections::hash_wf::hash_set_ok(&self.acks)
+    }
+}
+
+impl View for CReadReq {
+    type V = LReadReq;
+
+    open spec fn view(&self) -> LReadReq {
+        LReadReq {
+            ctx: self.ctx as int,
+            tag: self.tag as int,
+            read_index: self.read_index as int,
+            has_origin: self.has_origin,
+            origin: self.origin as int,
+            acks: self.acks@.map(|x: u64| x as int),
         }
     }
 }
@@ -68,22 +117,27 @@ pub struct CState {
     pub log: Arc<Vec<CLogEntry>>,
     pub commit_index: u64,
     pub votes_granted: Arc<HashSet<u64>>,
-    pub election_membership_phase: Option<CMembershipPhase>,
     pub match_index: Arc<HashMap<u64, u64>>,
     pub next_index: Arc<HashMap<u64, u64>>,
+    pub config: Arc<HashSet<u64>>,
+    pub outgoing: Arc<HashSet<u64>>,
+    pub conf_index: u64,
+    pub pending_reads: Arc<Vec<CReadReq>>,
+    pub served_ctxs: Arc<HashSet<u64>>,
 }
 
 impl Clone for CState {
     #[verifier(external_body)]
     fn clone(&self) -> (res: Self)
     ensures
-        crate::common::collections::hash_wf::hash_set_ok(&*self.votes_granted) && crate::common::collections::hash_wf::hash_map_ok(&*self.match_index) && crate::common::collections::hash_wf::hash_map_ok(&*self.next_index) ==> res@ == self@,
+        crate::common::collections::hash_wf::hash_set_ok(&*self.votes_granted) && crate::common::collections::hash_wf::hash_map_ok(&*self.match_index) && crate::common::collections::hash_wf::hash_map_ok(&*self.next_index) && crate::common::collections::hash_wf::hash_set_ok(&*self.config) && crate::common::collections::hash_wf::hash_set_ok(&*self.outgoing) && crate::common::collections::hash_wf::hash_set_ok(&*self.served_ctxs) ==> res@ == self@,
         self.valid() ==> res.valid(),
         res.current_term == self.current_term,
         res.role == self.role,
         res.has_voted == self.has_voted,
         res.voted_for == self.voted_for,
         res.commit_index == self.commit_index,
+        res.conf_index == self.conf_index,
     {
         CState {
             current_term: self.current_term,
@@ -93,10 +147,26 @@ impl Clone for CState {
             log: self.log.clone(),
             commit_index: self.commit_index,
             votes_granted: self.votes_granted.clone(),
-            election_membership_phase: self.election_membership_phase.clone(),
             match_index: self.match_index.clone(),
             next_index: self.next_index.clone(),
+            config: self.config.clone(),
+            outgoing: self.outgoing.clone(),
+            conf_index: self.conf_index,
+            pending_reads: self.pending_reads.clone(),
+            served_ctxs: self.served_ctxs.clone(),
         }
+    }
+}
+
+impl CState {
+    pub open spec fn valid(&self) -> bool {
+        &&& self.role.valid()
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.votes_granted)
+        &&& crate::common::collections::hash_wf::hash_map_ok(&*self.match_index)
+        &&& crate::common::collections::hash_wf::hash_map_ok(&*self.next_index)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.config)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.outgoing)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.served_ctxs)
     }
 }
 
@@ -112,12 +182,13 @@ impl View for CState {
             log: self.log@.map(|i: int, x: CLogEntry| x@),
             commit_index: self.commit_index as int,
             votes_granted: self.votes_granted@.map(|x: u64| x as int),
-            election_membership_phase: match self.election_membership_phase {
-    Some(phase) => Some(membership_phase_view(phase@)),
-    None => None,
-},
             match_index: self.match_index@,
             next_index: self.next_index@,
+            config: self.config@.map(|x: u64| x as int),
+            outgoing: self.outgoing@.map(|x: u64| x as int),
+            conf_index: self.conf_index as int,
+            pending_reads: self.pending_reads@.map(|i: int, x: CReadReq| x@),
+            served_ctxs: self.served_ctxs@.map(|x: u64| x as int),
         }
     }
 }
@@ -126,6 +197,22 @@ pub struct CRaftPacket {
     pub src: u64,
     pub dst: u64,
     pub msg: CRaftMessage,
+}
+
+impl Clone for CRaftPacket {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        self.valid() ==> res.valid(),
+        res.src == self.src,
+        res.dst == self.dst,
+    {
+        CRaftPacket {
+            src: self.src,
+            dst: self.dst,
+            msg: self.msg.clone(),
+        }
+    }
 }
 
 impl CRaftPacket {
@@ -148,21 +235,20 @@ impl View for CRaftPacket {
 
 pub struct CConstants {
     pub servers: HashSet<u64>,
-    pub quorum_size: u64,
+    pub init_config: HashSet<u64>,
     pub my_id: u64,
 }
 
 impl Clone for CConstants {
     fn clone(&self) -> (res: Self)
     ensures
-        crate::common::collections::hash_wf::hash_set_ok(&self.servers) ==> res@ == self@,
+        crate::common::collections::hash_wf::hash_set_ok(&self.servers) && crate::common::collections::hash_wf::hash_set_ok(&self.init_config) ==> res@ == self@,
         self.valid() ==> res.valid(),
-        res.quorum_size == self.quorum_size,
         res.my_id == self.my_id,
     {
         CConstants {
             servers: clone_hashset_u64(&self.servers),
-            quorum_size: self.quorum_size,
+            init_config: clone_hashset_u64(&self.init_config),
             my_id: self.my_id,
         }
     }
@@ -171,6 +257,7 @@ impl Clone for CConstants {
 impl CConstants {
     pub open spec fn valid(&self) -> bool {
         &&& crate::common::collections::hash_wf::hash_set_ok(&self.servers)
+        &&& crate::common::collections::hash_wf::hash_set_ok(&self.init_config)
     }
 }
 
@@ -180,7 +267,7 @@ impl View for CConstants {
     open spec fn view(&self) -> LConstants {
         LConstants {
             servers: self.servers@.map(|x: u64| x as int),
-            quorum_size: self.quorum_size as int,
+            init_config: self.init_config@.map(|x: u64| x as int),
             my_id: self.my_id as int,
         }
     }
@@ -215,61 +302,59 @@ impl View for CServerRole {
     }
 }
 
-pub enum CMembershipPhase {
-    Stable {
-        config: CMembershipConfig,
+pub enum CConfChange {
+    NoChange,
+    AddVoter {
+        node: u64,
     },
-    Joint {
-        old_config: CMembershipConfig,
-        new_config: CMembershipConfig,
+    RemoveVoter {
+        node: u64,
     },
+    EnterJoint {
+        adds: HashSet<u64>,
+        removes: HashSet<u64>,
+    },
+    LeaveJoint,
 }
 
-impl CMembershipPhase {
+impl Clone for CConfChange {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        res.valid() == self.valid(),
+    {
+        match self {
+            CConfChange::NoChange => CConfChange::NoChange,
+            CConfChange::AddVoter { node } => CConfChange::AddVoter { node: *node },
+            CConfChange::RemoveVoter { node } => CConfChange::RemoveVoter { node: *node },
+            CConfChange::EnterJoint { adds, removes } => { proof { crate::common::collections::hash_wf::trusted_hash_set_ok(adds); crate::common::collections::hash_wf::trusted_hash_set_ok(removes); } CConfChange::EnterJoint { adds: clone_hashset_u64(adds), removes: clone_hashset_u64(removes) } },
+            CConfChange::LeaveJoint => CConfChange::LeaveJoint,
+        }
+    }
+}
+
+impl CConfChange {
     pub open spec fn valid(&self) -> bool {
         match self {
-            CMembershipPhase::Stable { config } => config.valid(),
-            CMembershipPhase::Joint { old_config, new_config } => old_config.valid() && new_config.valid(),
+            CConfChange::NoChange => true,
+            CConfChange::AddVoter { node } => true,
+            CConfChange::RemoveVoter { node } => true,
+            CConfChange::EnterJoint { adds, removes } => true,
+            CConfChange::LeaveJoint => true,
         }
     }
 }
 
-impl View for CMembershipPhase {
-    type V = LMembershipPhase;
+impl View for CConfChange {
+    type V = LConfChange;
 
-    open spec fn view(&self) -> LMembershipPhase {
+    open spec fn view(&self) -> LConfChange {
         match self {
-            CMembershipPhase::Stable { config } => LMembershipPhase::Stable { config: config@ },
-            CMembershipPhase::Joint { old_config, new_config } => LMembershipPhase::Joint { old_config: old_config@, new_config: new_config@ },
-        }
-    }
-}
-
-pub enum CLogValue {
-    Data {
-        value: u64,
-    },
-    Configuration {
-        phase: CMembershipPhase,
-    },
-}
-
-impl CLogValue {
-    pub open spec fn valid(&self) -> bool {
-        match self {
-            CLogValue::Data { value } => true,
-            CLogValue::Configuration { phase } => phase.valid(),
-        }
-    }
-}
-
-impl View for CLogValue {
-    type V = LLogValue;
-
-    open spec fn view(&self) -> LLogValue {
-        match self {
-            CLogValue::Data { value } => LLogValue::Data { value: *value as int },
-            CLogValue::Configuration { phase } => LLogValue::Configuration { phase: phase@ },
+            CConfChange::NoChange => LConfChange::NoChange,
+            CConfChange::AddVoter { node } => LConfChange::AddVoter { node: *node as int },
+            CConfChange::RemoveVoter { node } => LConfChange::RemoveVoter { node: *node as int },
+            CConfChange::EnterJoint { adds, removes } => LConfChange::EnterJoint { adds: adds@.map(|x: u64| x as int), removes: removes@.map(|x: u64| x as int) },
+            CConfChange::LeaveJoint => LConfChange::LeaveJoint,
         }
     }
 }
@@ -285,34 +370,73 @@ pub enum CRaftMessage {
         term: u64,
         granted: bool,
         voter: u64,
-        voter_last_log_index: u64,
-        voter_last_log_term: u64,
+    },
+    CommitInfo {
+        term: u64,
+        commit: u64,
+        commit_term: u64,
     },
     AppendEntries {
         term: u64,
         leader: u64,
         prev_index: u64,
         prev_term: u64,
+        entry_term: u64,
         value: u64,
-        payload: CLogValue,
+        entry_change: CConfChange,
         has_entry: bool,
         leader_commit: u64,
+        read_ctx: u64,
     },
     AppendResponse {
         term: u64,
         success: bool,
         match_index: u64,
         follower: u64,
+        read_ctx: u64,
     },
+    ReadIndexResp {
+        term: u64,
+        ctx: u64,
+        index: u64,
+        origin: u64,
+    },
+    Snapshot {
+        term: u64,
+        index: u64,
+        snap_term: u64,
+        prefix: Vec<CLogEntry>,
+    },
+}
+
+impl Clone for CRaftMessage {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        res.valid() == self.valid(),
+    {
+        match self {
+            CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => CRaftMessage::RequestVote { term: *term, candidate: *candidate, last_log_index: *last_log_index, last_log_term: *last_log_term },
+            CRaftMessage::VoteResponse { term, granted, voter } => CRaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter },
+            CRaftMessage::CommitInfo { term, commit, commit_term } => CRaftMessage::CommitInfo { term: *term, commit: *commit, commit_term: *commit_term },
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => CRaftMessage::AppendEntries { term: *term, leader: *leader, prev_index: *prev_index, prev_term: *prev_term, entry_term: *entry_term, value: *value, entry_change: entry_change.clone(), has_entry: *has_entry, leader_commit: *leader_commit, read_ctx: *read_ctx },
+            CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => CRaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower, read_ctx: *read_ctx },
+            CRaftMessage::ReadIndexResp { term, ctx, index, origin } => CRaftMessage::ReadIndexResp { term: *term, ctx: *ctx, index: *index, origin: *origin },
+            CRaftMessage::Snapshot { term, index, snap_term, prefix } => CRaftMessage::Snapshot { term: *term, index: *index, snap_term: *snap_term, prefix: crate::common::collections::vecs::clone_vec_view(prefix) },
+        }
+    }
 }
 
 impl CRaftMessage {
     pub open spec fn valid(&self) -> bool {
         match self {
             CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => true,
-            CRaftMessage::VoteResponse { term, granted, voter, voter_last_log_index, voter_last_log_term } => true,
-            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, value, payload, has_entry, leader_commit } => payload.valid(),
-            CRaftMessage::AppendResponse { term, success, match_index, follower } => true,
+            CRaftMessage::VoteResponse { term, granted, voter } => true,
+            CRaftMessage::CommitInfo { term, commit, commit_term } => true,
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => entry_change.valid(),
+            CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => true,
+            CRaftMessage::ReadIndexResp { term, ctx, index, origin } => true,
+            CRaftMessage::Snapshot { term, index, snap_term, prefix } => true,
         }
     }
 }
@@ -323,232 +447,14 @@ impl View for CRaftMessage {
     open spec fn view(&self) -> LRaftMessage {
         match self {
             CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => LRaftMessage::RequestVote { term: *term as int, candidate: *candidate as int, last_log_index: *last_log_index as int, last_log_term: *last_log_term as int },
-            CRaftMessage::VoteResponse { term, granted, voter, voter_last_log_index, voter_last_log_term } => LRaftMessage::VoteResponse { term: *term as int, granted: *granted, voter: *voter as int, voter_last_log_index: *voter_last_log_index as int, voter_last_log_term: *voter_last_log_term as int },
-            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, value, payload, has_entry, leader_commit } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, value: *value as int, payload: payload@, has_entry: *has_entry, leader_commit: *leader_commit as int },
-            CRaftMessage::AppendResponse { term, success, match_index, follower } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int },
+            CRaftMessage::VoteResponse { term, granted, voter } => LRaftMessage::VoteResponse { term: *term as int, granted: *granted, voter: *voter as int },
+            CRaftMessage::CommitInfo { term, commit, commit_term } => LRaftMessage::CommitInfo { term: *term as int, commit: *commit as int, commit_term: *commit_term as int },
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, entry_change: entry_change@, has_entry: *has_entry, leader_commit: *leader_commit as int, read_ctx: *read_ctx as int },
+            CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int, read_ctx: *read_ctx as int },
+            CRaftMessage::ReadIndexResp { term, ctx, index, origin } => LRaftMessage::ReadIndexResp { term: *term as int, ctx: *ctx as int, index: *index as int, origin: *origin as int },
+            CRaftMessage::Snapshot { term, index, snap_term, prefix } => LRaftMessage::Snapshot { term: *term as int, index: *index as int, snap_term: *snap_term as int, prefix: prefix@.map(|i: int, x: CLogEntry| x@) },
         }
     }
 }
 
-
-impl CState {
-    pub open spec fn valid(&self) -> bool {
-        &&& self.role.valid()
-        &&& match self.election_membership_phase {
-            Some(phase) => phase.valid(),
-            None => true,
-        }
-        &&& crate::common::collections::hash_wf::hash_set_ok(&*self.votes_granted)
-        &&& crate::common::collections::hash_wf::hash_map_ok(&*self.match_index)
-        &&& crate::common::collections::hash_wf::hash_map_ok(&*self.next_index)
-    }
-}
-
-/// Verified deep clone for the executable membership vector.
-fn clone_membership_servers(
-    servers: &Vec<u64>,
-) -> (result: Vec<u64>)
-    ensures
-        result@ == servers@,
-{
-    let mut result = Vec::<u64>::new();
-    let mut index: usize = 0;
-    while index < servers.len()
-        invariant
-            index <= servers.len(),
-            result@ == servers@.subrange(0, index as int),
-        decreases servers.len() - index,
-    {
-        result.push(servers[index]);
-        index += 1;
-    }
-    result
-}
-
-impl Clone for CMembershipConfig {
-    fn clone(&self) -> (result: Self)
-        ensures
-            result@ == self@,
-            result.valid() == self.valid(),
-    {
-        CMembershipConfig {
-            servers: clone_membership_servers(&self.servers),
-        }
-    }
-}
-
-pub fn clone_membership_config(
-    input: &CMembershipConfig,
-) -> (result: CMembershipConfig)
-    ensures
-        result@ == input@,
-{
-    input.clone()
-}
-
-pub fn clone_membership_phase(
-    input: &CMembershipPhase,
-) -> (result: CMembershipPhase)
-    ensures
-        result@ == input@,
-{
-    input.clone()
-}
-
-pub fn clone_optional_membership_phase(
-    input: &Option<CMembershipPhase>,
-) -> (result: Option<CMembershipPhase>)
-    ensures
-        match result {
-            Some(phase) => Some(membership_phase_view(phase@)),
-            None => None,
-        } == match input {
-            Some(phase) => Some(membership_phase_view(phase@)),
-            None => None,
-        },
-{
-    match input {
-        Some(phase) => Some(phase.clone()),
-        None => None,
-    }
-}
-
-impl Clone for CMembershipPhase {
-    fn clone(&self) -> (result: Self)
-        ensures
-            result@ == self@,
-            result.valid() == self.valid(),
-    {
-        match self {
-            CMembershipPhase::Stable { config } => {
-                CMembershipPhase::Stable {
-                    config: config.clone(),
-                }
-            },
-            CMembershipPhase::Joint {
-                old_config,
-                new_config,
-            } => {
-                CMembershipPhase::Joint {
-                    old_config: old_config.clone(),
-                    new_config: new_config.clone(),
-                }
-            },
-        }
-    }
-}
-
-impl Clone for CLogValue {
-    fn clone(&self) -> (result: Self)
-        ensures
-            result@ == self@,
-            result.valid() == self.valid(),
-    {
-        match self {
-            CLogValue::Data { value } => {
-                CLogValue::Data {
-                    value: *value,
-                }
-            },
-            CLogValue::Configuration { phase } => {
-                CLogValue::Configuration {
-                    phase: phase.clone(),
-                }
-            },
-        }
-    }
-}
-
-impl Clone for CLogEntry {
-    fn clone(&self) -> (result: Self)
-        ensures
-            result@ == self@,
-            result.valid() == self.valid(),
-    {
-        CLogEntry {
-            term: self.term,
-            value: self.value,
-            payload: self.payload.clone(),
-        }
-    }
-}
-
-impl Clone for CRaftMessage {
-    fn clone(&self) -> (result: Self)
-        ensures
-            result@ == self@,
-            result.valid() == self.valid(),
-    {
-        match self {
-            CRaftMessage::RequestVote {
-                term,
-                candidate,
-                last_log_index,
-                last_log_term,
-            } => CRaftMessage::RequestVote {
-                term: *term,
-                candidate: *candidate,
-                last_log_index: *last_log_index,
-                last_log_term: *last_log_term,
-            },
-            CRaftMessage::VoteResponse {
-                term,
-                granted,
-                voter,
-                voter_last_log_index,
-                voter_last_log_term,
-            } => CRaftMessage::VoteResponse {
-                term: *term,
-                granted: *granted,
-                voter: *voter,
-                voter_last_log_index: *voter_last_log_index,
-                voter_last_log_term: *voter_last_log_term,
-            },
-            CRaftMessage::AppendEntries {
-                term,
-                leader,
-                prev_index,
-                prev_term,
-                value,
-                payload,
-                has_entry,
-                leader_commit,
-            } => CRaftMessage::AppendEntries {
-                term: *term,
-                leader: *leader,
-                prev_index: *prev_index,
-                prev_term: *prev_term,
-                value: *value,
-                payload: payload.clone(),
-                has_entry: *has_entry,
-                leader_commit: *leader_commit,
-            },
-            CRaftMessage::AppendResponse {
-                term,
-                success,
-                match_index,
-                follower,
-            } => CRaftMessage::AppendResponse {
-                term: *term,
-                success: *success,
-                match_index: *match_index,
-                follower: *follower,
-            },
-        }
-    }
-}
-
-impl Clone for CRaftPacket {
-    fn clone(&self) -> (result: Self)
-        ensures
-            result@ == self@,
-            result.valid() == self.valid(),
-    {
-        CRaftPacket {
-            src: self.src,
-            dst: self.dst,
-            msg: self.msg.clone(),
-        }
-    }
-}
 } // verus!

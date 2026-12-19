@@ -1,7 +1,7 @@
 --------------------------- MODULE EPaxosClean -----------------------------
 (***************************************************************************)
 (* Egalitarian Paxos, rewritten into the clean subset (C1-C5) of           *)
-(* docs/clean_tla_subset.md. See rewrite.md; this header states the slice, *)
+(* docs/dev/clean_tla_subset.md. See rewrite.md; this header states the slice, *)
 (* because a reader has to know what is NOT here before reading what is.   *)
 (*                                                                         *)
 (* The slice is the **phase-1 commit path**: a replica proposes a command  *)

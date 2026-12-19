@@ -1,0 +1,10 @@
+1. term-1 leader n0; all logs last = [3, 3, 3, 3, 3]
+2. F=n1 durable log last index 5 (term 1)
+3. n2 role=Leader term=Term(2) last=LogPosition { term: Term(2), index: LogIndex(4) }
+5. F in-memory last=LogPosition { term: Term(2), index: LogIndex(4) }
+  [node 1] MALFORMED AppendLogEntries prev=LogPosition { term: Term(1), index: LogIndex(5) } last=LogPosition { term: Term(2), index: LogIndex(4) } len()=18446744073709551615 (u64 wrap) entries=[]
+   F durable log: last index 5 term 1, durable term Term(2)
+6. n2 commit_index=4 (entry term 2), acks from n3 and F
+7. F restarted: term=Term(2) last=LogPosition { term: Term(1), index: LogIndex(5) }
+8. n0 role=Leader term=Term(5) log term at index 4 = Some(Term(1))
+SAFETY VIOLATION: (2,4) was committed in term 2, but the term-5 leader's log has term 1 at index 4

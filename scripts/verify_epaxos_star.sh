@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify every EPaxos* model and proof module. See docs/epaxos-proof-plan.md
+# Verify every EPaxos* model and proof module. See docs/dev/epaxos-proof-plan.md
 # for the exact theorem scope; a passing run is not a runtime refinement proof.
 # Tested with Verus 0.2026.08.02.b677dd5.
 set -euo pipefail

@@ -1,367 +1,102 @@
-use crate::protocol::Raft::types::{
-    LConstants,
-    LLogEntry,
-    LLogValue,
-    LMembershipConfig,
-    LMembershipPhase,
-    LState,
-};
+//! [A9] Membership (single-server changes): the quantified guards and the
+//! two membership actions. Separate from raft.rs because the transpiler
+//! parses that file whole and its parser takes no `#[trigger]`; the
+//! quantifier-free helpers (`majority`, `apply_change`, `conf_entry_at`,
+//! the quorum predicates) stay in raft.rs where the transpiled bodies need
+//! them. Design: docs/ghost-log/spec/raft-spec.md section 7.
+use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::raft::*;
 use vstd::prelude::*;
-pub use crate::protocol::Raft::types::{
-    membership_config_view,
-    membership_phase_view,
-    stable_phase_from_config,
-    MembershipPhase,
-};
-
 
 verus! {
 
-    /// Proof-only evidence for one committed Configuration log entry.
-    ///
-    /// `log_index` is the zero-based physical Raft-log index of the
-    /// Configuration entry. `governing_phase` is the active membership just
-    /// before that entry became committed, and `quorum` is the set of replicas
-    /// whose logs justified committing it.
-    ///
-    /// This is ghost proof information: it does not change the executable
-    /// Raft messages, storage format, or host behavior.
-    pub struct ConfigurationCommitCertificate {
-        pub log_index: int,
-        pub entry: LLogEntry,
-        pub committer: int,
-        pub governing_phase: MembershipPhase,
-        pub quorum: Set<int>,
+    /// No configuration entry in the index interval (lo, hi].
+    pub open spec fn no_conf_entry_in(s: LState, lo: int, hi: int) -> bool {
+        forall |i: int| lo < i <= hi && i <= s.log.len() ==> !#[trigger] conf_entry_at(s, i)
     }
 
-    /// Proof-only evidence for any committed physical Raft-log entry.
-    /// Unlike ConfigurationCommitCertificate, this also covers Data entries.
-    pub struct LogCommitCertificate {
-        pub log_index: int,
-        pub entry: LLogEntry,
-        pub committer: int,
-        pub governing_phase: MembershipPhase,
-        pub quorum: Set<int>,
+    /// Every configuration entry of the log has been applied (raft-rs:
+    /// `pending_conf_index <= applied` at the leader, the guard of a new
+    /// proposal).
+    pub open spec fn confs_applied(s: LState) -> bool {
+        no_conf_entry_in(s, s.conf_index, s.log.len() as int)
     }
 
-    /// A quorum is a majority of a particular finite configuration.
-    pub open spec fn is_majority_of(
-        quorum: Set<int>,
-        config: Set<int>,
+    /// No committed configuration entry is waiting to be applied (raft-rs
+    /// `hup`: `has_unapplied_conf_changes` refuses the campaign otherwise).
+    pub open spec fn committed_confs_applied(s: LState) -> bool {
+        no_conf_entry_in(s, s.conf_index, s.commit_index)
+    }
+
+    /// The election guards (raft-rs `hup`): the node is a voter of its applied
+    /// configuration (`promotable`), and no committed configuration entry is
+    /// waiting to be applied. Attached at the LNextAtomic disjunct level.
+    pub open spec fn timeout_ok(s: LState, c: LConstants) -> bool {
+        &&& voters_of(s).contains(c.my_id)   // [A9-2] a voter of either half (raft-rs `JointConfig::contains`)
+        &&& committed_confs_applied(s)
+    }
+
+    /// [A9] The leader proposes a membership change: one entry carrying the
+    /// change (raft-rs `step_leader` MsgPropose with an EntryConfChange).
+    /// Guards (raft-rs `check_conf_change_proposals`): the previous change is
+    /// applied (`pending_conf_index <= applied`), which, since
+    /// `become_leader` sets `pending_conf_index` to its last index, also
+    /// means the leader's own no-op of this term is committed (Ongaro's
+    /// single-server fix: a leader commits an entry of its term before it
+    /// changes the configuration).
+    // Refinement-target only (not transpiled).
+    pub open spec fn LProposeConfChange(
+        s: LState, s_: LState, c: LConstants, change: LConfChange, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        &&& config.len() > 0
-        &&& quorum.subset_of(config)
-        &&& quorum.len() >= config.len() / 2 + 1
+        &&& s.role is Leader
+        &&& !(change is NoChange)
+        &&& change_in_universe(c, change)   // the nodes named are servers of the cluster
+        // [A9-2] a change the changer accepts against the applied configuration
+        // (raft-rs `check_conf_change_proposals` turns any other into an empty entry)
+        &&& change_legal(s.config, s.outgoing, change)
+        &&& confs_applied(s)
+        // raft-rs does not wait for an entry of its own term to be committed
+        // (`pending_conf_index` is the last index BEFORE the term's no-op); the
+        // safety proof needs only `confs_applied` (the previous configuration
+        // entry is applied, hence committed), so the spec asks no more.
+        &&& s_ == (LState {
+            log: s.log.push(LLogEntry { term: s.current_term, value: 0int, change: change }),
+            ..s
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
-    /// During joint consensus, a quorum must contain a majority
-    /// of both the old and new configurations.
-    pub open spec fn is_joint_quorum(
-        quorum: Set<int>,
-        old_config: Set<int>,
-        new_config: Set<int>,
+    /// [A9] The leader's replication table after a change: a table that keeps
+    /// some of the old entries, unchanged, and nothing else (raft-rs
+    /// `apply_conf` drops a removed node's Progress, keeps an outgoing or
+    /// demoted node's, and creates a fresh one, matched 0 -- which the view
+    /// does not show -- for a node it did not track). Safe: the table only
+    /// shrinks, so every entry is still backed by a response.
+    pub open spec fn match_shrunk(m_: Map<u64, u64>, m: Map<u64, u64>) -> bool {
+        forall |k: u64| #[trigger] m_.contains_key(k) ==> m.contains_key(k) && m_[k] == m[k]
+    }
+
+    /// [A9] The host applies the next committed configuration entry
+    /// (raft-rs `apply_conf_change`, called by the application in log order
+    /// as it applies committed entries): the applied configuration becomes
+    /// the entry's, at every role (a leader that removes itself stays leader:
+    /// raft-rs `post_conf_change`).
+    // Refinement-target only (not transpiled).
+    pub open spec fn LApplyConfChange(
+        s: LState, s_: LState, c: LConstants, i: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        &&& quorum.subset_of(old_config + new_config)
-        &&& is_majority_of(quorum.intersect(old_config), old_config)
-        &&& is_majority_of(quorum.intersect(new_config), new_config)
-    }
-
-    /// Derive the active membership phase directly from the committed
-    /// prefix of Raft's actual log.
-    ///
-    /// Data payloads are skipped. The latest committed Configuration
-    /// payload determines the active membership phase.
-    pub open spec fn active_membership_phase_from_raft_log(
-        log: Seq<LLogEntry>,
-        committed_len: int,
-        initial_phase: MembershipPhase,
-    ) -> MembershipPhase
-        decreases committed_len
-    {
-        if committed_len <= 0 || committed_len > log.len() {
-            initial_phase
-        } else {
-            match log[committed_len - 1].payload {
-                LLogValue::Data {
-                    value: _,
-                } => {
-                    active_membership_phase_from_raft_log(
-                        log,
-                        committed_len - 1,
-                        initial_phase,
-                    )
-                },
-                LLogValue::Configuration {
-                    phase,
-                } => {
-                    membership_phase_view(phase)
-                },
-            }
-        }
-    }
-
-    /// A valid quorum depends on the current membership phase.
-    pub open spec fn is_quorum_for_phase(
-        quorum: Set<int>,
-        phase: MembershipPhase,
-    ) -> bool {
-        match phase {
-            MembershipPhase::Stable { config } => {
-                is_majority_of(quorum, config)
-            },
-            MembershipPhase::Joint {
-                old_config,
-                new_config,
-            } => {
-                is_joint_quorum(
-                    quorum,
-                    old_config,
-                    new_config,
-                )
-            },
-        }
-    }
-
-    /// The membership phase that governs one server's next protocol
-    /// decision is derived from that server's committed Raft-log prefix.
-    pub open spec fn active_membership_phase_for_state(
-        s: LState,
-        c: LConstants,
-    ) -> MembershipPhase {
-        active_membership_phase_from_raft_log(
-            s.log,
-            s.commit_index,
-            MembershipPhase::Stable {
-                config: c.servers,
-            },
-        )
-    }
-
-    /// Elections use the latest membership entry present in the candidate's
-    /// log, even if that entry has not yet reached the candidate's local
-    /// commit index. This prevents a candidate from campaigning under a
-    /// configuration older than a boundary it already carries.
-    pub open spec fn election_membership_phase_for_state(
-        s: LState,
-        c: LConstants,
-    ) -> MembershipPhase {
-        active_membership_phase_from_raft_log(
-            s.log,
-            s.log.len() as int,
-            MembershipPhase::Stable {
-                config: c.servers,
-            },
-        )
-    }
-
-    /// A candidate has enough votes exactly when its collected voter set
-    /// is a quorum for the latest membership phase present in its log.
-    pub open spec fn has_active_election_quorum(
-        s: LState,
-        c: LConstants,
-    ) -> bool {
-        is_quorum_for_phase(
-            s.votes_granted,
-            election_membership_phase_for_state(s, c),
-        )
-    }
-
-    /// The candidate's vote set after accepting one additional vote is
-    /// a quorum for the latest membership phase present in its log.
-    pub open spec fn has_active_election_quorum_after_vote(
-        s: LState,
-        c: LConstants,
-        voter: int,
-    ) -> bool {
-        is_quorum_for_phase(
-            s.votes_granted.insert(voter),
-            election_membership_phase_for_state(s, c),
-        )
-    }
-
-    /// A leader's saved election certificate is valid when the votes it
-    /// collected form a quorum for the exact membership phase saved at
-    /// election time.
-    pub open spec fn has_recorded_election_quorum(
-        s: LState,
-    ) -> bool {
-        if s.role is Leader {
-            match s.election_membership_phase {
-                Some(phase) => is_quorum_for_phase(
-                    s.votes_granted,
-                    phase,
-                ),
-                None => false,
-            }
-        } else {
-            true
-        }
-    }
-
-    /// The set whose cardinality is currently returned by
-    /// the fixed-membership replicator_count helper.
-    pub open spec fn replicator_set(
-        s: LState,
-        c: LConstants,
-        idx: int,
-    ) -> Set<int> {
-        c.servers.filter(|server: int|
-            server == c.my_id
-            || (s.match_index.contains_key(server as u64)
-                && s.match_index[server as u64] as int >= idx)
-        )
-    }
-
-    /// A leader has enough replicas to commit an index exactly when
-    /// those replicas form a quorum for its active committed membership.
-    pub open spec fn has_active_commit_quorum(
-        s: LState,
-        c: LConstants,
-        idx: int,
-    ) -> bool {
-        is_quorum_for_phase(
-            replicator_set(s, c, idx),
-            active_membership_phase_for_state(s, c),
-        )
-    }
-
-    /// Legal membership-phase progression for joint consensus.
-    ///
-    /// A stable configuration may remain stable or enter a joint phase
-    /// whose old configuration matches it. A joint phase may remain
-    /// unchanged or finish at its new configuration.
-    pub open spec fn is_legal_phase_progression(
-        phase: MembershipPhase,
-        phase_: MembershipPhase,
-    ) -> bool {
-        match phase {
-            MembershipPhase::Stable { config } => {
-                match phase_ {
-                    MembershipPhase::Stable { config: config_ } => {
-                        config_ == config
-                    },
-                    MembershipPhase::Joint {
-                        old_config,
-                        new_config: _,
-                    } => {
-                        old_config == config
-                    },
-                }
-            },
-            MembershipPhase::Joint {
-                old_config,
-                new_config,
-            } => {
-                match phase_ {
-                    MembershipPhase::Joint {
-                        old_config: old_config_,
-                        new_config: new_config_,
-                    } => {
-                        old_config_ == old_config
-                            && new_config_ == new_config
-                    },
-                    MembershipPhase::Stable { config } => {
-                        config == new_config
-                    },
-                }
-            },
-        }
-    }
-
-    /// Local mathematical validity of a configuration-commit certificate.
-    ///
-    /// The certificate points at an actual Configuration entry, records the
-    /// phase derived from the prefix immediately before that entry, carries a
-    /// valid quorum for that phase, and records a legal next membership phase.
-    pub open spec fn configuration_commit_certificate_matches_log(
-        certificate: ConfigurationCommitCertificate,
-        log: Seq<LLogEntry>,
-        initial_phase: MembershipPhase,
-    ) -> bool {
-        &&& 0 <= certificate.log_index < log.len()
-        &&& log[certificate.log_index] == certificate.entry
-        &&& certificate.governing_phase
-            == active_membership_phase_from_raft_log(
-                log,
-                certificate.log_index,
-                initial_phase,
-            )
-        &&& is_quorum_for_phase(
-            certificate.quorum,
-            certificate.governing_phase,
-        )
-        &&& match certificate.entry.payload {
-            LLogValue::Configuration { phase } => {
-                is_legal_phase_progression(
-                    certificate.governing_phase,
-                    membership_phase_view(phase),
-                )
-            },
-            LLogValue::Data { value: _ } => false,
-        }
-    }
-
-    /// A valid certificate's log position is exactly a Configuration entry.
-    pub proof fn lemma_configuration_commit_certificate_is_configuration(
-        certificate: ConfigurationCommitCertificate,
-        log: Seq<LLogEntry>,
-        initial_phase: MembershipPhase,
-    )
-        requires configuration_commit_certificate_matches_log(
-            certificate,
-            log,
-            initial_phase,
-        )
-        ensures log[certificate.log_index].payload is Configuration
-    {
-    }
-
-    /// No configuration change is already waiting in the uncommitted
-    /// suffix. This enforces one membership transition at a time.
-    pub open spec fn uncommitted_suffix_has_no_configuration(
-        log: Seq<LLogEntry>,
-        committed_len: int,
-    ) -> bool {
-        &&& 0 <= committed_len <= log.len()
-        &&& forall |index: int| #![trigger log[index]]
-            committed_len <= index < log.len()
-            ==> !(log[index].payload is Configuration)
-    }
-
-    /// At most one membership boundary is waiting after the local commit
-    /// index. This is the structural condition that keeps a candidate's
-    /// latest-log election phase no more than one legal phase step ahead of
-    /// its committed membership phase.
-    pub open spec fn uncommitted_suffix_has_at_most_one_configuration(
-        log: Seq<LLogEntry>,
-        committed_len: int,
-    ) -> bool {
-        &&& 0 <= committed_len <= log.len()
-        &&& forall |left: int, right: int| #![trigger log[left], log[right]]
-            committed_len <= left < log.len()
-            && committed_len <= right < log.len()
-            && log[left].payload is Configuration
-            && log[right].payload is Configuration
-            ==> left == right
-    }
-
-    /// One commit-index advancement may cross ordinary Data entries, but
-    /// it must stop when it reaches the first Configuration entry.
-    ///
-    /// `new_committed_len` is a prefix length, so its final newly committed
-    /// entry is at `new_committed_len - 1`. That final entry may itself be a
-    /// Configuration entry; every earlier entry in the newly committed
-    /// interval must be Data.
-    pub open spec fn commit_interval_stops_at_first_configuration(
-        log: Seq<LLogEntry>,
-        old_committed_len: int,
-        new_committed_len: int,
-    ) -> bool {
-        &&& 0 <= old_committed_len
-        &&& old_committed_len < new_committed_len
-        &&& new_committed_len <= log.len()
-        &&& forall |index: int| #![trigger log[index]]
-            old_committed_len <= index < new_committed_len - 1
-            ==> !(log[index].payload is Configuration)
+        &&& s.conf_index < i <= s.commit_index
+        &&& conf_entry_at(s, i)
+        &&& no_conf_entry_in(s, s.conf_index, i - 1)
+        &&& (s.conf_index == 0 ==> s.config == c.init_config && stable(s.outgoing))   // the configuration has been loaded (raft-rs: at construction)
+        &&& s_ == (LState {
+            config: config_after(s.config, s.outgoing, s.log[i - 1].change),
+            outgoing: outgoing_after(s.config, s.outgoing, s.log[i - 1].change),
+            conf_index: i,
+            match_index: s_.match_index,
+            ..s
+        })
+        &&& match_shrunk(s_.match_index, s.match_index)
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 }

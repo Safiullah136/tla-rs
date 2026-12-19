@@ -1,0 +1,5 @@
+[gc]
+# the legacy per-key `gc` action instead of the write-CF compaction filter: collection happens within one
+# GC-manager round of the safe point's arrival, not at the next RocksDB compaction
+enable-compaction-filter = false
+ratio-threshold = 0.1

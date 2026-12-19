@@ -1,0 +1,11 @@
+test storage::mvcc::txn::tests::test_commit_pessimistic_lock ... FAILED
+test storage::txn::actions::acquire_pessimistic_lock::tests::test_lock_with_conflict ... ok
+test storage::txn::actions::acquire_pessimistic_lock::tests::test_pessimistic_lock ... FAILED
+test storage::tests::test_pessimistic_lock ... ok
+test storage::txn::actions::acquire_pessimistic_lock::tests::test_stale_lock_request_after_own_commit_is_refused ... FAILED
+test storage::txn::actions::commit::tests::test_commit_pessimistic_lock_at_primary_without_commit_record ... FAILED
+test storage::txn::actions::commit::tests::test_commit_stale_pessimistic_lock_preserves_other_shared_locks ... ok
+test storage::txn::actions::prewrite::tests::test_pessimistic_async_min_commit_ts_above_converted_lock ... FAILED
+test storage::txn::commands::check_secondary_locks::tests::test_check_async_commit_secondary_locks ... ok
+test storage::txn::commands::check_txn_status::tests::test_check_txn_status_resolving_primary_pessimistic_lock ... ok
+test result: FAILED. 394 passed; 5 failed; 1 ignored; 0 measured; 274 filtered out; finished in 61.32s

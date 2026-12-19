@@ -1,0 +1,59 @@
+{
+  "form": "predicate",
+  "out": "src/ports/timely/surface/scope_gen.rs",
+  "doc_out": "docs/ghost-log/timely/gate.md",
+  "title": "The scope of the Timely theorem: the timestamp laws",
+  "doc": [
+    "[A16 2026-10-17] The laws the dataflow needs of a timestamp type (`laws_hold`), generated from",
+    "`gate_schema.json` and read as the table `docs/ghost-log/timely/gate.md`. Every theorem of the port holds",
+    "for a lawful type inside the configuration gate (`Subgraph::gate`, `progress/subgraph.rs`: the root scope",
+    "with local children) while every batch the view reads is exact (`view_exact`); the laws are proved per",
+    "instance (`TimestampLaws` for `u32`, `u64`, `usize`, `Root`, `Product`, `alpha.rs`), so for those types",
+    "they are theorems, and for any other `Timestamp` type they are the assumption."
+  ],
+  "md_intro": [
+    "Which executions the refinement theorem covers: a lawful timestamp type (`laws_hold`, below, generated from",
+    "the same schema into `src/ports/timely/surface/scope_gen.rs`), the configuration gate `Subgraph::gate` (the",
+    "root scope with local children: every child's progress goes through the pre-exchange buffer; 5 lines in",
+    "`progress/subgraph.rs`, hand-written because it reads the scope's fields) and `view_exact` (every batch the",
+    "view read was exact: the headroom assumption, G2). The laws are proved for `u32`, `u64`, `usize`, `Root` and",
+    "`Product` (`alpha.rs`, `TimestampLaws`); for any other `Timestamp` type they are what the theorem assumes.",
+    "A **law** clause is one of them; the **spec** clauses say the traits' exec methods are specified at all."
+  ],
+  "uses": [
+    "use vstd::prelude::*;",
+    "use crate::ports::timely::order::PartialOrder;",
+    "use crate::ports::timely::progress::timestamp::{Timestamp, PathSummary};",
+    "use vstd::std_specs::cmp::PartialEqSpec;",
+    "use super::scope::{key_laws, ord_compat};"
+  ],
+  "predicates": [
+    {"name": "laws_hold", "sig": "<T: Timestamp>() -> bool",
+     "attrs": ["#[verifier::opaque]"],
+     "doc": ["The laws the dataflow needs of a timestamp type, stated on the spec functions of its traits.", "Opaque: fifteen quantified clauses, revealed where a proof needs them."],
+     "clauses": [
+       {"id": "order-spec", "kind": "spec", "expr": "<T as PartialOrder>::obeys_order_spec()", "says": "the timestamp's `PartialOrder` methods are specified (`spec_less_equal`, `spec_less_than`)", "ref": "G9"},
+       {"id": "summary-order-spec", "kind": "spec", "expr": "<T::Summary as PartialOrder>::obeys_order_spec()", "says": "the summary's too"},
+       {"id": "summary-spec", "kind": "spec", "expr": "T::Summary::obeys_summary_spec()", "says": "`results_in` and `followed_by` are specified (`spec_results_in`, `spec_followed_by`)"},
+       {"id": "eq-spec", "kind": "spec", "expr": "<T as PartialEqSpec>::obeys_eq_spec()", "says": "equality is specified (what `less_than`'s `!=` needs; vstd for the integers, G9 for the rest)", "ref": "G9"},
+       {"id": "summary-eq-spec", "kind": "spec", "expr": "<T::Summary as PartialEqSpec>::obeys_eq_spec()", "says": "the summary's too"},
+       {"id": "key-laws", "kind": "law", "expr": "key_laws::<T>()", "says": "the timestamps are lawful keys: `==` / `cmp` are their specs, `cmp` a total order consistent with `==`"},
+       {"id": "ord-compat", "kind": "law", "expr": "ord_compat::<T>()", "says": "`Ord` extends the partial order", "ref": "G4"},
+       {"id": "strict-order", "kind": "law", "expr": "forall|a: T, b: T| #[trigger] a.spec_less_than(&b) <==> a.spec_less_equal(&b) && a != b", "says": "`less_than` is the strict order"},
+       {"id": "refl", "kind": "law", "expr": "forall|a: T| #[trigger] a.spec_less_equal(&a)", "says": "the timestamp order is reflexive"},
+       {"id": "antisym", "kind": "law", "expr": "forall|a: T, b: T| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&a) ==> a == b", "says": "and antisymmetric"},
+       {"id": "trans", "kind": "law", "expr": "forall|a: T, b: T, c: T| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&c) ==> a.spec_less_equal(&c)", "says": "and transitive"},
+       {"id": "s-refl", "kind": "law", "expr": "forall|a: T::Summary| #[trigger] a.spec_less_equal(&a)", "says": "the summary order is reflexive"},
+       {"id": "s-antisym", "kind": "law", "expr": "forall|a: T::Summary, b: T::Summary| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&a) ==> a == b", "says": "and antisymmetric"},
+       {"id": "s-trans", "kind": "law", "expr": "forall|a: T::Summary, b: T::Summary, c: T::Summary| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&c) ==> a.spec_less_equal(&c)", "says": "and transitive"},
+       {"id": "zero-least", "kind": "law", "expr": "forall|s: T::Summary| #[trigger] T::Summary::spec_zero().spec_less_equal(&s)", "says": "zero is the least summary"},
+       {"id": "compose-mono", "kind": "law", "expr": "forall|s1: T::Summary, s2: T::Summary, s3: T::Summary, s4: T::Summary|\n#![trigger s1.spec_followed_by(&s3), s2.spec_followed_by(&s4)]\ns1.spec_less_equal(&s2) && s3.spec_less_equal(&s4) ==> s1.spec_followed_by(&s3).spec_less_equal(&s2.spec_followed_by(&s4))", "says": "composition is monotone (triggered on the composed terms: a trigger on `spec_less_equal` matches the conclusion and the solver loops)"},
+       {"id": "zero-right", "kind": "law", "expr": "forall|s: T::Summary| #[trigger] s.spec_followed_by(&T::Summary::spec_zero()) == s", "says": "zero is neutral on the right"},
+       {"id": "zero-left", "kind": "law", "expr": "forall|s: T::Summary| #[trigger] T::Summary::spec_zero().spec_followed_by(&s) == s", "says": "and on the left"},
+       {"id": "compose-assoc", "kind": "law", "expr": "forall|a: T::Summary, b: T::Summary, c: T::Summary| #[trigger] a.spec_followed_by(&b).spec_followed_by(&c) == a.spec_followed_by(&b.spec_followed_by(&c))", "says": "composition is associative"},
+       {"id": "act-zero", "kind": "law", "expr": "forall|t: T| #[trigger] T::Summary::spec_zero().spec_results_in(t) == t", "says": "the action: zero acts as the identity"},
+       {"id": "act-mono", "kind": "law", "expr": "forall|t1: T, t2: T, s1: T::Summary, s2: T::Summary|\n#![trigger s1.spec_results_in(t1), s2.spec_results_in(t2)]\nt1.spec_less_equal(&t2) && s1.spec_less_equal(&s2) ==> s1.spec_results_in(t1).spec_less_equal(&s2.spec_results_in(t2))", "says": "the action is monotone in both arguments"},
+       {"id": "act-compose", "kind": "law", "expr": "forall|t: T, s1: T::Summary, s2: T::Summary| #[trigger] s2.spec_results_in(s1.spec_results_in(t)) == s1.spec_followed_by(&s2).spec_results_in(t)", "says": "and composes"}
+     ]}
+  ]
+}

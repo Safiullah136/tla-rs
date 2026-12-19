@@ -1,0 +1,72 @@
+{
+  "retrieved_on": "2026-09-30",
+  "purpose": "Pinned versions, counting method and sources for the three candidates that evidence.json does not cover (Timely, Restate sdk-shared-core, Crucible).",
+  "counting_method": "strip_test_modules.py removes every `#[cfg(test)]` item that is a `mod NAME { ... }` block (brace-matched) and keeps all other code, including test-only functions and fields marked `#[cfg(test)]`; then `cloc --quiet --csv` code lines. Comments and blank lines are not counted.",
+  "repositories": [
+    {
+      "name": "timely-dataflow",
+      "remote": "https://github.com/TimelyDataflow/timely-dataflow",
+      "head": "9efd010790a4368c30be6d803f1e4066187179e2",
+      "head_commit_date": "2026-09-22",
+      "sizes_code_lines": {
+        "timely/src/progress/": 2141,
+        "capability.rs + generic/builder_raw.rs + generic/builder_rc.rs + pullers/counter.rs + pushers/counter.rs": 791,
+        "candidate core (sum)": 2932,
+        "timely/src (whole crate)": 6914
+      },
+      "shape": "progress/: 0 async fn, 0 unsafe, 0 atomics, 0 Mutex; 8 lines with Rc<RefCell (worker-local)",
+      "sources": {
+        "itp2021_paper": "https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ITP.2021.10",
+        "afp_entry": "https://www.isa-afp.org/entries/Progress_Tracking.html",
+        "formalization_repo": "https://github.com/matthias-brun/progress-tracking-formalization",
+        "decova_thesis": "https://www.research-collection.ethz.ch/bitstream/handle/20.500.11850/444762/1/Decova_Sara.pdf",
+        "materialize_manifest": "https://github.com/MaterializeInc/materialize/blob/main/Cargo.toml",
+        "pr_327": "https://github.com/TimelyDataflow/timely-dataflow/pull/327",
+        "pr_651": "https://github.com/TimelyDataflow/timely-dataflow/pull/651",
+        "issue_654": "https://github.com/TimelyDataflow/timely-dataflow/issues/654",
+        "pr_658": "https://github.com/TimelyDataflow/timely-dataflow/pull/658"
+      },
+      "timeline_654": "PR #651 merged 2025-03-15; #654 opened 2025-03-19 (Materialize built against unreleased master; panic in validate_progress); PR #658 merged 2025-03-26; timely 0.20.0 released 2025-03-28 (crates.io). 0.19.0 was released 2025-02-28, before #651, so no release contained the bug."
+    },
+    {
+      "name": "restate sdk-shared-core",
+      "remote": "https://github.com/restatedev/sdk-shared-core",
+      "head": "511152beec29e2c1c7ffd7dfd766e0284322c836",
+      "head_commit_date": "2026-09-21",
+      "sizes_code_lines": {
+        "src/vm/": 3755,
+        "src without src/tests and generated protobuf": 6366,
+        "src without src/tests, generated included": 7263
+      },
+      "shape": "src: 0 unsafe, 0 atomics, 0 Mutex, 0 async fn",
+      "sources": {
+        "readme_sdk_list": "https://github.com/restatedev/sdk-shared-core/blob/511152beec29e2c1c7ffd7dfd766e0284322c836/README.md",
+        "protocol_doc": "https://github.com/restatedev/sdk-shared-core/blob/511152beec29e2c1c7ffd7dfd766e0284322c836/docs/service-invocation-protocol.md",
+        "protocol_doc_terminators": "service-invocation-protocol.md line 101: a stream MUST end with exactly one of EndMessage, SuspensionMessage or ErrorMessage; line 349: 570 JOURNAL_MISMATCH",
+        "pr_95": "https://github.com/restatedev/sdk-shared-core/pull/95",
+        "pr_57": "https://github.com/restatedev/sdk-shared-core/pull/57"
+      }
+    },
+    {
+      "name": "crucible",
+      "remote": "https://github.com/oxidecomputer/crucible",
+      "head": "310808d1207b993932e6d0e45a6535d7d1af3ccd",
+      "head_commit_date": "2026-09-29",
+      "sizes_code_lines": {
+        "upstairs/src/{upstairs,downstairs,client,active_jobs,deferred,mend}.rs, test mods removed, test-only items kept": 7162,
+        "same files, cut at first column-0 #[cfg(test)] (round-4 method; may drop production code after the first test-only item)": 6366
+      },
+      "per_file_code_lines": {"upstairs.rs": 1631, "downstairs.rs": 2915, "client.rs": 1904, "active_jobs.rs": 382, "deferred.rs": 203, "mend.rs": 127},
+      "shape": "Upstairs::apply is synchronous (upstairs.rs:544); production async fns in upstairs.rs are run, select, await_deferred_ops, await_deferred_msgs; client.rs:178 client_delay_us: Arc<AtomicU64> written at 1761 and read at 1766 with Relaxed; UpstairsConfig.generation is an AtomicU64",
+      "sources": {
+        "rfd_60": "https://rfd.shared.oxide.computer/rfd/0060",
+        "rfd_177": "https://rfd.shared.oxide.computer/rfd/0177",
+        "rfd_444": "https://rfd.shared.oxide.computer/rfd/0444",
+        "issue_1146": "https://github.com/oxidecomputer/crucible/issues/1146",
+        "issue_1555": "https://github.com/oxidecomputer/crucible/issues/1555",
+        "issue_1765": "https://github.com/oxidecomputer/crucible/issues/1765",
+        "issue_1980": "https://github.com/oxidecomputer/crucible/issues/1980"
+      }
+    }
+  ]
+}

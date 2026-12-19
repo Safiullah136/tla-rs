@@ -1,0 +1,80 @@
+diff --git a/chitchat/src/state.rs b/chitchat/src/state.rs
+index a101a0f..bbf642d 100644
+--- a/chitchat/src/state.rs
++++ b/chitchat/src/state.rs
+@@ -1905,3 +1905,75 @@ mod tests {
+         assert_eq!(versioned_value.value, "val_b");
+     }
+ }
++
++#[cfg(test)]
++mod ghostlog_repro_issue110 {
++    use std::collections::HashSet;
++    use std::time::Duration;
++    use super::*;
++    use crate::types::{ChitchatId, VersionedValue, DeletionStatus};
++
++    fn keys(cs: &ClusterState, id: &ChitchatId) -> Vec<(String, u64, bool)> {
++        let ns = cs.node_state(id).unwrap();
++        let mut v: Vec<_> = ns.key_values_including_deleted()
++            .map(|(k, vv)| (k.to_string(), vv.version, vv.is_deleted())).collect();
++        v.sort();
++        v
++    }
++
++    #[tokio::test]
++    async fn deleted_key_resurrected_after_mtu_truncated_reset() {
++        let x = ChitchatId::for_local_test(10_001);
++        // B: the owner's latest state as seen by B: a@1, k@2 deleted at v3 and GC'ed, b@4.
++        let mut b = ClusterState::default();
++        {
++            let ns = b.node_state_mut_or_init(&x);
++            ns.set("a", "1");
++            ns.set("k", "2");
++            ns.delete("k");
++            let big: String = (0..400u32).map(|i| char::from(b'a' + ((i.wrapping_mul(2654435761u32) >> 13) % 26) as u8)).collect();
++            ns.set("b", big);
++        }
++        b.gc_keys_marked_for_deletion(Duration::ZERO);
++        let bx = b.node_state(&x).unwrap();
++        println!("B: gc={} max={} kvs={:?}", bx.last_gc_version(), bx.max_version(), keys(&b, &x));
++        // C: an older (legal) view of the same node, from before the delete: a@1, k@2.
++        let mut c = ClusterState::default();
++        {
++            let ns = c.node_state_mut_or_init(&x);
++            ns.set_versioned_value("a".into(), VersionedValue { value: "1".into(), version: 1, status: DeletionStatus::Set });
++            ns.set_versioned_value("k".into(), VersionedValue { value: "2".into(), version: 2, status: DeletionStatus::Set });
++        }
++        // A: a stale view: a@1 only.
++        let mut a = ClusterState::default();
++        a.node_state_mut_or_init(&x).set_versioned_value("a".into(), VersionedValue { value: "1".into(), version: 1, status: DeletionStatus::Set });
++        let none = HashSet::new();
++        // 1. B answers A's digest; the reset delta is truncated by the MTU after one key.
++        let mut mtu = 100;
++        let delta_b = loop {
++            let d = b.compute_partial_delta_respecting_mtu(&a.compute_digest(&none), mtu, &none);
++            if d.node_deltas.iter().any(|nd| nd.chitchat_id == x && nd.key_values.len() == 1) { break d; }
++            mtu += 1;
++            assert!(mtu < 10_000);
++        };
++        println!("mtu={mtu} delta from B: {:?}", delta_b.node_deltas);
++        a.apply_delta(delta_b);
++        let ax = a.node_state(&x).unwrap();
++        println!("A after B's reset: gc={} max={} kvs={:?}", ax.last_gc_version(), ax.max_version(), keys(&a, &x));
++        // 2. C answers A's digest.
++        let delta_c = c.compute_partial_delta_respecting_mtu(&a.compute_digest(&none), 65_000, &none);
++        println!("delta from C: {:?}", delta_c.node_deltas);
++        a.apply_delta(delta_c);
++        // 3. B answers A's digest again, without an MTU limit.
++        let delta_b2 = b.compute_partial_delta_respecting_mtu(&a.compute_digest(&none), 65_000, &none);
++        println!("delta from B (2): {:?}", delta_b2.node_deltas);
++        a.apply_delta(delta_b2);
++        let ax = a.node_state(&x).unwrap();
++        println!("A final: gc={} max={} kvs={:?}", ax.last_gc_version(), ax.max_version(), keys(&a, &x));
++        println!("B final: kvs={:?}", keys(&b, &x));
++        // Another round from B changes nothing: A's max equals B's max.
++        let d3 = b.compute_partial_delta_respecting_mtu(&a.compute_digest(&none), 65_000, &none);
++        println!("delta from B (3): {:?}", d3.node_deltas);
++        assert_eq!(keys(&a, &x), keys(&b, &x), "A and B disagree on the owner's live keys");
++    }
++}

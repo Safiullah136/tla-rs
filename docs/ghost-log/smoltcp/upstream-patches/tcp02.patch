@@ -1,0 +1,51 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..745dff9 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -200,6 +200,20 @@ impl Default for RttEstimator {
+     }
+ }
+ 
++/// The longest timer setting: 2^60 microseconds (about 36,000 years). A longer duration is
++/// clamped to it, so that adding a setting to a clock reading cannot overflow `Instant`.
++const MAX_TIMER_DURATION_MICROS: u64 = 1 << 60;
++
++fn clamp_timer_duration(duration: Option<Duration>) -> Option<Duration> {
++    duration.map(|d| {
++        if d.total_micros() > MAX_TIMER_DURATION_MICROS {
++            Duration::from_micros(MAX_TIMER_DURATION_MICROS)
++        } else {
++            d
++        }
++    })
++}
++
+ impl RttEstimator {
+     /// Discard the current estimate, keeping the configured RTO bounds.
+     fn reset(&mut self) {
+@@ -835,14 +849,14 @@ impl<'a> Socket<'a> {
+     ///   * After enabling [keep-alive](#method.set_keep_alive), the remote endpoint exceeds
+     ///     the specified duration between any two packets it sends.
+     pub fn set_timeout(&mut self, duration: Option<Duration>) {
+-        self.timeout = duration
++        self.timeout = clamp_timer_duration(duration)
+     }
+ 
+     /// Set the ACK delay duration.
+     ///
+     /// By default, the ACK delay is set to 10ms.
+     pub fn set_ack_delay(&mut self, duration: Option<Duration>) {
+-        self.ack_delay = duration
++        self.ack_delay = clamp_timer_duration(duration)
+     }
+ 
+     /// Set the minimum retransmission timeout.
+@@ -919,7 +933,7 @@ impl<'a> Socket<'a> {
+     /// The keep-alive functionality together with the timeout functionality allows to react
+     /// to these error conditions.
+     pub fn set_keep_alive(&mut self, interval: Option<Duration>) {
+-        self.keep_alive = interval;
++        self.keep_alive = clamp_timer_duration(interval);
+         if self.keep_alive.is_some() {
+             // If the connection is idle and we've just set the option, it would not take effect
+             // until the next packet, unless we wind up the timer explicitly.

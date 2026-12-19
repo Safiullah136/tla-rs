@@ -1,0 +1,289 @@
+{
+  "foca": {
+    "core_code_total": 2274,
+    "test_tail_physical": 3476,
+    "test_attributes": 78,
+    "files": [
+      {
+        "file": "src/codec.rs",
+        "core_physical": 68,
+        "core_code": 30,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/member.rs",
+        "core_physical": 406,
+        "core_code": 297,
+        "test_tail_physical": 438,
+        "test_attributes": 10
+      },
+      {
+        "file": "src/payload.rs",
+        "core_physical": 163,
+        "core_code": 48,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/config.rs",
+        "core_physical": 370,
+        "core_code": 136,
+        "test_tail_physical": 111,
+        "test_attributes": 4
+      },
+      {
+        "file": "src/error.rs",
+        "core_physical": 163,
+        "core_code": 83,
+        "test_tail_physical": 9,
+        "test_attributes": 1
+      },
+      {
+        "file": "src/probe.rs",
+        "core_physical": 124,
+        "core_code": 97,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/runtime.rs",
+        "core_physical": 448,
+        "core_code": 224,
+        "test_tail_physical": 44,
+        "test_attributes": 1
+      },
+      {
+        "file": "src/lib.rs",
+        "core_physical": 1731,
+        "core_code": 1140,
+        "test_tail_physical": 2712,
+        "test_attributes": 55
+      },
+      {
+        "file": "src/broadcast.rs",
+        "core_physical": 244,
+        "core_code": 133,
+        "test_tail_physical": 153,
+        "test_attributes": 6
+      },
+      {
+        "file": "src/identity.rs",
+        "core_physical": 96,
+        "core_code": 30,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/codec/postcard_impl.rs",
+        "core_physical": 77,
+        "core_code": 56,
+        "test_tail_physical": 9,
+        "test_attributes": 1
+      }
+    ]
+  },
+  "iroh-gossip": {
+    "core_code_total": 1847,
+    "test_tail_physical": 525,
+    "test_attributes": 10,
+    "files": [
+      {
+        "file": "src/proto.rs",
+        "core_physical": 128,
+        "core_code": 45,
+        "test_tail_physical": 215,
+        "test_attributes": 3
+      },
+      {
+        "file": "src/proto/util.rs",
+        "core_physical": 395,
+        "core_code": 289,
+        "test_tail_physical": 137,
+        "test_attributes": 4
+      },
+      {
+        "file": "src/proto/topic.rs",
+        "core_physical": 363,
+        "core_code": 248,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/proto/state.rs",
+        "core_physical": 381,
+        "core_code": 276,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/proto/plumtree.rs",
+        "core_physical": 737,
+        "core_code": 458,
+        "test_tail_physical": 173,
+        "test_attributes": 3
+      },
+      {
+        "file": "src/proto/hyparview.rs",
+        "core_physical": 764,
+        "core_code": 531,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      }
+    ]
+  },
+  "signaling": {
+    "core_code_total": 3204,
+    "test_tail_physical": 1579,
+    "test_attributes": 38,
+    "files": [
+      {
+        "file": "src/client.rs",
+        "core_physical": 221,
+        "core_code": 146,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/room.rs",
+        "core_physical": 288,
+        "core_code": 208,
+        "test_tail_physical": 109,
+        "test_attributes": 6
+      },
+      {
+        "file": "src/collider.rs",
+        "core_physical": 865,
+        "core_code": 806,
+        "test_tail_physical": 610,
+        "test_attributes": 12
+      },
+      {
+        "file": "src/v2.rs",
+        "core_physical": 1787,
+        "core_code": 1629,
+        "test_tail_physical": 647,
+        "test_attributes": 8
+      },
+      {
+        "file": "src/room_table.rs",
+        "core_physical": 218,
+        "core_code": 154,
+        "test_tail_physical": 213,
+        "test_attributes": 12
+      },
+      {
+        "file": "src/sfu.rs",
+        "core_physical": 188,
+        "core_code": 163,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/lib.rs",
+        "core_physical": 10,
+        "core_code": 9,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "src/messages.rs",
+        "core_physical": 120,
+        "core_code": 89,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      }
+    ]
+  },
+  "chitchat": {
+    "core_code_total": 3168,
+    "test_tail_physical": 3671,
+    "test_attributes": 103,
+    "files": [
+      {
+        "file": "chitchat/src/server.rs",
+        "core_physical": 452,
+        "core_code": 352,
+        "test_tail_physical": 438,
+        "test_attributes": 12
+      },
+      {
+        "file": "chitchat/src/listener.rs",
+        "core_physical": 131,
+        "core_code": 106,
+        "test_tail_physical": 175,
+        "test_attributes": 4
+      },
+      {
+        "file": "chitchat/src/configuration.rs",
+        "core_physical": 84,
+        "core_code": 56,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "chitchat/src/delta.rs",
+        "core_physical": 498,
+        "core_code": 421,
+        "test_tail_physical": 288,
+        "test_attributes": 9
+      },
+      {
+        "file": "chitchat/src/message.rs",
+        "core_physical": 112,
+        "core_code": 78,
+        "test_tail_physical": 0,
+        "test_attributes": 0
+      },
+      {
+        "file": "chitchat/src/serialize.rs",
+        "core_physical": 490,
+        "core_code": 405,
+        "test_tail_physical": 177,
+        "test_attributes": 10
+      },
+      {
+        "file": "chitchat/src/types.rs",
+        "core_physical": 335,
+        "core_code": 263,
+        "test_tail_physical": 18,
+        "test_attributes": 1
+      },
+      {
+        "file": "chitchat/src/lib.rs",
+        "core_physical": 510,
+        "core_code": 355,
+        "test_tail_physical": 1088,
+        "test_attributes": 19
+      },
+      {
+        "file": "chitchat/src/state.rs",
+        "core_physical": 871,
+        "core_code": 625,
+        "test_tail_physical": 1036,
+        "test_attributes": 32
+      },
+      {
+        "file": "chitchat/src/message_serialize.rs",
+        "core_physical": 155,
+        "core_code": 121,
+        "test_tail_physical": 106,
+        "test_attributes": 5
+      },
+      {
+        "file": "chitchat/src/failure_detector.rs",
+        "core_physical": 330,
+        "core_code": 244,
+        "test_tail_physical": 288,
+        "test_attributes": 7
+      },
+      {
+        "file": "chitchat/src/digest.rs",
+        "core_physical": 172,
+        "core_code": 142,
+        "test_tail_physical": 57,
+        "test_attributes": 4
+      }
+    ]
+  }
+}

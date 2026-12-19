@@ -1,0 +1,12 @@
+# QD12 diagnostics (2026-11-18, commit 574e09a0): one premise dropped at a time (scripts/qdrant/negative_controls.py), plan.rs verified; each must fail.
+== qd12-k2 (K2: without the premise, a finished scale-up whose new shard has no source of truth does not refine the model): verification results:: 45 verified, 1 errors
+   assertion failed  @ src/ports/qdrant/csm/state/plan.rs:1389:24
+== qd12-k3-finish (K3: without the premise, a finished scale-down that drops a shard a transfer names does not refine the model): verification results:: 45 verified, 1 errors
+   assertion failed  @ src/ports/qdrant/csm/state/plan.rs:1389:24
+== qd12-k3-abort (K3: without the premise, an aborted scale-up that drops a shard a transfer names does not refine the model): verification results:: 45 verified, 1 errors
+   assertion failed  @ src/ports/qdrant/csm/state/plan.rs:1582:24
+== qd12-l10 (L10: without the premise, a scale-up started onto an existing shard does not refine the model): verification results:: 45 verified, 1 errors
+   assertion failed  @ src/ports/qdrant/csm/state/plan.rs:1147:28
+   assertion failed  @ src/ports/qdrant/csm/state/plan.rs:1152:24
+all controls fail as expected
+NEG_EXIT 0

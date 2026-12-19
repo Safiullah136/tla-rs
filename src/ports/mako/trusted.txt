@@ -1,0 +1,10 @@
+# The core's trusted surface (A16 format since 2026-10-17): what the verifier takes on faith in core/src,
+# one line each, with why. `<file>:<name>[*count]  <kind>  <reason>`, the file relative to core/src.
+# Checked by scripts/trusted_manifest_lint.py --port src/ports/mako/core/src --manifest src/ports/mako/trusted.txt
+# (verify.sh runs it): an unlisted trusted item fails, and so does a listed one that is no longer trusted.
+# Code entries only shrink; a stated host assumption (an axiom) is added only with its line in
+# host-contract.md §7. Kinds: external_body (a body the verifier does not see), uninterp (an uninterpreted
+# spec function, the subject of an axiom). The index of the whole surface: docs/ghost-log/mako/audit-surface.md.
+log.rs:blocks_for                        external_body  `u64::div_ceil`, which vstd does not specify; contract: the ceiling division
+surface/views.rs:value_view              uninterp       what a command means to the spec: one fixed reading, used the same way on every node (the codec's fidelity is the host contract's)
+surface/views.rs:axiom_value_view_clone  external_body  a command's value view survives a clone: the host contract, host-contract.md §2/§7 (added 2026-10-16 for the output coupling)

@@ -1,0 +1,6 @@
+boto3==1.43.123
+botocore==1.43.123
+deltalake==1.6.6
+moto==5.2.5
+pandas==3.1.0
+pyarrow==26.0.1
